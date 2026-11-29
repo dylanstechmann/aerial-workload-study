@@ -38,12 +38,19 @@ inspection, or real-site condition.
 
 4. The report schema is `synthetic-aerial-survey-provenance/1`. Each BW-005 and
    BW-021 record carries the fixture ID, receipt and trace digests, sample count,
-   sample interval, path length, follow band, degraded seconds, and explicit
+   sample interval, fix and skipped-point counts, recording duration, accuracy
+   source counts, path length, follow band, mode durations, and explicit
    `not_survey_control`, `not_gate_acceptance`, and `not_flight_evidence`
    statements. Required BG gates remain `UNRESOLVED` with
    `acceptance_performed: false`; the report sets `gateStatusChanged: false` and
    `resolvedGates: []`. Every top-level authorization, physical-validation, and
    acceptance flag remains false.
+
+The `skipped` count reports unusable or repeated input points. It does not
+identify missing segments or establish coverage between fixes. Recording
+duration is the elapsed time between the first and last accepted fixes. Mode
+durations count sample intervals, including the interval at the final sample.
+The adapter preserves these separate quantities and does not infer missing time.
 
 ## Drone handoff conversion to aerial handoff audit
 
@@ -84,3 +91,38 @@ either artifact to OCE work-package IDs is bookkeeping for a hobby prototype:
 all BG-001 through BG-015 gates remain unresolved, and qualified specialists
 retain survey control, inspection, construction acceptance, and final authority
 acceptance.
+
+## Dependency coverage in exported reports
+
+Both evidence adapters now report the supplied package IDs and a deterministic
+SHA-256 of their dependency graph. Canonical schedule completeness remains
+`unverified` because these adapters receive a supplied result only.
+The small survey fixture includes BW-005 and BW-021. Its dependency list omits
+BW-003/BW-004 for BW-005 and BW-016/BW-017/BW-020 for BW-021 compared with the
+OCE work-breakdown register examined in the agent-run portfolio audit.
+Schedule work should use that canonical register and its required human gates.
+
+## Checking register coverage
+
+Run `compare-bunker-schedule` in an Open Construction Equipment checkout on
+the same OCE result you give the aerial adapter. Its output describes the
+package IDs and direct prerequisites in that checkout's work breakdown. It
+exits 0 for a match, 1 for a graph difference and 2 for invalid input.
+
+Both `survey_evidence.py` and `oce_evidence.py` accept the resulting JSON with
+`--schedule-comparison PATH`. The adapter checks the supplied graph digest and
+package count, verifies the reported differences against the available edges,
+and records the comparison file's SHA-256. It marks coverage as `complete`
+when both graphs match, `partial` for omissions, and `different` for extra
+packages or prerequisites. Omitting the file leaves coverage `unverified`.
+If entire reference packages are absent, the reference digest and their
+missing edges rely on the supplied OCE comparison. Generate that file from
+the intended OCE checkout. Gate status is unaffected by every coverage state.
+
+For the two-package survey fixture, use this command from the aerial checkout
+after generating the comparison file.
+
+```sh
+python3 -B survey_evidence.py --manifest examples/survey-evidence.json \
+  --oce-result oce-result-survey-fixture.json --schedule-comparison /path/to/comparison.json
+```

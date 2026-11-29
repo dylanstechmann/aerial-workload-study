@@ -76,6 +76,33 @@ The output schema is `synthetic-aerial-survey-provenance/1`. Each evidence recor
 
 `oce-result-survey-fixture.json` is an original minimal synthetic OCE result fixture containing BW-005 and BW-021 with all BG-001 through BG-015 unresolved. It is a test subset, not a canonical work breakdown, an OCE-generated project result, or a record of real evidence.
 
+## Multi-domain survey provenance and review-queue bridge
+
+`domain_survey_evidence.py` is a separate, opt-in standard-library adapter (output schema `synthetic-aerial-domain-provenance/1`) that attaches a validated `follow-me-synthetic-survey-evidence/1` manifest — and an optional `follow-me-synthetic-survey-coverage/1` summary — to declared non-operational downstream targets without changing `survey_evidence.py`, `oce_evidence.py`, or `audit.py`:
+
+- `oce-humanoid-work-packages`: attaches survey provenance to OCE humanoid work packages `BW-015`, `BW-019`, and `BW-020` while verifying every linked `BG-*` gate stays `UNRESOLVED` (`resolvedGates: []`, `gateStatusChanged: false`, `controls_robot: false`, `physical_operation_authorized: false`). Accepts optional `--schedule-comparison PATH`.
+- `agriculture-yard`: attaches survey provenance to a rural-agriculture dry-yard / screenhouse artifact (optionally SHA-256 pinned via `--expect-target-sha256`), preserving `controls_robot: false`, `site_approved: false`, and `coverage_gaps_located: false`.
+- `humanoid-workspace`: attaches survey provenance to a `humanoid-robotics` rehearsal context artifact (optionally SHA-256 pinned), preserving `controls_robot: false`, `physical_operation_authorized: false`, and `manufacturing_release: false`.
+
+All inputs enforce `O_NOFOLLOW` regular-file checks, byte-size bounds, duplicate JSON key rejection, nonfinite number rejection, strict SHA-256 digest checks, and preservation of `fixes`, `skipped`, `duration_s`, `seconds_in_mode`, `accuracy_from`, and `has_skipped_points` (`skipped > 0`).
+
+To audit delayed drone survey receipts through the `audit.py` snapshot review queue, pass `--handoff-queue-out PATH --job-id ID --due-minute N [--evidence-minute M]`:
+
+```bash
+python3 -B domain_survey_evidence.py \
+  --manifest examples/survey-evidence.json \
+  --target-mode humanoid-workspace \
+  --target /path/to/rehearsal-context.json \
+  --expect-target-sha256 <64-hex-sha256> \
+  --handoff-queue-out /tmp/survey-queue.json \
+  --job-id humanoid-corridor-survey \
+  --due-minute 10 \
+  --evidence-minute 25
+python3 -B audit.py /tmp/survey-queue.json --compare-from 24 --as-of 25
+```
+
+This emits a strict `synthetic-aerial-handoffs/1` document compatible with `audit.py --as-of ... --compare-from ...`. Surveys with `skipped > 0` (`has_skipped_points: true`) are emitted with `evidence_recorded: false` (omitting `evidence_minute`) so they remain in the `audit.py` review queue as `unconfirmed` for human review.
+
 ## Synthetic and safety boundary
 
 The construction job IDs refer to the topographic survey, spoil-handling and surface-restoration packages in the Open Construction Equipment BUNKER-01 work breakdown. The dependencies describe fictional photo and parcel handoffs. Fictional photos would supply context to a human reviewer. An evidence flag or timestamp is only a synthetic receipt-availability marker: it is **not** real proof of delivery, inspection acceptance, specialist sign-off, survey control, construction acceptance, or closure of any BUNKER gate. Survey control, inspection and construction acceptance remain with the qualified specialists named in the work breakdown. All timestamps, confirmations and parcel records were generated for these examples. [Source work breakdown](https://github.com/dylanstechmann/open-construction-equipment/blob/42783cadb5fcb72f2dbd9dd56986a3050d8e8595/projects/bunker01/construction/work-breakdown.csv)

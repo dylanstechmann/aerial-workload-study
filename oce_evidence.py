@@ -236,7 +236,96 @@ def validate_oce_result(result):
     return _validate_source(result)
 
 
-def validate_manifest(manifest, oce_result, *, source_sha256):
+def _graph_sha256(graph):
+    encoded = json.dumps(graph, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def dependency_scope(packages, comparison=None):
+    graph = {key: sorted(value["dependencies"]) for key, value in packages.items()}
+    digest = _graph_sha256(graph)
+    scope = {
+        "scope": "supplied_result_only",
+        "included_package_ids": sorted(graph),
+        "supplied_graph_sha256": digest,
+        "canonical_register_comparison_performed": False,
+        "canonical_schedule_completeness": "unverified",
+    }
+    if comparison is None:
+        return scope
+
+    label = "OCE schedule comparison"
+    _object(comparison, label, (
+        "schemaVersion", "comparisonScope", "referenceGraphSha256", "suppliedGraphSha256",
+        "referencePackageCount", "suppliedPackageCount", "missingPackageIds", "extraPackageIds",
+        "sharedPackageDifferences", "graphMatches",
+    ))
+    _constant(comparison, "schemaVersion", OCE_SCHEMA_VERSION, label)
+    _constant(comparison, "comparisonScope", "work package IDs and direct prerequisites", label)
+    _constant(comparison, "suppliedGraphSha256", digest, label)
+    _constant(comparison, "suppliedPackageCount", len(graph), label)
+    reference_digest = _text(comparison["referenceGraphSha256"], "referenceGraphSha256", _SHA256)
+    missing = set(_identifiers(comparison["missingPackageIds"], "missingPackageIds", _PACKAGE_ID, maximum=MAX_ITEMS))
+    extra = set(_identifiers(comparison["extraPackageIds"], "extraPackageIds", _PACKAGE_ID, maximum=MAX_ITEMS))
+    if missing.intersection(graph) or not extra.issubset(graph):
+        raise ValueError("comparison package lists contradict the supplied graph")
+    shared = graph.keys() - extra
+    reference_ids = shared | missing
+    if not 1 <= len(reference_ids) <= MAX_ITEMS:
+        raise ValueError("comparison reference package count is out of range")
+    _constant(comparison, "referencePackageCount", len(reference_ids), label)
+
+    reconstructed = {key: set(graph[key]) for key in shared}
+    seen = set()
+    has_extra_edges = False
+    for row in _array(comparison["sharedPackageDifferences"], "sharedPackageDifferences"):
+        _object(row, "shared package difference", ("packageId", "missingPrerequisites", "extraPrerequisites"))
+        key = _text(row["packageId"], "packageId", _PACKAGE_ID)
+        if key not in shared or key in seen:
+            raise ValueError("comparison difference needs a unique shared package")
+        seen.add(key)
+        absent = set(_identifiers(row["missingPrerequisites"], "missingPrerequisites", _PACKAGE_ID))
+        added = set(_identifiers(row["extraPrerequisites"], "extraPrerequisites", _PACKAGE_ID))
+        deps = reconstructed[key]
+        if not (absent or added) or absent & deps or not added.issubset(deps):
+            raise ValueError("comparison differences contradict supplied prerequisites")
+        reconstructed[key] = (deps - added) | absent
+        has_extra_edges |= bool(added)
+    for key, deps in reconstructed.items():
+        if key in deps or not deps.issubset(reference_ids):
+            raise ValueError("comparison produces unknown or self-referencing prerequisites")
+    try:
+        TopologicalSorter(reconstructed).prepare()
+    except CycleError as exc:
+        raise ValueError("comparison produces cyclic reference prerequisites") from exc
+    # An excerpt cannot reconstruct outgoing edges of omitted packages.
+    if not missing and _graph_sha256({k: sorted(v) for k, v in reconstructed.items()}) != reference_digest:
+        raise ValueError("comparison differences do not reproduce the reference graph digest")
+    matches = not (missing or extra or seen)
+    _constant(comparison, "graphMatches", matches, label)
+    if matches != (digest == reference_digest):
+        raise ValueError("comparison graph digests contradict the declared differences")
+    scope.update({
+        "scope": "supplied_oce_register_comparison",
+        "canonical_register_comparison_performed": True,
+        "canonical_schedule_completeness": "complete" if matches else (
+            "different" if extra or has_extra_edges else "partial"
+        ),
+        "register_comparison": comparison,
+    })
+    return scope
+
+
+def read_schedule_comparison(path):
+    if path is None:
+        return None, b""
+    comparison, raw = read_json_file(path, "OCE schedule comparison")
+    if not isinstance(comparison, dict):
+        raise ValueError("OCE schedule comparison must be an object")
+    return comparison, raw
+
+
+def validate_manifest(manifest, oce_result, *, source_sha256, comparison=None):
     """Return a deterministic validation report; all human acceptance remains false."""
     if not isinstance(source_sha256, str) or not _SHA256.fullmatch(source_sha256):
         raise ValueError("source_sha256 must be a lowercase SHA-256 digest")
@@ -305,6 +394,7 @@ def validate_manifest(manifest, oce_result, *, source_sha256):
         "schema": REPORT_SCHEMA,
         "scenario": scenario,
         "source": source,
+        "dependency_scope": dependency_scope(packages, comparison),
         "evidence": output_evidence,
         "constructionAuthorized": False,
         "physicalValidationPerformed": False,
@@ -380,22 +470,27 @@ def read_json_file(path, label, maximum=MAX_JSON_BYTES):
     return data, payload
 
 
-def validate_files(manifest_path, oce_result_path):
+def validate_files(manifest_path, oce_result_path, *, comparison_path=None):
     """Validate two explicit offline paths and hash the exact OCE source bytes."""
     result, result_bytes = read_json_file(oce_result_path, "OCE result", MAX_JSON_BYTES)
     manifest, _ = read_json_file(manifest_path, "aerial OCE manifest", MAX_JSON_BYTES)
-    return validate_manifest(
-        manifest, result, source_sha256=hashlib.sha256(result_bytes).hexdigest()
+    comparison, raw = read_schedule_comparison(comparison_path)
+    report = validate_manifest(
+        manifest, result, source_sha256=hashlib.sha256(result_bytes).hexdigest(), comparison=comparison,
     )
+    if comparison is not None:
+        report["source"]["scheduleComparisonSha256"] = hashlib.sha256(raw).hexdigest()
+    return report
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--manifest", type=Path, required=True, help="Aerial OCE evidence manifest JSON")
     parser.add_argument("--oce-result", type=Path, required=True, help="Offline OCE result/export JSON")
+    parser.add_argument("--schedule-comparison", type=Path, help="Optional OCE compare-bunker-schedule JSON")
     args = parser.parse_args()
     try:
-        report = validate_files(args.manifest, args.oce_result)
+        report = validate_files(args.manifest, args.oce_result, comparison_path=args.schedule_comparison)
     except (OSError, KeyError, TypeError, ValueError) as exc:
         parser.error(str(exc))
     print(json.dumps(report, indent=2, sort_keys=True, allow_nan=False))

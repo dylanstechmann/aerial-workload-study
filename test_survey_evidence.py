@@ -50,6 +50,14 @@ class SurveyEvidenceAdapterTests(unittest.TestCase):
         original_result = copy.deepcopy(self.result)
         report = self.validate()
         self.assertEqual(report["schema"], REPORT_SCHEMA)
+        scope = report["dependency_scope"]
+        self.assertEqual(scope["included_package_ids"], ["BW-005", "BW-021"])
+        self.assertFalse(scope["canonical_register_comparison_performed"])
+        self.assertEqual(scope["canonical_schedule_completeness"], "unverified")
+        changed = copy.deepcopy(self.result)
+        changed["schedule"]["packages"][1]["dependencies"] = ["BW-005"]
+        self.assertNotEqual(scope["supplied_graph_sha256"],
+                            self.validate(result=changed)["dependency_scope"]["supplied_graph_sha256"])
         self.assertEqual(report["source"]["manifestSha256"], self.manifest_digest)
         self.assertEqual(report["source"]["oceResultSha256"], self.result_digest)
         self.assertEqual(report["source"]["manifestSchema"], MANIFEST_SCHEMA)
@@ -61,9 +69,14 @@ class SurveyEvidenceAdapterTests(unittest.TestCase):
             self.assertEqual(row["receipt_sha256"], VENDORED_RECEIPT_SHA256)
             self.assertEqual(row["trace_sha256"], VENDORED_TRACE_SHA256)
             self.assertEqual(row["sample_count"], 19)
+            self.assertEqual(row["fixes"], 10)
+            self.assertEqual(row["skipped"], 0)
+            self.assertEqual(row["duration_s"], 9.0)
             self.assertEqual(row["path_m"], 901.9)
             self.assertEqual(row["band_m"], [3.79, 5.05])
             self.assertEqual(row["degraded_s"], 9.5)
+            self.assertEqual(row["seconds_in_mode"], self.manifest["seconds_in_mode"])
+            self.assertEqual(row["accuracy_from"], self.manifest["accuracy_from"])
             self.assertEqual(row["boundaries"], {
                 "not_survey_control": True,
                 "not_gate_acceptance": True,
@@ -81,6 +94,24 @@ class SurveyEvidenceAdapterTests(unittest.TestCase):
         self.assertEqual(self.manifest, original_manifest)
         self.assertEqual(self.result, original_result)
         self.assertEqual(report, self.validate())
+
+    def test_skipped_points_remain_visible_in_each_provenance_attachment(self):
+        changed = copy.deepcopy(self.manifest)
+        changed["skipped"] = 1
+        with tempfile.TemporaryDirectory() as directory:
+            manifest_path = Path(directory) / "skipped.json"
+            manifest_path.write_text(json.dumps(changed), encoding="utf-8")
+            report = validate_files(manifest_path, OCE_RESULT_PATH)
+            self.assertEqual(
+                report["source"]["manifestSha256"],
+                hashlib.sha256(manifest_path.read_bytes()).hexdigest(),
+            )
+        for row in report["evidence"]:
+            self.assertEqual(row["fixes"], changed["fixes"])
+            self.assertEqual(row["skipped"], 1)
+            self.assertEqual(row["duration_s"], changed["duration_s"])
+            self.assertEqual(row["seconds_in_mode"], changed["seconds_in_mode"])
+            self.assertEqual(row["accuracy_from"], changed["accuracy_from"])
 
     def test_required_gate_status_and_acceptance_flags_never_change(self):
         report = self.validate()

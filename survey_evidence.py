@@ -14,7 +14,9 @@ import re
 
 from oce_evidence import (
     MAX_JSON_BYTES as MAX_OCE_BYTES,
+    dependency_scope,
     read_json_file,
+    read_schedule_comparison,
     validate_oce_result,
 )
 
@@ -47,7 +49,8 @@ _MANIFEST_FIELDS = (
 )
 _PROVENANCE_FIELDS = (
     "fixture_id", "receipt_sha256", "trace_sha256", "sample_count",
-    "sample_interval_s", "path_m", "band_m", "degraded_s",
+    "sample_interval_s", "fixes", "skipped", "duration_s", "path_m", "band_m",
+    "seconds_in_mode", "degraded_s", "accuracy_from",
 )
 
 
@@ -200,7 +203,7 @@ def validate_survey_manifest(manifest):
     }
 
 
-def validate_manifest(manifest, oce_result, *, manifest_sha256, oce_result_sha256):
+def validate_manifest(manifest, oce_result, *, manifest_sha256, oce_result_sha256, comparison=None):
     """Attach a synthetic survey manifest to BW-005 and BW-021 provenance."""
     manifest_digest = _digest(manifest_sha256, "manifest_sha256")
     result_digest = _digest(oce_result_sha256, "oce_result_sha256")
@@ -236,6 +239,7 @@ def validate_manifest(manifest, oce_result, *, manifest_sha256, oce_result_sha25
 
     return {
         "schema": REPORT_SCHEMA,
+        "dependency_scope": dependency_scope(packages, comparison),
         "source": {
             "manifestSha256": manifest_digest,
             "manifestSchema": MANIFEST_SCHEMA,
@@ -262,18 +266,23 @@ def validate_manifest(manifest, oce_result, *, manifest_sha256, oce_result_sha25
     }
 
 
-def validate_files(manifest_path, oce_result_path):
+def validate_files(manifest_path, oce_result_path, *, comparison_path=None):
     """Validate two explicit offline paths and hash both exact input byte streams."""
     manifest, manifest_bytes = read_json_file(
         manifest_path, "survey evidence manifest", MAX_MANIFEST_BYTES
     )
     result, result_bytes = read_json_file(oce_result_path, "OCE result", MAX_OCE_BYTES)
-    return validate_manifest(
+    comparison, raw = read_schedule_comparison(comparison_path)
+    report = validate_manifest(
         manifest,
         result,
         manifest_sha256=hashlib.sha256(manifest_bytes).hexdigest(),
         oce_result_sha256=hashlib.sha256(result_bytes).hexdigest(),
+        comparison=comparison,
     )
+    if comparison is not None:
+        report["source"]["scheduleComparisonSha256"] = hashlib.sha256(raw).hexdigest()
+    return report
 
 
 def main():
@@ -286,9 +295,10 @@ def main():
         "--oce-result", type=Path, required=True,
         help="Offline OCE result/export JSON with unresolved BG gates",
     )
+    parser.add_argument("--schedule-comparison", type=Path, help="Optional OCE compare-bunker-schedule JSON")
     args = parser.parse_args()
     try:
-        report = validate_files(args.manifest, args.oce_result)
+        report = validate_files(args.manifest, args.oce_result, comparison_path=args.schedule_comparison)
     except (OSError, KeyError, TypeError, ValueError) as exc:
         parser.error(str(exc))
     print(json.dumps(report, indent=2, sort_keys=True, allow_nan=False))
