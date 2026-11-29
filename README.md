@@ -8,6 +8,7 @@ python3 audit.py handoffs.json --as-of 50
 python3 audit.py handoffs-with-dependencies.json --as-of 55
 python3 audit.py handoffs-with-delayed-evidence.json --as-of 41
 python3 audit.py handoffs-with-delayed-evidence.json --as-of 42
+python3 audit.py handoffs-with-delayed-evidence.json --compare-from 41 --as-of 42
 ```
 
 A handoff at the deadline counts as on time. A record without visible evidence is unconfirmed even when its completion meets the deadline. A missing record has unknown timing and evidence. Duplicate jobs, duplicate or unknown handoffs, malformed values, and duplicate scenario IDs are rejected. Use the per-job delay for scheduling analysis and the evidence flag for synthetic receipt follow-up.
@@ -26,13 +27,15 @@ Before the evidence minute, a completed handoff remains visible with its origina
 
 A prerequisite's evidence must likewise be visible at the cutoff. Later evidence can clear an `unconfirmed_prerequisite` issue, but it cannot repair `handoff_before_prerequisite`: ordering always compares the original completion minutes. In the delayed-evidence example, depot transfer completes at minute 28 and recipient delivery at minute 35. At minute 41 both jobs are queued because the transfer receipt is outstanding. At minute 42 the receipt confirms the transfer and clears the dependency issue. Both handoffs are on time because confirmation uses minutes 28 and 35, not receipt minute 42.
 
+Add `--compare-from MINUTE` to an `--as-of` snapshot to see which jobs entered, cleared or stayed in each scenario's review queue between the two cutoffs. The comparison minute must be at or before the snapshot minute. Each list keeps queue order. In the example from minute 41 to 42, `depot-transfer` and `recipient-delivery` both appear under `cleared`. Use the rest of the report to see the handoff timing and evidence at minute 42.
+
 ## Input schema and validation
 
 `handoffs.schema.json` is the versioned JSON Schema (draft 2020-12) for `synthetic-aerial-handoffs/1`; its `$id` also contains `/synthetic-aerial-handoffs/1/`. It describes the exact object fields, identifier format, arrays, booleans and minute bounds used by the fixtures. The CLI always runs the equivalent dependency-free structural and relational validator before producing a report. Python callers can use `validate_document(data)` for validation alone or `audit_document(data, as_of=...)` for validation and reports. No `jsonschema` package or network access is required.
 
 The schema cannot by itself express all relational rules, so the built-in validator additionally enforces ready/completion/evidence ordering, unique scenario and job IDs, known handoffs, unique known prerequisites, and acyclic dependencies. Unexpected or missing fields and malformed top-level values are errors rather than partial reports.
 
-Run `python3 -B -m unittest -v` in this directory to check snapshot boundaries, historical visibility, queue determinism, delayed evidence, dependency validation, malformed documents, minute limits, the offline OCE adapter, and the synthetic survey-evidence provenance adapter.
+Run `python3 -B -m unittest -v` in this directory to check snapshot boundaries, historical visibility, queue comparisons, queue determinism, delayed evidence, dependency validation, malformed documents, minute limits, the offline OCE adapter, and the synthetic survey-evidence provenance adapter.
 
 ## Offline OCE evidence-handoff adapter
 
