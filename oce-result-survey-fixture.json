@@ -1,0 +1,142 @@
+{
+  "schemaVersion": "1.0.0",
+  "sourceCommit": "0123456789abcdef0123456789abcdef01234567",
+  "sourceVersion": "synthetic-survey-fixture-1",
+  "projectId": "BUNKER-01",
+  "constructionAuthorized": false,
+  "physicalValidationPerformed": false,
+  "readinessStatus": "BLOCKED_UNRESOLVED_HUMAN_GATES",
+  "syntheticPlanningOnly": true,
+  "unresolvedGateIds": [
+    "BG-001",
+    "BG-002",
+    "BG-003",
+    "BG-004",
+    "BG-005",
+    "BG-006",
+    "BG-007",
+    "BG-008",
+    "BG-009",
+    "BG-010",
+    "BG-011",
+    "BG-012",
+    "BG-013",
+    "BG-014",
+    "BG-015"
+  ],
+  "schedule": {
+    "packages": [
+      {
+        "packageId": "BW-005",
+        "dependencies": [],
+        "requiredGateIds": [
+          "BG-002",
+          "BG-003"
+        ]
+      },
+      {
+        "packageId": "BW-021",
+        "dependencies": [],
+        "requiredGateIds": [
+          "BG-011",
+          "BG-012",
+          "BG-013"
+        ]
+      }
+    ]
+  },
+  "evidenceHandoff": {
+    "schemaVersion": "1.0.0",
+    "exportType": "SYNTHETIC_EVIDENCE_HANDOFF",
+    "status": "SYNTHETIC_UNREVIEWED",
+    "constructionAuthorized": false,
+    "physicalValidationPerformed": false,
+    "humanAcceptancePerformed": false,
+    "canonicalRegisters": {
+      "workBreakdown": "projects/bunker01/construction/work-breakdown.csv",
+      "qualityGates": "projects/bunker01/construction/quality-gates.csv"
+    },
+    "workPackages": [
+      {
+        "packageId": "BW-005",
+        "requiredGateIds": [
+          "BG-002",
+          "BG-003"
+        ],
+        "evidenceStatus": "TBD"
+      },
+      {
+        "packageId": "BW-021",
+        "requiredGateIds": [
+          "BG-011",
+          "BG-012",
+          "BG-013"
+        ],
+        "evidenceStatus": "TBD"
+      }
+    ],
+    "qualityGates": [
+      {
+        "gateId": "BG-001",
+        "status": "UNRESOLVED"
+      },
+      {
+        "gateId": "BG-002",
+        "status": "UNRESOLVED"
+      },
+      {
+        "gateId": "BG-003",
+        "status": "UNRESOLVED"
+      },
+      {
+        "gateId": "BG-004",
+        "status": "UNRESOLVED"
+      },
+      {
+        "gateId": "BG-005",
+        "status": "UNRESOLVED"
+      },
+      {
+        "gateId": "BG-006",
+        "status": "UNRESOLVED"
+      },
+      {
+        "gateId": "BG-007",
+        "status": "UNRESOLVED"
+      },
+      {
+        "gateId": "BG-008",
+        "status": "UNRESOLVED"
+      },
+      {
+        "gateId": "BG-009",
+        "status": "UNRESOLVED"
+      },
+      {
+        "gateId": "BG-010",
+        "status": "UNRESOLVED"
+      },
+      {
+        "gateId": "BG-011",
+        "status": "UNRESOLVED"
+      },
+      {
+        "gateId": "BG-012",
+        "status": "UNRESOLVED"
+      },
+      {
+        "gateId": "BG-013",
+        "status": "UNRESOLVED"
+      },
+      {
+        "gateId": "BG-014",
+        "status": "UNRESOLVED"
+      },
+      {
+        "gateId": "BG-015",
+        "status": "UNRESOLVED"
+      }
+    ],
+    "notice": "Original synthetic survey-provenance fixture; a receipt is not human review or gate closure."
+  }
+}
