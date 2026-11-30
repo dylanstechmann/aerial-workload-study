@@ -126,3 +126,31 @@ after generating the comparison file.
 python3 -B survey_evidence.py --manifest examples/survey-evidence.json \
   --oce-result oce-result-survey-fixture.json --schedule-comparison /path/to/comparison.json
 ```
+
+## Simulated review decisions and batch rollup
+
+Two further offline modules extend this chain without changing any earlier
+artifact:
+
+1. `review_decision.py` reads a `synthetic-aerial-handoffs/1` queue document,
+   validates that the named anonymous job exists in exactly one scenario, and
+   writes one `synthetic-aerial-review-decision/1` receipt for a simulated
+   `acknowledged_in_simulation` or `deferred` decision at a relative minute.
+   The receipt copies the `audit.py` snapshot: `evidence_recorded`, `status`,
+   and `in_review_queue` mirror the audit at that minute, while
+   `human_review_still_required` stays true, `physical_operation_authorized`
+   and `resolves_human_gate` stay false, and `reviewer` is
+   `synthetic_simulation_only`. A skipped-point survey remains `unconfirmed`
+   and queued after any simulated decision; the decision never confirms it.
+
+2. `batch_domain_rollup.py` re-validates several
+   `synthetic-aerial-domain-provenance/1` receipts with the same conventions as
+   `domain_survey_evidence.py` and emits one
+   `synthetic-aerial-domain-rollup/1` document with a descriptive row per
+   receipt, counts by target mode, and all authorization flags false. Duplicate
+   receipts (same file SHA-256) are rejected, and no row or total converts a
+   skipped-point survey into a confirmed one.
+
+Both modules read only explicit regular non-symlink JSON files, reject
+duplicate JSON keys and nonfinite numbers, and write bounded sorted JSON only
+to new regular non-symlink destinations.

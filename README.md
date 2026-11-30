@@ -35,7 +35,7 @@ Add `--compare-from MINUTE` to an `--as-of` snapshot to see which jobs entered, 
 
 The schema cannot by itself express all relational rules, so the built-in validator additionally enforces ready/completion/evidence ordering, unique scenario and job IDs, known handoffs, unique known prerequisites, and acyclic dependencies. Unexpected or missing fields and malformed top-level values are errors rather than partial reports.
 
-Run `python3 -B -m unittest -v` in this directory to check snapshot boundaries, historical visibility, queue comparisons, queue determinism, delayed evidence, dependency validation, malformed documents, minute limits, the offline OCE adapter, and the synthetic survey-evidence provenance adapter.
+Run `python3 -B -m unittest -v` in this directory to check snapshot boundaries, historical visibility, queue comparisons, queue determinism, delayed evidence, dependency validation, malformed documents, minute limits, the offline OCE adapter, the synthetic survey-evidence provenance adapter, and the simulation-only review-decision and batch-rollup modules.
 
 ## Offline OCE evidence-handoff adapter
 
@@ -102,6 +102,33 @@ python3 -B audit.py /tmp/survey-queue.json --compare-from 24 --as-of 25
 ```
 
 This emits a strict `synthetic-aerial-handoffs/1` document compatible with `audit.py --as-of ... --compare-from ...`. Surveys with `skipped > 0` (`has_skipped_points: true`) are emitted with `evidence_recorded: false` (omitting `evidence_minute`) so they remain in the `audit.py` review queue as `unconfirmed` for human review.
+
+## Simulation-only review decisions and batch domain rollup
+
+`review_decision.py` records a synthetic, simulation-only review decision for one job in an existing `synthetic-aerial-handoffs/1` queue document (for example one produced by `domain_survey_evidence.py --handoff-queue-out`). It never resolves a human gate and never authorizes physical operation:
+
+```bash
+python3 -B review_decision.py \
+  --queue /tmp/survey-queue.json \
+  --job-id humanoid-corridor-survey \
+  --decision acknowledged_in_simulation \
+  --as-of 25 \
+  --out /tmp/review-decision.json
+```
+
+The output schema is `synthetic-aerial-review-decision/1`. It carries the anonymous job ID, scenario ID, the queue file's SHA-256, the decision (`acknowledged_in_simulation` or `deferred`), the `--as-of` minute, `reviewer: "synthetic_simulation_only"`, and `human_review_still_required: true`, `physical_operation_authorized: false`, and `resolves_human_gate: false`. `evidence_recorded` and `status` copy the `audit.py` snapshot for the job at that minute, and `in_review_queue` mirrors the review queue. A skipped-point survey is emitted with `evidence_recorded: false`, so it stays `unconfirmed` and queued no matter which simulated decision is recorded; a decision never converts it to confirmed. The queue input is a regular non-symlink file bounded to 16,384 bytes with duplicate-key and nonfinite rejection, and `--out` refuses existing or non-regular destinations with a bounded sorted write.
+
+`batch_domain_rollup.py` aggregates several `synthetic-aerial-domain-provenance/1` receipts into one descriptive batch document:
+
+```bash
+python3 -B batch_domain_rollup.py \
+  --receipt /tmp/ag-receipt.json \
+  --receipt /tmp/ws-receipt.json \
+  --receipt /tmp/oce-receipt.json \
+  --out /tmp/domain-rollup.json
+```
+
+The output schema is `synthetic-aerial-domain-rollup/1`. Each receipt is strictly re-validated with the `domain_survey_evidence.py` conventions (schema, target mode, source and survey digests, unresolved gates, false authorization flags, skipped-point consistency, and `review_flags` exactly `["skipped_points_present"]` when points were skipped). The rollup then carries one descriptive row per receipt (receipt SHA-256, target mode, target digest, manifest digest, fixture ID, review flags, skipped-point status, and whether a coverage summary is attached), counts by target mode, and `synthetic: true`, `aggregate_only_scope: true`, `controls_robot: false`, `physical_operation_authorized: false`, `resolves_human_gate: false`, and `human_review_still_required: true`. Two receipts with the same file digest are rejected as duplicates, and the rollup never pools evidence into confirmations: a skipped-point receipt stays flagged and unconfirmed. The rollup document is capped at 16,384 bytes, and `--out` refuses existing or non-regular destinations.
 
 ## Synthetic and safety boundary
 
