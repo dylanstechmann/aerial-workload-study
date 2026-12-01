@@ -1,0 +1,36 @@
+{
+  "accuracy_from": {
+    "default": 10
+  },
+  "band_m": [
+    3.79,
+    5.05
+  ],
+  "boundaries": {
+    "not_flight_evidence": true,
+    "not_gate_acceptance": true,
+    "not_survey_control": true
+  },
+  "degraded_s": 11.0,
+  "duration_s": 11.0,
+  "fixes": 10,
+  "fixture_id": "bunker-corridor-gap-cluster-survey",
+  "in_band_share": 0.0435,
+  "max_distance_m": 384.76,
+  "median_distance_m": 227.13,
+  "min_distance_m": 4.42,
+  "path_m": 901.9,
+  "receipt_sha256": "f3791e5ec8fa925ce8f5a5e576b8bba2c7921d131dc4f39e6c4cffafc633cf27",
+  "return_home_requested": false,
+  "sample_count": 23,
+  "sample_interval_s": 0.5,
+  "schema": "follow-me-synthetic-survey-evidence/1",
+  "seconds_in_mode": {
+    "dead_reckoning": 0.5,
+    "degraded": 11.0
+  },
+  "skipped": 2,
+  "synthetic": true,
+  "too_close_share": 0.0,
+  "trace_sha256": "d8ef75a81d0b108d07b0e111c5f76b8414b9bb285b3387fb45262052ec8f6306"
+}
