@@ -1,0 +1,44 @@
+{
+  "schema": "synthetic-habitat-resources/1",
+  "scenarios": [
+    {
+      "id": "orbital-resource-exploration",
+      "step_hours": 6,
+      "initial_energy_kwh": 12,
+      "energy_capacity_kwh": 24,
+      "initial_water_l": 40,
+      "water_capacity_l": 100,
+      "recovery_fraction": 0.5,
+      "steps": [
+        {
+          "event": "invented generation window and resupply",
+          "supply_kw": 10,
+          "load_kw": 5,
+          "import_l_per_hour": 12,
+          "demand_l_per_hour": 10
+        },
+        {
+          "event": "external generation unavailable",
+          "supply_kw": 0,
+          "load_kw": 5,
+          "import_l_per_hour": 0,
+          "demand_l_per_hour": 10
+        },
+        {
+          "event": "invented generation window returns",
+          "supply_kw": 9,
+          "load_kw": 5,
+          "import_l_per_hour": 0,
+          "demand_l_per_hour": 10
+        },
+        {
+          "event": "second interval without external generation",
+          "supply_kw": 0,
+          "load_kw": 5,
+          "import_l_per_hour": 0,
+          "demand_l_per_hour": 10
+        }
+      ]
+    }
+  ]
+}

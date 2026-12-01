@@ -52,6 +52,28 @@ duration is the elapsed time between the first and last accepted fixes. Mode
 durations count sample intervals, including the interval at the final sample.
 The adapter preserves these separate quantities and does not infer missing time.
 
+## Pinned survey smoke output
+
+`test_survey_evidence.py`
+(`test_documented_smoke_command_pins_report_bytes_and_unresolved_gates`) runs
+the documented smoke command and pins its exact stdout bytes:
+
+```sh
+python3 -B survey_evidence.py \
+  --manifest examples/survey-evidence.json \
+  --oce-result oce-result-survey-fixture.json
+```
+
+At this revision the stdout bytes hash to
+`09972b612a1e18af108dd7cbf40df76ab206dfb2a2ac94e4c1df00b0f191272f` (5474 bytes,
+trailing newline included). The test also asserts that all fifteen `BG-001`
+through `BG-015` gates remain `UNRESOLVED` with `acceptance_performed: false`,
+that `gateStatusChanged` is false, and that `resolvedGates` is empty. The
+2026-11-28 portfolio ledger recorded this command's output at
+`5b77d0d28ea8f63a0506545ffcee81ff2c0e57d38fea076b3bd3739f40a92d27` before
+commit `c1d5096` added `dependency_scope` and the extended provenance fields to
+the report, so the in-repo pin tracks the current revision's bytes.
+
 ## Drone handoff conversion to aerial handoff audit
 
 This older chain is separate from survey evidence and does not attach to OCE.
@@ -154,3 +176,111 @@ artifact:
 Both modules read only explicit regular non-symlink JSON files, reject
 duplicate JSON keys and nonfinite numbers, and write bounded sorted JSON only
 to new regular non-symlink destinations.
+
+## Gap-distribution pair and terminal humanoid custody check
+
+The repository also vendors a paired skipped-point example set generated
+verbatim from `follow-me-drone-agent` (HEAD
+`bd467aa6637c510568ca839d9dee147579938a04`, agent-run; owner review pending)
+alongside the synthetic subset target `examples/oce-humanoid-work-packages.json`
+(`BW-015`, `BW-019`, `BW-020`; all `BG-001` through `BG-015` `UNRESOLVED`;
+`canonical_schedule_completeness: "unverified"`). Both fixtures share the same
+aggregate signature (`fixes: 10`, `skipped: 2`, `gap_threshold_s: 2.0`,
+`gap_count_over_threshold: 1`, `max_inter_fix_gap_s: 3.0`,
+`has_unlocated_skips: true`) while preserving distinct durations (`11.0` s for
+cluster vs `12.0` s for spread) and distinct GPX, evidence, and coverage
+SHA-256 digests:
+
+- `examples/gap-cluster-survey-evidence.json`:
+  `8e1a7d93c2b33570716592b3aa51d5b6cccce7fc74b455b79cebf658b1e4e0d9`
+- `examples/gap-cluster-survey-coverage.json`:
+  `ae0b659645cc84030d68ba22775e138fb060412c4b024171b0a2c0a7c6fba6bb`
+- `examples/gap-spread-survey-evidence.json`:
+  `cd92b0bed37caa34e2c9cd0034b44c1769cd50543ff6b0cc993d1f7dad9a9761`
+- `examples/gap-spread-survey-coverage.json`:
+  `b7634960e11e7c29a4115c3234378e21ca481f3a2551734032075a3b322494d2`
+- `examples/oce-humanoid-work-packages.json`:
+  `b4b8119c8b09d721f995f27025eee2ca2bbf50a1204f0baa592670a067976c9c`
+
+Reproduction commands (from `follow-me-drone-agent`, then `aerial-workload-study`,
+then terminal read-only `humanoid-robotics` HEAD
+`a2f6931a7605ae909600fbd9fd5a91ba06071ed1`):
+
+```sh
+# 1. Producer outputs (from follow-me-drone-agent)
+PYTHONPATH=src /usr/bin/python3 -B -m follow_me.survey_receipt \
+  --fixture bunker-corridor-gap-cluster \
+  --evidence-out /workspace/aerial-workload-study/examples/gap-cluster-survey-evidence.json \
+  --coverage-out /workspace/aerial-workload-study/examples/gap-cluster-survey-coverage.json
+
+PYTHONPATH=src /usr/bin/python3 -B -m follow_me.survey_receipt \
+  --fixture bunker-corridor-gap-spread \
+  --evidence-out /workspace/aerial-workload-study/examples/gap-spread-survey-evidence.json \
+  --coverage-out /workspace/aerial-workload-study/examples/gap-spread-survey-coverage.json
+
+# 2. Aerial domain provenance, minute-25 audit, and simulated review decision
+#    (repeat with gap-spread-* and --job-id gap-spread-01)
+python3 -B domain_survey_evidence.py \
+  --manifest examples/gap-cluster-survey-evidence.json \
+  --expect-manifest-sha256 8e1a7d93c2b33570716592b3aa51d5b6cccce7fc74b455b79cebf658b1e4e0d9 \
+  --target-mode oce-humanoid-work-packages \
+  --target examples/oce-humanoid-work-packages.json \
+  --expect-target-sha256 b4b8119c8b09d721f995f27025eee2ca2bbf50a1204f0baa592670a067976c9c \
+  --coverage examples/gap-cluster-survey-coverage.json \
+  --expect-coverage-sha256 ae0b659645cc84030d68ba22775e138fb060412c4b024171b0a2c0a7c6fba6bb \
+  --handoff-queue-out /tmp/gap-cluster-queue.json \
+  --job-id gap-cluster-01 \
+  --due-minute 10 \
+  --evidence-minute 25
+python3 -B audit.py /tmp/gap-cluster-queue.json --as-of 25
+python3 -B review_decision.py \
+  --queue /tmp/gap-cluster-queue.json \
+  --job-id gap-cluster-01 \
+  --decision acknowledged_in_simulation \
+  --as-of 25 \
+  --out /tmp/gap-cluster-decision.json
+
+# 3. Terminal humanoid-robotics inert custody check (read-only)
+PYTHONPATH=/workspace/humanoid-robotics/src python3 -B -m humanoid_robotics \
+  audit-custody /tmp/gap-cluster-decision.json
+```
+
+Because both fixtures have `skipped: 2`, `domain_survey_evidence.py` emits
+`evidence_recorded: false` (omitting `evidence_minute`), `audit.py --as-of 25`
+keeps each job `unconfirmed` in `review_queue`, and `review_decision.py` keeps
+`status: "unconfirmed"`, `evidence_recorded: false`, `in_review_queue: true`,
+`human_review_still_required: true`, `resolves_human_gate: false`, and
+`physical_operation_authorized: false`. In the terminal `humanoid-robotics`
+check (agent-run; owner review pending), `status: "eligible_inert_custody_receipt"`
+signifies inert logistics and provenance bookkeeping only — it is **not** survey
+coverage confirmation, gap localization, gate resolution, or flight/robot
+authorization, and `audit-custody` blocks any tampered decision that upgrades an
+unconfirmed survey to confirmed, removes it from the review queue, or flips any
+authorization or human-gate flag.
+
+## Habitat-site target mode
+
+`domain_survey_evidence.py` accepts a fourth, opt-in target mode,
+`habitat-site`, which attaches the validated survey manifest to an explicit
+synthetic habitat-site artifact (schema `synthetic-habitat-resources/1`):
+
+```sh
+python3 -B domain_survey_evidence.py \
+  --manifest examples/survey-evidence.json \
+  --target-mode habitat-site \
+  --target examples/habitat-orbital-resource-exploration.json \
+  --expect-target-sha256 7001ff9f27f4195609051be97bf1a4c47a552ed291078ccbe31480b85b832bdc
+```
+
+`examples/habitat-orbital-resource-exploration.json` is a vendored byte-exact
+copy of the habitat resource exploration fixture. The [provenance record](../examples/PROVENANCE.md) links the producer revision and records the digest.
+The adapter validates the schema, one to 32 unique scenario IDs, the step-hour
+and recovery-fraction bounds, the storage capacities, and the per-step supply,
+load, import, and demand numbers, and it rejects any asserted `controls_robot`,
+`physical_operation_authorized`, `resolves_human_gate`, or `site_approved`
+flag. The report preserves `controls_robot: false`,
+`physical_operation_authorized: false`, `resolves_human_gate: false`, and
+`human_review_still_required: true`; the artifact remains an invented
+simulation record, not a site assessment, survey control, or flight evidence.
+`batch_domain_rollup.py` still accepts only the three original target modes, so
+habitat-site receipts are not yet part of a batch rollup.

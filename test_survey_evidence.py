@@ -24,6 +24,12 @@ OCE_RESULT_PATH = ROOT / "oce-result-survey-fixture.json"
 VENDORED_MANIFEST_SHA256 = "e75cb33acd935201ad55d92549a81b07e7c70f14111c198fe1cb1ad7e2efe973"
 VENDORED_RECEIPT_SHA256 = "6be4cf94785f865b84f008bccf9c9bd20b970fb8af8fdb189c709c87b5a9e272"
 VENDORED_TRACE_SHA256 = "be08325f83cfb019deeb311ed0ea3dbd7684b2dd2d6fd0dcbed61ddd43a73582"
+SMOKE_COMMAND = (
+    sys.executable, "-B", "survey_evidence.py",
+    "--manifest", "examples/survey-evidence.json",
+    "--oce-result", "oce-result-survey-fixture.json",
+)
+SMOKE_REPORT_SHA256 = "09972b612a1e18af108dd7cbf40df76ab206dfb2a2ac94e4c1df00b0f191272f"
 
 
 def load_json(path):
@@ -364,6 +370,43 @@ class SurveyEvidenceAdapterTests(unittest.TestCase):
             self.assertEqual(rejected.returncode, 2)
             self.assertEqual(rejected.stdout, "")
             self.assertIn("boundaries.not_survey_control", rejected.stderr)
+
+    def test_documented_smoke_command_pins_report_bytes_and_unresolved_gates(self):
+        """Pin the exact documented smoke bytes; see docs/survey-evidence-chain.md.
+
+        The 2026-11-28 portfolio ledger recorded 5b77d0d2... for this command
+        before commit c1d5096 added dependency_scope and the extended provenance
+        fields; the pin below tracks the current revision's bytes.
+        """
+        completed = subprocess.run(
+            SMOKE_COMMAND, cwd=ROOT, check=False, capture_output=True,
+        )
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertEqual(
+            hashlib.sha256(completed.stdout).hexdigest(), SMOKE_REPORT_SHA256
+        )
+        report = json.loads(completed.stdout)
+        self.assertEqual(report["schema"], REPORT_SCHEMA)
+        self.assertEqual(report["source"]["manifestSha256"], VENDORED_MANIFEST_SHA256)
+        self.assertEqual(
+            [gate["gate_id"] for gate in report["unresolved_gates"]],
+            [f"BG-{index:03d}" for index in range(1, 16)],
+        )
+        for gate in report["unresolved_gates"]:
+            self.assertEqual(gate["status"], "UNRESOLVED")
+        self.assertEqual(report["resolvedGates"], [])
+        self.assertIs(report["gateStatusChanged"], False)
+        for row in report["evidence"]:
+            self.assertIs(row["gate_status_changed"], False)
+            for gate in row["required_gates"]:
+                self.assertEqual(gate["status"], "UNRESOLVED")
+                self.assertIs(gate["acceptance_performed"], False)
+        for flag in (
+            "constructionAuthorized", "physicalValidationPerformed",
+            "humanAcceptancePerformed", "surveyAcceptancePerformed",
+            "constructionAcceptancePerformed", "specialistAcceptancePerformed",
+        ):
+            self.assertIs(report[flag], False)
 
     def test_report_contains_no_coordinates_ticks_timestamps_or_paths(self):
         report = self.validate()

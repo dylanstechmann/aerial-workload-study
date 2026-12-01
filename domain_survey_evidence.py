@@ -31,16 +31,19 @@ from survey_evidence import (
 
 REPORT_SCHEMA = "synthetic-aerial-domain-provenance/1"
 COVERAGE_SCHEMA = "follow-me-synthetic-survey-coverage/1"
+HABITAT_RESOURCES_SCHEMA = "synthetic-habitat-resources/1"
 MAX_COVERAGE_BYTES = 16_384
 MAX_HANDOFF_QUEUE_BYTES = 16_384
 
 TARGET_OCE_HUMANOID = "oce-humanoid-work-packages"
 TARGET_AGRICULTURE_YARD = "agriculture-yard"
 TARGET_HUMANOID_WORKSPACE = "humanoid-workspace"
+TARGET_HABITAT_SITE = "habitat-site"
 TARGET_MODES = (
     TARGET_OCE_HUMANOID,
     TARGET_AGRICULTURE_YARD,
     TARGET_HUMANOID_WORKSPACE,
+    TARGET_HABITAT_SITE,
 )
 
 OCE_HUMANOID_PACKAGES = ("BW-015", "BW-019", "BW-020")
@@ -127,6 +130,12 @@ _FORBIDDEN_TRUE_FLAGS = {
         "controls_robot",
         "physical_operation_authorized",
         "manufacturing_release",
+    ),
+    TARGET_HABITAT_SITE: (
+        "controls_robot",
+        "physical_operation_authorized",
+        "resolves_human_gate",
+        "site_approved",
     ),
 }
 
@@ -486,6 +495,86 @@ def _validate_humanoid_workspace_target(target):
     return metadata
 
 
+def _validate_habitat_site_target(target):
+    doc = _object(target, "habitat-site target", strict=False)
+    if doc.get("schema") != HABITAT_RESOURCES_SCHEMA:
+        raise ValueError(
+            f"habitat-site target.schema must be {HABITAT_RESOURCES_SCHEMA}"
+        )
+    _check_forbidden_true_flags(
+        doc, _FORBIDDEN_TRUE_FLAGS[TARGET_HABITAT_SITE], "habitat-site target"
+    )
+    if "boundaries" in doc:
+        boundaries = _object(doc["boundaries"], "habitat-site target.boundaries", strict=False)
+        _check_forbidden_true_flags(
+            boundaries,
+            _FORBIDDEN_TRUE_FLAGS[TARGET_HABITAT_SITE],
+            "habitat-site target.boundaries",
+        )
+    scenarios = doc.get("scenarios")
+    if not isinstance(scenarios, list) or not 1 <= len(scenarios) <= 32:
+        raise ValueError("habitat-site target.scenarios must contain 1 to 32 scenarios")
+    identifiers = []
+    for index, scenario in enumerate(scenarios):
+        field = f"habitat-site target.scenarios[{index}]"
+        scenario = _object(
+            scenario,
+            field,
+            (
+                "id", "step_hours", "initial_energy_kwh", "energy_capacity_kwh",
+                "initial_water_l", "water_capacity_l", "recovery_fraction", "steps",
+            ),
+            strict=False,
+        )
+        identifiers.append(_identifier(scenario["id"], f"{field}.id"))
+        _number(
+            scenario["step_hours"], f"{field}.step_hours", positive=True, maximum=24.0
+        )
+        energy_capacity = _number(
+            scenario["energy_capacity_kwh"], f"{field}.energy_capacity_kwh"
+        )
+        if _number(scenario["initial_energy_kwh"], f"{field}.initial_energy_kwh") > energy_capacity:
+            raise ValueError(f"{field}.initial_energy_kwh exceeds its energy capacity")
+        water_capacity = _number(
+            scenario["water_capacity_l"], f"{field}.water_capacity_l"
+        )
+        if _number(scenario["initial_water_l"], f"{field}.initial_water_l") > water_capacity:
+            raise ValueError(f"{field}.initial_water_l exceeds its water capacity")
+        _number(
+            scenario["recovery_fraction"], f"{field}.recovery_fraction", maximum=1.0
+        )
+        steps = scenario["steps"]
+        if not isinstance(steps, list) or not 1 <= len(steps) <= 1000:
+            raise ValueError(f"{field}.steps must contain 1 to 1000 steps")
+        for step_index, step in enumerate(steps):
+            step_field = f"{field}.steps[{step_index}]"
+            step = _object(
+                step,
+                step_field,
+                (
+                    "event", "supply_kw", "load_kw", "import_l_per_hour",
+                    "demand_l_per_hour",
+                ),
+                ("local_water_l_per_hour",),
+                strict=False,
+            )
+            _text(step["event"], f"{step_field}.event", maximum=96)
+            for key in ("supply_kw", "load_kw", "import_l_per_hour", "demand_l_per_hour"):
+                _number(step[key], f"{step_field}.{key}")
+            if "local_water_l_per_hour" in step:
+                _number(
+                    step["local_water_l_per_hour"],
+                    f"{step_field}.local_water_l_per_hour",
+                )
+    if len(set(identifiers)) != len(identifiers):
+        raise ValueError("habitat-site target scenario IDs must be unique")
+    return {
+        "targetSchema": HABITAT_RESOURCES_SCHEMA,
+        "scenarioCount": len(scenarios),
+        "scenarioIds": identifiers,
+    }
+
+
 def attach_domain_provenance(
     manifest,
     target,
@@ -627,23 +716,47 @@ def attach_domain_provenance(
         })
         return report
 
-    # TARGET_HUMANOID_WORKSPACE
-    target_metadata = _validate_humanoid_workspace_target(target)
+    if target_mode == TARGET_HUMANOID_WORKSPACE:
+        target_metadata = _validate_humanoid_workspace_target(target)
+        source.update(target_metadata)
+        report.update({
+            "target": {
+                "domain": "humanoid-workspace",
+                "artifact_sha256": target_digest,
+                **target_metadata,
+            },
+            "physical_operation_authorized": False,
+            "manufacturing_release": False,
+            "humanAcceptancePerformed": False,
+            "surveyAcceptancePerformed": False,
+            "notice": (
+                "Synthetic survey-fixture provenance attached to a humanoid-robotics rehearsal "
+                "context artifact only. It never controls a robot, never authorizes physical "
+                "operation or manufacturing release, and is not survey control or flight evidence."
+            ),
+        })
+        return report
+
+    # TARGET_HABITAT_SITE
+    target_metadata = _validate_habitat_site_target(target)
     source.update(target_metadata)
     report.update({
         "target": {
-            "domain": "humanoid-workspace",
+            "domain": "habitat-site",
             "artifact_sha256": target_digest,
             **target_metadata,
         },
+        "site_approved": False,
         "physical_operation_authorized": False,
-        "manufacturing_release": False,
+        "resolves_human_gate": False,
+        "human_review_still_required": True,
         "humanAcceptancePerformed": False,
         "surveyAcceptancePerformed": False,
         "notice": (
-            "Synthetic survey-fixture provenance attached to a humanoid-robotics rehearsal "
-            "context artifact only. It never controls a robot, never authorizes physical "
-            "operation or manufacturing release, and is not survey control or flight evidence."
+            "Synthetic survey-fixture provenance attached to a synthetic habitat-site "
+            "resource-exploration artifact only. It never controls a robot, never approves a "
+            "site, never authorizes physical operation, never resolves a human gate, and is "
+            "not survey control or flight evidence. Human review remains required."
         ),
     })
     return report

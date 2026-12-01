@@ -83,6 +83,7 @@ The output schema is `synthetic-aerial-survey-provenance/1`. Each evidence recor
 - `oce-humanoid-work-packages`: attaches survey provenance to OCE humanoid work packages `BW-015`, `BW-019`, and `BW-020` while verifying every linked `BG-*` gate stays `UNRESOLVED` (`resolvedGates: []`, `gateStatusChanged: false`, `controls_robot: false`, `physical_operation_authorized: false`). Accepts optional `--schedule-comparison PATH`.
 - `agriculture-yard`: attaches survey provenance to a rural-agriculture dry-yard / screenhouse artifact (optionally SHA-256 pinned via `--expect-target-sha256`), preserving `controls_robot: false`, `site_approved: false`, and `coverage_gaps_located: false`.
 - `humanoid-workspace`: attaches survey provenance to a `humanoid-robotics` rehearsal context artifact (optionally SHA-256 pinned), preserving `controls_robot: false`, `physical_operation_authorized: false`, and `manufacturing_release: false`.
+- `habitat-site`: attaches survey provenance to an explicit `synthetic-habitat-resources/1` habitat-site artifact (optionally SHA-256 pinned via `--expect-target-sha256`), preserving `controls_robot: false`, `physical_operation_authorized: false`, `resolves_human_gate: false`, and `human_review_still_required: true`.
 
 All inputs enforce `O_NOFOLLOW` regular-file checks, byte-size bounds, duplicate JSON key rejection, nonfinite number rejection, strict SHA-256 digest checks, and preservation of `fixes`, `skipped`, `duration_s`, `seconds_in_mode`, `accuracy_from`, and `has_skipped_points` (`skipped > 0`).
 
@@ -129,6 +130,20 @@ python3 -B batch_domain_rollup.py \
 ```
 
 The output schema is `synthetic-aerial-domain-rollup/1`. Each receipt is strictly re-validated with the `domain_survey_evidence.py` conventions (schema, target mode, source and survey digests, unresolved gates, false authorization flags, skipped-point consistency, and `review_flags` exactly `["skipped_points_present"]` when points were skipped). The rollup then carries one descriptive row per receipt (receipt SHA-256, target mode, target digest, manifest digest, fixture ID, review flags, skipped-point status, and whether a coverage summary is attached), counts by target mode, and `synthetic: true`, `aggregate_only_scope: true`, `controls_robot: false`, `physical_operation_authorized: false`, `resolves_human_gate: false`, and `human_review_still_required: true`. Two receipts with the same file digest are rejected as duplicates, and the rollup never pools evidence into confirmations: a skipped-point receipt stays flagged and unconfirmed. The rollup document is capped at 16,384 bytes, and `--out` refuses existing or non-regular destinations.
+
+### Gap-distribution examples and terminal custody check
+
+Five synthetic example fixtures under `examples/` exercise two skipped-point distributions (`bunker-corridor-gap-cluster-survey`, `11.0` s vs `bunker-corridor-gap-spread-survey`, `12.0` s) that share identical aggregate counts (`fixes: 10`, `skipped: 2`, `gap_threshold_s: 2.0`, `gap_count_over_threshold: 1`, `max_inter_fix_gap_s: 3.0`) through `domain_survey_evidence.py`, `audit.py`, `review_decision.py`, and the read-only terminal `humanoid-robotics` `audit-custody` check (covered by `test_gap_distribution_chain.py`; agent-run, owner review pending):
+
+- Producer revision (`follow-me-drone-agent`): `bd467aa6637c510568ca839d9dee147579938a04`
+- Consumer revision (`humanoid-robotics`): `a2f6931a7605ae909600fbd9fd5a91ba06071ed1`
+- `examples/gap-cluster-survey-evidence.json`: `8e1a7d93c2b33570716592b3aa51d5b6cccce7fc74b455b79cebf658b1e4e0d9`
+- `examples/gap-cluster-survey-coverage.json`: `ae0b659645cc84030d68ba22775e138fb060412c4b024171b0a2c0a7c6fba6bb`
+- `examples/gap-spread-survey-evidence.json`: `cd92b0bed37caa34e2c9cd0034b44c1769cd50543ff6b0cc993d1f7dad9a9761`
+- `examples/gap-spread-survey-coverage.json`: `b7634960e11e7c29a4115c3234378e21ca481f3a2551734032075a3b322494d2`
+- `examples/oce-humanoid-work-packages.json`: `b4b8119c8b09d721f995f27025eee2ca2bbf50a1204f0baa592670a067976c9c`
+
+Exact producer regeneration and full-chain commands are recorded in `examples/PROVENANCE.md` and `docs/survey-evidence-chain.md`. When `humanoid-robotics audit-custody` returns `status: "eligible_inert_custody_receipt"` on either simulated decision, that status is inert logistics and provenance bookkeeping only — **not** survey coverage confirmation, gap localization, gate resolution, or flight/robot authorization; the aerial decision remains `unconfirmed` and queued for human review.
 
 ## Synthetic and safety boundary
 

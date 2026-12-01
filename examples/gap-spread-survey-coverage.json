@@ -1,0 +1,17 @@
+{
+  "aggregate_only_scope": true,
+  "controls_robot_or_flight": false,
+  "domain_target": "bunker-construction",
+  "duration_s": 12.0,
+  "evidence_sha256": "cd92b0bed37caa34e2c9cd0034b44c1769cd50543ff6b0cc993d1f7dad9a9761",
+  "fixes": 10,
+  "fixture_id": "bunker-corridor-gap-spread-survey",
+  "gap_count_over_threshold": 1,
+  "gap_threshold_s": 2.0,
+  "gpx_sha256": "35d8008ddc0ea45fa601b1d3c5af14c731a5176fdb7f2bc9034cf6e8b595630a",
+  "has_unlocated_skips": true,
+  "max_inter_fix_gap_s": 3.0,
+  "resolves_human_gate": false,
+  "schema": "follow-me-synthetic-survey-coverage/1",
+  "skipped": 2
+}
