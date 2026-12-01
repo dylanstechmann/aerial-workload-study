@@ -145,6 +145,18 @@ Five synthetic example fixtures under `examples/` exercise two skipped-point dis
 
 Exact producer regeneration and full-chain commands are recorded in `examples/PROVENANCE.md` and `docs/survey-evidence-chain.md`. When `humanoid-robotics audit-custody` returns `status: "eligible_inert_custody_receipt"` on either simulated decision, that status is inert logistics and provenance bookkeeping only — **not** survey coverage confirmation, gap localization, gate resolution, or flight/robot authorization; the aerial decision remains `unconfirmed` and queued for human review.
 
+## Synthetic settlement-001 contribution and dispatch queue
+
+`settlement_contribution.py` is a standalone standard-library emitter (leaving `domain_survey_evidence.py`, `batch_domain_rollup.py`, and `audit.py` unchanged) that produces a `settlement-contribution/1` artifact for zone `drone-ops` (`examples/settlement-001/contribution.json`) and a `synthetic-aerial-settlement-dispatch-queue/1` summary (`examples/settlement-001/dispatch-queue.json`) against the vendored `examples/settlement-001/scenario.json` contract (`habitat-resource-sandbox`; AI-assisted, agent-run, owner review pending):
+
+```bash
+python3 -B settlement_contribution.py emit --out examples/settlement-001/contribution.json
+python3 -B settlement_contribution.py dispatch-queue --out examples/settlement-001/dispatch-queue.json
+python3 -B settlement_contribution.py validate --contribution examples/settlement-001/contribution.json
+```
+
+Only `drone_flight_minutes_per_day` (`180.0`, scheduled job windows from `handoffs.json`) and `crew_hours_per_day` (`1.833333`, active scenario dispatch/review oversight span from `handoffs.json`) are derived; all seven unmodeled physical resources remain `not_assessed` (`null`). The dispatch-queue summary groups scheduled tasks from `handoffs.json` and receipts from `batch_domain_rollup.py` by target settlement zone and domain while keeping `BG-001..015` `UNRESOLVED`, `sustainability: "not_assessed"`, and every authorization flag `false`. See `docs/settlement-001.md` for pinned SHA-256 digests and derivation details.
+
 ## Synthetic and safety boundary
 
 The construction job IDs refer to the topographic survey, spoil-handling and surface-restoration packages in the Open Construction Equipment BUNKER-01 work breakdown. The dependencies describe fictional photo and parcel handoffs. Fictional photos would supply context to a human reviewer. An evidence flag or timestamp is only a synthetic receipt-availability marker: it is **not** real proof of delivery, inspection acceptance, specialist sign-off, survey control, construction acceptance, or closure of any BUNKER gate. Survey control, inspection and construction acceptance remain with the qualified specialists named in the work breakdown. All timestamps, confirmations and parcel records were generated for these examples. [Source work breakdown](https://github.com/dylanstechmann/open-construction-equipment/blob/42783cadb5fcb72f2dbd9dd56986a3050d8e8595/projects/bunker01/construction/work-breakdown.csv)

@@ -1,0 +1,147 @@
+{
+  "dependencies": [
+    {
+      "on_repo": "follow-me-drone-agent",
+      "reason": "Produces vendored follow-me-synthetic-survey-evidence/1 manifests and follow-me-synthetic-survey-coverage/1 summaries audited in examples/ and rolled up into the dispatch queue."
+    },
+    {
+      "on_repo": "open-construction-equipment",
+      "reason": "Defines canonical BUNKER-01 work-package IDs (BW-005, BW-009, BW-015, BW-016, BW-019, BW-020, BW-021) and unresolved quality gates (BG-001..015) referenced by handoffs and provenance adapters."
+    },
+    {
+      "on_repo": "habitat-resource-sandbox",
+      "reason": "Hosts the canonical settlement-001 scenario contract, contribution validator, and vendored synthetic-habitat-resources/1 orbital fixture."
+    },
+    {
+      "on_repo": "humanoid-robotics",
+      "reason": "Downstream consumer of humanoid-workspace provenance targets and terminal inert audit-custody verification (controls_robot=false)."
+    },
+    {
+      "on_repo": "rural-florida-agriculture",
+      "reason": "Downstream target domain (agriculture-yard) supported by domain_survey_evidence.py and batch_domain_rollup.py."
+    },
+    {
+      "on_repo": "uniStemCourseSimulators",
+      "reason": "Provides planned operator training simulations for aerial dispatch and review-queue procedures."
+    }
+  ],
+  "gates": [
+    "Owner review and approval of synthetic settlement-001 contribution and aerial-dispatch queue summary pending (AI-assisted, agent-run).",
+    "BG-001..015 remain UNRESOLVED (human authority required; gateStatusChanged=false, resolvedGates=[], constructionAuthorized=false).",
+    "Sustainability remains not_assessed across all settlement-001 sites and aerial workload fixtures.",
+    "Fail-closed non-authorization boundaries remain active: controls_robot=false, physical_operation_authorized=false, site_approved=false, resolves_human_gate=false, human_review_still_required=true.",
+    "Unconfirmed and overdue handoff jobs in handoffs.json (3 queued at minute 60) and skipped-point survey receipts in examples/ (2 flagged in batch rollup) require human review and are never auto-confirmed."
+  ],
+  "generated_by": "python3 -B settlement_contribution.py emit --out examples/settlement-001/contribution.json",
+  "repo": "aerial-workload-study",
+  "resources": [
+    {
+      "basis": "aerial-workload-study models synthetic handoff scheduling and survey provenance bookkeeping only; dispatch workstation and drone battery charging electricity are not modeled and not imputed.",
+      "direction": "demand",
+      "resource": "electricity_kwh_per_day",
+      "source_ref": "README.md",
+      "status": "not_assessed",
+      "value": null
+    },
+    {
+      "basis": "aerial-workload-study does not model potable, process, or cooling water consumption; not imputed.",
+      "direction": "demand",
+      "resource": "water_l_per_day",
+      "source_ref": "README.md",
+      "status": "not_assessed",
+      "value": null
+    },
+    {
+      "basis": "aerial-workload-study does not model dispatch console, hangar, or staging floor area; not imputed.",
+      "direction": "demand",
+      "resource": "floor_area_m2",
+      "source_ref": "README.md",
+      "status": "not_assessed",
+      "value": null
+    },
+    {
+      "basis": "Active synthetic dispatch and handoff-review oversight span across one daily cycle of handoffs.json (last-mile-delivery (50 min) + construction-imagery (60 min) = 110 min / 60 = 1.833333 crew-h/day, covering 6 jobs with 3 queued for review at minute 60 and 2 skipped-point survey receipts flagged in the offline batch_domain_rollup.py summary).",
+      "direction": "demand",
+      "resource": "crew_hours_per_day",
+      "source_ref": "handoffs.json",
+      "status": "derived",
+      "value": 1.833333
+    },
+    {
+      "basis": "aerial-workload-study attaches inert provenance receipts to humanoid-workspace and OCE humanoid work-package targets (controls_robot=false) without modeling robot operating hours; not imputed.",
+      "direction": "demand",
+      "resource": "robot_hours_per_day",
+      "source_ref": "domain_survey_evidence.py",
+      "status": "not_assessed",
+      "value": null
+    },
+    {
+      "basis": "Sum of scheduled aerial job windows (due_minute - ready_minute) across one daily synthetic cycle of handoffs.json: last-mile-delivery (100 min across 3 jobs) + construction-imagery (80 min across 3 jobs) = 180.0 min/day across 6 jobs (separate 32.0 s total across 3 vendored GPX replay manifests in examples/ are provenance comparison fixtures tracked in the dispatch queue rollup and not added as flight time).",
+      "direction": "demand",
+      "resource": "drone_flight_minutes_per_day",
+      "source_ref": "handoffs.json",
+      "status": "derived",
+      "value": 180.0
+    },
+    {
+      "basis": "aerial-workload-study does not model crew metabolic or cabin oxygen demand; not imputed.",
+      "direction": "demand",
+      "resource": "oxygen_kg_per_day",
+      "source_ref": "README.md",
+      "status": "not_assessed",
+      "value": null
+    },
+    {
+      "basis": "aerial-workload-study does not model drone airframe spares, batteries, or physical consumables mass; not imputed.",
+      "direction": "demand",
+      "resource": "consumables_kg_per_day",
+      "source_ref": "README.md",
+      "status": "not_assessed",
+      "value": null
+    },
+    {
+      "basis": "aerial-workload-study does not model crew caloric food demand; not imputed.",
+      "direction": "demand",
+      "resource": "food_kcal_per_day",
+      "source_ref": "README.md",
+      "status": "not_assessed",
+      "value": null
+    }
+  ],
+  "scenario_id": "settlement-001",
+  "scenario_sha256": "7f0afd3e4553a3ba2560fba8256aba6ba68c4c8fb0c75b495e51cb2317f73e00",
+  "schema": "settlement-contribution/1",
+  "services": [
+    {
+      "counterpart_zone": null,
+      "description": "Synthetic aerial handoff auditing (audit.py), multi-domain survey provenance bookkeeping (domain_survey_evidence.py, batch_domain_rollup.py), and settlement aerial-dispatch queue summaries grouped by target zone/domain with fail-closed non-authorization markers.",
+      "direction": "provides",
+      "service_id": "aerial_task_scheduling",
+      "status": "derived"
+    },
+    {
+      "counterpart_zone": "drone-ops",
+      "description": "Consumes synthetic aerial survey manifests (follow-me-synthetic-survey-evidence/1) and coverage summaries (follow-me-synthetic-survey-coverage/1) from follow-me-drone-agent to populate provenance and dispatch review queues.",
+      "direction": "needs",
+      "service_id": "aerial_inspection",
+      "status": "derived"
+    },
+    {
+      "counterpart_zone": "life-support",
+      "description": "Requires settlement electrical bus and utility support for dispatch workstations and drone-ops coordination; quantitative power and water loads remain not_assessed in this repository.",
+      "direction": "needs",
+      "service_id": "power_and_water_utilities",
+      "status": "not_assessed"
+    },
+    {
+      "counterpart_zone": "training-center",
+      "description": "Requires operator training for aerial handoff snapshot audits, delayed evidence review queues, skipped-point coverage triage, and human-gate boundaries.",
+      "direction": "needs",
+      "service_id": "crew_training",
+      "status": "planned"
+    }
+  ],
+  "site": "earth-subsurface",
+  "synthetic": true,
+  "zone_id": "drone-ops"
+}
