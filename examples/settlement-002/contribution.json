@@ -1,0 +1,628 @@
+{
+  "dependencies": [
+    {
+      "on_repo": "follow-me-drone-agent",
+      "reason": "Supplies synthetic aerial survey manifests, coverage summaries, and baseline sortie supply capacity (1.5 min/day in settlement-001) used in the fleet-sizing gap analysis."
+    },
+    {
+      "on_repo": "open-construction-equipment",
+      "reason": "Defines canonical BUNKER-01 work-package IDs (BW-005, BW-009, BW-015, BW-016, BW-019, BW-020, BW-021) and unresolved quality gates (BG-001..015) referenced by handoffs and provenance adapters."
+    },
+    {
+      "on_repo": "habitat-resource-sandbox",
+      "reason": "Hosts the canonical settlement-002 7-site scenario contract, multi-site validator, and vendored synthetic-habitat-resources/1 orbital exploration fixture."
+    },
+    {
+      "on_repo": "humanoid-robotics",
+      "reason": "Downstream consumer of humanoid-workspace provenance targets and terminal inert audit-custody verification (controls_robot=false)."
+    },
+    {
+      "on_repo": "rural-florida-agriculture",
+      "reason": "Downstream target domain (agriculture-yard) supported by domain_survey_evidence.py and batch_domain_rollup.py."
+    },
+    {
+      "on_repo": "uniStemCourseSimulators",
+      "reason": "Provides planned operator training simulations for multi-site aerial dispatch, envelope limits, and review-queue procedures."
+    }
+  ],
+  "gates": [
+    "Owner review and approval of synthetic settlement-002 7-site contribution and aerial dispatch feasibility summary pending (AI-assisted, agent-run).",
+    "BG-001..015 remain UNRESOLVED (human authority required; gateStatusChanged=false, resolvedGates=[], constructionAuthorized=false).",
+    "Integrated deep-space-ship remains explicitly deferred pending the five physical ledgers in examples/spaceship-concept-boundary.json.",
+    "Sustainability remains not_assessed across all 7 modeled sites and aerial workload fixtures.",
+    "Fail-closed non-authorization boundaries remain active: controls_robot=false, controls_flight=false, physical_operation_authorized=false, site_approved=false, resolves_human_gate=false, human_review_still_required=true.",
+    "Unconfirmed and overdue handoff jobs in handoffs.json (3 queued at minute 60) require human review and are never auto-confirmed; non-aerodynamic sites (moon-subsurface, earth-underwater, satellite-platform) require rover, ROV/AUV, or ground-link alternatives outside rotorcraft scope."
+  ],
+  "generated_by": "python3 -B settlement_multisite.py emit --out examples/settlement-002/contribution.json",
+  "repo": "aerial-workload-study",
+  "scenario_id": "settlement-002",
+  "scenario_sha256": "6ea84242c01b3dfdb44ce62723e6de99651c0ccab531f7f120cfd0ea1b35e9ea",
+  "schema": "settlement-contribution/2",
+  "services": [
+    {
+      "counterpart_zone": null,
+      "description": "Synthetic aerial handoff auditing (audit.py), multi-domain survey provenance bookkeeping (domain_survey_evidence.py, batch_domain_rollup.py), and 7-site aerial dispatch feasibility and fleet-sizing gap analysis (settlement_multisite.py) with fail-closed non-authorization markers.",
+      "direction": "provides",
+      "service_id": "aerial_task_scheduling",
+      "status": "derived"
+    },
+    {
+      "counterpart_zone": "drone-ops",
+      "description": "Consumes synthetic aerial survey manifests (follow-me-synthetic-survey-evidence/1), coverage summaries (follow-me-synthetic-survey-coverage/1), and sortie supply capacity from follow-me-drone-agent to close dispatch gaps on applicable sites.",
+      "direction": "needs",
+      "service_id": "aerial_inspection",
+      "status": "derived"
+    },
+    {
+      "counterpart_zone": "life-support",
+      "description": "Requires settlement electrical bus and utility support for dispatch workstations and drone-ops coordination across applicable and limited-envelope sites; quantitative power and water loads remain not_assessed in this repository.",
+      "direction": "needs",
+      "service_id": "power_and_water_utilities",
+      "status": "not_assessed"
+    },
+    {
+      "counterpart_zone": "training-center",
+      "description": "Requires operator training for aerial handoff snapshot audits, multi-site dispatch envelope boundaries, delayed evidence review queues, and human-gate procedures.",
+      "direction": "needs",
+      "service_id": "crew_training",
+      "status": "planned"
+    }
+  ],
+  "site_profiles": [
+    {
+      "applicability": "applicable",
+      "applicability_note": "Priority terrestrial subsurface bunker surface and corridor domain directly modeled by handoffs.json (180.0 drone-min/d scheduled job windows and 1.833333 crew-h/d active oversight span across 6 jobs; synthetic/illustrative, controls_flight=false).",
+      "resources": [
+        {
+          "basis": "aerial-workload-study models synthetic dispatch scheduling and provenance bookkeeping only; workstation and drone battery charging electricity at earth-subsurface are not modeled and never imputed.",
+          "direction": "demand",
+          "resource": "electricity_kwh_per_day",
+          "source_ref": "README.md",
+          "status": "not_assessed",
+          "value": null
+        },
+        {
+          "basis": "aerial-workload-study does not model potable, process, or cooling water consumption at earth-subsurface; not imputed.",
+          "direction": "demand",
+          "resource": "water_l_per_day",
+          "source_ref": "README.md",
+          "status": "not_assessed",
+          "value": null
+        },
+        {
+          "basis": "aerial-workload-study does not model dispatch console, hangar, or staging floor area at earth-subsurface; not imputed.",
+          "direction": "demand",
+          "resource": "floor_area_m2",
+          "source_ref": "README.md",
+          "status": "not_assessed",
+          "value": null
+        },
+        {
+          "basis": "Full derived active dispatch and handoff-review oversight span from handoffs.json (construction-imagery (60 min) + last-mile-delivery (50 min) = 110 min / 60 = 1.833333 crew-h/day, covering 6 jobs with 3 queued for review at minute 60).",
+          "direction": "demand",
+          "resource": "crew_hours_per_day",
+          "source_ref": "handoffs.json",
+          "status": "derived",
+          "value": 1.833333
+        },
+        {
+          "basis": "aerial-workload-study attaches inert provenance receipts (controls_robot=false) without allocating robot operating hours at earth-subsurface; not imputed.",
+          "direction": "demand",
+          "resource": "robot_hours_per_day",
+          "source_ref": "domain_survey_evidence.py",
+          "status": "not_assessed",
+          "value": null
+        },
+        {
+          "basis": "Full derived baseline from one daily synthetic cycle of handoffs.json: construction-imagery (80 min across 3 jobs) + last-mile-delivery (100 min across 3 jobs) = 180.0 min/day across 6 jobs (matches settlement-001 earth-subsurface demand).",
+          "direction": "demand",
+          "resource": "drone_flight_minutes_per_day",
+          "source_ref": "handoffs.json",
+          "status": "derived",
+          "value": 180.0
+        },
+        {
+          "basis": "aerial-workload-study does not model crew metabolic or cabin oxygen demand at earth-subsurface; not imputed.",
+          "direction": "demand",
+          "resource": "oxygen_kg_per_day",
+          "source_ref": "README.md",
+          "status": "not_assessed",
+          "value": null
+        },
+        {
+          "basis": "aerial-workload-study does not model airframe spares, battery pack mass, or daily consumables mass at earth-subsurface; not imputed.",
+          "direction": "demand",
+          "resource": "consumables_kg_per_day",
+          "source_ref": "README.md",
+          "status": "not_assessed",
+          "value": null
+        },
+        {
+          "basis": "aerial-workload-study does not model crew caloric food demand at earth-subsurface; not imputed.",
+          "direction": "demand",
+          "resource": "food_kcal_per_day",
+          "source_ref": "README.md",
+          "status": "not_assessed",
+          "value": null
+        }
+      ],
+      "site_id": "earth-subsurface"
+    },
+    {
+      "applicability": "not_applicable",
+      "applicability_note": "Non-aerodynamic subsea pressurized habitat environment: aerial rotorcraft flight demand is 0.0 min/d and local aerial crew dispatch is 0.0 crew-h/d (declared assumption). Tethered/untethered ROV or AUV subsea inspection substitution is explicitly outside rotorcraft scope.",
+      "resources": [
+        {
+          "basis": "aerial-workload-study models synthetic dispatch scheduling and provenance bookkeeping only; workstation and drone battery charging electricity at earth-underwater are not modeled and never imputed.",
+          "direction": "demand",
+          "resource": "electricity_kwh_per_day",
+          "source_ref": "README.md",
+          "status": "not_assessed",
+          "value": null
+        },
+        {
+          "basis": "aerial-workload-study does not model potable, process, or cooling water consumption at earth-underwater; not imputed.",
+          "direction": "demand",
+          "resource": "water_l_per_day",
+          "source_ref": "README.md",
+          "status": "not_assessed",
+          "value": null
+        },
+        {
+          "basis": "aerial-workload-study does not model dispatch console, hangar, or staging floor area at earth-underwater; not imputed.",
+          "direction": "demand",
+          "resource": "floor_area_m2",
+          "source_ref": "README.md",
+          "status": "not_assessed",
+          "value": null
+        },
+        {
+          "basis": "Declared assumption (0.0 crew-h/day): no local aerial rotorcraft dispatch on earth-underwater; ROV/AUV subsea operator oversight is outside rotorcraft scope.",
+          "direction": "demand",
+          "resource": "crew_hours_per_day",
+          "source_ref": "examples/settlement-002/site-feasibility.json",
+          "status": "declared_assumption",
+          "value": 0.0
+        },
+        {
+          "basis": "aerial-workload-study attaches inert provenance receipts (controls_robot=false) without allocating robot operating hours at earth-underwater; not imputed.",
+          "direction": "demand",
+          "resource": "robot_hours_per_day",
+          "source_ref": "domain_survey_evidence.py",
+          "status": "not_assessed",
+          "value": null
+        },
+        {
+          "basis": "Declared assumption (0.0 min/day): non-aerodynamic subsea domain precludes rotorcraft aerial flight; ROV/AUV subsea inspection substitution is outside rotorcraft scope.",
+          "direction": "demand",
+          "resource": "drone_flight_minutes_per_day",
+          "source_ref": "examples/settlement-002/site-feasibility.json",
+          "status": "declared_assumption",
+          "value": 0.0
+        },
+        {
+          "basis": "aerial-workload-study does not model crew metabolic or cabin oxygen demand at earth-underwater; not imputed.",
+          "direction": "demand",
+          "resource": "oxygen_kg_per_day",
+          "source_ref": "README.md",
+          "status": "not_assessed",
+          "value": null
+        },
+        {
+          "basis": "aerial-workload-study does not model airframe spares, battery pack mass, or daily consumables mass at earth-underwater; not imputed.",
+          "direction": "demand",
+          "resource": "consumables_kg_per_day",
+          "source_ref": "README.md",
+          "status": "not_assessed",
+          "value": null
+        },
+        {
+          "basis": "aerial-workload-study does not model crew caloric food demand at earth-underwater; not imputed.",
+          "direction": "demand",
+          "resource": "food_kcal_per_day",
+          "source_ref": "README.md",
+          "status": "not_assessed",
+          "value": null
+        }
+      ],
+      "site_id": "earth-underwater"
+    },
+    {
+      "applicability": "limited_envelope",
+      "applicability_note": "Pressurized interior corridor survey only (declared assumption: 30.0 drone-min/d and 0.5 crew-h/d inside 1-bar habitat bays). External thin-CO2 Martian atmosphere rotorcraft flight is explicitly out of scope for this terrestrial workload model.",
+      "resources": [
+        {
+          "basis": "aerial-workload-study models synthetic dispatch scheduling and provenance bookkeeping only; workstation and drone battery charging electricity at mars-subsurface are not modeled and never imputed.",
+          "direction": "demand",
+          "resource": "electricity_kwh_per_day",
+          "source_ref": "README.md",
+          "status": "not_assessed",
+          "value": null
+        },
+        {
+          "basis": "aerial-workload-study does not model potable, process, or cooling water consumption at mars-subsurface; not imputed.",
+          "direction": "demand",
+          "resource": "water_l_per_day",
+          "source_ref": "README.md",
+          "status": "not_assessed",
+          "value": null
+        },
+        {
+          "basis": "aerial-workload-study does not model dispatch console, hangar, or staging floor area at mars-subsurface; not imputed.",
+          "direction": "demand",
+          "resource": "floor_area_m2",
+          "source_ref": "README.md",
+          "status": "not_assessed",
+          "value": null
+        },
+        {
+          "basis": "Declared assumption for Mars pressurized interior corridor survey dispatch and evidence review: 0.5 crew-h/day; external surface operations out of scope.",
+          "direction": "demand",
+          "resource": "crew_hours_per_day",
+          "source_ref": "examples/settlement-002/site-feasibility.json",
+          "status": "declared_assumption",
+          "value": 0.5
+        },
+        {
+          "basis": "aerial-workload-study attaches inert provenance receipts (controls_robot=false) without allocating robot operating hours at mars-subsurface; not imputed.",
+          "direction": "demand",
+          "resource": "robot_hours_per_day",
+          "source_ref": "domain_survey_evidence.py",
+          "status": "not_assessed",
+          "value": null
+        },
+        {
+          "basis": "Declared assumption for pressurized interior Mars subsurface corridor inspection only: 30.0 min/day (3 nominal 10-min interior sorties/day); external thin-CO2 rotorcraft flight is out of scope.",
+          "direction": "demand",
+          "resource": "drone_flight_minutes_per_day",
+          "source_ref": "examples/settlement-002/site-feasibility.json",
+          "status": "declared_assumption",
+          "value": 30.0
+        },
+        {
+          "basis": "aerial-workload-study does not model crew metabolic or cabin oxygen demand at mars-subsurface; not imputed.",
+          "direction": "demand",
+          "resource": "oxygen_kg_per_day",
+          "source_ref": "README.md",
+          "status": "not_assessed",
+          "value": null
+        },
+        {
+          "basis": "aerial-workload-study does not model airframe spares, battery pack mass, or daily consumables mass at mars-subsurface; not imputed.",
+          "direction": "demand",
+          "resource": "consumables_kg_per_day",
+          "source_ref": "README.md",
+          "status": "not_assessed",
+          "value": null
+        },
+        {
+          "basis": "aerial-workload-study does not model crew caloric food demand at mars-subsurface; not imputed.",
+          "direction": "demand",
+          "resource": "food_kcal_per_day",
+          "source_ref": "README.md",
+          "status": "not_assessed",
+          "value": null
+        }
+      ],
+      "site_id": "mars-subsurface"
+    },
+    {
+      "applicability": "not_applicable",
+      "applicability_note": "Non-aerodynamic external lunar vacuum environment: aerial rotorcraft flight demand is 0.0 min/d and local aerial crew dispatch is 0.0 crew-h/d (declared assumption). Wheeled/legged rover or tethered inspection substitution is explicitly outside rotorcraft scope.",
+      "resources": [
+        {
+          "basis": "aerial-workload-study models synthetic dispatch scheduling and provenance bookkeeping only; workstation and drone battery charging electricity at moon-subsurface are not modeled and never imputed.",
+          "direction": "demand",
+          "resource": "electricity_kwh_per_day",
+          "source_ref": "README.md",
+          "status": "not_assessed",
+          "value": null
+        },
+        {
+          "basis": "aerial-workload-study does not model potable, process, or cooling water consumption at moon-subsurface; not imputed.",
+          "direction": "demand",
+          "resource": "water_l_per_day",
+          "source_ref": "README.md",
+          "status": "not_assessed",
+          "value": null
+        },
+        {
+          "basis": "aerial-workload-study does not model dispatch console, hangar, or staging floor area at moon-subsurface; not imputed.",
+          "direction": "demand",
+          "resource": "floor_area_m2",
+          "source_ref": "README.md",
+          "status": "not_assessed",
+          "value": null
+        },
+        {
+          "basis": "Declared assumption (0.0 crew-h/day): no local aerial rotorcraft dispatch on moon-subsurface; rover/ground-inspection oversight is outside rotorcraft scope.",
+          "direction": "demand",
+          "resource": "crew_hours_per_day",
+          "source_ref": "examples/settlement-002/site-feasibility.json",
+          "status": "declared_assumption",
+          "value": 0.0
+        },
+        {
+          "basis": "aerial-workload-study attaches inert provenance receipts (controls_robot=false) without allocating robot operating hours at moon-subsurface; not imputed.",
+          "direction": "demand",
+          "resource": "robot_hours_per_day",
+          "source_ref": "domain_survey_evidence.py",
+          "status": "not_assessed",
+          "value": null
+        },
+        {
+          "basis": "Declared assumption (0.0 min/day): non-aerodynamic lunar vacuum precludes rotorcraft aerial flight; rover or tethered inspection substitution is outside rotorcraft scope.",
+          "direction": "demand",
+          "resource": "drone_flight_minutes_per_day",
+          "source_ref": "examples/settlement-002/site-feasibility.json",
+          "status": "declared_assumption",
+          "value": 0.0
+        },
+        {
+          "basis": "aerial-workload-study does not model crew metabolic or cabin oxygen demand at moon-subsurface; not imputed.",
+          "direction": "demand",
+          "resource": "oxygen_kg_per_day",
+          "source_ref": "README.md",
+          "status": "not_assessed",
+          "value": null
+        },
+        {
+          "basis": "aerial-workload-study does not model airframe spares, battery pack mass, or daily consumables mass at moon-subsurface; not imputed.",
+          "direction": "demand",
+          "resource": "consumables_kg_per_day",
+          "source_ref": "README.md",
+          "status": "not_assessed",
+          "value": null
+        },
+        {
+          "basis": "aerial-workload-study does not model crew caloric food demand at moon-subsurface; not imputed.",
+          "direction": "demand",
+          "resource": "food_kcal_per_day",
+          "source_ref": "README.md",
+          "status": "not_assessed",
+          "value": null
+        }
+      ],
+      "site_id": "moon-subsurface"
+    },
+    {
+      "applicability": "limited_envelope",
+      "applicability_note": "Pressurized microgravity interior free-flyer / orbital inspection schedule placeholder only (declared assumption: 20.0 drone-min/d and 0.5 crew-h/d, timed within the 12.0 h/d generation windows of examples/habitat-orbital-resource-exploration.json). External vacuum rotorcraft flight is physically impossible.",
+      "resources": [
+        {
+          "basis": "aerial-workload-study models synthetic dispatch scheduling and provenance bookkeeping only; workstation and drone battery charging electricity at orbital-station are not modeled and never imputed.",
+          "direction": "demand",
+          "resource": "electricity_kwh_per_day",
+          "source_ref": "README.md",
+          "status": "not_assessed",
+          "value": null
+        },
+        {
+          "basis": "aerial-workload-study does not model potable, process, or cooling water consumption at orbital-station; not imputed.",
+          "direction": "demand",
+          "resource": "water_l_per_day",
+          "source_ref": "README.md",
+          "status": "not_assessed",
+          "value": null
+        },
+        {
+          "basis": "aerial-workload-study does not model dispatch console, hangar, or staging floor area at orbital-station; not imputed.",
+          "direction": "demand",
+          "resource": "floor_area_m2",
+          "source_ref": "README.md",
+          "status": "not_assessed",
+          "value": null
+        },
+        {
+          "basis": "Declared assumption for orbital-station internal free-flyer inspection supervision and receipt review: 0.5 crew-h/day referenced against examples/habitat-orbital-resource-exploration.json.",
+          "direction": "demand",
+          "resource": "crew_hours_per_day",
+          "source_ref": "examples/habitat-orbital-resource-exploration.json",
+          "status": "declared_assumption",
+          "value": 0.5
+        },
+        {
+          "basis": "aerial-workload-study attaches inert provenance receipts (controls_robot=false) without allocating robot operating hours at orbital-station; not imputed.",
+          "direction": "demand",
+          "resource": "robot_hours_per_day",
+          "source_ref": "domain_survey_evidence.py",
+          "status": "not_assessed",
+          "value": null
+        },
+        {
+          "basis": "Declared assumption for internal microgravity free-flyer / orbital inspection schedule placeholder: 20.0 min/day (2 nominal 10-min cabin sorties/day aligned with the 12.0 h/d generation windows in examples/habitat-orbital-resource-exploration.json); external vacuum flight is out of scope.",
+          "direction": "demand",
+          "resource": "drone_flight_minutes_per_day",
+          "source_ref": "examples/habitat-orbital-resource-exploration.json",
+          "status": "declared_assumption",
+          "value": 20.0
+        },
+        {
+          "basis": "aerial-workload-study does not model crew metabolic or cabin oxygen demand at orbital-station; not imputed.",
+          "direction": "demand",
+          "resource": "oxygen_kg_per_day",
+          "source_ref": "README.md",
+          "status": "not_assessed",
+          "value": null
+        },
+        {
+          "basis": "aerial-workload-study does not model airframe spares, battery pack mass, or daily consumables mass at orbital-station; not imputed.",
+          "direction": "demand",
+          "resource": "consumables_kg_per_day",
+          "source_ref": "README.md",
+          "status": "not_assessed",
+          "value": null
+        },
+        {
+          "basis": "aerial-workload-study does not model crew caloric food demand at orbital-station; not imputed.",
+          "direction": "demand",
+          "resource": "food_kcal_per_day",
+          "source_ref": "README.md",
+          "status": "not_assessed",
+          "value": null
+        }
+      ],
+      "site_id": "orbital-station"
+    },
+    {
+      "applicability": "not_applicable",
+      "applicability_note": "Uncrewed / periodically tended microgravity vacuum platform: aerial rotorcraft flight demand is 0.0 min/d and local crew dispatch is 0.0 crew-h/d (declared assumption). Ground-link telemetry and robotic servicing substitution are explicitly outside rotorcraft scope.",
+      "resources": [
+        {
+          "basis": "aerial-workload-study models synthetic dispatch scheduling and provenance bookkeeping only; workstation and drone battery charging electricity at satellite-platform are not modeled and never imputed.",
+          "direction": "demand",
+          "resource": "electricity_kwh_per_day",
+          "source_ref": "README.md",
+          "status": "not_assessed",
+          "value": null
+        },
+        {
+          "basis": "aerial-workload-study does not model potable, process, or cooling water consumption at satellite-platform; not imputed.",
+          "direction": "demand",
+          "resource": "water_l_per_day",
+          "source_ref": "README.md",
+          "status": "not_assessed",
+          "value": null
+        },
+        {
+          "basis": "aerial-workload-study does not model dispatch console, hangar, or staging floor area at satellite-platform; not imputed.",
+          "direction": "demand",
+          "resource": "floor_area_m2",
+          "source_ref": "README.md",
+          "status": "not_assessed",
+          "value": null
+        },
+        {
+          "basis": "Declared assumption (0.0 crew-h/day): uncrewed/tended satellite platform has no resident aerial dispatch crew; ground-link operations are outside rotorcraft scope.",
+          "direction": "demand",
+          "resource": "crew_hours_per_day",
+          "source_ref": "examples/settlement-002/site-feasibility.json",
+          "status": "declared_assumption",
+          "value": 0.0
+        },
+        {
+          "basis": "aerial-workload-study attaches inert provenance receipts (controls_robot=false) without allocating robot operating hours at satellite-platform; not imputed.",
+          "direction": "demand",
+          "resource": "robot_hours_per_day",
+          "source_ref": "domain_survey_evidence.py",
+          "status": "not_assessed",
+          "value": null
+        },
+        {
+          "basis": "Declared assumption (0.0 min/day): uncrewed vacuum satellite platform precludes aerodynamic rotorcraft flight; ground-link telemetry and robotic inspection substitution are outside rotorcraft scope.",
+          "direction": "demand",
+          "resource": "drone_flight_minutes_per_day",
+          "source_ref": "examples/settlement-002/site-feasibility.json",
+          "status": "declared_assumption",
+          "value": 0.0
+        },
+        {
+          "basis": "aerial-workload-study does not model crew metabolic or cabin oxygen demand at satellite-platform; not imputed.",
+          "direction": "demand",
+          "resource": "oxygen_kg_per_day",
+          "source_ref": "README.md",
+          "status": "not_assessed",
+          "value": null
+        },
+        {
+          "basis": "aerial-workload-study does not model airframe spares, battery pack mass, or daily consumables mass at satellite-platform; not imputed.",
+          "direction": "demand",
+          "resource": "consumables_kg_per_day",
+          "source_ref": "README.md",
+          "status": "not_assessed",
+          "value": null
+        },
+        {
+          "basis": "aerial-workload-study does not model crew caloric food demand at satellite-platform; not imputed.",
+          "direction": "demand",
+          "resource": "food_kcal_per_day",
+          "source_ref": "README.md",
+          "status": "not_assessed",
+          "value": null
+        }
+      ],
+      "site_id": "satellite-platform"
+    },
+    {
+      "applicability": "applicable",
+      "applicability_note": "High-altitude terrestrial atmosphere with intermittent wind-window dispatch subset (declared assumption: 90.0 drone-min/d — 50% of Earth baseline — and 1.0 crew-h/d across calm operating windows; synthetic/illustrative, controls_flight=false).",
+      "resources": [
+        {
+          "basis": "aerial-workload-study models synthetic dispatch scheduling and provenance bookkeeping only; workstation and drone battery charging electricity at sky-island are not modeled and never imputed.",
+          "direction": "demand",
+          "resource": "electricity_kwh_per_day",
+          "source_ref": "README.md",
+          "status": "not_assessed",
+          "value": null
+        },
+        {
+          "basis": "aerial-workload-study does not model potable, process, or cooling water consumption at sky-island; not imputed.",
+          "direction": "demand",
+          "resource": "water_l_per_day",
+          "source_ref": "README.md",
+          "status": "not_assessed",
+          "value": null
+        },
+        {
+          "basis": "aerial-workload-study does not model dispatch console, hangar, or staging floor area at sky-island; not imputed.",
+          "direction": "demand",
+          "resource": "floor_area_m2",
+          "source_ref": "README.md",
+          "status": "not_assessed",
+          "value": null
+        },
+        {
+          "basis": "Declared assumption for sky-island wind-window aerial dispatch and handoff review oversight: 1.0 crew-h/day covering the reduced calm-window sortie cadence.",
+          "direction": "demand",
+          "resource": "crew_hours_per_day",
+          "source_ref": "examples/settlement-002/site-feasibility.json",
+          "status": "declared_assumption",
+          "value": 1.0
+        },
+        {
+          "basis": "aerial-workload-study attaches inert provenance receipts (controls_robot=false) without allocating robot operating hours at sky-island; not imputed.",
+          "direction": "demand",
+          "resource": "robot_hours_per_day",
+          "source_ref": "domain_survey_evidence.py",
+          "status": "not_assessed",
+          "value": null
+        },
+        {
+          "basis": "Declared assumption for high-altitude sky-island wind-window dispatch subset: 90.0 min/day (50% of the 180.0 min/day Earth baseline from handoffs.json, 9 nominal 10-min sorties/day scheduled during calm windows).",
+          "direction": "demand",
+          "resource": "drone_flight_minutes_per_day",
+          "source_ref": "examples/settlement-002/site-feasibility.json",
+          "status": "declared_assumption",
+          "value": 90.0
+        },
+        {
+          "basis": "aerial-workload-study does not model crew metabolic or cabin oxygen demand at sky-island; not imputed.",
+          "direction": "demand",
+          "resource": "oxygen_kg_per_day",
+          "source_ref": "README.md",
+          "status": "not_assessed",
+          "value": null
+        },
+        {
+          "basis": "aerial-workload-study does not model airframe spares, battery pack mass, or daily consumables mass at sky-island; not imputed.",
+          "direction": "demand",
+          "resource": "consumables_kg_per_day",
+          "source_ref": "README.md",
+          "status": "not_assessed",
+          "value": null
+        },
+        {
+          "basis": "aerial-workload-study does not model crew caloric food demand at sky-island; not imputed.",
+          "direction": "demand",
+          "resource": "food_kcal_per_day",
+          "source_ref": "README.md",
+          "status": "not_assessed",
+          "value": null
+        }
+      ],
+      "site_id": "sky-island"
+    }
+  ],
+  "synthetic": true,
+  "zone_id": "drone-ops"
+}
