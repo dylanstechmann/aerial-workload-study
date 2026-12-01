@@ -35,7 +35,7 @@ Add `--compare-from MINUTE` to an `--as-of` snapshot to see which jobs entered, 
 
 The schema cannot by itself express all relational rules, so the built-in validator additionally enforces ready/completion/evidence ordering, unique scenario and job IDs, known handoffs, unique known prerequisites, and acyclic dependencies. Unexpected or missing fields and malformed top-level values are errors rather than partial reports.
 
-Run `python3 -B -m unittest -v` in this directory to check snapshot boundaries, historical visibility, queue comparisons, queue determinism, delayed evidence, dependency validation, malformed documents, minute limits, the offline OCE adapter, the synthetic survey-evidence provenance adapter, the simulation-only review-decision and batch-rollup modules, and the synthetic `settlement-001` and `settlement-002` emitters.
+Run `python3 -B -m unittest -v` in this directory to check snapshot boundaries, historical visibility, queue comparisons, queue determinism, delayed evidence, dependency validation, malformed documents, minute limits, the offline OCE adapter, the synthetic survey-evidence provenance adapter, the simulation-only review-decision and batch-rollup modules, and the synthetic `settlement-001`, `settlement-002`, and `settlement-003` emitters.
 
 ## Offline OCE evidence-handoff adapter
 
@@ -168,6 +168,10 @@ python3 -B settlement_multisite.py validate --contribution examples/settlement-0
 ```
 
 Across the 7 sites (`earth-subsurface` and `sky-island` `applicable`; `mars-subsurface` and `orbital-station` `limited_envelope`; `moon-subsurface`, `earth-underwater`, and `satellite-platform` `not_applicable` with rover/ROV/ground-link substitution outside rotorcraft scope), only `earth-subsurface` workload (`180.0` drone-min/d, `1.833333` crew-h/d) is `derived` from `handoffs.json`; all other site flight/crew figures are `declared_assumption`, and all 7 unmodeled physical resources remain `not_assessed` (`null`). The feasibility analyzer also computes the `18` nominal 10-min sorties/battery-packs per day needed to close the `settlement-001` `178.5` min/d gap while keeping `BG-001..015` `UNRESOLVED`, `deep-space-ship` deferred, `sustainability: "not_assessed"`, and every authorization flag `false`. See `docs/settlement-002.md` for pinned SHA-256 digests and the 7-site breakdown.
+
+## Synthetic settlement-003 operations contribution
+
+`settlement_operations_contribution.py emit-settlement-003 --out examples/settlement-003/operations-contribution.json` emits a synthetic, evidence-only `operations-contribution/1` artifact for zone `drone-ops` against the vendored `examples/settlement-003/scenario.json` and `settlement_operations.py` contract (`habitat-resource-sandbox`; AI-assisted, agent-run, owner review pending), declaring a `40` h/wk `S0_software_only` `software_agent` dispatch/evidence-audit capability across the 8 non-deferred sites, a `3.5` h/wk automated audit task, a `1` h/wk `S3_crew_judgement_only` human coverage-gap exception review task, and empty `longevity_links` with an explicit `longevity_note` while keeping `BG-001..015` `UNRESOLVED`, `sustainability: "not_assessed"`, and `deep-space-ship` `exploratory_deferred`. See `docs/settlement-003.md` for pinned digests and validation commands.
 
 ## Synthetic and safety boundary
 
