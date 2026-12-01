@@ -37,7 +37,7 @@ from test_domain_survey_evidence import (
 ROOT = Path(__file__).parent
 MANIFEST_PATH = ROOT / "examples" / "survey-evidence.json"
 VENDORED_MANIFEST_SHA256 = "e75cb33acd935201ad55d92549a81b07e7c70f14111c198fe1cb1ad7e2efe973"
-DOMAIN_ADAPTER_SHA256 = "3455901ce46c5ce000e9cb6df2e8dd669b14541490e90d5c2fedb5e0f05ff396"
+DOMAIN_ADAPTER_SHA256 = "5d866fb01f977e7d74f68f0c2342aebbe8e1366bdce44af534473a32381c42e6"
 
 ROLLUP_FIELDS = {
     "schema", "receipt_count", "counts_by_target_mode", "receipts", "synthetic",

@@ -52,6 +52,28 @@ duration is the elapsed time between the first and last accepted fixes. Mode
 durations count sample intervals, including the interval at the final sample.
 The adapter preserves these separate quantities and does not infer missing time.
 
+## Pinned survey smoke output
+
+`test_survey_evidence.py`
+(`test_documented_smoke_command_pins_report_bytes_and_unresolved_gates`) runs
+the documented smoke command and pins its exact stdout bytes:
+
+```sh
+python3 -B survey_evidence.py \
+  --manifest examples/survey-evidence.json \
+  --oce-result oce-result-survey-fixture.json
+```
+
+At this revision the stdout bytes hash to
+`09972b612a1e18af108dd7cbf40df76ab206dfb2a2ac94e4c1df00b0f191272f` (5474 bytes,
+trailing newline included). The test also asserts that all fifteen `BG-001`
+through `BG-015` gates remain `UNRESOLVED` with `acceptance_performed: false`,
+that `gateStatusChanged` is false, and that `resolvedGates` is empty. The
+2026-11-28 portfolio ledger recorded this command's output at
+`5b77d0d28ea8f63a0506545ffcee81ff2c0e57d38fea076b3bd3739f40a92d27` before
+commit `c1d5096` added `dependency_scope` and the extended provenance fields to
+the report, so the in-repo pin tracks the current revision's bytes.
+
 ## Drone handoff conversion to aerial handoff audit
 
 This older chain is separate from survey evidence and does not attach to OCE.
@@ -235,3 +257,30 @@ coverage confirmation, gap localization, gate resolution, or flight/robot
 authorization, and `audit-custody` blocks any tampered decision that upgrades an
 unconfirmed survey to confirmed, removes it from the review queue, or flips any
 authorization or human-gate flag.
+
+## Habitat-site target mode
+
+`domain_survey_evidence.py` accepts a fourth, opt-in target mode,
+`habitat-site`, which attaches the validated survey manifest to an explicit
+synthetic habitat-site artifact (schema `synthetic-habitat-resources/1`):
+
+```sh
+python3 -B domain_survey_evidence.py \
+  --manifest examples/survey-evidence.json \
+  --target-mode habitat-site \
+  --target examples/habitat-orbital-resource-exploration.json \
+  --expect-target-sha256 7001ff9f27f4195609051be97bf1a4c47a552ed291078ccbe31480b85b832bdc
+```
+
+`examples/habitat-orbital-resource-exploration.json` is a vendored byte-exact
+copy of the habitat resource exploration fixture. The [provenance record](../examples/PROVENANCE.md) links the producer revision and records the digest.
+The adapter validates the schema, one to 32 unique scenario IDs, the step-hour
+and recovery-fraction bounds, the storage capacities, and the per-step supply,
+load, import, and demand numbers, and it rejects any asserted `controls_robot`,
+`physical_operation_authorized`, `resolves_human_gate`, or `site_approved`
+flag. The report preserves `controls_robot: false`,
+`physical_operation_authorized: false`, `resolves_human_gate: false`, and
+`human_review_still_required: true`; the artifact remains an invented
+simulation record, not a site assessment, survey control, or flight evidence.
+`batch_domain_rollup.py` still accepts only the three original target modes, so
+habitat-site receipts are not yet part of a batch rollup.

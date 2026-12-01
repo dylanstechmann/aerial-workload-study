@@ -88,3 +88,23 @@ means inert logistics and provenance bookkeeping only — it is **not** survey
 coverage confirmation, gap localization, gate resolution, or flight/robot
 authorization. The underlying aerial decision remains `status: "unconfirmed"`,
 `evidence_recorded: false`, and `in_review_queue: true`.
+
+## Habitat-site resource-exploration target
+
+`examples/habitat-orbital-resource-exploration.json` (1127 bytes) is a vendored,
+byte-exact copy of the [orbital resource exploration fixture](https://github.com/dylanstechmann/habitat-resource-sandbox/blob/2d458d3901b77442d69cb6ad4edaf141d235ce47/examples/orbital-resource-exploration.json) from Habitat Resource Sandbox:
+
+- Producer repository: `habitat-resource-sandbox` (sibling checkout, read only here)
+- Capture base: `1b9110d207595e6b2f2807abe6321d27af538707`. The linked review commit contains the captured bytes.
+- Source path: `examples/orbital-resource-exploration.json`
+- Schema: `synthetic-habitat-resources/1`; one scenario,
+  `orbital-resource-exploration`, with four six-hour steps
+- File size: 1127 bytes
+- SHA-256 of the vendored copy:
+  `7001ff9f27f4195609051be97bf1a4c47a552ed291078ccbe31480b85b832bdc`
+
+It is an invented aggregate scenario record (supply, load, import, and demand
+values per step) with no coordinates, paths, ticks, or absolute timestamps. It
+is used only by this repository's offline `habitat-site` examples and tests. A
+later consumer must not treat it as a site assessment, survey control, gate
+acceptance, flight evidence, or physical-operation authorization.

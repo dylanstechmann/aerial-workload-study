@@ -11,10 +11,12 @@ import unittest
 import audit
 from domain_survey_evidence import (
     COVERAGE_SCHEMA,
+    HABITAT_RESOURCES_SCHEMA,
     MAX_COVERAGE_BYTES,
     OCE_HUMANOID_PACKAGES,
     REPORT_SCHEMA,
     TARGET_AGRICULTURE_YARD,
+    TARGET_HABITAT_SITE,
     TARGET_HUMANOID_WORKSPACE,
     TARGET_OCE_HUMANOID,
     attach_domain_provenance,
@@ -28,6 +30,8 @@ from survey_evidence import MANIFEST_SCHEMA, MAX_MANIFEST_BYTES
 ROOT = Path(__file__).parent
 MANIFEST_PATH = ROOT / "examples" / "survey-evidence.json"
 VENDORED_MANIFEST_SHA256 = "e75cb33acd935201ad55d92549a81b07e7c70f14111c198fe1cb1ad7e2efe973"
+HABITAT_TARGET_PATH = ROOT / "examples" / "habitat-orbital-resource-exploration.json"
+VENDORED_HABITAT_SHA256 = "7001ff9f27f4195609051be97bf1a4c47a552ed291078ccbe31480b85b832bdc"
 
 
 def load_json(path):
@@ -173,6 +177,8 @@ class DomainSurveyEvidenceTests(unittest.TestCase):
         _, self.ag_digest = sha256_bytes(self.ag_yard)
         self.humanoid_ws = make_humanoid_workspace_target()
         _, self.ws_digest = sha256_bytes(self.humanoid_ws)
+        self.habitat_target = load_json(HABITAT_TARGET_PATH)
+        self.habitat_digest = hashlib.sha256(HABITAT_TARGET_PATH.read_bytes()).hexdigest()
 
     def test_vendored_manifest_pin_is_untouched(self):
         self.assertEqual(self.manifest_digest, VENDORED_MANIFEST_SHA256)
@@ -719,6 +725,165 @@ class DomainSurveyEvidenceTests(unittest.TestCase):
 
             walk(report)
 
+
+    def test_habitat_site_mode_accepts_vendored_target_and_preserves_boundaries(self):
+        original_manifest = copy.deepcopy(self.manifest)
+        original_target = copy.deepcopy(self.habitat_target)
+        report = attach_domain_provenance(
+            self.manifest,
+            self.habitat_target,
+            target_mode=TARGET_HABITAT_SITE,
+            manifest_sha256=self.manifest_digest,
+            target_sha256=self.habitat_digest,
+            expected_manifest_sha256=self.manifest_digest,
+            expected_target_sha256=self.habitat_digest,
+        )
+        self.assertEqual(report["schema"], REPORT_SCHEMA)
+        self.assertEqual(report["target_mode"], TARGET_HABITAT_SITE)
+        self.assertEqual(report["source"]["targetMode"], TARGET_HABITAT_SITE)
+        self.assertEqual(report["source"]["targetSha256"], self.habitat_digest)
+        self.assertEqual(report["source"]["targetSchema"], HABITAT_RESOURCES_SCHEMA)
+        self.assertEqual(report["source"]["scenarioCount"], 1)
+        self.assertEqual(report["source"]["scenarioIds"], ["orbital-resource-exploration"])
+        self.assertEqual(report["target"]["domain"], "habitat-site")
+        self.assertEqual(report["target"]["artifact_sha256"], self.habitat_digest)
+        self.assertIs(report["synthetic"], True)
+        self.assertIs(report["controls_robot"], False)
+        self.assertIs(report["site_approved"], False)
+        self.assertIs(report["physical_operation_authorized"], False)
+        self.assertIs(report["resolves_human_gate"], False)
+        self.assertIs(report["human_review_still_required"], True)
+        self.assertIs(report["humanAcceptancePerformed"], False)
+        self.assertIs(report["surveyAcceptancePerformed"], False)
+        self.assertIs(report["has_skipped_points"], False)
+        self.assertEqual(report["review_flags"], [])
+        for field in ("fixes", "skipped", "duration_s", "seconds_in_mode", "accuracy_from"):
+            self.assertEqual(report["survey"][field], self.manifest[field])
+        serialized = json.dumps(report)
+        for marker in ("/workspace", "/tmp", ".json", "gpx_path", "latitude", "longitude"):
+            self.assertNotIn(marker, serialized)
+        self.assertEqual(self.manifest, original_manifest)
+        self.assertEqual(self.habitat_target, original_target)
+
+    def test_habitat_site_mode_rejects_tampered_digest_and_invalid_targets(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            habitat_path = root / "habitat.json"
+            habitat_path.write_bytes(HABITAT_TARGET_PATH.read_bytes())
+            with self.assertRaisesRegex(ValueError, "target_sha256 SHA-256 mismatch"):
+                validate_files(
+                    MANIFEST_PATH,
+                    habitat_path,
+                    target_mode=TARGET_HABITAT_SITE,
+                    expected_target_sha256="0" * 64,
+                )
+            report = validate_files(
+                MANIFEST_PATH,
+                habitat_path,
+                target_mode=TARGET_HABITAT_SITE,
+                expected_target_sha256=self.habitat_digest,
+            )
+            self.assertEqual(report["target_mode"], TARGET_HABITAT_SITE)
+
+        wrong_schema = copy.deepcopy(self.habitat_target)
+        wrong_schema["schema"] = "synthetic-habitat-resources/2"
+        with self.assertRaisesRegex(ValueError, "schema must be"):
+            attach_domain_provenance(
+                self.manifest,
+                wrong_schema,
+                target_mode=TARGET_HABITAT_SITE,
+                manifest_sha256=self.manifest_digest,
+                target_sha256=self.habitat_digest,
+            )
+
+        for bad_flag in (
+            "controls_robot", "physical_operation_authorized",
+            "resolves_human_gate", "site_approved",
+        ):
+            changed = copy.deepcopy(self.habitat_target)
+            changed[bad_flag] = True
+            with self.subTest(bad_flag=bad_flag), self.assertRaisesRegex(
+                ValueError, f"habitat-site target.{bad_flag} must be False"
+            ):
+                attach_domain_provenance(
+                    self.manifest,
+                    changed,
+                    target_mode=TARGET_HABITAT_SITE,
+                    manifest_sha256=self.manifest_digest,
+                    target_sha256=self.habitat_digest,
+                )
+
+        over_capacity = copy.deepcopy(self.habitat_target)
+        over_capacity["scenarios"][0]["initial_energy_kwh"] = 25
+        with self.assertRaisesRegex(ValueError, "exceeds its energy capacity"):
+            attach_domain_provenance(
+                self.manifest,
+                over_capacity,
+                target_mode=TARGET_HABITAT_SITE,
+                manifest_sha256=self.manifest_digest,
+                target_sha256=self.habitat_digest,
+            )
+
+        duplicated = copy.deepcopy(self.habitat_target)
+        duplicated["scenarios"].append(copy.deepcopy(duplicated["scenarios"][0]))
+        with self.assertRaisesRegex(ValueError, "scenario IDs must be unique"):
+            attach_domain_provenance(
+                self.manifest,
+                duplicated,
+                target_mode=TARGET_HABITAT_SITE,
+                manifest_sha256=self.manifest_digest,
+                target_sha256=self.habitat_digest,
+            )
+
+        no_scenarios = copy.deepcopy(self.habitat_target)
+        no_scenarios["scenarios"] = []
+        with self.assertRaisesRegex(ValueError, "1 to 32 scenarios"):
+            attach_domain_provenance(
+                self.manifest,
+                no_scenarios,
+                target_mode=TARGET_HABITAT_SITE,
+                manifest_sha256=self.manifest_digest,
+                target_sha256=self.habitat_digest,
+            )
+
+    def test_cli_habitat_site_roundtrip_with_pinned_target(self):
+        completed = subprocess.run(
+            [
+                sys.executable, "-B", "domain_survey_evidence.py",
+                "--manifest", str(MANIFEST_PATH),
+                "--expect-manifest-sha256", VENDORED_MANIFEST_SHA256,
+                "--target-mode", TARGET_HABITAT_SITE,
+                "--target", str(HABITAT_TARGET_PATH),
+                "--expect-target-sha256", VENDORED_HABITAT_SHA256,
+            ],
+            cwd=ROOT, check=False, capture_output=True, text=True,
+        )
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        report = json.loads(completed.stdout)
+        self.assertEqual(report["target_mode"], TARGET_HABITAT_SITE)
+        self.assertIs(report["human_review_still_required"], True)
+        self.assertIs(report["resolves_human_gate"], False)
+        tampered = subprocess.run(
+            [
+                sys.executable, "-B", "domain_survey_evidence.py",
+                "--manifest", str(MANIFEST_PATH),
+                "--target-mode", TARGET_HABITAT_SITE,
+                "--target", str(HABITAT_TARGET_PATH),
+                "--expect-target-sha256", "0" * 64,
+            ],
+            cwd=ROOT, check=False, capture_output=True, text=True,
+        )
+        self.assertEqual(tampered.returncode, 2)
+        self.assertIn("target_sha256 SHA-256 mismatch", tampered.stderr)
+
+    def test_vendored_habitat_target_matches_pinned_copy(self):
+        self.assertEqual(self.habitat_digest, VENDORED_HABITAT_SHA256)
+        self.assertEqual(self.habitat_target["schema"], HABITAT_RESOURCES_SCHEMA)
+        self.assertEqual(
+            [scenario["id"] for scenario in self.habitat_target["scenarios"]],
+            ["orbital-resource-exploration"],
+        )
+        self.assertEqual(len(self.habitat_target["scenarios"][0]["steps"]), 4)
 
     def test_cli_validates_queue_option_combinations_and_schedule_comparison(self):
         with tempfile.TemporaryDirectory() as directory:

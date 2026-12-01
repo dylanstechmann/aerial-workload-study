@@ -83,6 +83,7 @@ The output schema is `synthetic-aerial-survey-provenance/1`. Each evidence recor
 - `oce-humanoid-work-packages`: attaches survey provenance to OCE humanoid work packages `BW-015`, `BW-019`, and `BW-020` while verifying every linked `BG-*` gate stays `UNRESOLVED` (`resolvedGates: []`, `gateStatusChanged: false`, `controls_robot: false`, `physical_operation_authorized: false`). Accepts optional `--schedule-comparison PATH`.
 - `agriculture-yard`: attaches survey provenance to a rural-agriculture dry-yard / screenhouse artifact (optionally SHA-256 pinned via `--expect-target-sha256`), preserving `controls_robot: false`, `site_approved: false`, and `coverage_gaps_located: false`.
 - `humanoid-workspace`: attaches survey provenance to a `humanoid-robotics` rehearsal context artifact (optionally SHA-256 pinned), preserving `controls_robot: false`, `physical_operation_authorized: false`, and `manufacturing_release: false`.
+- `habitat-site`: attaches survey provenance to an explicit `synthetic-habitat-resources/1` habitat-site artifact (optionally SHA-256 pinned via `--expect-target-sha256`), preserving `controls_robot: false`, `physical_operation_authorized: false`, `resolves_human_gate: false`, and `human_review_still_required: true`.
 
 All inputs enforce `O_NOFOLLOW` regular-file checks, byte-size bounds, duplicate JSON key rejection, nonfinite number rejection, strict SHA-256 digest checks, and preservation of `fixes`, `skipped`, `duration_s`, `seconds_in_mode`, `accuracy_from`, and `has_skipped_points` (`skipped > 0`).
 
