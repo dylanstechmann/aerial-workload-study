@@ -1,0 +1,656 @@
+{
+  "construction_authorized": false,
+  "controls_flight": false,
+  "controls_robot": false,
+  "disclaimer": "AI-assisted personal hobby and learning deterministic minute-level interval collision audit for aerial-workload-study (settlement-006, zone: drone-ops). Audits Florida storm and Day-2 extended convective outage (12:00-19:00) pre-storm charging mitigation (11:30-12:00, 0.5 kWh >= 0.250729 kWh, 0 unmitigated collisions), OCE WO-DRN-001 workshop coupling (3.019618 h/wk within 3.5 h/wk slot = 0.480382 h/wk headroom), orbital-station limited_envelope pressurized-interior free-flyer placeholder (20 min/d strictly inside habitat-orbital-resource-exploration.json sunlit generation windows, citing settlement_multisite.py lines 645-679, 0 eclipse collisions, never claiming exposed-prop drone flight in microgravity or external vacuum flight), and audit.py handoffs.json baseline plus storm-deferred queue delta analysis. All quantities are synthetic and illustrative (evidence-only workload simulation; owner review pending). BG-001..015 remain UNRESOLVED, sustainability remains not_assessed, physical_flight_ready remains false, habitability_assessed remains false, controls_robot remains false, and controls_flight remains false.",
+  "florida_storm_deferral_audit": {
+    "baseline_and_wet_day_1500_1900": {
+      "collision_count": 0,
+      "collisions": [],
+      "outage_window_hhmm": "15:00-19:00",
+      "scheduled_windows": [
+        {
+          "end_hhmm": "10:00",
+          "end_minute": 600,
+          "id": "fl-morning-aerial-scouting-0600-1000",
+          "start_hhmm": "06:00",
+          "start_minute": 360
+        },
+        {
+          "end_hhmm": "12:30",
+          "end_minute": 750,
+          "id": "fl-nominal-drone-dock-charge-1130-1230",
+          "start_hhmm": "11:30",
+          "start_minute": 690
+        }
+      ]
+    },
+    "contract_references": [
+      "rural-florida-agriculture/config/storm-sequence-example.json",
+      "rural-florida-agriculture/config/florida-elevated-humid-storm.json",
+      "rural-florida-agriculture/examples/settlement-003/weekly-operations-calendar.json",
+      "rural-florida-agriculture/examples/settlement-005/compound-microgrid-stress.json",
+      "follow-me-drone-agent/examples/settlement-006/r3-tolerance-and-weather-analysis.json"
+    ],
+    "day2_extended_storm_1200_1900": {
+      "mitigated_prestorm_charge_window": {
+        "available_energy_kwh": "0.5",
+        "covers_full_daily_lipo_demand": true,
+        "duration_minutes": 30,
+        "end_hhmm": "12:00",
+        "end_minute": 720,
+        "margin_kwh": "0.249271",
+        "required_daily_lipo_kwh": "0.250729",
+        "required_weekly_lipo_kwh": "1.504376",
+        "start_hhmm": "11:30",
+        "start_minute": 690,
+        "utilization_percent": "50.1459"
+      },
+      "mitigated_schedule_collision_count": 0,
+      "mitigated_schedule_collisions": [],
+      "mitigated_windows": [
+        {
+          "end_hhmm": "10:00",
+          "end_minute": 600,
+          "id": "fl-day2-morning-aerial-scouting-0600-1000",
+          "start_hhmm": "06:00",
+          "start_minute": 360
+        },
+        {
+          "end_hhmm": "12:00",
+          "end_minute": 720,
+          "id": "fl-day2-mitigated-prestorm-charge-1130-1200",
+          "start_hhmm": "11:30",
+          "start_minute": 690
+        }
+      ],
+      "outage_duration_minutes": 420,
+      "outage_window_hhmm": "12:00-19:00",
+      "unmitigated_counterfactual_collision_count": 2,
+      "unmitigated_counterfactual_collisions": [
+        {
+          "hazard_id": "florida-day2-extended-convective-outage-1200-1900",
+          "overlap_end_hhmm": "12:30",
+          "overlap_end_minute": 750,
+          "overlap_minutes": 30,
+          "overlap_start_hhmm": "12:00",
+          "overlap_start_minute": 720,
+          "scheduled_id": "fl-nominal-drone-dock-charge-1130-1230"
+        },
+        {
+          "hazard_id": "florida-day2-extended-convective-outage-1200-1900",
+          "overlap_end_hhmm": "16:00",
+          "overlap_end_minute": 960,
+          "overlap_minutes": 60,
+          "overlap_start_hhmm": "15:00",
+          "overlap_start_minute": 900,
+          "scheduled_id": "fl-unmitigated-afternoon-storm-contrast-1500-1600"
+        }
+      ]
+    },
+    "day3_post_storm_recovery": {
+      "collision_count": 0,
+      "collisions": [],
+      "deferred_scouting_window_hhmm": "06:00-10:00"
+    },
+    "site_id": "earth-surface-rural-florida",
+    "unmitigated_collisions_in_mitigated_plan": 0
+  },
+  "gate_status_changed": false,
+  "generated_by": "python3 -B settlement_006_dispatch_audit.py emit --out examples/settlement-006/multisite-storm-workshop-dispatch-audit.json",
+  "habitability_assessed": false,
+  "handoffs_baseline_and_storm_deferred_audit": {
+    "audit_module_ref": "audit.py",
+    "baseline_as_of_45": {
+      "job_count": 6,
+      "review_queue": [],
+      "review_queue_count": 0,
+      "scenarios": [
+        {
+          "job_count": 3,
+          "review_queue": [],
+          "review_queue_count": 0,
+          "scenario": "construction-imagery",
+          "status_counts": {
+            "confirmed_late": 0,
+            "confirmed_on_time": 1,
+            "not_ready": 0,
+            "overdue": 0,
+            "pending": 2,
+            "unconfirmed": 0
+          }
+        },
+        {
+          "job_count": 3,
+          "review_queue": [],
+          "review_queue_count": 0,
+          "scenario": "last-mile-delivery",
+          "status_counts": {
+            "confirmed_late": 0,
+            "confirmed_on_time": 1,
+            "not_ready": 0,
+            "overdue": 0,
+            "pending": 2,
+            "unconfirmed": 0
+          }
+        }
+      ]
+    },
+    "baseline_as_of_60": {
+      "job_count": 6,
+      "review_queue": [
+        "bw-016-restoration-photos",
+        "parcel-02",
+        "parcel-03"
+      ],
+      "review_queue_count": 3,
+      "scenarios": [
+        {
+          "job_count": 3,
+          "review_queue": [
+            "bw-016-restoration-photos"
+          ],
+          "review_queue_count": 1,
+          "scenario": "construction-imagery",
+          "status_counts": {
+            "confirmed_late": 1,
+            "confirmed_on_time": 1,
+            "not_ready": 0,
+            "overdue": 0,
+            "pending": 0,
+            "unconfirmed": 1
+          }
+        },
+        {
+          "job_count": 3,
+          "review_queue": [
+            "parcel-02",
+            "parcel-03"
+          ],
+          "review_queue_count": 2,
+          "scenario": "last-mile-delivery",
+          "status_counts": {
+            "confirmed_late": 0,
+            "confirmed_on_time": 1,
+            "not_ready": 0,
+            "overdue": 1,
+            "pending": 0,
+            "unconfirmed": 1
+          }
+        }
+      ]
+    },
+    "baseline_queue_delta_45_to_60": {
+      "cleared": [],
+      "entered": [
+        "bw-016-restoration-photos",
+        "parcel-02",
+        "parcel-03"
+      ],
+      "still_queued": []
+    },
+    "handoffs_bytes": 1171,
+    "handoffs_file": "handoffs.json",
+    "handoffs_sha256": "f3989d733fee95ce56bdea8fb51b67bf4c2ef7095d7db54fc7ff986312323f4d",
+    "handoffs_untouched": true,
+    "storm_deferred_counterfactual": {
+      "as_of_500_post_recovery": {
+        "job_count": 6,
+        "review_queue": [
+          "bw-016-restoration-photos",
+          "parcel-02",
+          "parcel-03"
+        ],
+        "review_queue_count": 3,
+        "scenarios": [
+          {
+            "job_count": 3,
+            "review_queue": [
+              "bw-016-restoration-photos"
+            ],
+            "review_queue_count": 1,
+            "scenario": "construction-imagery",
+            "status_counts": {
+              "confirmed_late": 1,
+              "confirmed_on_time": 1,
+              "not_ready": 0,
+              "overdue": 0,
+              "pending": 0,
+              "unconfirmed": 1
+            }
+          },
+          {
+            "job_count": 3,
+            "review_queue": [
+              "parcel-02",
+              "parcel-03"
+            ],
+            "review_queue_count": 2,
+            "scenario": "last-mile-delivery",
+            "status_counts": {
+              "confirmed_late": 0,
+              "confirmed_on_time": 1,
+              "not_ready": 0,
+              "overdue": 1,
+              "pending": 0,
+              "unconfirmed": 1
+            }
+          }
+        ]
+      },
+      "as_of_60_during_storm": {
+        "job_count": 6,
+        "review_queue": [
+          "bw-009-stockpile-photos",
+          "parcel-02",
+          "parcel-03"
+        ],
+        "review_queue_count": 3,
+        "scenarios": [
+          {
+            "job_count": 3,
+            "review_queue": [
+              "bw-009-stockpile-photos"
+            ],
+            "review_queue_count": 1,
+            "scenario": "construction-imagery",
+            "status_counts": {
+              "confirmed_late": 0,
+              "confirmed_on_time": 1,
+              "not_ready": 0,
+              "overdue": 1,
+              "pending": 1,
+              "unconfirmed": 0
+            }
+          },
+          {
+            "job_count": 3,
+            "review_queue": [
+              "parcel-02",
+              "parcel-03"
+            ],
+            "review_queue_count": 2,
+            "scenario": "last-mile-delivery",
+            "status_counts": {
+              "confirmed_late": 0,
+              "confirmed_on_time": 1,
+              "not_ready": 0,
+              "overdue": 2,
+              "pending": 0,
+              "unconfirmed": 0
+            }
+          }
+        ]
+      },
+      "as_of_61_post_deadline_spike": {
+        "job_count": 6,
+        "review_queue": [
+          "bw-009-stockpile-photos",
+          "bw-016-restoration-photos",
+          "parcel-02",
+          "parcel-03"
+        ],
+        "review_queue_count": 4,
+        "scenarios": [
+          {
+            "job_count": 3,
+            "review_queue": [
+              "bw-009-stockpile-photos",
+              "bw-016-restoration-photos"
+            ],
+            "review_queue_count": 2,
+            "scenario": "construction-imagery",
+            "status_counts": {
+              "confirmed_late": 0,
+              "confirmed_on_time": 1,
+              "not_ready": 0,
+              "overdue": 2,
+              "pending": 0,
+              "unconfirmed": 0
+            }
+          },
+          {
+            "job_count": 3,
+            "review_queue": [
+              "parcel-02",
+              "parcel-03"
+            ],
+            "review_queue_count": 2,
+            "scenario": "last-mile-delivery",
+            "status_counts": {
+              "confirmed_late": 0,
+              "confirmed_on_time": 1,
+              "not_ready": 0,
+              "overdue": 2,
+              "pending": 0,
+              "unconfirmed": 0
+            }
+          }
+        ]
+      },
+      "deferral_shift_minutes": 420,
+      "delta_baseline_60_vs_storm_60": {
+        "cleared": [
+          "bw-016-restoration-photos"
+        ],
+        "entered": [
+          "bw-009-stockpile-photos"
+        ],
+        "still_queued": [
+          "parcel-02",
+          "parcel-03"
+        ]
+      },
+      "delta_baseline_60_vs_storm_61": {
+        "cleared": [],
+        "entered": [
+          "bw-009-stockpile-photos"
+        ],
+        "still_queued": [
+          "bw-016-restoration-photos",
+          "parcel-02",
+          "parcel-03"
+        ]
+      },
+      "delta_storm_61_vs_recovery_500": {
+        "cleared": [
+          "bw-009-stockpile-photos"
+        ],
+        "entered": [],
+        "still_queued": [
+          "bw-016-restoration-photos",
+          "parcel-02",
+          "parcel-03"
+        ]
+      },
+      "max_review_queue_spike_delta": 1,
+      "shifted_handoffs": [
+        {
+          "deferred_completed_minute": 469,
+          "evidence_recorded": true,
+          "job_id": "bw-009-stockpile-photos",
+          "original_completed_minute": 49,
+          "scenario": "construction-imagery",
+          "shift_minutes": 420
+        },
+        {
+          "deferred_completed_minute": 478,
+          "evidence_recorded": false,
+          "job_id": "bw-016-restoration-photos",
+          "original_completed_minute": 58,
+          "scenario": "construction-imagery",
+          "shift_minutes": 420
+        },
+        {
+          "deferred_completed_minute": 470,
+          "evidence_recorded": false,
+          "job_id": "parcel-02",
+          "original_completed_minute": 50,
+          "scenario": "last-mile-delivery",
+          "shift_minutes": 420
+        }
+      ],
+      "software_auto_clears_unconfirmed_or_overdue": false,
+      "storm_onset_relative_minute": 30
+    }
+  },
+  "human_review_still_required": true,
+  "oce_wo_drn_001_workshop_audit": {
+    "contract_references": [
+      "open-construction-equipment:BAY-FAB-01/WO-DRN-001",
+      "follow-me-drone-agent/examples/settlement-005/spares-fab-coupling-v2.json",
+      "follow-me-drone-agent/examples/settlement-006/r3-tolerance-and-weather-analysis.json"
+    ],
+    "daily_slot_window": {
+      "duration_minutes": 30,
+      "end_hhmm": "10:30",
+      "end_minute": 630,
+      "start_hhmm": "10:00",
+      "start_minute": 600
+    },
+    "double_counting_prevented": true,
+    "envelope_fits_within_wo_drn_001": true,
+    "envelope_headroom_hours_per_week": "0.480382",
+    "envelope_headroom_minutes_per_week": "28.822917",
+    "envelope_hours_per_week": "3.019618",
+    "envelope_minutes_per_week": "181.177083",
+    "envelope_utilization_percent": "86.2748",
+    "oce_slot_budget_hours_per_week": "3.5",
+    "oce_slot_budget_minutes_per_week": 210,
+    "oce_slot_category": "drone_airframe_and_mount_spares",
+    "oce_station_id": "BAY-FAB-01",
+    "oce_work_order_id": "WO-DRN-001",
+    "one_time_cad_commissioning_kit_separate": {
+      "bay_hours_per_kit": "6.569722",
+      "oce_job_id": "DRONE-PRINTABLE-SPARES-KIT",
+      "print_hours_per_kit": "5.569722",
+      "r3_printed": false,
+      "setup_hours_per_kit": "1"
+    },
+    "per_site_breakdown": [
+      {
+        "drone_flight_hours_per_week": "14",
+        "duty_scale": "1",
+        "duty_scaled_headroom_hours_per_week": "0.480382",
+        "duty_scaled_hours_per_week": "3.019618",
+        "envelope_headroom_hours_per_week": "0.480382",
+        "envelope_hours_per_week": "3.019618",
+        "fits_within_wo_drn_001": true,
+        "site_id": "earth-subsurface"
+      },
+      {
+        "drone_flight_hours_per_week": "12",
+        "duty_scale": "0.857143",
+        "duty_scaled_headroom_hours_per_week": "0.911756",
+        "duty_scaled_hours_per_week": "2.588244",
+        "envelope_headroom_hours_per_week": "0.480382",
+        "envelope_hours_per_week": "3.019618",
+        "fits_within_wo_drn_001": true,
+        "site_id": "earth-surface-rural-florida"
+      },
+      {
+        "drone_flight_hours_per_week": "7",
+        "duty_scale": "0.5",
+        "duty_scaled_headroom_hours_per_week": "1.990191",
+        "duty_scaled_hours_per_week": "1.509809",
+        "envelope_headroom_hours_per_week": "0.480382",
+        "envelope_hours_per_week": "3.019618",
+        "fits_within_wo_drn_001": true,
+        "site_id": "sky-island"
+      }
+    ],
+    "workshop_interval_collision_count": 0,
+    "workshop_interval_collisions": []
+  },
+  "orbital_station_sunlit_window_audit": {
+    "all_sorties_strictly_inside_sunlit_windows": true,
+    "all_supervision_strictly_inside_sunlit_windows": true,
+    "applicability": "limited_envelope",
+    "crew_supervision_hours_per_day": "0.5",
+    "crew_supervision_minutes_per_day": 30,
+    "dispatch_mode": "pressurized_microgravity_free_flyer_placeholder",
+    "eclipse_collision_count": 0,
+    "eclipse_counterfactual_collision_count": 1,
+    "eclipse_counterfactual_collisions": [
+      {
+        "hazard_id": "orbital-step-1-eclipse",
+        "overlap_end_hhmm": "07:10",
+        "overlap_end_minute": 430,
+        "overlap_minutes": 10,
+        "overlap_start_hhmm": "07:00",
+        "overlap_start_minute": 420,
+        "scheduled_id": "orb-ff-eclipse-counterfactual"
+      }
+    ],
+    "eclipse_windows": [
+      {
+        "end_hhmm": "12:00",
+        "end_minute": 720,
+        "event": "external generation unavailable",
+        "id": "orbital-step-1-eclipse",
+        "load_kw": "5",
+        "net_kw": "-5",
+        "start_hhmm": "06:00",
+        "start_minute": 360,
+        "step_index": 1,
+        "supply_kw": "0"
+      },
+      {
+        "end_hhmm": "24:00",
+        "end_minute": 1440,
+        "event": "second interval without external generation",
+        "id": "orbital-step-3-eclipse",
+        "load_kw": "5",
+        "net_kw": "-5",
+        "start_hhmm": "18:00",
+        "start_minute": 1080,
+        "step_index": 3,
+        "supply_kw": "0"
+      }
+    ],
+    "external_vacuum_rotorcraft_flight_claimed": false,
+    "free_flyer_minutes_per_day": 20,
+    "microgravity_exposed_prop_drone_claimed": false,
+    "multisite_citation": {
+      "end_line": 679,
+      "file": "settlement_multisite.py",
+      "line_range": "645-679",
+      "sha256": "303ac60cfe14b04afacfc4b64c71e3cc3211de03e90dfaeb768a9eb817891f23",
+      "source_ref": "settlement_multisite.py:645-679",
+      "start_line": 645,
+      "verified_contains_orbital_station_limited_envelope": true
+    },
+    "orbital_fixture": {
+      "cycle_hours": "24",
+      "eclipse_hours_per_day": "12",
+      "fixture_id": "orbital-resource-exploration",
+      "generation_window_hours_per_day": "12",
+      "sha256": "7001ff9f27f4195609051be97bf1a4c47a552ed291078ccbe31480b85b832bdc",
+      "source_ref": "examples/habitat-orbital-resource-exploration.json",
+      "step_count": 4,
+      "step_hours": "6"
+    },
+    "scheduled_sorties": [
+      {
+        "contained_in_single_window": true,
+        "covering_window_ids": [
+          "orbital-step-0-sunlit"
+        ],
+        "duration_minutes": 10,
+        "end_hhmm": "01:10",
+        "end_minute": 70,
+        "fully_covered_minutes": true,
+        "id": "orb-ff-01",
+        "start_hhmm": "01:00",
+        "start_minute": 60,
+        "uncovered_minutes": 0
+      },
+      {
+        "contained_in_single_window": true,
+        "covering_window_ids": [
+          "orbital-step-2-sunlit"
+        ],
+        "duration_minutes": 10,
+        "end_hhmm": "13:10",
+        "end_minute": 790,
+        "fully_covered_minutes": true,
+        "id": "orb-ff-02",
+        "start_hhmm": "13:00",
+        "start_minute": 780,
+        "uncovered_minutes": 0
+      }
+    ],
+    "scheduled_supervision_windows": [
+      {
+        "contained_in_single_window": true,
+        "covering_window_ids": [
+          "orbital-step-0-sunlit"
+        ],
+        "duration_minutes": 15,
+        "end_hhmm": "01:10",
+        "end_minute": 70,
+        "fully_covered_minutes": true,
+        "id": "orb-sup-01",
+        "start_hhmm": "00:55",
+        "start_minute": 55,
+        "uncovered_minutes": 0
+      },
+      {
+        "contained_in_single_window": true,
+        "covering_window_ids": [
+          "orbital-step-2-sunlit"
+        ],
+        "duration_minutes": 15,
+        "end_hhmm": "13:10",
+        "end_minute": 790,
+        "fully_covered_minutes": true,
+        "id": "orb-sup-02",
+        "start_hhmm": "12:55",
+        "start_minute": 775,
+        "uncovered_minutes": 0
+      }
+    ],
+    "site_id": "orbital-station",
+    "sortie_eclipse_collisions": [],
+    "sunlit_generation_minutes_per_day": 720,
+    "sunlit_utilization_percent": "2.7778",
+    "sunlit_windows": [
+      {
+        "end_hhmm": "06:00",
+        "end_minute": 360,
+        "event": "invented generation window and resupply",
+        "id": "orbital-step-0-sunlit",
+        "load_kw": "5",
+        "net_kw": "5",
+        "start_hhmm": "00:00",
+        "start_minute": 0,
+        "step_index": 0,
+        "supply_kw": "10"
+      },
+      {
+        "end_hhmm": "18:00",
+        "end_minute": 1080,
+        "event": "invented generation window returns",
+        "id": "orbital-step-2-sunlit",
+        "load_kw": "5",
+        "net_kw": "4",
+        "start_hhmm": "12:00",
+        "start_minute": 720,
+        "step_index": 2,
+        "supply_kw": "9"
+      }
+    ],
+    "supervision_eclipse_collisions": []
+  },
+  "physical_flight_ready": false,
+  "physical_operation_authorized": false,
+  "repo": "aerial-workload-study",
+  "resolved_gates": [],
+  "resolves_human_gate": false,
+  "scenario_id": "settlement-006",
+  "scenario_sha256": "ede4fbba0218b1fc2a05c4cf329e0730f952c81094161a45395d13ed16e92ff8",
+  "schema": "aerial-multisite-storm-workshop-dispatch-audit/1",
+  "site_approved": false,
+  "sources": [
+    "examples/settlement-006/scenario.json",
+    "audit.py",
+    "handoffs.json",
+    "examples/habitat-orbital-resource-exploration.json",
+    "settlement_multisite.py"
+  ],
+  "summary": {
+    "florida_day2_mitigated_collisions": 0,
+    "florida_day2_unmitigated_counterfactual_collisions": 2,
+    "handoffs_baseline_as_of_60_review_queue_count": 3,
+    "handoffs_storm_deferred_as_of_61_review_queue_count": 4,
+    "oce_wo_drn_001_headroom_hours_per_week": "0.480382",
+    "oce_wo_drn_001_workshop_collisions": 0,
+    "orbital_station_eclipse_collisions": 0,
+    "orbital_station_eclipse_counterfactual_collisions": 1,
+    "orbital_station_multisite_line_range": "645-679",
+    "total_unmitigated_collisions": 0
+  },
+  "sustainability": "not_assessed",
+  "synthetic": true,
+  "zone_id": "drone-ops"
+}
