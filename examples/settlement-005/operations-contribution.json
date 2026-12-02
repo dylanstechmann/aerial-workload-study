@@ -1,0 +1,193 @@
+{
+  "capabilities": [
+    {
+      "capability_id": "aerial-workload-study:dispatch-evidence-audit-agent",
+      "hours_per_week": "40",
+      "max_safety_class": "S0_software_only",
+      "performer_class": "software_agent",
+      "readiness": "software",
+      "site_ids": [
+        "deep-space-ship",
+        "earth-subsurface",
+        "earth-surface-rural-florida",
+        "earth-underwater",
+        "mars-subsurface",
+        "moon-subsurface",
+        "orbital-station",
+        "satellite-platform",
+        "sky-island"
+      ],
+      "skills": [
+        "data_review_evidence",
+        "scheduling_planning"
+      ],
+      "source_ref": "audit.py",
+      "status": "declared_assumption"
+    }
+  ],
+  "dependencies": [
+    {
+      "on_repo": "follow-me-drone-agent",
+      "reason": "Supplies synthetic aerial survey evidence and coverage-gap manifests (follow-me-synthetic-survey-evidence/1 and follow-me-synthetic-survey-coverage/1) audited by domain_survey_evidence.py and atmospheric aerial drone flight capabilities in zone drone-ops (no exposed-prop microgravity flight claimed on orbital-station or deep-space-ship)."
+    },
+    {
+      "on_repo": "habitat-resource-sandbox",
+      "reason": "Hosts the canonical settlement-005 scenario contract and frozen comparative 5/5 deep-space-ship physical ledgers (examples/settlement-004/deep-space-ship-ledgers-v2.json), and provides S3_crew_judgement_only crew capacity required for human coverage-gap, Mars exploratory, and orbital-station free-flyer exception review."
+    },
+    {
+      "on_repo": "open-construction-equipment",
+      "reason": "Supplies synthetic BUNKER-01 work-package, unresolved BG-001..015 gate context, and WO-DRN-001 recurring drone airframe/mount spares queue context referenced by oce_evidence.py, survey_evidence.py, domain_survey_evidence.py, and cross-site dispatch/spares queue audits."
+    },
+    {
+      "on_repo": "rural-florida-agriculture",
+      "reason": "Provides terrestrial field-site (earth-surface-rural-florida) dry-yard, screenhouse, and midday solar-surplus charging window schedules audited for coverage-gap, dispatch-window, and charging alignment evidence."
+    },
+    {
+      "on_repo": "uniStemCourseSimulators",
+      "reason": "Provides operator training and simulator exercises for aerial workload review and safety-gate escalation procedures."
+    }
+  ],
+  "disclaimer": "AI-assisted personal hobby and learning operations contribution for aerial-workload-study (settlement-005, 14-repo active portfolio, zone drone-ops). All software-agent capacities and weekly audit/review task hours—including the mars-subsurface exploratory exception audit, deep-space-ship offline transit telemetry/resupply-window check, orbital-station limited_envelope pressurized-interior free-flyer schedule placeholder audit and paired crew exception review, and cross-site dispatch/midday-solar-charging/OCE WO-DRN-001 spares queue audit—are synthetic and illustrative (evidence-only workload simulation). No exposed-prop follow-me-drone-agent flight in microgravity or external vacuum flight is claimed. BG-001..015 remain UNRESOLVED, sustainability remains not_assessed, and deep-space-ship remains in comparative_transit_ledger bookkeeping with physical_flight_ready=false and habitability_assessed=false. Fail-closed non-authorization flags remain active (controls_robot=false, controls_flight=false, physical_operation_authorized=false, construction_authorized=false, site_approved=false, resolves_human_gate=false, human_review_still_required=true). No flight, robotics, clinical, wet-lab, therapeutic, habitation, life-support, agronomic, fabrication, or construction readiness is claimed.",
+  "gates": [
+    "BG-001..015 remain UNRESOLVED (human authority required; gateStatusChanged=false, resolvedGates=[], constructionAuthorized=false).",
+    "Sustainability remains not_assessed across all 9 settlement-005 sites.",
+    "deep-space-ship remains in comparative_transit_ledger operations bookkeeping via frozen 5/5 synthetic physical ledgers in habitat-resource-sandbox/examples/settlement-004/deep-space-ship-ledgers-v2.json with physical_flight_ready=false and habitability_assessed=false; aerial-workload-study contributes offline S0_software_only transit telemetry and resupply-window scheduling checks only (no atmospheric drone flight claimed).",
+    "orbital-station remains limited_envelope (pressurized microgravity interior free-flyer schedule placeholder only per settlement_multisite.py lines 645-673; external vacuum rotorcraft flight is physically impossible and no exposed-prop follow-me-drone-agent flight in microgravity is claimed). Its 1.5 h/wk S0_software_only schedule/telemetry audit is paired with a fail-closed 0.5 h/wk S3_crew_judgement_only human exception review.",
+    "Cross-site dispatch, rural-florida-agriculture midday solar charging window, and open-construction-equipment WO-DRN-001 recurring spares queue audits (1 h/wk S0_software_only across earth-subsurface, earth-surface-rural-florida, and sky-island) are evidence-only scheduling checks and do not authorize fabrication, electrical charging, or flight operations.",
+    "Fail-closed non-authorization boundaries remain active: controls_robot=false, controls_flight=false, physical_operation_authorized=false, construction_authorized=false, site_approved=false, resolves_human_gate=false, human_review_still_required=true.",
+    "Unconfirmed handoffs and skipped-point survey coverage gaps (3 of 6 jobs queued at minute 60 in handoffs.json; has_skipped_points=true in domain_survey_evidence.py) and flagged orbital-station free-flyer schedule/receipt anomalies require S3_crew_judgement_only human review across all five audited sites (1 h/wk on earth-subsurface, earth-surface-rural-florida, and sky-island; 0.5 h/wk exploratory exception audit on mars-subsurface; 0.5 h/wk orbital-station free-flyer exception review) and are never auto-confirmed by software_agent.",
+    "All 6 pruned settlement-004 repositories are recorded read-only in scenario.retired_repos; aerial-workload-study declares zero retired dependencies (all 5 dependencies target active settlement-005 contributing_repos).",
+    "Owner review and approval of synthetic settlement-005 operations contribution pending (AI-assisted personal hobby and learning prototype; evidence-only workload simulation)."
+  ],
+  "generated_by": "python3 -B settlement_005_contribution.py emit-settlement-005 --out examples/settlement-005/operations-contribution.json",
+  "longevity_links": [],
+  "longevity_note": "aerial-workload-study models evidence-only aerial dispatch scheduling, handoff review queues, cross-site charging and spares queue checks, orbital-station pressurized-interior free-flyer schedule placeholder audits, offline deep-space transit telemetry/resupply-window checks, and synthetic survey coverage-gap provenance in zone drone-ops rather than biological aging hallmarks directly; longevity evidence links with evidence_depth grades and owner_review_status annotations are authored in the active bio-lab, gene-editing-evidence, medical-research, neonatal-support-research, and training-center repositories.",
+  "repo": "aerial-workload-study",
+  "scenario_id": "settlement-005",
+  "scenario_sha256": "0be359efe13d7fd471f9e825d8a384507638dda0080895e984ff94ad61611217",
+  "schema": "operations-contribution/3",
+  "tasks": [
+    {
+      "hours_per_week": "3.5",
+      "longevity_hallmarks": [],
+      "required_skills": [
+        "data_review_evidence",
+        "scheduling_planning"
+      ],
+      "safety_class": "S0_software_only",
+      "site_ids": [
+        "earth-subsurface",
+        "earth-surface-rural-florida",
+        "mars-subsurface",
+        "sky-island"
+      ],
+      "source_ref": "domain_survey_evidence.py",
+      "status": "declared_assumption",
+      "task_id": "aerial-workload-study:automated-coverage-gap-dispatch-audit",
+      "title": "Automated coverage-gap, survey provenance, and aerial dispatch-schedule audit",
+      "zone_id": "drone-ops"
+    },
+    {
+      "hours_per_week": "1",
+      "longevity_hallmarks": [],
+      "required_skills": [
+        "scheduling_planning"
+      ],
+      "safety_class": "S0_software_only",
+      "site_ids": [
+        "deep-space-ship"
+      ],
+      "source_ref": "audit.py",
+      "status": "declared_assumption",
+      "task_id": "aerial-workload-study:deep-space-transit-telemetry-resupply-check",
+      "title": "Offline transit telemetry and resupply-window scheduling check",
+      "zone_id": "drone-ops"
+    },
+    {
+      "hours_per_week": "1",
+      "longevity_hallmarks": [],
+      "required_skills": [
+        "data_review_evidence"
+      ],
+      "safety_class": "S3_crew_judgement_only",
+      "site_ids": [
+        "earth-subsurface",
+        "earth-surface-rural-florida",
+        "sky-island"
+      ],
+      "source_ref": "review_decision.py",
+      "status": "declared_assumption",
+      "task_id": "aerial-workload-study:human-coverage-gap-exception-review",
+      "title": "Human review of flagged survey coverage-gap and unconfirmed handoff exceptions",
+      "zone_id": "drone-ops"
+    },
+    {
+      "hours_per_week": "0.5",
+      "longevity_hallmarks": [],
+      "required_skills": [
+        "data_review_evidence"
+      ],
+      "safety_class": "S3_crew_judgement_only",
+      "site_ids": [
+        "mars-subsurface"
+      ],
+      "source_ref": "review_decision.py",
+      "status": "declared_assumption",
+      "task_id": "aerial-workload-study:mars-exploratory-exception-audit",
+      "title": "Human review of flagged Mars exploratory coverage-gap and handoff exceptions",
+      "zone_id": "drone-ops"
+    },
+    {
+      "hours_per_week": "1",
+      "longevity_hallmarks": [],
+      "required_skills": [
+        "scheduling_planning"
+      ],
+      "safety_class": "S0_software_only",
+      "site_ids": [
+        "earth-subsurface",
+        "earth-surface-rural-florida",
+        "sky-island"
+      ],
+      "source_ref": "audit.py",
+      "status": "declared_assumption",
+      "task_id": "aerial-workload-study:multisite-dispatch-charging-and-spares-queue-audit",
+      "title": "Cross-site aerial dispatch, Florida midday solar charging window, and OCE WO-DRN-001 recurring spares queue audit",
+      "zone_id": "drone-ops"
+    },
+    {
+      "hours_per_week": "0.5",
+      "longevity_hallmarks": [],
+      "required_skills": [
+        "data_review_evidence"
+      ],
+      "safety_class": "S3_crew_judgement_only",
+      "site_ids": [
+        "orbital-station"
+      ],
+      "source_ref": "review_decision.py",
+      "status": "declared_assumption",
+      "task_id": "aerial-workload-study:orbital-station-freeflyer-exception-review",
+      "title": "Human review of flagged orbital-station pressurized-interior free-flyer schedule and receipt exceptions",
+      "zone_id": "drone-ops"
+    },
+    {
+      "hours_per_week": "1.5",
+      "longevity_hallmarks": [],
+      "required_skills": [
+        "data_review_evidence",
+        "scheduling_planning"
+      ],
+      "safety_class": "S0_software_only",
+      "site_ids": [
+        "orbital-station"
+      ],
+      "source_ref": "settlement_multisite.py",
+      "status": "declared_assumption",
+      "task_id": "aerial-workload-study:orbital-station-telemetry-and-freeflyer-schedule-audit",
+      "title": "Offline orbital-station pressurized-interior free-flyer schedule placeholder and telemetry audit",
+      "zone_id": "drone-ops"
+    }
+  ],
+  "zone_id": "drone-ops"
+}
