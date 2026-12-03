@@ -1,0 +1,193 @@
+{
+  "capabilities": [
+    {
+      "capability_id": "aerial-workload-study:dispatch-evidence-audit-agent",
+      "hours_per_week": "40",
+      "max_safety_class": "S0_software_only",
+      "performer_class": "software_agent",
+      "readiness": "software",
+      "site_ids": [
+        "deep-space-ship",
+        "earth-subsurface",
+        "earth-surface-rural-florida",
+        "earth-underwater",
+        "mars-subsurface",
+        "moon-subsurface",
+        "orbital-station",
+        "satellite-platform",
+        "sky-island"
+      ],
+      "skills": [
+        "data_review_evidence",
+        "scheduling_planning"
+      ],
+      "source_ref": "audit.py",
+      "status": "declared_assumption"
+    }
+  ],
+  "dependencies": [
+    {
+      "on_repo": "follow-me-drone-agent",
+      "reason": "Supplies synthetic aerial survey evidence, coverage-gap manifests (follow-me-synthetic-survey-evidence/1 and follow-me-synthetic-survey-coverage/1), R3 SPC tolerance batch and lip-trade analyses, and atmospheric aerial drone flight capabilities in zone drone-ops (no exposed-prop microgravity flight claimed on orbital-station or deep-space-ship)."
+    },
+    {
+      "on_repo": "habitat-resource-sandbox",
+      "reason": "Hosts the canonical settlement-007 scenario contract, Hub shared_bus_closure_study.py 0.6 h (36 min) LEO eclipse reference, and frozen comparative 5/5 deep-space-ship physical ledgers, and provides S3_crew_judgement_only crew capacity required for human coverage-gap, Mars exploratory, and orbital-station free-flyer exception review."
+    },
+    {
+      "on_repo": "open-construction-equipment",
+      "reason": "Supplies synthetic BUNKER-01 work-package, unresolved BG-001..015 gate context, and WO-DRN-001 recurring drone airframe/mount spares workshop slot context (3.5 h/wk budget, 0.480382 h/wk headroom)."
+    },
+    {
+      "on_repo": "rural-florida-agriculture",
+      "reason": "Provides terrestrial field-site (earth-surface-rural-florida) 3-day storm sequence (storm-day-1 4h -> storm-day-2 7h 12:00-19:00 -> storm-day-3 4h recovery) schedules audited in examples/settlement-007/multiday-recovery-and-16orbit-leo-audit.json."
+    },
+    {
+      "on_repo": "uniStemCourseSimulators",
+      "reason": "Provides operator training and simulator exercises for aerial workload review and safety-gate escalation procedures."
+    }
+  ],
+  "disclaimer": "AI-assisted personal hobby and learning operations contribution for aerial-workload-study (settlement-007, 14-repo active portfolio, zone drone-ops, primary tie-break policy prefer_non_humanoid_stationary_first). All software-agent capacities and weekly audit/review task hours—including the 72-hour 3-day consecutive post-storm recovery queue replay (storm-day-1 4h -> storm-day-2 7h 12:00-19:00 -> storm-day-3 4h recovery via unmodified audit.audit_document(), peak 50 min/d crew S3 review on storm-day-3, Day-2 backlog drain 800 min, software_auto_clears_unconfirmed_or_overdue=false) and the 16-orbit/day 90-min LEO (54 min sunlit / 36 min eclipse = 0.6 h eclipse) free-flyer & 18 daily S0 telemetry/evidence downlink schedule audit (0 eclipse collisions, merged-interval check_window_contained zero double-counting, 4 legacy coarse-6h aliasing collisions detected, citing settlement_multisite.py lines 645-679) in examples/settlement-007/multiday-recovery-and-16orbit-leo-audit.json—are synthetic and illustrative (evidence-only workload simulation). No exposed-prop follow-me-drone-agent flight in microgravity or external vacuum flight is claimed. BG-001..015 remain UNRESOLVED, sustainability remains not_assessed, and deep-space-ship remains in comparative_transit_ledger bookkeeping with physical_flight_ready=false and habitability_assessed=false. Fail-closed non-authorization flags remain active (controls_robot=false, controls_flight=false, physical_operation_authorized=false, construction_authorized=false, site_approved=false, resolves_human_gate=false, human_review_still_required=true). No flight, robotics, clinical, wet-lab, therapeutic, habitation, life-support, agronomic, fabrication, or construction readiness is claimed.",
+  "gates": [
+    "BG-001..015 remain UNRESOLVED (human authority required; gateStatusChanged=false, resolvedGates=[], constructionAuthorized=false).",
+    "Sustainability remains not_assessed across all 9 settlement-007 sites.",
+    "deep-space-ship remains in comparative_transit_ledger operations bookkeeping via frozen 5/5 synthetic physical ledgers in habitat-resource-sandbox/examples/settlement-004/deep-space-ship-ledgers-v2.json with physical_flight_ready=false and habitability_assessed=false; aerial-workload-study contributes offline S0_software_only transit telemetry and resupply-window scheduling checks only (no atmospheric drone flight claimed).",
+    "orbital-station remains limited_envelope (pressurized microgravity interior free-flyer schedule placeholder only per settlement_multisite.py lines 645-679, 2 x 10 min = 20 min/d sorties, 30 min/d crew supervision, and 18 S0 telemetry/evidence downlinks scheduled strictly inside 16-orbit/day 90-min LEO 54-min sunlit / 36-min eclipse passes bridged against examples/habitat-orbital-resource-exploration.json with 0 eclipse collisions and merged-interval check_window_contained zero double-counting; external vacuum rotorcraft flight is physically impossible and no exposed-prop follow-me-drone-agent flight in microgravity is claimed). Its 1.5 h/wk S0_software_only schedule/telemetry audit is paired with a fail-closed 0.5 h/wk S3_crew_judgement_only human exception review.",
+    "72-hour 3-day consecutive post-storm recovery queue replay (storm-day-1 4h -> storm-day-2 7h 12:00-19:00 -> storm-day-3 4h recovery) in examples/settlement-007/multiday-recovery-and-16orbit-leo-audit.json invokes unmodified audit.audit_document() in-memory (handoffs.json untouched; peak cumulative raw audit queue 10 jobs; peak S3 crew review 50 min/d on storm-day-3; Day-2 carryover drained in 800 min; OCE WO-DRN-001 0.480382 h/wk headroom) strictly as evidence-only scheduling checks with software_auto_clears_unconfirmed_or_overdue=false.",
+    "Fail-closed non-authorization boundaries remain active: controls_robot=false, controls_flight=false, physical_operation_authorized=false, construction_authorized=false, site_approved=false, resolves_human_gate=false, human_review_still_required=true.",
+    "Unconfirmed handoffs and skipped-point survey coverage gaps (3 of 6 baseline jobs queued at minute 60 in handoffs.json; 9 persistent unconfirmed/overdue exceptions across the 72h 3-day storm sequence never auto-cleared by audit.py; has_skipped_points=true in domain_survey_evidence.py) and flagged orbital-station free-flyer schedule/receipt anomalies require S3_crew_judgement_only human review across all five audited sites (1 h/wk on earth-subsurface, earth-surface-rural-florida, and sky-island; 0.5 h/wk exploratory exception audit on mars-subsurface; 0.5 h/wk orbital-station free-flyer exception review) and are never auto-confirmed by software_agent.",
+    "Primary settlement-007 allocation tie-break policy is prefer_non_humanoid_stationary_first (with standard retained read-only for legacy comparison); all 6 pruned settlement-004 repositories are recorded read-only in scenario.retired_repos and aerial-workload-study declares zero retired dependencies (all 5 dependencies target active settlement-007 contributing_repos).",
+    "Owner review and approval of synthetic settlement-007 operations contribution, 3-day post-storm recovery replay, and 16-orbit LEO audit pending (AI-assisted personal hobby and learning prototype; evidence-only workload simulation)."
+  ],
+  "generated_by": "python3 -B settlement_007_contribution.py emit-settlement-007 --out examples/settlement-007/operations-contribution.json",
+  "longevity_links": [],
+  "longevity_note": "aerial-workload-study models evidence-only aerial dispatch scheduling, 72-hour 3-day consecutive post-storm recovery queue replay, 16-orbit/day LEO sunlit-window free-flyer & S0 downlink audits, handoff review queues, offline deep-space transit telemetry/resupply-window checks, and synthetic survey coverage-gap provenance in zone drone-ops rather than biological aging hallmarks directly; longevity evidence links with evidence_depth grades, owner_review_status annotations, optional virtual_cell_tool_hooks capped strictly at in_silico_or_synthetic_only, and non-authorizing owner-s3-adjudication-worksheet/1 packets are authored in the active bio-lab, gene-editing-evidence, medical-research, neonatal-support-research, and training-center repositories.",
+  "repo": "aerial-workload-study",
+  "scenario_id": "settlement-007",
+  "scenario_sha256": "c116fd948ed6bd31aa4b4f4145330ab20ae06b77cb656273a021050c145ab475",
+  "schema": "operations-contribution/5",
+  "tasks": [
+    {
+      "hours_per_week": "3.5",
+      "longevity_hallmarks": [],
+      "required_skills": [
+        "data_review_evidence",
+        "scheduling_planning"
+      ],
+      "safety_class": "S0_software_only",
+      "site_ids": [
+        "earth-subsurface",
+        "earth-surface-rural-florida",
+        "mars-subsurface",
+        "sky-island"
+      ],
+      "source_ref": "domain_survey_evidence.py",
+      "status": "declared_assumption",
+      "task_id": "aerial-workload-study:automated-coverage-gap-dispatch-audit",
+      "title": "Automated coverage-gap, survey provenance, and aerial dispatch-schedule audit",
+      "zone_id": "drone-ops"
+    },
+    {
+      "hours_per_week": "1",
+      "longevity_hallmarks": [],
+      "required_skills": [
+        "scheduling_planning"
+      ],
+      "safety_class": "S0_software_only",
+      "site_ids": [
+        "deep-space-ship"
+      ],
+      "source_ref": "audit.py",
+      "status": "declared_assumption",
+      "task_id": "aerial-workload-study:deep-space-transit-telemetry-resupply-check",
+      "title": "Offline transit telemetry and resupply-window scheduling check",
+      "zone_id": "drone-ops"
+    },
+    {
+      "hours_per_week": "1",
+      "longevity_hallmarks": [],
+      "required_skills": [
+        "data_review_evidence"
+      ],
+      "safety_class": "S3_crew_judgement_only",
+      "site_ids": [
+        "earth-subsurface",
+        "earth-surface-rural-florida",
+        "sky-island"
+      ],
+      "source_ref": "review_decision.py",
+      "status": "declared_assumption",
+      "task_id": "aerial-workload-study:human-coverage-gap-exception-review",
+      "title": "Human review of flagged survey coverage-gap and unconfirmed handoff exceptions",
+      "zone_id": "drone-ops"
+    },
+    {
+      "hours_per_week": "0.5",
+      "longevity_hallmarks": [],
+      "required_skills": [
+        "data_review_evidence"
+      ],
+      "safety_class": "S3_crew_judgement_only",
+      "site_ids": [
+        "mars-subsurface"
+      ],
+      "source_ref": "review_decision.py",
+      "status": "declared_assumption",
+      "task_id": "aerial-workload-study:mars-exploratory-exception-audit",
+      "title": "Human review of flagged Mars exploratory coverage-gap and handoff exceptions",
+      "zone_id": "drone-ops"
+    },
+    {
+      "hours_per_week": "1",
+      "longevity_hallmarks": [],
+      "required_skills": [
+        "scheduling_planning"
+      ],
+      "safety_class": "S0_software_only",
+      "site_ids": [
+        "earth-subsurface",
+        "earth-surface-rural-florida",
+        "sky-island"
+      ],
+      "source_ref": "examples/settlement-007/multiday-recovery-and-16orbit-leo-audit.json",
+      "status": "declared_assumption",
+      "task_id": "aerial-workload-study:multisite-dispatch-charging-and-spares-queue-audit",
+      "title": "Cross-site 3-day consecutive post-storm recovery queue replay, Florida charging deferral, and OCE WO-DRN-001 recurring spares dispatch audit",
+      "zone_id": "drone-ops"
+    },
+    {
+      "hours_per_week": "0.5",
+      "longevity_hallmarks": [],
+      "required_skills": [
+        "data_review_evidence"
+      ],
+      "safety_class": "S3_crew_judgement_only",
+      "site_ids": [
+        "orbital-station"
+      ],
+      "source_ref": "review_decision.py",
+      "status": "declared_assumption",
+      "task_id": "aerial-workload-study:orbital-station-freeflyer-exception-review",
+      "title": "Human review of flagged orbital-station pressurized-interior free-flyer schedule and receipt exceptions",
+      "zone_id": "drone-ops"
+    },
+    {
+      "hours_per_week": "1.5",
+      "longevity_hallmarks": [],
+      "required_skills": [
+        "data_review_evidence",
+        "scheduling_planning"
+      ],
+      "safety_class": "S0_software_only",
+      "site_ids": [
+        "orbital-station"
+      ],
+      "source_ref": "examples/settlement-007/multiday-recovery-and-16orbit-leo-audit.json",
+      "status": "declared_assumption",
+      "task_id": "aerial-workload-study:orbital-station-telemetry-and-freeflyer-schedule-audit",
+      "title": "Offline orbital-station pressurized-interior free-flyer and 16-orbit/day LEO sunlit S0 telemetry downlink schedule audit",
+      "zone_id": "drone-ops"
+    }
+  ],
+  "zone_id": "drone-ops"
+}

@@ -1,0 +1,1417 @@
+{
+  "construction_authorized": false,
+  "controls_flight": false,
+  "controls_robot": false,
+  "disclaimer": "AI-assisted personal hobby and learning deterministic 3-day consecutive post-storm recovery queue replay and 16-orbit/day 90-min LEO (54 min sunlit / 36 min eclipse = 0.6 h eclipse) free-flyer & S0 telemetry downlink schedule audit for aerial-workload-study (settlement-007, zone: drone-ops). Invokes unmodified audit.audit_document() in-memory across 72 hours (storm-day-1 4h -> storm-day-2 7h 12:00-19:00 -> storm-day-3 4h recovery) with software_auto_clears_unconfirmed_or_overdue=false and handoffs.json untouched, and bridges examples/habitat-orbital-resource-exploration.json (coarse 6h steps) against 16 LEO orbits/day with merged-interval check_window_contained() (zero double-counting), citing settlement_multisite.py lines 645-679 (limited_envelope, 0 eclipse collisions, never claiming exposed-prop drone flight in microgravity or external vacuum flight). All quantities are synthetic and illustrative (evidence-only workload simulation; owner review pending). BG-001..015 remain UNRESOLVED, sustainability remains not_assessed, physical_flight_ready remains false, habitability_assessed remains false, controls_robot remains false, and controls_flight remains false.",
+  "gate_status_changed": false,
+  "generated_by": "python3 -B settlement_007_dispatch_audit.py emit --out examples/settlement-007/multiday-recovery-and-16orbit-leo-audit.json",
+  "habitability_assessed": false,
+  "human_review_still_required": true,
+  "leo_16orbit_schedule_audit": {
+    "all_downlinks_strictly_inside_leo_sunlit": true,
+    "all_sorties_strictly_inside_coarse_and_leo_sunlit": true,
+    "all_supervision_strictly_inside_coarse_and_leo_sunlit": true,
+    "applicability": "limited_envelope",
+    "check_window_contained_overlap_merge_self_check": {
+      "contained_in_merged_union": false,
+      "contained_in_single_window": false,
+      "covered_minutes": 90,
+      "covering_window_ids": [],
+      "duration_minutes": 100,
+      "end_hhmm": "01:40",
+      "end_minute": 100,
+      "fully_covered_minutes": false,
+      "id": "self-check-0-100",
+      "merged_allowed_interval_count": 1,
+      "naive_unmerged_sum_would_have_been": 120,
+      "start_hhmm": "00:00",
+      "start_minute": 0,
+      "uncovered_minutes": 10,
+      "zero_double_counting_verified": true
+    },
+    "coarse_fixture": {
+      "cycle_hours": "24",
+      "fixture_id": "orbital-resource-exploration",
+      "sha256": "7001ff9f27f4195609051be97bf1a4c47a552ed291078ccbe31480b85b832bdc",
+      "source_ref": "examples/habitat-orbital-resource-exploration.json",
+      "step_count": 4,
+      "step_hours": "6"
+    },
+    "coarse_sortie_and_supervision_eclipse_collision_count": 0,
+    "coarse_to_16orbit_bridge": {
+      "coarse_6h_eclipse_hours_per_day": "12",
+      "coarse_6h_single_eclipse_minutes": 360,
+      "coarse_6h_sunlit_hours_per_day": "12",
+      "coarse_6h_sunlit_minutes_per_day": 720,
+      "coarse_and_leo_sunlit_intersection_hours_per_day": "7.2",
+      "coarse_and_leo_sunlit_intersection_minutes_per_day": 432,
+      "hub_shared_bus_leo_eclipse_hours_ref": "0.6",
+      "hub_shared_bus_leo_eclipse_label_ref": "0p6h_36min_leo_eclipse_window",
+      "legacy_s006_coarse_timestamp_aliasing_collision_count": 4,
+      "legacy_s006_coarse_timestamp_aliasing_collisions": [
+        {
+          "hazard_id": "leo-orbit-01-eclipse",
+          "overlap_end_hhmm": "01:10",
+          "overlap_end_minute": 70,
+          "overlap_minutes": 15,
+          "overlap_start_hhmm": "00:55",
+          "overlap_start_minute": 55,
+          "scheduled_id": "legacy-s006-orb-sup-01"
+        },
+        {
+          "hazard_id": "leo-orbit-01-eclipse",
+          "overlap_end_hhmm": "01:10",
+          "overlap_end_minute": 70,
+          "overlap_minutes": 10,
+          "overlap_start_hhmm": "01:00",
+          "overlap_start_minute": 60,
+          "scheduled_id": "legacy-s006-orb-ff-01"
+        },
+        {
+          "hazard_id": "leo-orbit-09-eclipse",
+          "overlap_end_hhmm": "13:10",
+          "overlap_end_minute": 790,
+          "overlap_minutes": 15,
+          "overlap_start_hhmm": "12:55",
+          "overlap_start_minute": 775,
+          "scheduled_id": "legacy-s006-orb-sup-02"
+        },
+        {
+          "hazard_id": "leo-orbit-09-eclipse",
+          "overlap_end_hhmm": "13:10",
+          "overlap_end_minute": 790,
+          "overlap_minutes": 10,
+          "overlap_start_hhmm": "13:00",
+          "overlap_start_minute": 780,
+          "scheduled_id": "legacy-s006-orb-ff-02"
+        }
+      ],
+      "leo_16orbit_eclipse_hours_per_day": "9.6",
+      "leo_16orbit_eclipse_minutes_per_day": 576,
+      "leo_16orbit_single_eclipse_minutes": 36,
+      "leo_16orbit_sunlit_hours_per_day": "14.4",
+      "leo_16orbit_sunlit_minutes_per_day": 864,
+      "single_eclipse_duration_reduction_factor": "10",
+      "sunlit_daily_delta_minutes_leo_minus_coarse": 144
+    },
+    "controls_flight": false,
+    "controls_robot": false,
+    "crew_supervision_hours_per_day": "0.5",
+    "crew_supervision_minutes_per_day": 30,
+    "dispatch_mode": "pressurized_microgravity_free_flyer_placeholder",
+    "external_vacuum_rotorcraft_flight_claimed": false,
+    "free_flyer_minutes_per_day": 20,
+    "leo_eclipse_collision_count": 0,
+    "leo_eclipse_counterfactual_collision_count": 3,
+    "leo_eclipse_counterfactual_collisions": [
+      {
+        "hazard_id": "leo-orbit-01-eclipse",
+        "overlap_end_hhmm": "01:10",
+        "overlap_end_minute": 70,
+        "overlap_minutes": 10,
+        "overlap_start_hhmm": "01:00",
+        "overlap_start_minute": 60,
+        "scheduled_id": "cf-leo-sortie-orb01-eclipse"
+      },
+      {
+        "hazard_id": "leo-orbit-02-eclipse",
+        "overlap_end_hhmm": "02:35",
+        "overlap_end_minute": 155,
+        "overlap_minutes": 5,
+        "overlap_start_hhmm": "02:30",
+        "overlap_start_minute": 150,
+        "scheduled_id": "cf-leo-s0-dl-orb02-eclipse"
+      },
+      {
+        "hazard_id": "leo-orbit-09-eclipse",
+        "overlap_end_hhmm": "13:10",
+        "overlap_end_minute": 790,
+        "overlap_minutes": 10,
+        "overlap_start_hhmm": "13:00",
+        "overlap_start_minute": 780,
+        "scheduled_id": "cf-leo-sortie-orb09-eclipse"
+      }
+    ],
+    "leo_eclipse_minutes_per_orbit": 36,
+    "leo_eclipse_windows": [
+      {
+        "end_hhmm": "01:30",
+        "end_minute": 90,
+        "id": "leo-orbit-01-eclipse",
+        "orbit_number": 1,
+        "start_hhmm": "00:54",
+        "start_minute": 54
+      },
+      {
+        "end_hhmm": "03:00",
+        "end_minute": 180,
+        "id": "leo-orbit-02-eclipse",
+        "orbit_number": 2,
+        "start_hhmm": "02:24",
+        "start_minute": 144
+      },
+      {
+        "end_hhmm": "04:30",
+        "end_minute": 270,
+        "id": "leo-orbit-03-eclipse",
+        "orbit_number": 3,
+        "start_hhmm": "03:54",
+        "start_minute": 234
+      },
+      {
+        "end_hhmm": "06:00",
+        "end_minute": 360,
+        "id": "leo-orbit-04-eclipse",
+        "orbit_number": 4,
+        "start_hhmm": "05:24",
+        "start_minute": 324
+      },
+      {
+        "end_hhmm": "07:30",
+        "end_minute": 450,
+        "id": "leo-orbit-05-eclipse",
+        "orbit_number": 5,
+        "start_hhmm": "06:54",
+        "start_minute": 414
+      },
+      {
+        "end_hhmm": "09:00",
+        "end_minute": 540,
+        "id": "leo-orbit-06-eclipse",
+        "orbit_number": 6,
+        "start_hhmm": "08:24",
+        "start_minute": 504
+      },
+      {
+        "end_hhmm": "10:30",
+        "end_minute": 630,
+        "id": "leo-orbit-07-eclipse",
+        "orbit_number": 7,
+        "start_hhmm": "09:54",
+        "start_minute": 594
+      },
+      {
+        "end_hhmm": "12:00",
+        "end_minute": 720,
+        "id": "leo-orbit-08-eclipse",
+        "orbit_number": 8,
+        "start_hhmm": "11:24",
+        "start_minute": 684
+      },
+      {
+        "end_hhmm": "13:30",
+        "end_minute": 810,
+        "id": "leo-orbit-09-eclipse",
+        "orbit_number": 9,
+        "start_hhmm": "12:54",
+        "start_minute": 774
+      },
+      {
+        "end_hhmm": "15:00",
+        "end_minute": 900,
+        "id": "leo-orbit-10-eclipse",
+        "orbit_number": 10,
+        "start_hhmm": "14:24",
+        "start_minute": 864
+      },
+      {
+        "end_hhmm": "16:30",
+        "end_minute": 990,
+        "id": "leo-orbit-11-eclipse",
+        "orbit_number": 11,
+        "start_hhmm": "15:54",
+        "start_minute": 954
+      },
+      {
+        "end_hhmm": "18:00",
+        "end_minute": 1080,
+        "id": "leo-orbit-12-eclipse",
+        "orbit_number": 12,
+        "start_hhmm": "17:24",
+        "start_minute": 1044
+      },
+      {
+        "end_hhmm": "19:30",
+        "end_minute": 1170,
+        "id": "leo-orbit-13-eclipse",
+        "orbit_number": 13,
+        "start_hhmm": "18:54",
+        "start_minute": 1134
+      },
+      {
+        "end_hhmm": "21:00",
+        "end_minute": 1260,
+        "id": "leo-orbit-14-eclipse",
+        "orbit_number": 14,
+        "start_hhmm": "20:24",
+        "start_minute": 1224
+      },
+      {
+        "end_hhmm": "22:30",
+        "end_minute": 1350,
+        "id": "leo-orbit-15-eclipse",
+        "orbit_number": 15,
+        "start_hhmm": "21:54",
+        "start_minute": 1314
+      },
+      {
+        "end_hhmm": "24:00",
+        "end_minute": 1440,
+        "id": "leo-orbit-16-eclipse",
+        "orbit_number": 16,
+        "start_hhmm": "23:24",
+        "start_minute": 1404
+      }
+    ],
+    "leo_insolation_fraction": "0.6",
+    "leo_orbit_period_minutes": 90,
+    "leo_orbits_per_day": 16,
+    "leo_sunlit_minutes_per_orbit": 54,
+    "leo_sunlit_utilization_by_s0_downlinks_percent": "10.4167",
+    "leo_sunlit_utilization_by_sorties_percent": "2.3148",
+    "leo_sunlit_windows": [
+      {
+        "end_hhmm": "00:54",
+        "end_minute": 54,
+        "id": "leo-orbit-01-sunlit",
+        "orbit_number": 1,
+        "start_hhmm": "00:00",
+        "start_minute": 0
+      },
+      {
+        "end_hhmm": "02:24",
+        "end_minute": 144,
+        "id": "leo-orbit-02-sunlit",
+        "orbit_number": 2,
+        "start_hhmm": "01:30",
+        "start_minute": 90
+      },
+      {
+        "end_hhmm": "03:54",
+        "end_minute": 234,
+        "id": "leo-orbit-03-sunlit",
+        "orbit_number": 3,
+        "start_hhmm": "03:00",
+        "start_minute": 180
+      },
+      {
+        "end_hhmm": "05:24",
+        "end_minute": 324,
+        "id": "leo-orbit-04-sunlit",
+        "orbit_number": 4,
+        "start_hhmm": "04:30",
+        "start_minute": 270
+      },
+      {
+        "end_hhmm": "06:54",
+        "end_minute": 414,
+        "id": "leo-orbit-05-sunlit",
+        "orbit_number": 5,
+        "start_hhmm": "06:00",
+        "start_minute": 360
+      },
+      {
+        "end_hhmm": "08:24",
+        "end_minute": 504,
+        "id": "leo-orbit-06-sunlit",
+        "orbit_number": 6,
+        "start_hhmm": "07:30",
+        "start_minute": 450
+      },
+      {
+        "end_hhmm": "09:54",
+        "end_minute": 594,
+        "id": "leo-orbit-07-sunlit",
+        "orbit_number": 7,
+        "start_hhmm": "09:00",
+        "start_minute": 540
+      },
+      {
+        "end_hhmm": "11:24",
+        "end_minute": 684,
+        "id": "leo-orbit-08-sunlit",
+        "orbit_number": 8,
+        "start_hhmm": "10:30",
+        "start_minute": 630
+      },
+      {
+        "end_hhmm": "12:54",
+        "end_minute": 774,
+        "id": "leo-orbit-09-sunlit",
+        "orbit_number": 9,
+        "start_hhmm": "12:00",
+        "start_minute": 720
+      },
+      {
+        "end_hhmm": "14:24",
+        "end_minute": 864,
+        "id": "leo-orbit-10-sunlit",
+        "orbit_number": 10,
+        "start_hhmm": "13:30",
+        "start_minute": 810
+      },
+      {
+        "end_hhmm": "15:54",
+        "end_minute": 954,
+        "id": "leo-orbit-11-sunlit",
+        "orbit_number": 11,
+        "start_hhmm": "15:00",
+        "start_minute": 900
+      },
+      {
+        "end_hhmm": "17:24",
+        "end_minute": 1044,
+        "id": "leo-orbit-12-sunlit",
+        "orbit_number": 12,
+        "start_hhmm": "16:30",
+        "start_minute": 990
+      },
+      {
+        "end_hhmm": "18:54",
+        "end_minute": 1134,
+        "id": "leo-orbit-13-sunlit",
+        "orbit_number": 13,
+        "start_hhmm": "18:00",
+        "start_minute": 1080
+      },
+      {
+        "end_hhmm": "20:24",
+        "end_minute": 1224,
+        "id": "leo-orbit-14-sunlit",
+        "orbit_number": 14,
+        "start_hhmm": "19:30",
+        "start_minute": 1170
+      },
+      {
+        "end_hhmm": "21:54",
+        "end_minute": 1314,
+        "id": "leo-orbit-15-sunlit",
+        "orbit_number": 15,
+        "start_hhmm": "21:00",
+        "start_minute": 1260
+      },
+      {
+        "end_hhmm": "23:24",
+        "end_minute": 1404,
+        "id": "leo-orbit-16-sunlit",
+        "orbit_number": 16,
+        "start_hhmm": "22:30",
+        "start_minute": 1350
+      }
+    ],
+    "microgravity_exposed_prop_drone_claimed": false,
+    "multisite_citation": {
+      "end_line": 679,
+      "file": "settlement_multisite.py",
+      "line_range": "645-679",
+      "sha256": "303ac60cfe14b04afacfc4b64c71e3cc3211de03e90dfaeb768a9eb817891f23",
+      "source_ref": "settlement_multisite.py:645-679",
+      "start_line": 645,
+      "verified_contains_orbital_station_limited_envelope": true
+    },
+    "physical_flight_ready": false,
+    "s0_downlink_count_per_day": 18,
+    "s0_downlink_minutes_per_day": 90,
+    "scheduled_s0_downlinks": [
+      {
+        "contained_in_merged_union": true,
+        "contained_in_single_window": true,
+        "covered_minutes": 5,
+        "covering_window_ids": [
+          "leo-orbit-01-sunlit"
+        ],
+        "duration_minutes": 5,
+        "end_hhmm": "00:49",
+        "end_minute": 49,
+        "fully_covered_minutes": true,
+        "id": "leo-s0-telem-orb01",
+        "merged_allowed_interval_count": 16,
+        "start_hhmm": "00:44",
+        "start_minute": 44,
+        "uncovered_minutes": 0
+      },
+      {
+        "contained_in_merged_union": true,
+        "contained_in_single_window": true,
+        "covered_minutes": 5,
+        "covering_window_ids": [
+          "leo-orbit-02-sunlit"
+        ],
+        "duration_minutes": 5,
+        "end_hhmm": "01:55",
+        "end_minute": 115,
+        "fully_covered_minutes": true,
+        "id": "leo-s0-evdl-orb02",
+        "merged_allowed_interval_count": 16,
+        "start_hhmm": "01:50",
+        "start_minute": 110,
+        "uncovered_minutes": 0
+      },
+      {
+        "contained_in_merged_union": true,
+        "contained_in_single_window": true,
+        "covered_minutes": 5,
+        "covering_window_ids": [
+          "leo-orbit-02-sunlit"
+        ],
+        "duration_minutes": 5,
+        "end_hhmm": "02:19",
+        "end_minute": 139,
+        "fully_covered_minutes": true,
+        "id": "leo-s0-telem-orb02",
+        "merged_allowed_interval_count": 16,
+        "start_hhmm": "02:14",
+        "start_minute": 134,
+        "uncovered_minutes": 0
+      },
+      {
+        "contained_in_merged_union": true,
+        "contained_in_single_window": true,
+        "covered_minutes": 5,
+        "covering_window_ids": [
+          "leo-orbit-03-sunlit"
+        ],
+        "duration_minutes": 5,
+        "end_hhmm": "03:49",
+        "end_minute": 229,
+        "fully_covered_minutes": true,
+        "id": "leo-s0-telem-orb03",
+        "merged_allowed_interval_count": 16,
+        "start_hhmm": "03:44",
+        "start_minute": 224,
+        "uncovered_minutes": 0
+      },
+      {
+        "contained_in_merged_union": true,
+        "contained_in_single_window": true,
+        "covered_minutes": 5,
+        "covering_window_ids": [
+          "leo-orbit-04-sunlit"
+        ],
+        "duration_minutes": 5,
+        "end_hhmm": "05:19",
+        "end_minute": 319,
+        "fully_covered_minutes": true,
+        "id": "leo-s0-telem-orb04",
+        "merged_allowed_interval_count": 16,
+        "start_hhmm": "05:14",
+        "start_minute": 314,
+        "uncovered_minutes": 0
+      },
+      {
+        "contained_in_merged_union": true,
+        "contained_in_single_window": true,
+        "covered_minutes": 5,
+        "covering_window_ids": [
+          "leo-orbit-05-sunlit"
+        ],
+        "duration_minutes": 5,
+        "end_hhmm": "06:49",
+        "end_minute": 409,
+        "fully_covered_minutes": true,
+        "id": "leo-s0-telem-orb05",
+        "merged_allowed_interval_count": 16,
+        "start_hhmm": "06:44",
+        "start_minute": 404,
+        "uncovered_minutes": 0
+      },
+      {
+        "contained_in_merged_union": true,
+        "contained_in_single_window": true,
+        "covered_minutes": 5,
+        "covering_window_ids": [
+          "leo-orbit-06-sunlit"
+        ],
+        "duration_minutes": 5,
+        "end_hhmm": "08:19",
+        "end_minute": 499,
+        "fully_covered_minutes": true,
+        "id": "leo-s0-telem-orb06",
+        "merged_allowed_interval_count": 16,
+        "start_hhmm": "08:14",
+        "start_minute": 494,
+        "uncovered_minutes": 0
+      },
+      {
+        "contained_in_merged_union": true,
+        "contained_in_single_window": true,
+        "covered_minutes": 5,
+        "covering_window_ids": [
+          "leo-orbit-07-sunlit"
+        ],
+        "duration_minutes": 5,
+        "end_hhmm": "09:49",
+        "end_minute": 589,
+        "fully_covered_minutes": true,
+        "id": "leo-s0-telem-orb07",
+        "merged_allowed_interval_count": 16,
+        "start_hhmm": "09:44",
+        "start_minute": 584,
+        "uncovered_minutes": 0
+      },
+      {
+        "contained_in_merged_union": true,
+        "contained_in_single_window": true,
+        "covered_minutes": 5,
+        "covering_window_ids": [
+          "leo-orbit-08-sunlit"
+        ],
+        "duration_minutes": 5,
+        "end_hhmm": "11:19",
+        "end_minute": 679,
+        "fully_covered_minutes": true,
+        "id": "leo-s0-telem-orb08",
+        "merged_allowed_interval_count": 16,
+        "start_hhmm": "11:14",
+        "start_minute": 674,
+        "uncovered_minutes": 0
+      },
+      {
+        "contained_in_merged_union": true,
+        "contained_in_single_window": true,
+        "covered_minutes": 5,
+        "covering_window_ids": [
+          "leo-orbit-09-sunlit"
+        ],
+        "duration_minutes": 5,
+        "end_hhmm": "12:49",
+        "end_minute": 769,
+        "fully_covered_minutes": true,
+        "id": "leo-s0-telem-orb09",
+        "merged_allowed_interval_count": 16,
+        "start_hhmm": "12:44",
+        "start_minute": 764,
+        "uncovered_minutes": 0
+      },
+      {
+        "contained_in_merged_union": true,
+        "contained_in_single_window": true,
+        "covered_minutes": 5,
+        "covering_window_ids": [
+          "leo-orbit-10-sunlit"
+        ],
+        "duration_minutes": 5,
+        "end_hhmm": "13:55",
+        "end_minute": 835,
+        "fully_covered_minutes": true,
+        "id": "leo-s0-evdl-orb10",
+        "merged_allowed_interval_count": 16,
+        "start_hhmm": "13:50",
+        "start_minute": 830,
+        "uncovered_minutes": 0
+      },
+      {
+        "contained_in_merged_union": true,
+        "contained_in_single_window": true,
+        "covered_minutes": 5,
+        "covering_window_ids": [
+          "leo-orbit-10-sunlit"
+        ],
+        "duration_minutes": 5,
+        "end_hhmm": "14:19",
+        "end_minute": 859,
+        "fully_covered_minutes": true,
+        "id": "leo-s0-telem-orb10",
+        "merged_allowed_interval_count": 16,
+        "start_hhmm": "14:14",
+        "start_minute": 854,
+        "uncovered_minutes": 0
+      },
+      {
+        "contained_in_merged_union": true,
+        "contained_in_single_window": true,
+        "covered_minutes": 5,
+        "covering_window_ids": [
+          "leo-orbit-11-sunlit"
+        ],
+        "duration_minutes": 5,
+        "end_hhmm": "15:49",
+        "end_minute": 949,
+        "fully_covered_minutes": true,
+        "id": "leo-s0-telem-orb11",
+        "merged_allowed_interval_count": 16,
+        "start_hhmm": "15:44",
+        "start_minute": 944,
+        "uncovered_minutes": 0
+      },
+      {
+        "contained_in_merged_union": true,
+        "contained_in_single_window": true,
+        "covered_minutes": 5,
+        "covering_window_ids": [
+          "leo-orbit-12-sunlit"
+        ],
+        "duration_minutes": 5,
+        "end_hhmm": "17:19",
+        "end_minute": 1039,
+        "fully_covered_minutes": true,
+        "id": "leo-s0-telem-orb12",
+        "merged_allowed_interval_count": 16,
+        "start_hhmm": "17:14",
+        "start_minute": 1034,
+        "uncovered_minutes": 0
+      },
+      {
+        "contained_in_merged_union": true,
+        "contained_in_single_window": true,
+        "covered_minutes": 5,
+        "covering_window_ids": [
+          "leo-orbit-13-sunlit"
+        ],
+        "duration_minutes": 5,
+        "end_hhmm": "18:49",
+        "end_minute": 1129,
+        "fully_covered_minutes": true,
+        "id": "leo-s0-telem-orb13",
+        "merged_allowed_interval_count": 16,
+        "start_hhmm": "18:44",
+        "start_minute": 1124,
+        "uncovered_minutes": 0
+      },
+      {
+        "contained_in_merged_union": true,
+        "contained_in_single_window": true,
+        "covered_minutes": 5,
+        "covering_window_ids": [
+          "leo-orbit-14-sunlit"
+        ],
+        "duration_minutes": 5,
+        "end_hhmm": "20:19",
+        "end_minute": 1219,
+        "fully_covered_minutes": true,
+        "id": "leo-s0-telem-orb14",
+        "merged_allowed_interval_count": 16,
+        "start_hhmm": "20:14",
+        "start_minute": 1214,
+        "uncovered_minutes": 0
+      },
+      {
+        "contained_in_merged_union": true,
+        "contained_in_single_window": true,
+        "covered_minutes": 5,
+        "covering_window_ids": [
+          "leo-orbit-15-sunlit"
+        ],
+        "duration_minutes": 5,
+        "end_hhmm": "21:49",
+        "end_minute": 1309,
+        "fully_covered_minutes": true,
+        "id": "leo-s0-telem-orb15",
+        "merged_allowed_interval_count": 16,
+        "start_hhmm": "21:44",
+        "start_minute": 1304,
+        "uncovered_minutes": 0
+      },
+      {
+        "contained_in_merged_union": true,
+        "contained_in_single_window": true,
+        "covered_minutes": 5,
+        "covering_window_ids": [
+          "leo-orbit-16-sunlit"
+        ],
+        "duration_minutes": 5,
+        "end_hhmm": "23:19",
+        "end_minute": 1399,
+        "fully_covered_minutes": true,
+        "id": "leo-s0-telem-orb16",
+        "merged_allowed_interval_count": 16,
+        "start_hhmm": "23:14",
+        "start_minute": 1394,
+        "uncovered_minutes": 0
+      }
+    ],
+    "scheduled_sorties": [
+      {
+        "contained_in_merged_union": true,
+        "contained_in_single_window": true,
+        "covered_minutes": 10,
+        "covering_window_ids": [
+          "leo-orbit-02-sunlit"
+        ],
+        "duration_minutes": 10,
+        "end_hhmm": "01:50",
+        "end_minute": 110,
+        "fully_covered_minutes": true,
+        "id": "leo-orb-ff-01",
+        "merged_allowed_interval_count": 16,
+        "start_hhmm": "01:40",
+        "start_minute": 100,
+        "uncovered_minutes": 0
+      },
+      {
+        "contained_in_merged_union": true,
+        "contained_in_single_window": true,
+        "covered_minutes": 10,
+        "covering_window_ids": [
+          "leo-orbit-10-sunlit"
+        ],
+        "duration_minutes": 10,
+        "end_hhmm": "13:50",
+        "end_minute": 830,
+        "fully_covered_minutes": true,
+        "id": "leo-orb-ff-02",
+        "merged_allowed_interval_count": 16,
+        "start_hhmm": "13:40",
+        "start_minute": 820,
+        "uncovered_minutes": 0
+      }
+    ],
+    "scheduled_supervision_windows": [
+      {
+        "contained_in_merged_union": true,
+        "contained_in_single_window": true,
+        "covered_minutes": 15,
+        "covering_window_ids": [
+          "leo-orbit-02-sunlit"
+        ],
+        "duration_minutes": 15,
+        "end_hhmm": "01:50",
+        "end_minute": 110,
+        "fully_covered_minutes": true,
+        "id": "leo-orb-sup-01",
+        "merged_allowed_interval_count": 16,
+        "start_hhmm": "01:35",
+        "start_minute": 95,
+        "uncovered_minutes": 0
+      },
+      {
+        "contained_in_merged_union": true,
+        "contained_in_single_window": true,
+        "covered_minutes": 15,
+        "covering_window_ids": [
+          "leo-orbit-10-sunlit"
+        ],
+        "duration_minutes": 15,
+        "end_hhmm": "13:50",
+        "end_minute": 830,
+        "fully_covered_minutes": true,
+        "id": "leo-orb-sup-02",
+        "merged_allowed_interval_count": 16,
+        "start_hhmm": "13:35",
+        "start_minute": 815,
+        "uncovered_minutes": 0
+      }
+    ],
+    "site_id": "orbital-station"
+  },
+  "multiday_3day_storm_recovery_audit": {
+    "audit_module_ref": "audit.py",
+    "checkpoints": [
+      {
+        "as_of_day_hhmm": "D1 15:00",
+        "as_of_minute": 900,
+        "checkpoint_label": "day1_storm_onset_1500",
+        "dependency_issue_count": 0,
+        "review_queue": [],
+        "review_queue_count": 0,
+        "status_counts": {
+          "confirmed_late": 0,
+          "confirmed_on_time": 2,
+          "not_ready": 14,
+          "overdue": 0,
+          "pending": 4,
+          "unconfirmed": 0
+        }
+      },
+      {
+        "as_of_day_hhmm": "D1 15:31",
+        "as_of_minute": 931,
+        "checkpoint_label": "day1_storm_peak_1531",
+        "dependency_issue_count": 0,
+        "review_queue": [
+          "d1-bw-009-stockpile-photos",
+          "d1-bw-016-restoration-photos",
+          "d1-parcel-02",
+          "d1-parcel-03"
+        ],
+        "review_queue_count": 4,
+        "status_counts": {
+          "confirmed_late": 0,
+          "confirmed_on_time": 2,
+          "not_ready": 14,
+          "overdue": 4,
+          "pending": 0,
+          "unconfirmed": 0
+        }
+      },
+      {
+        "as_of_day_hhmm": "D1 19:19",
+        "as_of_minute": 1159,
+        "checkpoint_label": "day1_transient_late_cleared_1919",
+        "dependency_issue_count": 0,
+        "review_queue": [
+          "d1-bw-016-restoration-photos",
+          "d1-parcel-02",
+          "d1-parcel-03"
+        ],
+        "review_queue_count": 3,
+        "status_counts": {
+          "confirmed_late": 1,
+          "confirmed_on_time": 2,
+          "not_ready": 14,
+          "overdue": 3,
+          "pending": 0,
+          "unconfirmed": 0
+        }
+      },
+      {
+        "as_of_day_hhmm": "D1 20:00",
+        "as_of_minute": 1200,
+        "checkpoint_label": "day1_post_storm_2000",
+        "dependency_issue_count": 0,
+        "review_queue": [
+          "d1-bw-016-restoration-photos",
+          "d1-parcel-02",
+          "d1-parcel-03"
+        ],
+        "review_queue_count": 3,
+        "status_counts": {
+          "confirmed_late": 1,
+          "confirmed_on_time": 2,
+          "not_ready": 14,
+          "overdue": 1,
+          "pending": 0,
+          "unconfirmed": 2
+        }
+      },
+      {
+        "as_of_day_hhmm": "D2 00:00",
+        "as_of_minute": 1440,
+        "checkpoint_label": "day1_end_2400",
+        "dependency_issue_count": 0,
+        "review_queue": [
+          "d1-bw-016-restoration-photos",
+          "d1-parcel-02",
+          "d1-parcel-03"
+        ],
+        "review_queue_count": 3,
+        "status_counts": {
+          "confirmed_late": 1,
+          "confirmed_on_time": 2,
+          "not_ready": 14,
+          "overdue": 1,
+          "pending": 0,
+          "unconfirmed": 2
+        }
+      },
+      {
+        "as_of_day_hhmm": "D2 12:00",
+        "as_of_minute": 2160,
+        "checkpoint_label": "day2_extended_storm_onset_1200",
+        "dependency_issue_count": 0,
+        "review_queue": [
+          "d1-bw-016-restoration-photos",
+          "d1-parcel-02",
+          "d1-parcel-03"
+        ],
+        "review_queue_count": 3,
+        "status_counts": {
+          "confirmed_late": 1,
+          "confirmed_on_time": 4,
+          "not_ready": 8,
+          "overdue": 1,
+          "pending": 4,
+          "unconfirmed": 2
+        }
+      },
+      {
+        "as_of_day_hhmm": "D2 12:31",
+        "as_of_minute": 2191,
+        "checkpoint_label": "day2_extended_storm_peak_1231",
+        "dependency_issue_count": 0,
+        "review_queue": [
+          "d1-bw-016-restoration-photos",
+          "d2-bw-009-stockpile-photos",
+          "d2-bw-016-restoration-photos",
+          "d1-parcel-02",
+          "d1-parcel-03",
+          "d2-parcel-02",
+          "d2-parcel-03"
+        ],
+        "review_queue_count": 7,
+        "status_counts": {
+          "confirmed_late": 1,
+          "confirmed_on_time": 4,
+          "not_ready": 8,
+          "overdue": 5,
+          "pending": 0,
+          "unconfirmed": 2
+        }
+      },
+      {
+        "as_of_day_hhmm": "D2 19:19",
+        "as_of_minute": 2599,
+        "checkpoint_label": "day2_transient_late_cleared_1919",
+        "dependency_issue_count": 0,
+        "review_queue": [
+          "d1-bw-016-restoration-photos",
+          "d2-bw-016-restoration-photos",
+          "d1-parcel-02",
+          "d1-parcel-03",
+          "d2-parcel-02",
+          "d2-parcel-03"
+        ],
+        "review_queue_count": 6,
+        "status_counts": {
+          "confirmed_late": 2,
+          "confirmed_on_time": 4,
+          "not_ready": 8,
+          "overdue": 4,
+          "pending": 0,
+          "unconfirmed": 2
+        }
+      },
+      {
+        "as_of_day_hhmm": "D2 20:00",
+        "as_of_minute": 2640,
+        "checkpoint_label": "day2_post_storm_2000",
+        "dependency_issue_count": 0,
+        "review_queue": [
+          "d1-bw-016-restoration-photos",
+          "d2-bw-016-restoration-photos",
+          "d1-parcel-02",
+          "d1-parcel-03",
+          "d2-parcel-02",
+          "d2-parcel-03"
+        ],
+        "review_queue_count": 6,
+        "status_counts": {
+          "confirmed_late": 2,
+          "confirmed_on_time": 4,
+          "not_ready": 8,
+          "overdue": 2,
+          "pending": 0,
+          "unconfirmed": 4
+        }
+      },
+      {
+        "as_of_day_hhmm": "D3 00:00",
+        "as_of_minute": 2880,
+        "checkpoint_label": "day2_end_2400",
+        "dependency_issue_count": 0,
+        "review_queue": [
+          "d1-bw-016-restoration-photos",
+          "d2-bw-016-restoration-photos",
+          "d1-parcel-02",
+          "d1-parcel-03",
+          "d2-parcel-02",
+          "d2-parcel-03"
+        ],
+        "review_queue_count": 6,
+        "status_counts": {
+          "confirmed_late": 2,
+          "confirmed_on_time": 4,
+          "not_ready": 8,
+          "overdue": 2,
+          "pending": 0,
+          "unconfirmed": 4
+        }
+      },
+      {
+        "as_of_day_hhmm": "D3 07:00",
+        "as_of_minute": 3300,
+        "checkpoint_label": "day3_morning_recovery_scouts_complete_0700",
+        "dependency_issue_count": 0,
+        "review_queue": [
+          "d1-bw-016-restoration-photos",
+          "d2-bw-016-restoration-photos",
+          "d1-parcel-02",
+          "d1-parcel-03",
+          "d2-parcel-02",
+          "d2-parcel-03"
+        ],
+        "review_queue_count": 6,
+        "status_counts": {
+          "confirmed_late": 2,
+          "confirmed_on_time": 6,
+          "not_ready": 6,
+          "overdue": 2,
+          "pending": 0,
+          "unconfirmed": 4
+        }
+      },
+      {
+        "as_of_day_hhmm": "D3 10:00",
+        "as_of_minute": 3480,
+        "checkpoint_label": "day3_morning_window_end_1000",
+        "dependency_issue_count": 0,
+        "review_queue": [
+          "d1-bw-016-restoration-photos",
+          "d2-bw-016-restoration-photos",
+          "d1-parcel-02",
+          "d1-parcel-03",
+          "d2-parcel-02",
+          "d2-parcel-03"
+        ],
+        "review_queue_count": 6,
+        "status_counts": {
+          "confirmed_late": 2,
+          "confirmed_on_time": 6,
+          "not_ready": 6,
+          "overdue": 2,
+          "pending": 0,
+          "unconfirmed": 4
+        }
+      },
+      {
+        "as_of_day_hhmm": "D3 15:31",
+        "as_of_minute": 3811,
+        "checkpoint_label": "day3_storm_peak_1531",
+        "dependency_issue_count": 0,
+        "review_queue": [
+          "d1-bw-016-restoration-photos",
+          "d2-bw-016-restoration-photos",
+          "d3-bw-009-stockpile-photos",
+          "d3-bw-016-restoration-photos",
+          "d1-parcel-02",
+          "d1-parcel-03",
+          "d2-parcel-02",
+          "d2-parcel-03",
+          "d3-parcel-02",
+          "d3-parcel-03"
+        ],
+        "review_queue_count": 10,
+        "status_counts": {
+          "confirmed_late": 2,
+          "confirmed_on_time": 8,
+          "not_ready": 0,
+          "overdue": 6,
+          "pending": 0,
+          "unconfirmed": 4
+        }
+      },
+      {
+        "as_of_day_hhmm": "D3 19:19",
+        "as_of_minute": 4039,
+        "checkpoint_label": "day3_transient_late_cleared_1919",
+        "dependency_issue_count": 0,
+        "review_queue": [
+          "d1-bw-016-restoration-photos",
+          "d2-bw-016-restoration-photos",
+          "d3-bw-016-restoration-photos",
+          "d1-parcel-02",
+          "d1-parcel-03",
+          "d2-parcel-02",
+          "d2-parcel-03",
+          "d3-parcel-02",
+          "d3-parcel-03"
+        ],
+        "review_queue_count": 9,
+        "status_counts": {
+          "confirmed_late": 3,
+          "confirmed_on_time": 8,
+          "not_ready": 0,
+          "overdue": 5,
+          "pending": 0,
+          "unconfirmed": 4
+        }
+      },
+      {
+        "as_of_day_hhmm": "D3 20:00",
+        "as_of_minute": 4080,
+        "checkpoint_label": "day3_post_storm_2000",
+        "dependency_issue_count": 0,
+        "review_queue": [
+          "d1-bw-016-restoration-photos",
+          "d2-bw-016-restoration-photos",
+          "d3-bw-016-restoration-photos",
+          "d1-parcel-02",
+          "d1-parcel-03",
+          "d2-parcel-02",
+          "d2-parcel-03",
+          "d3-parcel-02",
+          "d3-parcel-03"
+        ],
+        "review_queue_count": 9,
+        "status_counts": {
+          "confirmed_late": 3,
+          "confirmed_on_time": 8,
+          "not_ready": 0,
+          "overdue": 3,
+          "pending": 0,
+          "unconfirmed": 6
+        }
+      },
+      {
+        "as_of_day_hhmm": "D4 00:00",
+        "as_of_minute": 4320,
+        "checkpoint_label": "day3_horizon_end_2400",
+        "dependency_issue_count": 0,
+        "review_queue": [
+          "d1-bw-016-restoration-photos",
+          "d2-bw-016-restoration-photos",
+          "d3-bw-016-restoration-photos",
+          "d1-parcel-02",
+          "d1-parcel-03",
+          "d2-parcel-02",
+          "d2-parcel-03",
+          "d3-parcel-02",
+          "d3-parcel-03"
+        ],
+        "review_queue_count": 9,
+        "status_counts": {
+          "confirmed_late": 3,
+          "confirmed_on_time": 8,
+          "not_ready": 0,
+          "overdue": 3,
+          "pending": 0,
+          "unconfirmed": 6
+        }
+      }
+    ],
+    "crew_review_minutes_per_s3_item_assumption": 10,
+    "day_by_day_recovery": [
+      {
+        "active_s3_queue_peak_depth": 4,
+        "backlog_drained_same_day": true,
+        "carryover_in_count": 0,
+        "carryover_out_count": 0,
+        "carryover_out_job_ids": [],
+        "crew_review_minutes_evening": 30,
+        "crew_review_minutes_morning": 0,
+        "crew_review_minutes_total": 30,
+        "cumulative_raw_audit_queue_at_storm_peak": 4,
+        "cumulative_raw_audit_queue_post_storm": 3,
+        "day_index": 1,
+        "day_label": "storm-day-1",
+        "evening_cleared_s3_job_ids": [
+          "d1-bw-016-restoration-photos",
+          "d1-parcel-02",
+          "d1-parcel-03"
+        ],
+        "full_backlog_drain_hours_from_storm_end": "1",
+        "full_backlog_drain_minutes_from_storm_end": 60,
+        "morning_cleared_carryover_job_ids": [],
+        "new_persistent_s3_exception_count": 3,
+        "new_persistent_s3_job_ids": [
+          "d1-bw-016-restoration-photos",
+          "d1-parcel-02",
+          "d1-parcel-03"
+        ],
+        "prior_day_backlog_drain_minutes_from_storm_end": null,
+        "same_day_backlog_drain_minutes_from_storm_end": 60,
+        "storm_duration_hours": "4",
+        "storm_duration_minutes": 240,
+        "storm_window_day_hhmm": "15:00-19:00",
+        "transient_confirmed_late_cleared_at_minute": 1159,
+        "transient_confirmed_late_job_ids": [
+          "d1-bw-009-stockpile-photos"
+        ]
+      },
+      {
+        "active_s3_queue_peak_depth": 4,
+        "backlog_drained_same_day": false,
+        "carryover_in_count": 0,
+        "carryover_out_count": 2,
+        "carryover_out_job_ids": [
+          "d2-parcel-02",
+          "d2-parcel-03"
+        ],
+        "crew_review_minutes_evening": 10,
+        "crew_review_minutes_morning": 0,
+        "crew_review_minutes_total": 10,
+        "cumulative_raw_audit_queue_at_storm_peak": 7,
+        "cumulative_raw_audit_queue_post_storm": 6,
+        "day_index": 2,
+        "day_label": "storm-day-2",
+        "evening_cleared_s3_job_ids": [
+          "d2-bw-016-restoration-photos"
+        ],
+        "full_backlog_drain_hours_from_storm_end": "13.333333",
+        "full_backlog_drain_minutes_from_storm_end": 800,
+        "morning_cleared_carryover_job_ids": [],
+        "new_persistent_s3_exception_count": 3,
+        "new_persistent_s3_job_ids": [
+          "d2-bw-016-restoration-photos",
+          "d2-parcel-02",
+          "d2-parcel-03"
+        ],
+        "prior_day_backlog_drain_minutes_from_storm_end": null,
+        "same_day_backlog_drain_minutes_from_storm_end": null,
+        "storm_duration_hours": "7",
+        "storm_duration_minutes": 420,
+        "storm_window_day_hhmm": "12:00-19:00",
+        "transient_confirmed_late_cleared_at_minute": 2599,
+        "transient_confirmed_late_job_ids": [
+          "d2-bw-009-stockpile-photos"
+        ]
+      },
+      {
+        "active_s3_queue_peak_depth": 4,
+        "backlog_drained_same_day": true,
+        "carryover_in_count": 2,
+        "carryover_out_count": 0,
+        "carryover_out_job_ids": [],
+        "crew_review_minutes_evening": 30,
+        "crew_review_minutes_morning": 20,
+        "crew_review_minutes_total": 50,
+        "cumulative_raw_audit_queue_at_storm_peak": 10,
+        "cumulative_raw_audit_queue_post_storm": 9,
+        "day_index": 3,
+        "day_label": "storm-day-3",
+        "evening_cleared_s3_job_ids": [
+          "d3-bw-016-restoration-photos",
+          "d3-parcel-02",
+          "d3-parcel-03"
+        ],
+        "full_backlog_drain_hours_from_storm_end": "1",
+        "full_backlog_drain_minutes_from_storm_end": 60,
+        "morning_cleared_carryover_job_ids": [
+          "d2-parcel-02",
+          "d2-parcel-03"
+        ],
+        "new_persistent_s3_exception_count": 3,
+        "new_persistent_s3_job_ids": [
+          "d3-bw-016-restoration-photos",
+          "d3-parcel-02",
+          "d3-parcel-03"
+        ],
+        "prior_day_backlog_drain_minutes_from_storm_end": 800,
+        "same_day_backlog_drain_minutes_from_storm_end": 60,
+        "storm_duration_hours": "4",
+        "storm_duration_minutes": 240,
+        "storm_window_day_hhmm": "15:00-19:00",
+        "transient_confirmed_late_cleared_at_minute": 4039,
+        "transient_confirmed_late_job_ids": [
+          "d3-bw-009-stockpile-photos"
+        ]
+      }
+    ],
+    "handoffs_bytes": 1171,
+    "handoffs_file": "handoffs.json",
+    "handoffs_sha256": "f3989d733fee95ce56bdea8fb51b67bf4c2ef7095d7db54fc7ff986312323f4d",
+    "handoffs_untouched": true,
+    "horizon_days": 3,
+    "horizon_hours": 72,
+    "horizon_minutes": 4320,
+    "human_adjudication_required": true,
+    "max_backlog_drain_hours_from_storm_end": "13.333333",
+    "max_backlog_drain_minutes_from_storm_end": 800,
+    "peak_crew_review_day": "storm-day-3",
+    "peak_crew_review_minutes_per_day": 50,
+    "peak_cumulative_raw_audit_queue_depth": 10,
+    "queue_deltas": {
+      "day1_peak_to_day1_post_storm": {
+        "cleared": [
+          "d1-bw-009-stockpile-photos"
+        ],
+        "entered": [],
+        "still_queued": [
+          "d1-bw-016-restoration-photos",
+          "d1-parcel-02",
+          "d1-parcel-03"
+        ]
+      },
+      "day1_post_storm_to_day2_peak": {
+        "cleared": [],
+        "entered": [
+          "d2-bw-009-stockpile-photos",
+          "d2-bw-016-restoration-photos",
+          "d2-parcel-02",
+          "d2-parcel-03"
+        ],
+        "still_queued": [
+          "d1-bw-016-restoration-photos",
+          "d1-parcel-02",
+          "d1-parcel-03"
+        ]
+      },
+      "day2_peak_to_day2_post_storm": {
+        "cleared": [
+          "d2-bw-009-stockpile-photos"
+        ],
+        "entered": [],
+        "still_queued": [
+          "d1-bw-016-restoration-photos",
+          "d2-bw-016-restoration-photos",
+          "d1-parcel-02",
+          "d1-parcel-03",
+          "d2-parcel-02",
+          "d2-parcel-03"
+        ]
+      },
+      "day2_post_storm_to_day3_peak": {
+        "cleared": [],
+        "entered": [
+          "d3-bw-009-stockpile-photos",
+          "d3-bw-016-restoration-photos",
+          "d3-parcel-02",
+          "d3-parcel-03"
+        ],
+        "still_queued": [
+          "d1-bw-016-restoration-photos",
+          "d2-bw-016-restoration-photos",
+          "d1-parcel-02",
+          "d1-parcel-03",
+          "d2-parcel-02",
+          "d2-parcel-03"
+        ]
+      },
+      "day3_peak_to_day3_horizon_end": {
+        "cleared": [
+          "d3-bw-009-stockpile-photos"
+        ],
+        "entered": [],
+        "still_queued": [
+          "d1-bw-016-restoration-photos",
+          "d2-bw-016-restoration-photos",
+          "d3-bw-016-restoration-photos",
+          "d1-parcel-02",
+          "d1-parcel-03",
+          "d2-parcel-02",
+          "d2-parcel-03",
+          "d3-parcel-02",
+          "d3-parcel-03"
+        ]
+      }
+    },
+    "recovery_and_review_storm_collision_count": 0,
+    "recovery_and_review_storm_collisions": [],
+    "shifted_handoffs_count": 9,
+    "software_auto_clears_unconfirmed_or_overdue": false,
+    "total_crew_review_hours_72h": "1.5",
+    "total_crew_review_minutes_72h": 90,
+    "total_jobs_audited_72h": 20,
+    "unmodified_audit_document_invoked": true
+  },
+  "oce_wo_drn_001_headroom_hours_per_week": "0.480382",
+  "physical_flight_ready": false,
+  "physical_operation_authorized": false,
+  "repo": "aerial-workload-study",
+  "resolved_gates": [],
+  "resolves_human_gate": false,
+  "scenario_id": "settlement-007",
+  "scenario_sha256": "c116fd948ed6bd31aa4b4f4145330ab20ae06b77cb656273a021050c145ab475",
+  "schema": "aerial-multiday-recovery-and-16orbit-leo-audit/1",
+  "site_approved": false,
+  "sources": [
+    "examples/settlement-007/scenario.json",
+    "audit.py",
+    "handoffs.json",
+    "examples/habitat-orbital-resource-exploration.json",
+    "settlement_multisite.py"
+  ],
+  "summary": {
+    "check_window_contained_zero_double_counting_verified": true,
+    "day1_active_s3_peak_depth": 4,
+    "day2_active_s3_peak_depth": 4,
+    "day2_carryover_out_count": 2,
+    "day2_full_backlog_drain_minutes": 800,
+    "day3_active_s3_peak_depth": 4,
+    "legacy_s006_coarse_aliasing_collisions_detected": 4,
+    "leo_16orbit_eclipse_collisions": 0,
+    "leo_16orbit_eclipse_counterfactual_collisions": 3,
+    "leo_16orbit_s0_downlink_count_per_day": 18,
+    "oce_wo_drn_001_headroom_hours_per_week": "0.480382",
+    "orbital_station_multisite_line_range": "645-679",
+    "peak_crew_review_day": "storm-day-3",
+    "peak_crew_review_minutes_per_day": 50,
+    "peak_cumulative_raw_audit_queue_depth": 10,
+    "software_auto_clears_unconfirmed_or_overdue": false,
+    "total_unmitigated_collisions": 0
+  },
+  "sustainability": "not_assessed",
+  "synthetic": true,
+  "synthetic_epoch_utc": "2026-12-03T00:00:00Z",
+  "zone_id": "drone-ops"
+}
