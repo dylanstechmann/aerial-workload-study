@@ -40,15 +40,15 @@ distinct durations (`11.0` s vs `12.0` s) and GPX/evidence/coverage digests:
 - Generator commands, run verbatim from the `follow-me-drone-agent` root:
 
   ```sh
-  PYTHONPATH=src /usr/bin/python3 -B -m follow_me.survey_receipt \
+  PYTHONPATH=src python3 -B -m follow_me.survey_receipt \
     --fixture bunker-corridor-gap-cluster \
-    --evidence-out /workspace/aerial-workload-study/examples/gap-cluster-survey-evidence.json \
-    --coverage-out /workspace/aerial-workload-study/examples/gap-cluster-survey-coverage.json
+    --evidence-out ../aerial-workload-study/examples/gap-cluster-survey-evidence.json \
+    --coverage-out ../aerial-workload-study/examples/gap-cluster-survey-coverage.json
 
-  PYTHONPATH=src /usr/bin/python3 -B -m follow_me.survey_receipt \
+  PYTHONPATH=src python3 -B -m follow_me.survey_receipt \
     --fixture bunker-corridor-gap-spread \
-    --evidence-out /workspace/aerial-workload-study/examples/gap-spread-survey-evidence.json \
-    --coverage-out /workspace/aerial-workload-study/examples/gap-spread-survey-coverage.json
+    --evidence-out ../aerial-workload-study/examples/gap-spread-survey-evidence.json \
+    --coverage-out ../aerial-workload-study/examples/gap-spread-survey-coverage.json
   ```
 
 - `examples/gap-cluster-survey-evidence.json` (899 bytes, `bunker-corridor-gap-cluster-survey`, `duration_s: 11.0`):
@@ -108,3 +108,73 @@ values per step) with no coordinates, paths, ticks, or absolute timestamps. It
 is used only by this repository's offline `habitat-site` examples and tests. A
 later consumer must not treat it as a site assessment, survey control, gate
 acceptance, flight evidence, or physical-operation authorization.
+
+## Farm screenhouse-yard gap pair and agriculture-yard target
+
+Two aggregate-only synthetic files were generated verbatim from
+`follow-me-drone-agent` for the `farm-screenhouse-yard-gap` fixture
+(`fixes: 11`, `skipped: 2`, `duration_s: 12.0`, `gap_threshold_s: 2.0`,
+`max_inter_fix_gap_s: 3.0`, `gap_count_over_threshold: 1`,
+`has_unlocated_skips: true`) alongside an original minimal standalone
+`agriculture-yard` target fixture so the full agriculture-yard chain runs
+offline without reading sibling repositories:
+
+- Producer repository: `follow-me-drone-agent` (sibling checkout, read only here)
+- Producer HEAD: `394f43eb2ebb56acbe69dbd1e8d9ac6d1e794715`
+- Generated: 2026-12-08 (agent run; owner review pending)
+- Generator command, run verbatim from the `follow-me-drone-agent` root:
+
+  ```sh
+  PYTHONPATH=src python3 -B -m follow_me.survey_receipt \
+    --fixture farm-screenhouse-yard-gap \
+    --evidence-out ../aerial-workload-study/examples/farm-gap-survey-evidence.json \
+    --coverage-out ../aerial-workload-study/examples/farm-gap-survey-coverage.json
+  ```
+
+- `examples/farm-gap-survey-evidence.json` (913 bytes, `farm-screenhouse-yard-gap-survey`, `duration_s: 12.0`):
+  - SHA-256: `0134ab87d1b94af3bc8bea17ec35553b22109ea71d2fba404b421cc04d6ef140`
+  - Embedded `receipt_sha256`: `b34aa67e0723464e491b619b842976ddc94ca3b93ec28b597fe45149fbd67262`
+  - Embedded `trace_sha256`: `b1807760916f96c5979d26d13469a8d26fc828d288cbf25a6fa77bdca6ef82a0`
+- `examples/farm-gap-survey-coverage.json` (594 bytes, `farm-screenhouse-yard-gap-survey`, `domain_target: agriculture-yard`):
+  - SHA-256: `3a174f6f03de6bc2136bc0c5303ddb0f687f6806afbe74a9af5f1df014228971`
+  - Embedded `gpx_sha256`: `54a8e3baabcdcc99a813410fe4e4c8e394c34808549d35d6b13c8df43757365c`
+  - Embedded `evidence_sha256`: `0134ab87d1b94af3bc8bea17ec35553b22109ea71d2fba404b421cc04d6ef140`
+- `examples/agriculture-yard-target.json` (642 bytes): original minimal standalone
+  synthetic target artifact (`synthetic-farm-yard-energy/1`, `BF-001`,
+  `screenhouse_area_m2: 300`, `controls_robot: false`, `site_approved: false`,
+  `coverage_gaps_located: false`, `synthetic: true`), omitting optional
+  sibling-repo report digests so offline runs stay self-contained:
+  - SHA-256: `c3bff86b683f883b976bb1c0162c052504aae85e3ce036b5e9ddc1384518cffc`
+
+## Multi-job sequential retrieval handoffs
+
+`examples/multi-job-retrieval-handoffs.json` (1313 bytes) is a vendored
+`synthetic-aerial-handoffs/1` multi-job sequential handoff document generated
+verbatim from four object-only synthetic retrieval presets in
+`follow-me-drone-agent` (`soccer_land`, `soccer_water`, `indoor_soda`,
+`pennyboard_land`) to exercise `audit.py --as-of` and `--compare-from` across
+chained `depends_on` edges (`retrieval-01` -> `retrieval-02` -> `retrieval-03`
+-> `retrieval-04`) with `evidence_recorded: false` on every handoff:
+
+- Producer repository: `follow-me-drone-agent` (sibling checkout, read only here)
+- Producer HEAD: `394f43eb2ebb56acbe69dbd1e8d9ac6d1e794715`
+- Generated: 2026-12-08 (agent run; owner review pending)
+- Generator command, run verbatim from the `follow-me-drone-agent` root:
+
+  ```sh
+  PYTHONPATH=src python3 -B -m follow_me.handoff batch-convert \
+    --presets soccer_land soccer_water indoor_soda pennyboard_land \
+    --sequential \
+    --due-minute 15 \
+    --stagger-minutes 10 \
+    --due-step-minutes 10 \
+    --scenario-id retrieval-batch-01 \
+    --job-prefix retrieval \
+    --output ../aerial-workload-study/examples/multi-job-retrieval-handoffs.json
+  ```
+
+- File size: 1313 bytes
+- SHA-256: `984340cd386754326bc0af14088ee6b63c0e3182a5402a29ec9f19735d24c017`
+- Contains anonymous job IDs, relative minutes, `depends_on` links, and
+  `evidence_recorded: false` only — no coordinates, paths, people, or real
+  flight/delivery claims.

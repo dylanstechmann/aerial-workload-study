@@ -64,7 +64,7 @@ python3 -B settlement_multisite.py validate \
 Read-only hub validation against `habitat-resource-sandbox`:
 
 ```bash
-python3 -B /workspace/habitat-resource-sandbox/settlement_multisite.py \
+python3 -B ../habitat-resource-sandbox/settlement_multisite.py \
   validate-contribution examples/settlement-002/contribution.json
 ```
 

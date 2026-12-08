@@ -208,15 +208,15 @@ then terminal read-only `humanoid-robotics` HEAD
 
 ```sh
 # 1. Producer outputs (from follow-me-drone-agent)
-PYTHONPATH=src /usr/bin/python3 -B -m follow_me.survey_receipt \
+PYTHONPATH=src python3 -B -m follow_me.survey_receipt \
   --fixture bunker-corridor-gap-cluster \
-  --evidence-out /workspace/aerial-workload-study/examples/gap-cluster-survey-evidence.json \
-  --coverage-out /workspace/aerial-workload-study/examples/gap-cluster-survey-coverage.json
+  --evidence-out ../aerial-workload-study/examples/gap-cluster-survey-evidence.json \
+  --coverage-out ../aerial-workload-study/examples/gap-cluster-survey-coverage.json
 
-PYTHONPATH=src /usr/bin/python3 -B -m follow_me.survey_receipt \
+PYTHONPATH=src python3 -B -m follow_me.survey_receipt \
   --fixture bunker-corridor-gap-spread \
-  --evidence-out /workspace/aerial-workload-study/examples/gap-spread-survey-evidence.json \
-  --coverage-out /workspace/aerial-workload-study/examples/gap-spread-survey-coverage.json
+  --evidence-out ../aerial-workload-study/examples/gap-spread-survey-evidence.json \
+  --coverage-out ../aerial-workload-study/examples/gap-spread-survey-coverage.json
 
 # 2. Aerial domain provenance, minute-25 audit, and simulated review decision
 #    (repeat with gap-spread-* and --job-id gap-spread-01)
@@ -241,7 +241,7 @@ python3 -B review_decision.py \
   --out /tmp/gap-cluster-decision.json
 
 # 3. Terminal humanoid-robotics inert custody check (read-only)
-PYTHONPATH=/workspace/humanoid-robotics/src python3 -B -m humanoid_robotics \
+PYTHONPATH=../humanoid-robotics/src python3 -B -m humanoid_robotics \
   audit-custody /tmp/gap-cluster-decision.json
 ```
 
@@ -282,5 +282,30 @@ flag. The report preserves `controls_robot: false`,
 `physical_operation_authorized: false`, `resolves_human_gate: false`, and
 `human_review_still_required: true`; the artifact remains an invented
 simulation record, not a site assessment, survey control, or flight evidence.
-`batch_domain_rollup.py` still accepts only the three original target modes, so
-habitat-site receipts are not yet part of a batch rollup.
+`batch_domain_rollup.py` (`synthetic-aerial-domain-rollup/1`) stays frozen at the
+three original target modes to preserve pinned `settlement-001` digests. Use the
+additive `domain_rollup_v2.py` (`synthetic-aerial-domain-rollup/2`) to roll up
+receipts across all four target modes (`oce-humanoid-work-packages`,
+`agriculture-yard`, `humanoid-workspace`, and `habitat-site`), including minimal
+optional target metadata and strict `band_m`, `degraded_s`, `farmReportSha256`,
+and `target`/`source` consistency checks.
+
+## Standalone farm-gap and multi-job retrieval handoff chains
+
+Two additional standalone offline fixture chains live under `examples/` (with
+digests and portable producer commands recorded in
+[examples/PROVENANCE.md](../examples/PROVENANCE.md)):
+
+1. **Farm screenhouse-yard gap (`agriculture-yard`):**
+   `examples/farm-gap-survey-evidence.json`,
+   `examples/farm-gap-survey-coverage.json`, and
+   `examples/agriculture-yard-target.json` run end-to-end through
+   `domain_survey_evidence.py` -> `domain_rollup_v2.py` -> `audit.py` ->
+   `review_decision.py` with `skipped: 2`, keeping `has_skipped_points: true`,
+   `evidence_recorded: false`, `status: "unconfirmed"`, `site_approved: false`,
+   `coverage_gaps_located: false`, and `human_review_still_required: true`.
+2. **Multi-job sequential retrieval handoffs:**
+   `examples/multi-job-retrieval-handoffs.json` exercises `audit.py --as-of` and
+   `--compare-from` across four sequentially chained `depends_on` jobs
+   (`retrieval-01` -> `retrieval-02` -> `retrieval-03` -> `retrieval-04`),
+   flagging `unconfirmed_prerequisite` issues as unconfirmed handoffs accrue.

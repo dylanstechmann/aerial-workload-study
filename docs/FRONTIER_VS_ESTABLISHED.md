@@ -1,0 +1,34 @@
+# Frontier versus established evidence
+
+**Evidence date: 2026-12-08.**
+
+This boundary records what agent-run offline software checks actually reproduced in this repository. It does not turn synthetic bookkeeping into flight, survey, safety, workload, or operational evidence, and no owner review is recorded.
+
+## Established: reproduced offline software behavior
+
+On wave branch `agy/audit-hardening-001` branched from `agy/settlement-007` (`501a008`; `origin/main` untouched), offline pure-stdlib checks reproduced:
+
+- `python3 -B -m unittest discover -v`: **165 tests passed** (0 failures, 0 errors), covering:
+  - `audit.py` snapshot boundaries (`--as-of`), review-queue deltas (`--compare-from`), prerequisite DAG validation, delayed evidence receipts, and hardened CLI JSON input handling (`O_NOFOLLOW`, `O_NONBLOCK` FIFO/non-regular/dangling-symlink rejection, 1 MB byte cap, duplicate JSON key rejection, `NaN`/`Infinity`/overflowing-float rejection, >4300-digit integer rejection, `RecursionError` handling, and `allow_nan=False` serialization).
+  - `oce_evidence.py`, `survey_evidence.py`, `domain_survey_evidence.py`, `review_decision.py`, and frozen v1 `batch_domain_rollup.py` (all pinned digests preserved byte-identically).
+  - Additive `domain_rollup_v2.py` (`synthetic-aerial-domain-rollup/2`) across all four target modes (`oce-humanoid-work-packages`, `agriculture-yard`, `humanoid-workspace`, `habitat-site`), split required/optional target metadata, ordered `band_m` and `degraded_s == seconds_in_mode["degraded"]` enforcement on both `survey` and OCE `evidence` rows, exact `BW-015`/`BW-019`/`BW-020` OCE evidence coverage, full `dependency_scope.register_comparison` and `canonical_schedule_completeness` cross-validation, all-or-nothing producer coverage and inter-fix gap consistency checks, `-0.0` canonicalization, `farmReportSha256` digest validation, and `target`/`source` metadata agreement.
+  - Standalone offline chains for vendored `examples/farm-gap-survey-evidence.json`, `examples/farm-gap-survey-coverage.json`, `examples/agriculture-yard-target.json`, and `examples/multi-job-retrieval-handoffs.json`.
+  - Parameterized `sensitivity_sweep.py` (`synthetic-aerial-sensitivity-sweep/1`) built on unmodified `audit.audit_document()` without mutating `handoffs.json` or `settlement-007` artifacts, preserving `depends_on` edges and optional `evidence_minute` receipts across custom handoff inputs, enforcing non-auto-clear invariants, and verified for exact baseline parity with `examples/settlement-007/multiday-recovery-and-16orbit-leo-audit.json` at `10 min/item` and `16 orbits / 40% eclipse`.
+  - Deterministic offline HTML generation via `build_explorer.py --check` (with non-blocking bounded regular-file `--check` I/O rejecting symlinks, directories, and FIFOs) against `docs/index.html` (105,461 bytes, `sha256=a1d8c687a50b8b35d1189bc3cfeccf7e804138fd7d9d7957fb4630fc1d54779a`, strict `default-src 'none'` CSP, zero external URLs/CDNs, and JS-vs-Python `audit.py` parity verified under Node.js across all embedded fixtures and cutoffs).
+  - All `settlement-001` through `settlement-007` emitters and validators (`settlement_007_dispatch_audit.py check` and `settlement_007_contribution.py check` OK).
+- Offline headless Chromium check (Chromium 1247) and visual screenshot review against `file://.../docs/index.html`: passed with `0` page errors, `0` console errors, `0` non-`file://` network requests, `0` SVG text overlaps or viewBox clips across all fixtures/slider extremes/16 storm checkpoints, `0 px` horizontal overflow across the viewport and all 6 data tables at `1280x900` desktop (`0 px` viewport overflow at `390x844` mobile), active preset `aria-pressed` state, and `<meta name="color-scheme">` theme sync verified across light and dark modes.
+- Pin-preservation verification confirmed unchanged SHA-256 digests for `batch_domain_rollup.py` (`0ef4aef4...`), `review_decision.py` (`eb3f3165...`), `domain_survey_evidence.py` (`5d866fb0...`), `examples/settlement-001/dispatch-queue.json` (`4921d828...`), `handoffs.json` (`f3989d73...`), `examples/survey-evidence.json` (`e75cb33a...`), and all `examples/settlement-001..007/*` fixtures.
+
+These checks establish only deterministic offline JSON/HTML bookkeeping on the declared synthetic fixtures in the tested environment.
+
+## Frontier / not established
+
+- **Flight, hardware, and physical operations:** No aircraft, drone, free-flyer, battery pack, ground control station, or robot is controlled, built, flown, or physically validated (`controls_flight: false`, `controls_robot: false`, `physical_flight_ready: false`, `physical_operation_authorized: false`).
+- **Survey control, construction acceptance, and human gates:** No topographic survey control, coverage-gap localization, inspection sign-off, construction authorization, or specialist acceptance is performed. Every `BG-001` through `BG-015` quality gate remains `UNRESOLVED` (`resolves_human_gate: false`, `human_review_still_required: true`).
+- **Real weather, RF, orbital, and site conditions:** Convective storm durations, crew S3 review times (`5..20 min/item`), 16-orbit LEO sunlit/eclipse windows, and farm/habitat targets are declared synthetic assumptions — not field measurements, meteorological forecasts, orbital ephemerides, or site approvals (`site_approved: false`, `sustainability: "not_assessed"`).
+- **Human workload & ergonomics:** Queue depth and review-minute margins are arithmetic bookkeeping; they do not validate real operator cognitive load, fatigue, shift scheduling, or safety procedures.
+- **Owner review:** All Wave B analyses and artifacts are agent-run; owner review remains pending.
+
+## Update when evidence changes
+
+Update this document whenever new evidence changes one of these boundaries. Record the date, exact command or procedure, software revision or branch, fixture identity, measured result, and limitations. Move an item into **Established** only when the cited result has actually been reproduced; otherwise keep it in **Frontier / not established** with the remaining gap. Never infer flight safety, survey control, gate closure, or operational readiness from offline software bookkeeping.

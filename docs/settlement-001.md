@@ -61,7 +61,7 @@ python3 -B settlement_contribution.py dispatch-queue \
 Read-only hub validation against `habitat-resource-sandbox`:
 
 ```bash
-python3 -B /workspace/habitat-resource-sandbox/settlement.py \
+python3 -B ../habitat-resource-sandbox/settlement.py \
   validate-contribution examples/settlement-001/contribution.json
 ```
 

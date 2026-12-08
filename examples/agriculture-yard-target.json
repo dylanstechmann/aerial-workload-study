@@ -1,0 +1,18 @@
+{
+  "campus": {
+    "screenhouse_area_m2": 300
+  },
+  "component": {
+    "component_id": "BF-001"
+  },
+  "controls_robot": false,
+  "coverage_gaps_located": false,
+  "notice": "Original minimal synthetic agriculture dry-yard / screenhouse target fixture for offline domain_survey_evidence.py and domain_rollup_v2.py testing only. Never approves a site, locates coverage gaps, or authorizes robot or flight operation.",
+  "scenario": {
+    "name": "synthetic-farm-screenhouse-yard"
+  },
+  "schema": "synthetic-farm-yard-energy/1",
+  "site_approved": false,
+  "synthetic": true,
+  "task": "above-ground dry-yard screenhouse survey rehearsal"
+}

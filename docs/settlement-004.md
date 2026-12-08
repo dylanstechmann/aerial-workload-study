@@ -61,7 +61,7 @@ python3 -B settlement_004_contract.py validate-contribution \
 Read-only hub validation against `habitat-resource-sandbox`:
 
 ```bash
-python3 -B /workspace/habitat-resource-sandbox/settlement_004_contract.py \
+python3 -B ../habitat-resource-sandbox/settlement_004_contract.py \
   validate-contribution examples/settlement-004/operations-contribution.json \
   --scenario examples/settlement-004/scenario.json \
   --repo-root .
