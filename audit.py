@@ -4,12 +4,16 @@ import argparse
 from collections import Counter
 from graphlib import CycleError, TopologicalSorter
 import json
+import math
+import os
 from pathlib import Path
 import re
+import stat
 
 
 SCHEMA_ID = "synthetic-aerial-handoffs/1"
 MAX_MINUTE = 10_080
+MAX_LOG_BYTES = 1_000_000
 
 
 def object_fields(value, field, required, optional=()):
@@ -218,6 +222,66 @@ def validate_document(data):
     audit_document(data)
 
 
+def _no_duplicate_keys(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"duplicate JSON key: {key}")
+        result[key] = value
+    return result
+
+
+def _reject_constant(value):
+    raise ValueError(f"nonstandard JSON number: {value}")
+
+
+def _finite_float(text):
+    value = float(text)
+    if not math.isfinite(value):
+        raise ValueError(f"nonfinite JSON number: {text}")
+    return value
+
+
+def _read_json_file(path, label="handoff log", maximum=MAX_LOG_BYTES):
+    """Read one bounded regular non-symlink JSON file without duplicate keys or nonfinite numbers."""
+    try:
+        if stat.S_ISLNK(os.lstat(path).st_mode):
+            raise ValueError(f"{label} must be a regular file")
+    except OSError as exc:
+        raise ValueError(f"{label} must be a readable regular file") from exc
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        descriptor = os.open(path, flags)
+    except OSError as exc:
+        raise ValueError(f"{label} must be a readable regular file") from exc
+    try:
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            raise ValueError(f"{label} must be a regular file")
+        chunks = []
+        remaining = maximum + 1
+        while remaining:
+            chunk = os.read(descriptor, remaining)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            remaining -= len(chunk)
+        payload = b"".join(chunks)
+    finally:
+        os.close(descriptor)
+    if len(payload) > maximum:
+        raise ValueError(f"{label} exceeds the {maximum}-byte input limit")
+    try:
+        text = payload.decode("utf-8")
+        return json.loads(
+            text,
+            object_pairs_hook=_no_duplicate_keys,
+            parse_constant=_reject_constant,
+            parse_float=_finite_float,
+        )
+    except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as exc:
+        raise ValueError(f"malformed {label} JSON: {exc}") from exc
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("log", type=Path)
@@ -233,7 +297,7 @@ def main():
             minute(args.as_of, "as_of")
             if args.compare_from > args.as_of:
                 raise ValueError("--compare-from must be at or before --as-of")
-        data = json.loads(args.log.read_text(encoding="utf-8"))
+        data = _read_json_file(args.log, "handoff log", MAX_LOG_BYTES)
         audits = audit_document(data, as_of=args.as_of)
         if args.compare_from is not None:
             for scenario, current in zip(data["scenarios"], audits):
@@ -246,7 +310,7 @@ def main():
         report["as_of_minute"] = args.as_of
     if args.compare_from is not None:
         report["compare_from_minute"] = args.compare_from
-    print(json.dumps(report, indent=2))
+    print(json.dumps(report, indent=2, allow_nan=False))
 
 
 if __name__ == "__main__":

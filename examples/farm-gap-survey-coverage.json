@@ -1,0 +1,17 @@
+{
+  "aggregate_only_scope": true,
+  "controls_robot_or_flight": false,
+  "domain_target": "agriculture-yard",
+  "duration_s": 12.0,
+  "evidence_sha256": "0134ab87d1b94af3bc8bea17ec35553b22109ea71d2fba404b421cc04d6ef140",
+  "fixes": 11,
+  "fixture_id": "farm-screenhouse-yard-gap-survey",
+  "gap_count_over_threshold": 1,
+  "gap_threshold_s": 2.0,
+  "gpx_sha256": "54a8e3baabcdcc99a813410fe4e4c8e394c34808549d35d6b13c8df43757365c",
+  "has_unlocated_skips": true,
+  "max_inter_fix_gap_s": 3.0,
+  "resolves_human_gate": false,
+  "schema": "follow-me-synthetic-survey-coverage/1",
+  "skipped": 2
+}

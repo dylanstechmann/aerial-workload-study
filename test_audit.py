@@ -1,11 +1,13 @@
 import copy
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import unittest
 
-from audit import SCHEMA_ID, audit, audit_document, validate_document
+from audit import MAX_LOG_BYTES, SCHEMA_ID, audit, audit_document, validate_document
 
 
 FIXTURES = Path(__file__).parent
@@ -319,6 +321,158 @@ class DocumentValidationTests(unittest.TestCase):
         validate_document(document)
         report = audit_document(document, as_of=10080)
         self.assertEqual([job["jobs"][0]["status"] for job in report], ["confirmed_on_time", "confirmed_on_time"])
+
+
+class CLIHardeningTests(unittest.TestCase):
+    def _run_cli(self, *args):
+        return subprocess.run(
+            [sys.executable, "-B", str(FIXTURES / "audit.py"), *args],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    def test_valid_cli_outputs_preserve_expected_format(self):
+        for fixture, extra in (
+            ("handoffs.json", []),
+            ("handoffs.json", ["--as-of", "50"]),
+            ("handoffs-with-dependencies.json", ["--as-of", "55"]),
+            ("handoffs-with-delayed-evidence.json", ["--compare-from", "41", "--as-of", "42"]),
+        ):
+            with self.subTest(fixture=fixture, extra=extra):
+                result = self._run_cli(str(FIXTURES / fixture), *extra)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                parsed = json.loads(result.stdout)
+                self.assertEqual(parsed["data_kind"], "synthetic")
+                self.assertEqual(result.stdout, json.dumps(parsed, indent=2, allow_nan=False) + "\n")
+
+    def test_cli_rejects_symlinks_nonregular_and_missing_files(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            target = root / "valid.json"
+            target.write_bytes((FIXTURES / "handoffs.json").read_bytes())
+            link = root / "link.json"
+            os.symlink(target, link)
+
+            sym = self._run_cli(str(link))
+            self.assertEqual(sym.returncode, 2)
+            self.assertIn("regular file", sym.stderr)
+            self.assertNotIn("Traceback", sym.stderr)
+
+            subdir = root / "subdir"
+            subdir.mkdir()
+            directory_res = self._run_cli(str(subdir))
+            self.assertEqual(directory_res.returncode, 2)
+            self.assertIn("regular file", directory_res.stderr)
+            self.assertNotIn("Traceback", directory_res.stderr)
+
+            missing = self._run_cli(str(root / "does-not-exist.json"))
+            self.assertEqual(missing.returncode, 2)
+            self.assertIn("readable regular file", missing.stderr)
+            self.assertNotIn("Traceback", missing.stderr)
+
+            dangling = root / "dangling-link.json"
+            os.symlink(root / "missing-target.json", dangling)
+            dangling_res = self._run_cli(str(dangling))
+            self.assertEqual(dangling_res.returncode, 2)
+            self.assertIn("regular file", dangling_res.stderr)
+            self.assertNotIn("Traceback", dangling_res.stderr)
+
+            if hasattr(os, "mkfifo"):
+                fifo = root / "fifo.json"
+                os.mkfifo(fifo)
+                fifo_res = subprocess.run(
+                    [sys.executable, "-B", str(FIXTURES / "audit.py"), str(fifo)],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    timeout=5,
+                )
+                self.assertEqual(fifo_res.returncode, 2)
+                self.assertIn("regular file", fifo_res.stderr)
+                self.assertNotIn("Traceback", fifo_res.stderr)
+
+    def test_cli_rejects_oversized_duplicate_keys_nonfinite_and_malformed_json(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+
+            oversized = root / "oversized.json"
+            oversized.write_bytes(b" " * (MAX_LOG_BYTES + 1))
+            over_res = self._run_cli(str(oversized))
+            self.assertEqual(over_res.returncode, 2)
+            self.assertIn("byte input limit", over_res.stderr)
+            self.assertNotIn("Traceback", over_res.stderr)
+
+            cases = (
+                (
+                    "top-level-dup",
+                    '{"schema":"synthetic-aerial-handoffs/1","schema":"synthetic-aerial-handoffs/1","scenarios":[]}',
+                    "duplicate JSON key: schema",
+                ),
+                (
+                    "nested-dup",
+                    '{"schema":"synthetic-aerial-handoffs/1","scenarios":[{"id":"s","jobs":[{"id":"j","ready_minute":0,"ready_minute":1,"due_minute":5}],"handoffs":[]}]}',
+                    "duplicate JSON key: ready_minute",
+                ),
+                (
+                    "nan-token",
+                    '{"schema":"synthetic-aerial-handoffs/1","scenarios":[{"id":"s","jobs":[{"id":"j","ready_minute":NaN,"due_minute":5}],"handoffs":[]}]}',
+                    "nonstandard JSON number: NaN",
+                ),
+                (
+                    "infinity-token",
+                    '{"schema":"synthetic-aerial-handoffs/1","scenarios":[{"id":"s","jobs":[{"id":"j","ready_minute":Infinity,"due_minute":5}],"handoffs":[]}]}',
+                    "nonstandard JSON number: Infinity",
+                ),
+                (
+                    "neg-infinity-token",
+                    '{"schema":"synthetic-aerial-handoffs/1","scenarios":[{"id":"s","jobs":[{"id":"j","ready_minute":-Infinity,"due_minute":5}],"handoffs":[]}]}',
+                    "nonstandard JSON number: -Infinity",
+                ),
+                (
+                    "overflowing-float",
+                    '{"schema":"synthetic-aerial-handoffs/1","scenarios":[{"id":"s","jobs":[{"id":"j","ready_minute":1e400,"due_minute":5}],"handoffs":[]}]}',
+                    "nonfinite JSON number: 1e400",
+                ),
+                (
+                    "malformed-syntax",
+                    "{not-json",
+                    "malformed handoff log JSON",
+                ),
+            )
+            for label, payload, expected_err in cases:
+                with self.subTest(case=label):
+                    path = root / f"{label}.json"
+                    path.write_text(payload, encoding="utf-8")
+                    res = self._run_cli(str(path))
+                    self.assertEqual(res.returncode, 2)
+                    self.assertIn(expected_err, res.stderr)
+                    self.assertNotIn("Traceback", res.stderr)
+
+            bad_utf8 = root / "bad-utf8.json"
+            bad_utf8.write_bytes(b"\xff\xfe{}")
+            utf8_res = self._run_cli(str(bad_utf8))
+            self.assertEqual(utf8_res.returncode, 2)
+            self.assertIn("malformed handoff log JSON", utf8_res.stderr)
+            self.assertNotIn("Traceback", utf8_res.stderr)
+
+            deep_json = root / "deep.json"
+            deep_json.write_text("[" * 50000 + "]" * 50000, encoding="utf-8")
+            deep_res = self._run_cli(str(deep_json))
+            self.assertEqual(deep_res.returncode, 2)
+            self.assertIn("malformed handoff log JSON", deep_res.stderr)
+            self.assertNotIn("Traceback", deep_res.stderr)
+
+            huge_int = root / "huge-int.json"
+            huge_int.write_text(
+                '{"schema":"synthetic-aerial-handoffs/1","scenarios":[{"id":"s","jobs":[{"id":"j","ready_minute":'
+                + ("9" * 5000)
+                + ',"due_minute":5}],"handoffs":[]}]}',
+                encoding="utf-8",
+            )
+            huge_res = self._run_cli(str(huge_int))
+            self.assertEqual(huge_res.returncode, 2)
+            self.assertNotIn("Traceback", huge_res.stderr)
 
 
 if __name__ == "__main__":

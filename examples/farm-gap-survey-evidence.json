@@ -1,0 +1,37 @@
+{
+  "accuracy_from": {
+    "recorded": 11
+  },
+  "band_m": [
+    3.79,
+    5.05
+  ],
+  "boundaries": {
+    "not_flight_evidence": true,
+    "not_gate_acceptance": true,
+    "not_survey_control": true
+  },
+  "degraded_s": 8.0,
+  "duration_s": 12.0,
+  "fixes": 11,
+  "fixture_id": "farm-screenhouse-yard-gap-survey",
+  "in_band_share": 0.04,
+  "max_distance_m": 49.32,
+  "median_distance_m": 24.33,
+  "min_distance_m": 4.42,
+  "path_m": 224.9,
+  "receipt_sha256": "b34aa67e0723464e491b619b842976ddc94ca3b93ec28b597fe45149fbd67262",
+  "return_home_requested": false,
+  "sample_count": 25,
+  "sample_interval_s": 0.5,
+  "schema": "follow-me-synthetic-survey-evidence/1",
+  "seconds_in_mode": {
+    "dead_reckoning": 0.5,
+    "degraded": 8.0,
+    "tracking": 4.0
+  },
+  "skipped": 2,
+  "synthetic": true,
+  "too_close_share": 0.0,
+  "trace_sha256": "b1807760916f96c5979d26d13469a8d26fc828d288cbf25a6fa77bdca6ef82a0"
+}

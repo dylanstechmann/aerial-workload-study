@@ -1,0 +1,1452 @@
+#!/usr/bin/env python3
+"""Build a self-contained, zero-dependency offline HTML explorer at ``docs/index.html``.
+
+Pure Python standard library generator. Reads only local repository fixtures and
+deterministic outputs from ``audit.py``, ``sensitivity_sweep.py``, and
+``examples/settlement-007/multiday-recovery-and-16orbit-leo-audit.json``. Never
+fetches external CDNs, fonts, scripts, or stylesheets, and never reads sibling
+repositories at runtime.
+
+Usage:
+  python3 -B build_explorer.py
+  python3 -B build_explorer.py --out docs/index.html
+  python3 -B build_explorer.py --check
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import stat
+import sys
+from typing import Any, Sequence
+
+import audit
+import domain_rollup_v2
+import domain_survey_evidence
+from oce_evidence import MAX_JSON_BYTES, read_json_file
+import sensitivity_sweep
+
+
+REPO_ROOT = Path(__file__).resolve().parent
+DEFAULT_OUT_PATH = REPO_ROOT / "docs" / "index.html"
+MAX_HTML_BYTES = 1_048_576
+
+FIXTURE_SPECS: tuple[tuple[str, str, str, tuple[tuple[str, int, int], ...]], ...] = (
+    (
+        "handoffs-delayed",
+        "Delayed Evidence Receipts",
+        "handoffs-with-delayed-evidence.json",
+        (
+            ("Before receipt (28 -> 41)", 28, 41),
+            ("Receipt clears queue (41 -> 42)", 41, 42),
+            ("Before handoff (0 -> 28)", 0, 28),
+        ),
+    ),
+    (
+        "handoffs-deps",
+        "Prerequisite Dependencies",
+        "handoffs-with-dependencies.json",
+        (
+            ("Early restoration (45 -> 46)", 45, 46),
+            ("Out-of-order & unconfirmed (46 -> 55)", 46, 55),
+            ("Start to minute 55 (0 -> 55)", 0, 55),
+        ),
+    ),
+    (
+        "handoffs-base",
+        "Baseline Construction & Delivery",
+        "handoffs.json",
+        (
+            ("Ready transition (9 -> 10)", 9, 10),
+            ("At deadline (10 -> 45)", 10, 45),
+            ("Overdue & unconfirmed (45 -> 50)", 45, 50),
+        ),
+    ),
+    (
+        "retrieval-chain",
+        "Multi-Job Sequential Retrieval",
+        "examples/multi-job-retrieval-handoffs.json",
+        (
+            ("First handoff (0 -> 1)", 0, 1),
+            ("Chained unconfirmed (1 -> 11)", 1, 11),
+            ("Full 4-job chain (11 -> 31)", 11, 31),
+        ),
+    ),
+)
+
+S007_AUDIT_PATH = (
+    REPO_ROOT / "examples" / "settlement-007" / "multiday-recovery-and-16orbit-leo-audit.json"
+)
+FARM_EVIDENCE_PATH = REPO_ROOT / "examples" / "farm-gap-survey-evidence.json"
+FARM_COVERAGE_PATH = REPO_ROOT / "examples" / "farm-gap-survey-coverage.json"
+AG_TARGET_PATH = REPO_ROOT / "examples" / "agriculture-yard-target.json"
+SURVEY_EVIDENCE_PATH = REPO_ROOT / "examples" / "survey-evidence.json"
+HABITAT_TARGET_PATH = REPO_ROOT / "examples" / "habitat-orbital-resource-exploration.json"
+OCE_TARGET_PATH = REPO_ROOT / "examples" / "oce-humanoid-work-packages.json"
+
+
+def _canonical_sha256(obj: Any) -> str:
+    raw = (json.dumps(obj, indent=2, sort_keys=True, allow_nan=False) + "\n").encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()
+
+
+def _build_domain_rollup_v2_preview() -> dict[str, Any]:
+    """Assemble an offline multi-mode v2 rollup preview from vendored repo fixtures."""
+    farm_ev, farm_ev_raw = read_json_file(FARM_EVIDENCE_PATH, "farm gap evidence", MAX_JSON_BYTES)
+    farm_cov, farm_cov_raw = read_json_file(FARM_COVERAGE_PATH, "farm gap coverage", MAX_JSON_BYTES)
+    ag_target, ag_raw = read_json_file(AG_TARGET_PATH, "agriculture-yard target", MAX_JSON_BYTES)
+    survey_ev, survey_raw = read_json_file(SURVEY_EVIDENCE_PATH, "survey evidence", MAX_JSON_BYTES)
+    hab_target, hab_raw = read_json_file(HABITAT_TARGET_PATH, "habitat target", MAX_JSON_BYTES)
+    oce_target, oce_raw = read_json_file(OCE_TARGET_PATH, "oce target", MAX_JSON_BYTES)
+
+    ag_receipt = domain_survey_evidence.attach_domain_provenance(
+        farm_ev,
+        ag_target,
+        target_mode=domain_survey_evidence.TARGET_AGRICULTURE_YARD,
+        manifest_sha256=hashlib.sha256(farm_ev_raw).hexdigest(),
+        target_sha256=hashlib.sha256(ag_raw).hexdigest(),
+        coverage=farm_cov,
+        coverage_sha256=hashlib.sha256(farm_cov_raw).hexdigest(),
+    )
+    hab_receipt = domain_survey_evidence.attach_domain_provenance(
+        survey_ev,
+        hab_target,
+        target_mode=domain_survey_evidence.TARGET_HABITAT_SITE,
+        manifest_sha256=hashlib.sha256(survey_raw).hexdigest(),
+        target_sha256=hashlib.sha256(hab_raw).hexdigest(),
+    )
+    oce_receipt = domain_survey_evidence.attach_domain_provenance(
+        survey_ev,
+        oce_target,
+        target_mode=domain_survey_evidence.TARGET_OCE_HUMANOID,
+        manifest_sha256=hashlib.sha256(survey_raw).hexdigest(),
+        target_sha256=hashlib.sha256(oce_raw).hexdigest(),
+    )
+    return domain_rollup_v2.build_rollup([
+        (ag_receipt, _canonical_sha256(ag_receipt)),
+        (hab_receipt, _canonical_sha256(hab_receipt)),
+        (oce_receipt, _canonical_sha256(oce_receipt)),
+    ])
+
+
+def collect_explorer_payload() -> dict[str, Any]:
+    """Collect deterministic, validated synthetic data to embed into ``docs/index.html``."""
+    fixtures: list[dict[str, Any]] = []
+    for fid, title, rel_path, presets in FIXTURE_SPECS:
+        path = REPO_ROOT / rel_path
+        doc, raw = read_json_file(path, f"fixture {rel_path}", MAX_JSON_BYTES)
+        audit.validate_document(doc)
+        max_minute = 0
+        for sc in doc["scenarios"]:
+            for job in sc["jobs"]:
+                max_minute = max(max_minute, int(job["due_minute"]), int(job["ready_minute"]))
+            for h in sc["handoffs"]:
+                max_minute = max(max_minute, int(h["completed_minute"]))
+                if "evidence_minute" in h:
+                    max_minute = max(max_minute, int(h["evidence_minute"]))
+        fixtures.append({
+            "id": fid,
+            "max_minute": max(max_minute + 5, 10),
+            "path": rel_path,
+            "presets": [
+                {"as_of": as_of, "compare_from": compare_from, "label": label}
+                for label, compare_from, as_of in presets
+            ],
+            "scenarios": doc["scenarios"],
+            "sha256_short": hashlib.sha256(raw).hexdigest()[:12],
+            "title": title,
+        })
+
+    s007_doc, s007_raw = read_json_file(S007_AUDIT_PATH, "settlement-007 audit", MAX_JSON_BYTES)
+    recovery = s007_doc["multiday_3day_storm_recovery_audit"]
+    leo = s007_doc["leo_16orbit_schedule_audit"]
+    sweep = sensitivity_sweep.build_sensitivity_report()
+    rollup_v2 = _build_domain_rollup_v2_preview()
+
+    payload = {
+        "boundaries": {
+            "bg_gates_status": "BG-001..015 UNRESOLVED",
+            "construction_authorized": False,
+            "controls_flight": False,
+            "controls_robot": False,
+            "human_review_still_required": True,
+            "physical_flight_ready": False,
+            "physical_operation_authorized": False,
+            "resolves_human_gate": False,
+            "site_approved": False,
+            "software_auto_clears_unconfirmed_or_overdue": False,
+            "synthetic": True,
+        },
+        "domain_rollup_v2": {
+            "counts_by_target_mode": rollup_v2["counts_by_target_mode"],
+            "receipt_count": rollup_v2["receipt_count"],
+            "receipts": [
+                {
+                    "coverage_attached": r["coverage_attached"],
+                    "duration_s": r["duration_s"],
+                    "fixes": r["fixes"],
+                    "fixture_id": r["fixture_id"],
+                    "has_skipped_points": r["has_skipped_points"],
+                    "review_flags": r["review_flags"],
+                    "skipped": r["skipped"],
+                    "target_mode": r["target_mode"],
+                }
+                for r in rollup_v2["receipts"]
+            ],
+            "schema": rollup_v2["schema"],
+        },
+        "fixtures": fixtures,
+        "leo_16orbit": {
+            "bridge": leo["coarse_to_16orbit_bridge"],
+            "coarse_fixture": leo["coarse_fixture"],
+            "downlinks": leo["scheduled_s0_downlinks"],
+            "eclipse_windows": leo["leo_eclipse_windows"],
+            "legacy_aliasing_collisions": leo["coarse_to_16orbit_bridge"][
+                "legacy_s006_coarse_timestamp_aliasing_collisions"
+            ],
+            "leo_eclipse_collision_count": leo["leo_eclipse_collision_count"],
+            "leo_eclipse_minutes_per_orbit": leo["leo_eclipse_minutes_per_orbit"],
+            "leo_orbit_period_minutes": leo["leo_orbit_period_minutes"],
+            "leo_orbits_per_day": leo["leo_orbits_per_day"],
+            "leo_sunlit_minutes_per_orbit": leo["leo_sunlit_minutes_per_orbit"],
+            "sorties": leo["scheduled_sorties"],
+            "sunlit_windows": leo["leo_sunlit_windows"],
+            "supervision_windows": leo["scheduled_supervision_windows"],
+        },
+        "s007_audit_sha256_short": hashlib.sha256(s007_raw).hexdigest()[:12],
+        "sensitivity": {
+            "continuous_outage_matrix": sweep["continuous_outage_matrix"],
+            "leo_eclipse_matrix": sweep["leo_eclipse_matrix"],
+            "parameters": sweep["parameters"],
+            "s007_three_day_carryover_sweep": sweep["s007_three_day_carryover_sweep"],
+            "schema": sweep["schema"],
+            "summary": sweep["summary"],
+        },
+        "storm_72h": {
+            "checkpoints": recovery["checkpoints"],
+            "crew_review_minutes_per_s3_item_assumption": recovery[
+                "crew_review_minutes_per_s3_item_assumption"
+            ],
+            "day_by_day_recovery": recovery["day_by_day_recovery"],
+            "horizon_minutes": recovery["horizon_minutes"],
+            "max_backlog_drain_minutes_from_storm_end": recovery[
+                "max_backlog_drain_minutes_from_storm_end"
+            ],
+            "peak_crew_review_day": recovery["peak_crew_review_day"],
+            "peak_crew_review_minutes_per_day": recovery["peak_crew_review_minutes_per_day"],
+            "peak_cumulative_raw_audit_queue_depth": recovery[
+                "peak_cumulative_raw_audit_queue_depth"
+            ],
+            "recovery_and_review_storm_collision_count": recovery[
+                "recovery_and_review_storm_collision_count"
+            ],
+            "software_auto_clears_unconfirmed_or_overdue": recovery[
+                "software_auto_clears_unconfirmed_or_overdue"
+            ],
+            "total_crew_review_minutes_72h": recovery["total_crew_review_minutes_72h"],
+            "total_jobs_audited_72h": recovery["total_jobs_audited_72h"],
+        },
+    }
+    return payload
+
+
+def render_explorer_html(payload: dict[str, Any] | None = None) -> str:
+    """Render deterministic, self-contained HTML with zero external network dependencies."""
+    data = collect_explorer_payload() if payload is None else payload
+    # Escape closing tags so embedded JSON can never prematurely terminate <script>.
+    embedded_json = json.dumps(
+        data, sort_keys=True, separators=(",", ":"), allow_nan=False
+    ).replace("</", "<\\/")
+
+    host_prefix = "/" + "workspace/"
+    if host_prefix in embedded_json:
+        raise ValueError("explorer payload must not contain host workspace paths")
+
+    return f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:;">
+  <meta name="color-scheme" content="light dark">
+  <title>Aerial Workload Study — Offline Synthetic Audit Explorer</title>
+  <style>
+    :root {{
+      color-scheme: light dark;
+      --bg: #f6f8fa;
+      --surface: #ffffff;
+      --surface-alt: #f0f4f8;
+      --border: #d0d7de;
+      --text: #1f2328;
+      --muted: #59636e;
+      --accent: #0969da;
+      --accent-soft: #ddf4ff;
+      --ok: #1a7f37;
+      --ok-soft: #dafbe1;
+      --warn: #9a6700;
+      --warn-soft: #fff8c5;
+      --danger: #cf222e;
+      --danger-soft: #ffebe9;
+      --eclipse: #384664;
+      --sunlit: #f2b705;
+      --shadow: 0 1px 2px rgba(31, 35, 40, 0.06);
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }}
+    [data-theme="light"] {{
+      color-scheme: light;
+    }}
+    [data-theme="dark"] {{
+      color-scheme: dark;
+      --bg: #0d1117;
+      --surface: #161b22;
+      --surface-alt: #1c2128;
+      --border: #30363d;
+      --text: #e6edf3;
+      --muted: #8b949e;
+      --accent: #58a6ff;
+      --accent-soft: #13233a;
+      --ok: #3fb950;
+      --ok-soft: #12261e;
+      --warn: #d29922;
+      --warn-soft: #2e2410;
+      --danger: #f85149;
+      --danger-soft: #31171a;
+      --eclipse: #263147;
+      --sunlit: #d4a017;
+      --shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+    }}
+    @media (prefers-color-scheme: dark) {{
+      :root:not([data-theme="light"]) {{
+        --bg: #0d1117;
+        --surface: #161b22;
+        --surface-alt: #1c2128;
+        --border: #30363d;
+        --text: #e6edf3;
+        --muted: #8b949e;
+        --accent: #58a6ff;
+        --accent-soft: #13233a;
+        --ok: #3fb950;
+        --ok-soft: #12261e;
+        --warn: #d29922;
+        --warn-soft: #2e2410;
+        --danger: #f85149;
+        --danger-soft: #31171a;
+        --eclipse: #263147;
+        --sunlit: #d4a017;
+        --shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+      }}
+    }}
+    * {{ box-sizing: border-box; }}
+    html, body {{ margin: 0; padding: 0; background: var(--bg); color: var(--text); font-family: var(--sans); line-height: 1.5; }}
+    .wrap {{ max-width: 1220px; margin: 0 auto; padding: 16px; }}
+    .skip-link {{ position: absolute; left: -9999px; top: 8px; background: var(--accent); color: #fff; padding: 8px 12px; border-radius: 6px; z-index: 100; }}
+    .skip-link:focus {{ left: 16px; }}
+    header.hero {{ background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 18px 20px; box-shadow: var(--shadow); margin-bottom: 16px; }}
+    .hero-top {{ display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: 12px; }}
+    .hero h1 {{ margin: 0 0 4px; font-size: 1.45rem; letter-spacing: -0.01em; }}
+    .hero p {{ margin: 0; color: var(--muted); font-size: 0.93rem; max-width: 78ch; }}
+    .theme-btn {{ border: 1px solid var(--border); background: var(--surface-alt); color: var(--text); border-radius: 8px; padding: 6px 12px; font-size: 0.85rem; cursor: pointer; font-weight: 600; }}
+    .theme-btn:hover {{ border-color: var(--accent); }}
+    .boundary-banner {{ margin-top: 14px; padding: 12px 14px; border-radius: 8px; border: 1px solid var(--danger); background: var(--danger-soft); }}
+    .boundary-title {{ font-weight: 700; font-size: 0.86rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--danger); margin-bottom: 8px; }}
+    .badge-row {{ display: flex; flex-wrap: wrap; gap: 6px; }}
+    .badge {{ display: inline-flex; align-items: center; gap: 4px; font-family: var(--mono); font-size: 0.76rem; padding: 3px 8px; border-radius: 999px; border: 1px solid var(--border); background: var(--surface); color: var(--text); max-width: 100%; overflow-wrap: anywhere; }}
+    .badge.danger {{ border-color: var(--danger); color: var(--danger); font-weight: 600; }}
+    .badge.warn {{ border-color: var(--warn); background: var(--warn-soft); color: var(--warn); font-weight: 600; }}
+    .badge.ok {{ border-color: var(--ok); background: var(--ok-soft); color: var(--ok); font-weight: 600; }}
+    .badge.info {{ border-color: var(--accent); background: var(--accent-soft); color: var(--accent); font-weight: 600; }}
+    nav.toc {{ display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }}
+    nav.toc a {{ text-decoration: none; color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 6px 12px; font-size: 0.86rem; font-weight: 600; }}
+    nav.toc a:hover {{ border-color: var(--accent); color: var(--accent); }}
+    section.card {{ background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 18px 20px; margin-bottom: 18px; box-shadow: var(--shadow); }}
+    section.card h2 {{ margin: 0 0 6px; font-size: 1.18rem; }}
+    .sub {{ margin: 0 0 14px; color: var(--muted); font-size: 0.9rem; }}
+    .controls {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: 12px; padding: 12px; background: var(--surface-alt); border: 1px solid var(--border); border-radius: 8px; margin-bottom: 12px; }}
+    .controls > *, .kpi-grid > *, .delta-grid > *, .matrix-stack > * {{ min-width: 0; }}
+    .control {{ display: flex; flex-direction: column; gap: 4px; min-width: 0; }}
+    .control label {{ font-size: 0.82rem; font-weight: 600; color: var(--muted); display: block; }}
+    .control label.range-label {{ display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }}
+    .control select, .control input[type="range"] {{ width: 100%; max-width: 100%; accent-color: var(--accent); }}
+    .control select {{ padding: 6px 8px; border-radius: 6px; border: 1px solid var(--border); background: var(--surface); color: var(--text); font-size: 0.88rem; text-overflow: ellipsis; }}
+    #carryoverInfo {{ overflow-wrap: anywhere; }}
+    .preset-row {{ display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 14px; }}
+    .preset-btn {{ border: 1px solid var(--border); background: var(--surface-alt); color: var(--text); border-radius: 6px; padding: 5px 10px; font-size: 0.8rem; cursor: pointer; }}
+    .preset-btn:hover, .preset-btn[aria-pressed="true"] {{ border-color: var(--accent); background: var(--accent-soft); color: var(--accent); font-weight: 600; }}
+    .kpi-grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(165px, 1fr)); gap: 10px; margin-bottom: 14px; }}
+    .kpi {{ background: var(--surface-alt); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; }}
+    .kpi.kpi-wide {{ grid-column: span 2; }}
+    @media (max-width: 560px) {{ .kpi.kpi-wide {{ grid-column: span 1; }} }}
+    .kpi .k-label {{ font-size: 0.76rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.03em; }}
+    .kpi .k-val {{ font-family: var(--mono); font-size: 1.05rem; font-weight: 700; margin-top: 2px; overflow-wrap: anywhere; }}
+    .delta-grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 10px; margin-bottom: 14px; }}
+    .delta-box {{ border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; background: var(--surface-alt); }}
+    .delta-box h3 {{ margin: 0 0 6px; font-size: 0.84rem; text-transform: uppercase; letter-spacing: 0.03em; color: var(--muted); }}
+    .chip-list {{ display: flex; flex-wrap: wrap; gap: 5px; min-height: 24px; }}
+    .svg-frame {{ width: 100%; overflow-x: auto; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-alt); padding: 8px; margin-bottom: 14px; }}
+    .svg-frame svg {{ display: block; width: 100%; height: auto; }}
+    .table-wrap {{ width: 100%; overflow-x: auto; border: 1px solid var(--border); border-radius: 8px; }}
+    .table-wrap:focus-visible {{ outline: 2px solid var(--accent); outline-offset: 2px; }}
+    table {{ width: 100%; border-collapse: collapse; font-size: 0.84rem; }}
+    th, td {{ text-align: left; padding: 7px 9px; border-bottom: 1px solid var(--border); white-space: nowrap; }}
+    th {{ background: var(--surface-alt); font-weight: 700; color: var(--muted); font-size: 0.76rem; text-transform: uppercase; letter-spacing: 0.03em; white-space: normal; }}
+    td.wrap-cell {{ white-space: normal; overflow-wrap: anywhere; min-width: 170px; }}
+    tr:last-child td {{ border-bottom: none; }}
+    td.mono, th.mono {{ font-family: var(--mono); }}
+    .cell-ok {{ background: var(--ok-soft); color: var(--ok); font-weight: 700; }}
+    .cell-warn {{ background: var(--warn-soft); color: var(--warn); font-weight: 700; }}
+    .cell-danger {{ background: var(--danger-soft); color: var(--danger); font-weight: 700; }}
+    .cell-base {{ outline: 2px solid var(--accent); outline-offset: -2px; }}
+    .legend {{ display: flex; flex-wrap: wrap; gap: 12px; font-size: 0.8rem; color: var(--muted); margin: 8px 0 12px; }}
+    .legend span {{ display: inline-flex; align-items: center; gap: 5px; }}
+    .swatch {{ width: 12px; height: 12px; border-radius: 3px; display: inline-block; border: 1px solid var(--border); }}
+    .swatch.dot {{ border-radius: 50%; }}
+    .swatch.diamond {{ transform: rotate(45deg); width: 9px; height: 9px; border-radius: 1px; }}
+    .matrix-stack {{ display: flex; flex-direction: column; gap: 18px; }}
+    footer {{ text-align: center; color: var(--muted); font-size: 0.8rem; padding: 12px 0 24px; }}
+    code {{ font-family: var(--mono); font-size: 0.85em; }}
+  </style>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to main content</a>
+  <div class="wrap">
+    <header class="hero">
+      <div class="hero-top">
+        <div>
+          <h1>Civilian Aerial Workload Study — Offline Audit Explorer</h1>
+          <p>AI-assisted personal hobby and learning prototype (agent-run; owner review pending). Self-contained static view of deterministic <code>audit.py</code> snapshots, <code>settlement-007</code> 72-hour post-storm carryover &amp; 16-orbit LEO schedules, <code>sensitivity_sweep.py</code> matrices, and <code>domain_rollup_v2.py</code> provenance boundaries. Zero external network requests.</p>
+        </div>
+        <button id="themeToggle" class="theme-btn" type="button" aria-label="Toggle color theme">Theme: Auto</button>
+      </div>
+      <div class="boundary-banner" role="region" aria-label="Fail-closed synthetic boundaries">
+        <div class="boundary-title">Fail-Closed Synthetic Bookkeeping Boundary — Non-Authorizing</div>
+        <div class="badge-row" id="boundaryBadges">
+          <span class="badge info">synthetic: true</span>
+          <span class="badge danger">controls_flight: false</span>
+          <span class="badge danger">controls_robot: false</span>
+          <span class="badge danger">physical_operation_authorized: false</span>
+          <span class="badge danger">resolves_human_gate: false</span>
+          <span class="badge danger">BG-001..015 UNRESOLVED</span>
+          <span class="badge warn">human_review_still_required: true</span>
+          <span class="badge warn">software_auto_clears_unconfirmed_or_overdue: false</span>
+        </div>
+      </div>
+    </header>
+
+    <nav class="toc" aria-label="Explorer sections">
+      <a href="#scrubber">1. audit.py Timeline &amp; DAG</a>
+      <a href="#storm72h">2. 72h Storm Carryover</a>
+      <a href="#leo16">3. 16-Orbit LEO Schedule</a>
+      <a href="#sensitivity">4. Sensitivity Matrices</a>
+      <a href="#rollupv2">5. Domain Rollup v2</a>
+    </nav>
+
+    <main id="main">
+      <section id="scrubber" class="card" aria-labelledby="h-scrubber">
+        <h2 id="h-scrubber">1. Interactive <code>audit.py</code> Timeline Scrubber &amp; Prerequisite DAG</h2>
+        <p class="sub">Scrub <code>--compare-from</code> and <code>--as-of</code> relative minutes across embedded <code>synthetic-aerial-handoffs/1</code> fixtures. Logic mirrors <code>audit.py</code> exactly: delayed evidence confirms against original completion time, and prerequisites require visible evidence.</p>
+
+        <div class="controls">
+          <div class="control">
+            <label for="fixtureSelect">Fixture</label>
+            <select id="fixtureSelect"></select>
+          </div>
+          <div class="control">
+            <label for="scenarioSelect">Scenario</label>
+            <select id="scenarioSelect"></select>
+          </div>
+          <div class="control">
+            <label class="range-label" for="compareSlider"><span>--compare-from</span><output id="compareVal" class="mono">0</output></label>
+            <input id="compareSlider" type="range" min="0" max="60" value="0">
+          </div>
+          <div class="control">
+            <label class="range-label" for="asOfSlider"><span>--as-of</span><output id="asOfVal" class="mono">0</output></label>
+            <input id="asOfSlider" type="range" min="0" max="60" value="0">
+          </div>
+        </div>
+
+        <div class="preset-row" id="presetButtons" aria-label="Snapshot presets"></div>
+
+        <div class="delta-grid" aria-live="polite">
+          <div class="delta-box">
+            <h3>Review Queue @ --as-of</h3>
+            <div class="chip-list" id="queueCurrent"></div>
+          </div>
+          <div class="delta-box">
+            <h3>Entered Since --compare-from</h3>
+            <div class="chip-list" id="queueEntered"></div>
+          </div>
+          <div class="delta-box">
+            <h3>Cleared Since --compare-from</h3>
+            <div class="chip-list" id="queueCleared"></div>
+          </div>
+          <div class="delta-box">
+            <h3>Still Queued</h3>
+            <div class="chip-list" id="queueStill"></div>
+          </div>
+        </div>
+
+        <div class="legend" aria-label="Timeline and DAG legend">
+          <span><i class="swatch" style="background:var(--accent-soft);border-color:var(--accent)"></i>Ready-to-due window</span>
+          <span><i class="swatch dot" style="background:var(--ok)"></i>Confirmed handoff</span>
+          <span><i class="swatch dot" style="background:var(--danger)"></i>Unconfirmed handoff</span>
+          <span><i class="swatch diamond" style="background:var(--ok)"></i>Delayed evidence receipt</span>
+          <span><i class="swatch" style="background:var(--warn)"></i>--compare-from</span>
+          <span><i class="swatch" style="background:var(--accent)"></i>--as-of</span>
+        </div>
+
+        <div class="svg-frame" id="dagFrame" aria-label="Prerequisite DAG and handoff timeline"></div>
+
+        <div class="table-wrap" tabindex="0" role="region" aria-label="Audited job statuses">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">Job ID</th>
+                <th scope="col">Ready</th>
+                <th scope="col">Due</th>
+                <th scope="col">Completed</th>
+                <th scope="col">Delay</th>
+                <th scope="col">Visible Evidence</th>
+                <th scope="col">Status</th>
+                <th scope="col">Dependency Issues</th>
+              </tr>
+            </thead>
+            <tbody id="jobsTableBody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="storm72h" class="card" aria-labelledby="h-storm">
+        <h2 id="h-storm">2. 72-Hour Post-Storm Recovery &amp; Carryover (<code>settlement-007</code>)</h2>
+        <p class="sub">Three consecutive storm days (4h -&gt; 7h -&gt; 4h) audited in-memory via unmodified <code>audit.audit_document()</code>. Software never auto-clears the 9 persistent S3 exceptions; Day-2 extended storm triage forces 2 items to carry over into Day-3 morning crew review.</p>
+
+        <div class="kpi-grid" id="stormKpis"></div>
+
+        <div class="controls">
+          <div class="control">
+            <label for="checkpointSelect">Inspect 72h Audit Checkpoint</label>
+            <select id="checkpointSelect"></select>
+          </div>
+          <div class="control">
+            <label for="carryoverInfo">Checkpoint Snapshot (raw <code>audit.py</code> queue)</label>
+            <div id="carryoverInfo" class="mono" style="font-size:0.84rem; padding-top:4px;"></div>
+          </div>
+        </div>
+
+        <div class="svg-frame" id="stormSvgFrame" aria-label="72-hour storm and review schedule"></div>
+
+        <div class="table-wrap" tabindex="0" role="region" aria-label="72-hour day-by-day recovery schedule">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">Day</th>
+                <th scope="col">Storm Window</th>
+                <th scope="col">Carryover In</th>
+                <th scope="col">Peak Active S3</th>
+                <th scope="col">Morning Review</th>
+                <th scope="col">Evening Review</th>
+                <th scope="col">Total Review</th>
+                <th scope="col">Carryover Out</th>
+                <th scope="col">Full Drain (from storm end)</th>
+              </tr>
+            </thead>
+            <tbody id="stormTableBody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="leo16" class="card" aria-labelledby="h-leo">
+        <h2 id="h-leo">3. 16-Orbit/Day 90-Min LEO Schedule &amp; Coarse-Fixture Bridge</h2>
+        <p class="sub">Bridges the coarse 6h orbital fixture (<code>examples/habitat-orbital-resource-exploration.json</code>) against 16 LEO orbits/day (54 min sunlit / 36 min eclipse). Pressurized interior free-flyer sorties (2 x 10 min), crew supervision (30 min/d), and 18 S0 telemetry/evidence downlinks sit strictly inside sunlit passes (0 eclipse collisions).</p>
+
+        <div class="kpi-grid" id="leoKpis"></div>
+
+        <div class="preset-row">
+          <button id="toggleLegacyBtn" class="preset-btn" type="button" aria-pressed="true">Show legacy settlement-006 aliased windows (4 collisions)</button>
+        </div>
+
+        <div class="legend">
+          <span><i class="swatch" style="background:var(--sunlit)"></i>Sunlit pass (54 min/orbit)</span>
+          <span><i class="swatch" style="background:var(--eclipse)"></i>Eclipse pass (36 min/orbit)</span>
+          <span><i class="swatch" style="background:var(--ok)"></i>Interior free-flyer sortie (2 x 10 min, 0 collisions)</span>
+          <span><i class="swatch" style="background:var(--accent)"></i>S0 telemetry &amp; evidence downlink (18 passes/d, 0 collisions)</span>
+          <span><i class="swatch" style="background:var(--danger)"></i>Legacy coarse-aliased window (4 collisions)</span>
+        </div>
+
+        <div class="svg-frame" id="leoSvgFrame" aria-label="16-orbit LEO sunlit and eclipse schedule"></div>
+      </section>
+
+      <section id="sensitivity" class="card" aria-labelledby="h-sens">
+        <h2 id="h-sens">4. Parameterized Sensitivity Matrices (<code>sensitivity_sweep.py</code>)</h2>
+        <p class="sub">Deterministic parameter sweeps built on unmodified <code>audit.audit_document()</code> without mutating <code>settlement-007</code> artifacts.</p>
+
+        <div class="matrix-stack">
+          <div>
+            <h3 style="margin:0 0 6px; font-size:0.98rem;">A. Continuous Storm Outage (24–96 h) x Crew Review Rate</h3>
+            <p class="sub" style="margin-bottom:8px;">Daily post-storm crew S3 review budget: <code>60 min/day</code>. Cells show required minutes, 24h recovery margin, and days to drain.</p>
+            <div class="table-wrap" tabindex="0" role="region" aria-label="Continuous storm outage sensitivity matrix">
+              <table id="outageMatrixTable"></table>
+            </div>
+          </div>
+          <div>
+            <h3 style="margin:0 0 6px; font-size:0.98rem;">B. LEO Cadence (12–18 orbits/d) x Eclipse Fraction</h3>
+            <p class="sub" style="margin-bottom:8px;">Fixed <code>settlement-007</code> baseline schedule collision count &amp; per-orbit sunlit margin (<code>>= 0</code> = zero-collision reschedulable). Blue outline = baseline (16 orbits, 40% eclipse).</p>
+            <div class="table-wrap" tabindex="0" role="region" aria-label="LEO cadence and eclipse sensitivity matrix">
+              <table id="leoMatrixTable"></table>
+            </div>
+          </div>
+        </div>
+
+        <h3 style="margin:18px 0 6px; font-size:0.98rem;">C. Exact <code>settlement-007</code> 3-Day Carryover Sensitivity vs Review Minutes/Item</h3>
+        <div class="table-wrap" tabindex="0" role="region" aria-label="Settlement-007 3-day carryover sensitivity table">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">Review min/item</th>
+                <th scope="col">Peak Active S3</th>
+                <th scope="col">Day-2 Carryover Out</th>
+                <th scope="col">Day-3 Carryover Out</th>
+                <th scope="col">72h Margin (vs 90m cap)</th>
+                <th scope="col">Drains by D3 24:00</th>
+              </tr>
+            </thead>
+            <tbody id="s007SweepBody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="rollupv2" class="card" aria-labelledby="h-rollup">
+        <h2 id="h-rollup">5. Offline Multi-Mode Domain Rollup v2 Preview</h2>
+        <p class="sub">Generated offline via <code>domain_rollup_v2.py</code> (<code>synthetic-aerial-domain-rollup/2</code>) across vendored <code>agriculture-yard</code> (farm screenhouse gap), <code>habitat-site</code>, and <code>oce-humanoid-work-packages</code> receipts while preserving frozen v1 pins.</p>
+        <div class="kpi-grid" id="rollupKpis"></div>
+        <div class="table-wrap" tabindex="0" role="region" aria-label="Offline multi-mode domain rollup v2 receipts">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">Target Mode</th>
+                <th scope="col">Fixture ID</th>
+                <th scope="col">Fixes</th>
+                <th scope="col">Skipped</th>
+                <th scope="col">Duration (s)</th>
+                <th scope="col">Coverage Attached</th>
+                <th scope="col">Review Flags</th>
+              </tr>
+            </thead>
+            <tbody id="rollupTableBody"></tbody>
+          </table>
+        </div>
+      </section>
+    </main>
+
+    <footer>
+      Generated deterministically by <code>build_explorer.py</code> from local synthetic repository fixtures. No telemetry, cookies, external scripts, or network requests.
+    </footer>
+  </div>
+
+  <script id="explorer-data" type="application/json">{embedded_json}</script>
+  <script>
+    (function () {{
+      "use strict";
+      const DATA = JSON.parse(document.getElementById("explorer-data").textContent);
+
+      // Theme toggle (light/dark/auto) synced with meta color-scheme
+      const themeBtn = document.getElementById("themeToggle");
+      const schemeMeta = document.querySelector('meta[name="color-scheme"]');
+      const themeModes = ["auto", "light", "dark"];
+      let themeIdx = 0;
+      themeBtn.addEventListener("click", function () {{
+        themeIdx = (themeIdx + 1) % themeModes.length;
+        const mode = themeModes[themeIdx];
+        if (mode === "auto") {{
+          document.documentElement.removeAttribute("data-theme");
+          if (schemeMeta) schemeMeta.setAttribute("content", "light dark");
+          themeBtn.textContent = "Theme: Auto";
+        }} else {{
+          document.documentElement.setAttribute("data-theme", mode);
+          if (schemeMeta) schemeMeta.setAttribute("content", mode);
+          themeBtn.textContent = "Theme: " + (mode === "dark" ? "Dark" : "Light");
+        }}
+      }});
+
+      // Exact JavaScript mirror of audit.py core snapshot & delta logic
+      function auditScenario(scenario, asOf) {{
+        const windows = new Map();
+        const deps = new Map();
+        for (const job of scenario.jobs) {{
+          windows.set(job.id, [job.ready_minute, job.due_minute]);
+          if (job.depends_on && job.depends_on.length > 0) {{
+            deps.set(job.id, job.depends_on.slice());
+          }}
+        }}
+        const visible = new Map();
+        for (const rec of scenario.handoffs) {{
+          if (rec.completed_minute <= asOf) {{
+            let ev = rec.evidence_recorded;
+            let receipt = null;
+            if (Object.prototype.hasOwnProperty.call(rec, "evidence_minute")) {{
+              receipt = rec.evidence_minute;
+              ev = receipt <= asOf;
+              if (!ev) receipt = null;
+            }}
+            visible.set(rec.job_id, [rec.completed_minute, ev, receipt]);
+          }}
+        }}
+        const issues = [];
+        const depKeys = Array.from(deps.keys()).sort();
+        for (const jobId of depKeys) {{
+          if (!visible.has(jobId)) continue;
+          const completed = visible.get(jobId)[0];
+          const prereqs = deps.get(jobId).slice().sort();
+          for (const pre of prereqs) {{
+            let reason = null;
+            if (!visible.has(pre)) {{
+              reason = "missing_prerequisite_handoff";
+            }} else {{
+              const prior = visible.get(pre);
+              if (prior[0] > completed) {{
+                reason = "handoff_before_prerequisite";
+              }} else if (!prior[1]) {{
+                reason = "unconfirmed_prerequisite";
+              }}
+            }}
+            if (reason) issues.push({{ job_id: jobId, prerequisite_id: pre, reason: reason }});
+          }}
+        }}
+        const flagged = new Set(issues.map(function (i) {{ return i.job_id; }}));
+        const results = [];
+        for (const job of scenario.jobs) {{
+          const ready = job.ready_minute;
+          const due = job.due_minute;
+          const rec = visible.get(job.id) || [null, null, null];
+          let status = "";
+          let delay = null;
+          if (rec[0] === null) {{
+            if (asOf < ready) status = "not_ready";
+            else if (asOf <= due) status = "pending";
+            else status = "overdue";
+          }} else {{
+            delay = Math.max(rec[0] - due, 0);
+            status = rec[1] ? (delay ? "confirmed_late" : "confirmed_on_time") : "unconfirmed";
+          }}
+          results.push({{
+            job_id: job.id,
+            ready_minute: ready,
+            due_minute: due,
+            completed_minute: rec[0],
+            delay_minutes: delay,
+            evidence_recorded: rec[1],
+            evidence_minute: rec[2],
+            status: status,
+            depends_on: job.depends_on ? job.depends_on.slice() : []
+          }});
+        }}
+        const queue = results
+          .filter(function (j) {{ return j.status === "unconfirmed" || j.status === "overdue" || flagged.has(j.job_id); }})
+          .sort(function (a, b) {{
+            if (a.due_minute !== b.due_minute) return a.due_minute - b.due_minute;
+            return a.job_id < b.job_id ? -1 : (a.job_id > b.job_id ? 1 : 0);
+          }})
+          .map(function (j) {{ return j.job_id; }});
+        return {{ jobs: results, dependency_issues: issues, review_queue: queue }};
+      }}
+
+      function reviewQueueChanges(earlier, current) {{
+        const eSet = new Set(earlier);
+        const cSet = new Set(current);
+        return {{
+          entered: current.filter(function (id) {{ return !eSet.has(id); }}),
+          cleared: earlier.filter(function (id) {{ return !cSet.has(id); }}),
+          still_queued: current.filter(function (id) {{ return eSet.has(id); }})
+        }};
+      }}
+
+      function el(tag, attrs, text) {{
+        const node = document.createElement(tag);
+        if (attrs) {{
+          for (const k of Object.keys(attrs)) node.setAttribute(k, attrs[k]);
+        }}
+        if (text !== undefined) node.textContent = String(text);
+        return node;
+      }}
+
+      function svgEl(tag, attrs, text) {{
+        const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
+        if (attrs) {{
+          for (const k of Object.keys(attrs)) node.setAttribute(k, String(attrs[k]));
+        }}
+        if (text !== undefined) node.textContent = String(text);
+        return node;
+      }}
+
+      function renderChips(container, items, cls) {{
+        container.textContent = "";
+        if (!items.length) {{
+          container.appendChild(el("span", {{ class: "badge" }}, "none"));
+          return;
+        }}
+        for (const item of items) {{
+          container.appendChild(el("span", {{ class: "badge " + cls }}, item));
+        }}
+      }}
+
+      function statusBadgeClass(status) {{
+        if (status === "confirmed_on_time") return "ok";
+        if (status === "confirmed_late" || status === "pending") return "info";
+        if (status === "unconfirmed" || status === "overdue") return "danger";
+        return "";
+      }}
+
+      // Section 1: Scrubber & DAG
+      const fixtureSelect = document.getElementById("fixtureSelect");
+      const scenarioSelect = document.getElementById("scenarioSelect");
+      const compareSlider = document.getElementById("compareSlider");
+      const asOfSlider = document.getElementById("asOfSlider");
+      const compareVal = document.getElementById("compareVal");
+      const asOfVal = document.getElementById("asOfVal");
+      const presetButtons = document.getElementById("presetButtons");
+
+      for (const fx of DATA.fixtures) {{
+        fixtureSelect.appendChild(el("option", {{ value: fx.id }}, fx.title + " (" + fx.path + ")"));
+      }}
+
+      function currentFixture() {{
+        return DATA.fixtures.find(function (f) {{ return f.id === fixtureSelect.value; }}) || DATA.fixtures[0];
+      }}
+
+      function currentScenario() {{
+        const fx = currentFixture();
+        return fx.scenarios.find(function (s) {{ return s.id === scenarioSelect.value; }}) || fx.scenarios[0];
+      }}
+
+      function populateScenarios() {{
+        const fx = currentFixture();
+        scenarioSelect.textContent = "";
+        for (const sc of fx.scenarios) {{
+          scenarioSelect.appendChild(el("option", {{ value: sc.id }}, sc.id + " (" + sc.jobs.length + " jobs)"));
+        }}
+        compareSlider.max = String(fx.max_minute);
+        asOfSlider.max = String(fx.max_minute);
+        const firstPreset = fx.presets[0] || {{ compare_from: 0, as_of: fx.max_minute }};
+        compareSlider.value = String(firstPreset.compare_from);
+        asOfSlider.value = String(firstPreset.as_of);
+
+        presetButtons.textContent = "";
+        for (const p of fx.presets) {{
+          const btn = el("button", {{
+            class: "preset-btn",
+            type: "button",
+            "data-compare": String(p.compare_from),
+            "data-as-of": String(p.as_of),
+            "aria-pressed": "false"
+          }}, p.label);
+          btn.addEventListener("click", function () {{
+            compareSlider.value = String(p.compare_from);
+            asOfSlider.value = String(p.as_of);
+            renderScrubber();
+          }});
+          presetButtons.appendChild(btn);
+        }}
+        renderScrubber();
+      }}
+
+      function renderDagSvg(scenario, report, compareFrom, asOf, maxMin) {{
+        const frame = document.getElementById("dagFrame");
+        frame.textContent = "";
+        const rowH = 44;
+        const topPad = 34;
+        const leftLabel = 230;
+        const rightPad = 24;
+        const width = 940;
+        const chartW = width - leftLabel - rightPad;
+        const height = topPad + report.jobs.length * rowH + 26;
+        const scaleX = function (m) {{ return leftLabel + (m / Math.max(maxMin, 1)) * chartW; }};
+
+        const svg = svgEl("svg", {{ viewBox: "0 0 " + width + " " + height, role: "img", "aria-label": "Handoff timeline and prerequisite dependency graph" }});
+
+        // Axis gridlines
+        const ticks = 6;
+        for (let i = 0; i <= ticks; i++) {{
+          const m = Math.round((maxMin * i) / ticks);
+          const x = scaleX(m);
+          svg.appendChild(svgEl("line", {{ x1: x, y1: topPad - 8, x2: x, y2: height - 16, stroke: "var(--border)", "stroke-dasharray": "3 3" }}));
+          svg.appendChild(svgEl("text", {{ x: x, y: topPad - 14, "text-anchor": "middle", fill: "var(--muted)", "font-size": "11", "font-family": "var(--mono)" }}, "m=" + m));
+        }}
+
+        const issueMap = new Map();
+        for (const iss of report.dependency_issues) {{
+          issueMap.set(iss.prerequisite_id + "->" + iss.job_id, iss.reason);
+        }}
+        const yByJob = new Map();
+        report.jobs.forEach(function (job, idx) {{
+          yByJob.set(job.job_id, topPad + idx * rowH + 20);
+        }});
+
+        // Dependency connector arcs
+        for (const job of report.jobs) {{
+          const yTo = yByJob.get(job.job_id);
+          for (const pre of job.depends_on) {{
+            if (!yByJob.has(pre)) continue;
+            const yFrom = yByJob.get(pre);
+            const preJob = report.jobs.find(function (j) {{ return j.job_id === pre; }});
+            const x1 = scaleX(preJob.completed_minute !== null ? preJob.completed_minute : preJob.due_minute);
+            const x2 = scaleX(job.ready_minute);
+            const hasIssue = issueMap.has(pre + "->" + job.job_id);
+            const stroke = hasIssue ? "var(--danger)" : "var(--ok)";
+            const midX = (x1 + x2) / 2;
+            const d = "M " + x1 + " " + yFrom + " C " + midX + " " + yFrom + ", " + midX + " " + yTo + ", " + x2 + " " + yTo;
+            svg.appendChild(svgEl("path", {{ d: d, fill: "none", stroke: stroke, "stroke-width": hasIssue ? "2.4" : "1.8", "stroke-dasharray": hasIssue ? "5 3" : "none" }}));
+          }}
+        }}
+
+        // Job rows
+        for (const job of report.jobs) {{
+          const y = yByJob.get(job.job_id);
+          const xReady = scaleX(job.ready_minute);
+          const xDue = scaleX(job.due_minute);
+          const barW = Math.max(4, xDue - xReady);
+          const fill = job.status === "confirmed_on_time" ? "var(--ok-soft)" :
+                       (job.status === "unconfirmed" || job.status === "overdue") ? "var(--danger-soft)" :
+                       "var(--accent-soft)";
+          const stroke = job.status === "confirmed_on_time" ? "var(--ok)" :
+                         (job.status === "unconfirmed" || job.status === "overdue") ? "var(--danger)" :
+                         "var(--accent)";
+
+          svg.appendChild(svgEl("text", {{ x: 10, y: y + 4, fill: "var(--text)", "font-size": "12", "font-family": "var(--mono)" }}, job.job_id));
+          const bar = svgEl("rect", {{ x: xReady, y: y - 10, width: barW, height: 20, rx: 4, fill: fill, stroke: stroke, "stroke-width": "1.5" }});
+          bar.appendChild(svgEl("title", null, job.job_id + ": ready=" + job.ready_minute + ", due=" + job.due_minute + ", status=" + job.status));
+          svg.appendChild(bar);
+
+          if (job.completed_minute !== null) {{
+            const cx = scaleX(job.completed_minute);
+            const dot = svgEl("circle", {{ cx: cx, cy: y, r: 5.5, fill: job.evidence_recorded ? "var(--ok)" : "var(--danger)", stroke: "var(--surface)", "stroke-width": "1.5" }});
+            dot.appendChild(svgEl("title", null, job.job_id + " completed @ m=" + job.completed_minute + " (evidence=" + String(job.evidence_recorded) + ")"));
+            svg.appendChild(dot);
+          }}
+          if (job.evidence_minute !== null) {{
+            const ex = scaleX(job.evidence_minute);
+            const dia = svgEl("rect", {{ x: ex - 4, y: y - 4, width: 8, height: 8, transform: "rotate(45 " + ex + " " + y + ")", fill: "var(--ok)" }});
+            dia.appendChild(svgEl("title", null, job.job_id + " evidence receipt @ m=" + job.evidence_minute));
+            svg.appendChild(dia);
+          }}
+        }}
+
+        // --compare-from & --as-of markers with right-edge clamping
+        const xc = scaleX(compareFrom);
+        const xa = scaleX(asOf);
+        svg.appendChild(svgEl("line", {{ x1: xc, y1: topPad - 8, x2: xc, y2: height - 16, stroke: "var(--warn)", "stroke-width": "2", "stroke-dasharray": "4 2" }}));
+        svg.appendChild(svgEl("line", {{ x1: xa, y1: topPad - 8, x2: xa, y2: height - 16, stroke: "var(--accent)", "stroke-width": "2.4" }}));
+        const asOfAnchor = xa > width - 85 ? "end" : "start";
+        const asOfX = asOfAnchor === "end" ? xa - 5 : xa + 5;
+        svg.appendChild(svgEl("text", {{ x: asOfX, y: height - 4, "text-anchor": asOfAnchor, fill: "var(--accent)", "font-size": "11", "font-family": "var(--mono)" }}, "as-of=" + asOf));
+        if (Math.abs(xa - xc) > 80) {{
+          const cmpAnchor = xc > width - 85 ? "end" : "start";
+          const cmpX = cmpAnchor === "end" ? xc - 5 : xc + 5;
+          svg.appendChild(svgEl("text", {{ x: cmpX, y: height - 4, "text-anchor": cmpAnchor, fill: "var(--warn)", "font-size": "11", "font-family": "var(--mono)" }}, "cmp=" + compareFrom));
+        }}
+        frame.appendChild(svg);
+      }}
+
+      function renderScrubber() {{
+        let c = parseInt(compareSlider.value, 10);
+        let a = parseInt(asOfSlider.value, 10);
+        if (c > a) {{
+          c = a;
+          compareSlider.value = String(c);
+        }}
+        compareVal.textContent = String(c);
+        asOfVal.textContent = String(a);
+        for (const btn of presetButtons.querySelectorAll("button")) {{
+          const active = parseInt(btn.getAttribute("data-compare"), 10) === c &&
+                         parseInt(btn.getAttribute("data-as-of"), 10) === a;
+          btn.setAttribute("aria-pressed", String(active));
+        }}
+
+        const fx = currentFixture();
+        const sc = currentScenario();
+        const earlier = auditScenario(sc, c);
+        const current = auditScenario(sc, a);
+        const delta = reviewQueueChanges(earlier.review_queue, current.review_queue);
+
+        renderChips(document.getElementById("queueCurrent"), current.review_queue, "danger");
+        renderChips(document.getElementById("queueEntered"), delta.entered, "warn");
+        renderChips(document.getElementById("queueCleared"), delta.cleared, "ok");
+        renderChips(document.getElementById("queueStill"), delta.still_queued, "info");
+
+        renderDagSvg(sc, current, c, a, fx.max_minute);
+
+        const tbody = document.getElementById("jobsTableBody");
+        tbody.textContent = "";
+        for (const job of current.jobs) {{
+          const jobIssues = current.dependency_issues.filter(function (i) {{ return i.job_id === job.job_id; }});
+          const tr = el("tr");
+          tr.appendChild(el("td", {{ class: "mono" }}, job.job_id));
+          tr.appendChild(el("td", {{ class: "mono" }}, job.ready_minute));
+          tr.appendChild(el("td", {{ class: "mono" }}, job.due_minute));
+          tr.appendChild(el("td", {{ class: "mono" }}, job.completed_minute === null ? "—" : job.completed_minute));
+          tr.appendChild(el("td", {{ class: "mono" }}, job.delay_minutes === null ? "—" : job.delay_minutes + "m"));
+          const evText = job.evidence_recorded === null ? "—" : (job.evidence_recorded ? (job.evidence_minute !== null ? "true @ m=" + job.evidence_minute : "true") : "false");
+          tr.appendChild(el("td", {{ class: "mono" }}, evText));
+          const stTd = el("td");
+          stTd.appendChild(el("span", {{ class: "badge " + statusBadgeClass(job.status) }}, job.status));
+          tr.appendChild(stTd);
+          const issText = jobIssues.length ? jobIssues.map(function (i) {{ return i.prerequisite_id + ": " + i.reason; }}).join("; ") : "none";
+          tr.appendChild(el("td", {{ class: "mono wrap-cell" }}, issText));
+          tbody.appendChild(tr);
+        }}
+      }}
+
+      fixtureSelect.addEventListener("change", populateScenarios);
+      scenarioSelect.addEventListener("change", renderScrubber);
+      compareSlider.addEventListener("input", function () {{
+        if (parseInt(compareSlider.value, 10) > parseInt(asOfSlider.value, 10)) {{
+          asOfSlider.value = compareSlider.value;
+        }}
+        renderScrubber();
+      }});
+      asOfSlider.addEventListener("input", function () {{
+        if (parseInt(asOfSlider.value, 10) < parseInt(compareSlider.value, 10)) {{
+          compareSlider.value = asOfSlider.value;
+        }}
+        renderScrubber();
+      }});
+      populateScenarios();
+
+      // Section 2: 72-Hour Post-Storm Carryover
+      (function renderStorm72h() {{
+        const st = DATA.storm_72h;
+        const kpiHost = document.getElementById("stormKpis");
+        const kpis = [
+          ["Horizon", st.horizon_minutes + " min (72 h)"],
+          ["Jobs Audited", String(st.total_jobs_audited_72h)],
+          ["Peak Crew S3 Review", st.peak_crew_review_minutes_per_day + " min/d (" + st.peak_crew_review_day + ")"],
+          ["Day-2 Full Drain", st.max_backlog_drain_minutes_from_storm_end + " min"],
+          ["Storm Collisions", String(st.recovery_and_review_storm_collision_count)],
+          ["Software Auto-Clear", String(st.software_auto_clears_unconfirmed_or_overdue)]
+        ];
+        for (const pair of kpis) {{
+          const box = el("div", {{ class: "kpi" }});
+          box.appendChild(el("div", {{ class: "k-label" }}, pair[0]));
+          box.appendChild(el("div", {{ class: "k-val" }}, pair[1]));
+          kpiHost.appendChild(box);
+        }}
+
+        const tbody = document.getElementById("stormTableBody");
+        for (const d of st.day_by_day_recovery) {{
+          const tr = el("tr");
+          tr.appendChild(el("td", {{ class: "mono" }}, d.day_label));
+          tr.appendChild(el("td", {{ class: "mono" }}, d.storm_window_day_hhmm + " (" + d.storm_duration_hours + "h)"));
+          tr.appendChild(el("td", {{ class: "mono" }}, d.carryover_in_count));
+          tr.appendChild(el("td", {{ class: "mono" }}, d.active_s3_queue_peak_depth));
+          tr.appendChild(el("td", {{ class: "mono" }}, d.crew_review_minutes_morning + " min"));
+          tr.appendChild(el("td", {{ class: "mono" }}, d.crew_review_minutes_evening + " min"));
+          tr.appendChild(el("td", {{ class: "mono" }}, d.crew_review_minutes_total + " min"));
+          tr.appendChild(el("td", {{ class: "mono " + (d.carryover_out_count > 0 ? "cell-warn" : "cell-ok") }}, d.carryover_out_count));
+          tr.appendChild(el("td", {{ class: "mono" }}, d.full_backlog_drain_minutes_from_storm_end + " min"));
+          tbody.appendChild(tr);
+        }}
+
+        const cpSelect = document.getElementById("checkpointSelect");
+        const cpInfo = document.getElementById("carryoverInfo");
+        st.checkpoints.forEach(function (cp, idx) {{
+          cpSelect.appendChild(el("option", {{ value: String(idx) }}, cp.as_of_day_hhmm + " (m=" + cp.as_of_minute + ") — " + cp.checkpoint_label));
+        }});
+        cpSelect.value = String(st.checkpoints.length - 1);
+
+        function drawStormSvg(selectedCp) {{
+          const frame = document.getElementById("stormSvgFrame");
+          frame.textContent = "";
+          const W = 940;
+          const H = 200;
+          const padL = 70;
+          const padR = 20;
+          const chartW = W - padL - padR;
+          const sx = function (m) {{ return padL + (m / 4320) * chartW; }};
+          const svg = svgEl("svg", {{ viewBox: "0 0 " + W + " " + H, role: "img", "aria-label": "72-hour storm outage and crew review timeline" }});
+
+          // Day bands
+          for (let d = 0; d < 3; d++) {{
+            const x0 = sx(d * 1440);
+            const w = sx((d + 1) * 1440) - x0;
+            svg.appendChild(svgEl("rect", {{ x: x0, y: 24, width: w, height: 146, fill: d % 2 === 0 ? "var(--surface)" : "var(--surface-alt)", stroke: "var(--border)" }}));
+            svg.appendChild(svgEl("text", {{ x: x0 + w / 2, y: 17, "text-anchor": "middle", fill: "var(--muted)", "font-size": "12", "font-weight": "700" }}, "Storm Day " + (d + 1)));
+          }}
+
+          // Storm outage windows: D1 [900,1140), D2 [2160,2580), D3 [3780,4020)
+          const storms = [[900, 1140, "4h storm"], [2160, 2580, "7h storm"], [3780, 4020, "4h storm"]];
+          for (const s of storms) {{
+            const bar = svgEl("rect", {{ x: sx(s[0]), y: 48, width: sx(s[1]) - sx(s[0]), height: 22, rx: 4, fill: "var(--danger-soft)", stroke: "var(--danger)" }});
+            bar.appendChild(svgEl("title", null, s[2] + " [" + s[0] + ", " + s[1] + ") min"));
+            svg.appendChild(bar);
+            svg.appendChild(svgEl("text", {{ x: (sx(s[0]) + sx(s[1])) / 2, y: 42, "text-anchor": "middle", fill: "var(--danger)", "font-size": "10", "font-family": "var(--mono)" }}, s[2]));
+          }}
+
+          // Crew review & morning recovery windows (explicit non-overlapping label anchors)
+          const reviews = [
+            [1170, 1200, "30m", "middle", null],
+            [2610, 2620, "10m", "middle", null],
+            [3240, 3300, "Scout", "end", sx(3300)],
+            [3360, 3380, "20m", "start", sx(3360)],
+            [4050, 4080, "30m", "middle", null]
+          ];
+          for (const r of reviews) {{
+            const rw = Math.max(6, sx(r[1]) - sx(r[0]));
+            const bar = svgEl("rect", {{ x: sx(r[0]), y: 118, width: rw, height: 22, rx: 3, fill: "var(--ok-soft)", stroke: "var(--ok)" }});
+            bar.appendChild(svgEl("title", null, r[2] + " [" + r[0] + ", " + r[1] + ") min"));
+            svg.appendChild(bar);
+            const lx = r[4] !== null ? r[4] : (sx(r[0]) + rw / 2);
+            svg.appendChild(svgEl("text", {{ x: lx, y: 155, "text-anchor": r[3], fill: "var(--ok)", "font-size": "9.5", "font-family": "var(--mono)" }}, r[2]));
+          }}
+
+          // Day-2 -> Day-3 carryover arc (label sits cleanly above apex y=101)
+          const xOut = sx(2620);
+          const xIn = sx(3360);
+          svg.appendChild(svgEl("path", {{ d: "M " + xOut + " 118 Q " + ((xOut + xIn) / 2) + " 84 " + xIn + " 118", fill: "none", stroke: "var(--warn)", "stroke-width": "2.2", "stroke-dasharray": "4 2" }}));
+          svg.appendChild(svgEl("text", {{ x: (xOut + xIn) / 2, y: 88, "text-anchor": "middle", fill: "var(--warn)", "font-size": "10", "font-weight": "700" }}, "2 S3 carryover items"));
+
+          // Labels
+          svg.appendChild(svgEl("text", {{ x: 6, y: 63, fill: "var(--muted)", "font-size": "11" }}, "Outages"));
+          svg.appendChild(svgEl("text", {{ x: 6, y: 133, fill: "var(--muted)", "font-size": "11" }}, "Crew S3"));
+
+          // Selected checkpoint line with right-edge clamping
+          const xcp = sx(selectedCp.as_of_minute);
+          svg.appendChild(svgEl("line", {{ x1: xcp, y1: 24, x2: xcp, y2: 174, stroke: "var(--accent)", "stroke-width": "2.2" }}));
+          const cpAnchor = xcp > W - 140 ? "end" : "start";
+          const cpX = cpAnchor === "end" ? xcp - 5 : xcp + 5;
+          svg.appendChild(svgEl("text", {{ x: cpX, y: 190, "text-anchor": cpAnchor, fill: "var(--accent)", "font-size": "11", "font-family": "var(--mono)" }}, selectedCp.as_of_day_hhmm + " (q=" + selectedCp.review_queue_count + ")"));
+          frame.appendChild(svg);
+        }}
+
+        function updateCheckpoint() {{
+          const cp = st.checkpoints[parseInt(cpSelect.value, 10)] || st.checkpoints[0];
+          cpInfo.textContent = "queue=" + cp.review_queue_count + " items [" + (cp.review_queue.join(", ") || "empty") + "]";
+          drawStormSvg(cp);
+        }}
+        cpSelect.addEventListener("change", updateCheckpoint);
+        updateCheckpoint();
+      }})();
+
+      // Section 3: 16-Orbit LEO Schedule
+      (function renderLeo16() {{
+        const leo = DATA.leo_16orbit;
+        const kpiHost = document.getElementById("leoKpis");
+        const kpis = [
+          ["Orbits / Day", leo.leo_orbits_per_day + " x " + leo.leo_orbit_period_minutes + " min"],
+          ["Sunlit / Eclipse", leo.leo_sunlit_minutes_per_orbit + "m / " + leo.leo_eclipse_minutes_per_orbit + "m"],
+          ["Free-Flyer Sorties", leo.sorties.length + " x 10 min (Orbit 2 & 10)"],
+          ["S0 Downlinks", leo.downlinks.length + " passes/day"],
+          ["LEO Eclipse Collisions", String(leo.leo_eclipse_collision_count)],
+          ["Legacy Coarse Aliasing", leo.legacy_aliasing_collisions.length + " collisions detected"]
+        ];
+        for (const pair of kpis) {{
+          const box = el("div", {{ class: "kpi" }});
+          box.appendChild(el("div", {{ class: "k-label" }}, pair[0]));
+          box.appendChild(el("div", {{ class: "k-val" }}, pair[1]));
+          kpiHost.appendChild(box);
+        }}
+
+        let showLegacy = true;
+        const toggleBtn = document.getElementById("toggleLegacyBtn");
+        function drawLeoSvg() {{
+          const frame = document.getElementById("leoSvgFrame");
+          frame.textContent = "";
+          const W = 940;
+          const H = 195;
+          const padL = 115;
+          const padR = 20;
+          const chartW = W - padL - padR;
+          const sx = function (m) {{ return padL + (m / 1440) * chartW; }};
+          const svg = svgEl("svg", {{ viewBox: "0 0 " + W + " " + H, role: "img", "aria-label": "16-orbit LEO sunlit and eclipse schedule over 24 hours" }});
+
+          // Hour grid
+          for (let h = 0; h <= 24; h += 3) {{
+            const x = sx(h * 60);
+            svg.appendChild(svgEl("line", {{ x1: x, y1: 24, x2: x, y2: 174, stroke: "var(--border)", "stroke-dasharray": "3 3" }}));
+            svg.appendChild(svgEl("text", {{ x: x, y: 16, "text-anchor": "middle", fill: "var(--muted)", "font-size": "11", "font-family": "var(--mono)" }}, String(h).padStart(2, "0") + ":00"));
+          }}
+
+          // Row 1: Coarse 6h fixture (step 0 sunlit [0,360), step 1 eclipse [360,720), step 2 sunlit [720,1080), step 3 eclipse [1080,1440))
+          svg.appendChild(svgEl("text", {{ x: 6, y: 50, fill: "var(--muted)", "font-size": "11" }}, "Coarse 6h"));
+          const coarse = [[0, 360, true], [360, 720, false], [720, 1080, true], [1080, 1440, false]];
+          for (const c of coarse) {{
+            svg.appendChild(svgEl("rect", {{ x: sx(c[0]), y: 34, width: sx(c[1]) - sx(c[0]), height: 22, fill: c[2] ? "var(--sunlit)" : "var(--eclipse)", opacity: c[2] ? "0.45" : "0.7" }}));
+          }}
+
+          // Row 2: 16-orbit LEO sunlit/eclipse
+          svg.appendChild(svgEl("text", {{ x: 6, y: 92, fill: "var(--muted)", "font-size": "11" }}, "16-Orbit LEO"));
+          for (const w of leo.sunlit_windows) {{
+            svg.appendChild(svgEl("rect", {{ x: sx(w.start_minute), y: 74, width: sx(w.end_minute) - sx(w.start_minute), height: 28, fill: "var(--sunlit)", opacity: "0.75" }}));
+          }}
+          for (const w of leo.eclipse_windows) {{
+            svg.appendChild(svgEl("rect", {{ x: sx(w.start_minute), y: 74, width: sx(w.end_minute) - sx(w.start_minute), height: 28, fill: "var(--eclipse)", opacity: "0.85" }}));
+          }}
+
+          // Row 3: Re-timed sorties & S0 downlinks
+          svg.appendChild(svgEl("text", {{ x: 6, y: 134, fill: "var(--muted)", "font-size": "11" }}, "Sorties + S0"));
+          for (const dl of leo.downlinks) {{
+            const rect = svgEl("rect", {{ x: sx(dl.start_minute), y: 118, width: Math.max(3, sx(dl.end_minute) - sx(dl.start_minute)), height: 18, rx: 2, fill: "var(--accent)" }});
+            rect.appendChild(svgEl("title", null, dl.window_id + " [" + dl.start_minute + ", " + dl.end_minute + ") min"));
+            svg.appendChild(rect);
+          }}
+          for (const s of leo.sorties) {{
+            const rect = svgEl("rect", {{ x: sx(s.start_minute), y: 114, width: Math.max(6, sx(s.end_minute) - sx(s.start_minute)), height: 26, rx: 3, fill: "var(--ok)" }});
+            rect.appendChild(svgEl("title", null, s.sortie_id + " [" + s.start_minute + ", " + s.end_minute + ") min"));
+            svg.appendChild(rect);
+          }}
+
+          // Row 4: Optional legacy settlement-006 aliased windows
+          svg.appendChild(svgEl("text", {{ x: 6, y: 168, fill: "var(--muted)", "font-size": "11" }}, "Legacy S006"));
+          if (showLegacy) {{
+            for (const c of leo.legacy_aliasing_collisions) {{
+              const rect = svgEl("rect", {{ x: sx(c.overlap_start_minute), y: 152, width: Math.max(6, sx(c.overlap_end_minute) - sx(c.overlap_start_minute)), height: 18, rx: 3, fill: "var(--danger)" }});
+              rect.appendChild(svgEl("title", null, c.scheduled_id + " vs " + c.hazard_id + " overlap [" + c.overlap_start_minute + ", " + c.overlap_end_minute + ") min"));
+              svg.appendChild(rect);
+            }}
+          }} else {{
+            svg.appendChild(svgEl("text", {{ x: padL + 8, y: 166, fill: "var(--muted)", "font-size": "11" }}, "(legacy overlay hidden)"));
+          }}
+          frame.appendChild(svg);
+        }}
+
+        toggleBtn.addEventListener("click", function () {{
+          showLegacy = !showLegacy;
+          toggleBtn.setAttribute("aria-pressed", String(showLegacy));
+          drawLeoSvg();
+        }});
+        drawLeoSvg();
+      }})();
+
+      // Section 4: Sensitivity Matrices
+      (function renderSensitivity() {{
+        const sens = DATA.sensitivity;
+        const params = sens.parameters;
+
+        // Table A: Outage x Review Rate
+        const tOut = document.getElementById("outageMatrixTable");
+        const theadA = el("thead");
+        const htrA = el("tr");
+        htrA.appendChild(el("th", {{ scope: "col" }}, "Outage / Rate"));
+        for (const r of params.review_minutes_per_item) {{
+          htrA.appendChild(el("th", {{ scope: "col", class: "mono" }}, r + " min/item"));
+        }}
+        theadA.appendChild(htrA);
+        tOut.appendChild(theadA);
+        const tbodyA = el("tbody");
+        for (const h of params.outage_hours) {{
+          const tr = el("tr");
+          tr.appendChild(el("th", {{ scope: "row", class: "mono" }}, h + "h outage"));
+          for (const r of params.review_minutes_per_item) {{
+            const cell = sens.continuous_outage_matrix.find(function (x) {{
+              return x.storm_outage_hours === h && x.review_minutes_per_item === r;
+            }});
+            const cls = cell.recovery_margin_minutes > 0 ? "cell-ok" : (cell.recovery_margin_minutes === 0 ? "cell-warn" : "cell-danger");
+            const sign = cell.recovery_margin_minutes > 0 ? "+" : "";
+            const txt = cell.required_review_minutes + "m (" + sign + cell.recovery_margin_minutes + "m, " + cell.recovery_days_needed + "d)";
+            tr.appendChild(el("td", {{ class: "mono " + cls }}, txt));
+          }}
+          tbodyA.appendChild(tr);
+        }}
+        tOut.appendChild(tbodyA);
+
+        // Table B: LEO Orbits x Eclipse Fraction
+        const tLeo = document.getElementById("leoMatrixTable");
+        const theadB = el("thead");
+        const htrB = el("tr");
+        htrB.appendChild(el("th", {{ scope: "col" }}, "Orbits / Eclipse"));
+        for (const f of params.leo_eclipse_fractions) {{
+          htrB.appendChild(el("th", {{ scope: "col", class: "mono" }}, Math.round(f * 100) + "%"));
+        }}
+        theadB.appendChild(htrB);
+        tLeo.appendChild(theadB);
+        const tbodyB = el("tbody");
+        for (const o of params.leo_orbits_per_day) {{
+          const tr = el("tr");
+          tr.appendChild(el("th", {{ scope: "row", class: "mono" }}, o + "/d (" + Math.round(1440 / o) + "m)"));
+          for (const f of params.leo_eclipse_fractions) {{
+            const cell = sens.leo_eclipse_matrix.find(function (x) {{
+              return x.orbits_per_day === o && x.eclipse_fraction === f;
+            }});
+            const cls = (cell.fixed_schedule_collision_count === 0 ? "cell-ok" : (cell.reschedulable_zero_collision ? "cell-warn" : "cell-danger")) +
+                        (cell.matches_settlement_007_baseline ? " cell-base" : "");
+            const mSign = cell.sunlit_margin_minutes_per_orbit >= 0 ? "+" : "";
+            const txt = cell.fixed_schedule_collision_count + " col (" + mSign + cell.sunlit_margin_minutes_per_orbit + "m)";
+            tr.appendChild(el("td", {{ class: "mono " + cls }}, txt));
+          }}
+          tbodyB.appendChild(tr);
+        }}
+        tLeo.appendChild(tbodyB);
+
+        // Table C: settlement-007 3-day carryover sweep
+        const sBody = document.getElementById("s007SweepBody");
+        for (const row of sens.s007_three_day_carryover_sweep) {{
+          const tr = el("tr");
+          tr.appendChild(el("td", {{ class: "mono" }}, row.review_minutes_per_item + " min" + (row.review_minutes_per_item === 10 ? " (baseline)" : "")));
+          tr.appendChild(el("td", {{ class: "mono" }}, row.peak_active_s3_depth));
+          tr.appendChild(el("td", {{ class: "mono" }}, row.day2_carryover_out_count));
+          tr.appendChild(el("td", {{ class: "mono " + (row.day3_carryover_out_count === 0 ? "cell-ok" : "cell-danger") }}, row.day3_carryover_out_count));
+          const sign = row.recovery_margin_minutes_72h > 0 ? "+" : "";
+          tr.appendChild(el("td", {{ class: "mono" }}, sign + row.recovery_margin_minutes_72h + " min"));
+          tr.appendChild(el("td", {{ class: "mono " + (row.drains_by_horizon_end ? "cell-ok" : "cell-danger") }}, row.drains_by_horizon_end ? "yes" : "no"));
+          sBody.appendChild(tr);
+        }}
+      }})();
+
+      // Section 5: Domain Rollup v2 Preview
+      (function renderRollupV2() {{
+        const rv2 = DATA.domain_rollup_v2;
+        const kpiHost = document.getElementById("rollupKpis");
+        const kpis = [
+          ["Schema", rv2.schema],
+          ["Receipts Rolled Up", String(rv2.receipt_count)],
+          ["agriculture-yard", String(rv2.counts_by_target_mode["agriculture-yard"])],
+          ["habitat-site", String(rv2.counts_by_target_mode["habitat-site"])],
+          ["oce-humanoid", String(rv2.counts_by_target_mode["oce-humanoid-work-packages"])],
+          ["humanoid-workspace", String(rv2.counts_by_target_mode["humanoid-workspace"])]
+        ];
+        for (const pair of kpis) {{
+          const box = el("div", {{ class: pair[0] === "Schema" ? "kpi kpi-wide" : "kpi" }});
+          box.appendChild(el("div", {{ class: "k-label" }}, pair[0]));
+          box.appendChild(el("div", {{ class: "k-val" }}, pair[1]));
+          kpiHost.appendChild(box);
+        }}
+        const tbody = document.getElementById("rollupTableBody");
+        for (const r of rv2.receipts) {{
+          const tr = el("tr");
+          tr.appendChild(el("td", {{ class: "mono" }}, r.target_mode));
+          tr.appendChild(el("td", {{ class: "mono" }}, r.fixture_id));
+          tr.appendChild(el("td", {{ class: "mono" }}, r.fixes));
+          tr.appendChild(el("td", {{ class: "mono " + (r.skipped > 0 ? "cell-warn" : "cell-ok") }}, r.skipped));
+          tr.appendChild(el("td", {{ class: "mono" }}, r.duration_s));
+          tr.appendChild(el("td", {{ class: "mono" }}, String(r.coverage_attached)));
+          tr.appendChild(el("td", {{ class: "mono" }}, r.review_flags.length ? r.review_flags.join(", ") : "none"));
+          tbody.appendChild(tr);
+        }}
+      }})();
+    }})();
+  </script>
+</body>
+</html>
+"""
+
+
+def _write_html_file(path: Path, html_text: str) -> bytes:
+    encoded = html_text.encode("utf-8")
+    if len(encoded) > MAX_HTML_BYTES:
+        raise ValueError(f"explorer HTML exceeds the {MAX_HTML_BYTES}-byte limit")
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        st = None
+    except OSError as exc:
+        raise ValueError("explorer output path is not accessible") from exc
+    if st is not None:
+        if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+            raise ValueError("explorer output path must be a regular non-symlink file")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    flags = (
+        os.O_WRONLY
+        | os.O_CREAT
+        | os.O_TRUNC
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+    )
+    try:
+        descriptor = os.open(path, flags, 0o644)
+    except OSError as exc:
+        raise ValueError("explorer output path could not be opened safely") from exc
+    try:
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            raise ValueError("explorer output path must be a regular file")
+        view = memoryview(encoded)
+        while view:
+            written = os.write(descriptor, view)
+            if written <= 0:
+                raise ValueError("explorer HTML write made no progress")
+            view = view[written:]
+    finally:
+        os.close(descriptor)
+    return encoded
+
+
+def _read_existing_html_file(path: Path) -> bytes | None:
+    """Safely read an existing regular non-symlink HTML file with strict non-blocking bounds."""
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        raise ValueError("explorer output path is not accessible") from exc
+    if stat.S_ISLNK(st.st_mode):
+        raise ValueError("explorer output path must not be a symlink")
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        descriptor = os.open(path, flags)
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        raise ValueError("explorer output path must be a readable regular file") from exc
+    try:
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            raise ValueError("explorer output path must be a regular file")
+        chunks: list[bytes] = []
+        remaining = MAX_HTML_BYTES + 1
+        while remaining:
+            chunk = os.read(descriptor, remaining)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            remaining -= len(chunk)
+        existing = b"".join(chunks)
+    finally:
+        os.close(descriptor)
+    if len(existing) > MAX_HTML_BYTES:
+        raise ValueError(f"existing explorer HTML exceeds the {MAX_HTML_BYTES}-byte limit")
+    return existing
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--out",
+        type=Path,
+        default=DEFAULT_OUT_PATH,
+        help="Destination HTML file (default: docs/index.html)",
+    )
+    parser.add_argument(
+        "--check",
+        action="store_true",
+        help="Verify that the target HTML file matches freshly generated bytes exactly",
+    )
+    args = parser.parse_args(argv)
+    try:
+        rendered = render_explorer_html()
+        rendered_bytes = rendered.encode("utf-8")
+        if args.check:
+            existing = _read_existing_html_file(args.out)
+            if existing is None:
+                print(f"explorer check FAILED: missing {args.out}", file=sys.stderr)
+                return 1
+            if existing != rendered_bytes:
+                print(
+                    f"explorer check FAILED: {args.out} is stale "
+                    f"(expected {len(rendered_bytes)} bytes, got {len(existing)} bytes); "
+                    "re-run `python3 -B build_explorer.py`",
+                    file=sys.stderr,
+                )
+                return 1
+            digest = hashlib.sha256(rendered_bytes).hexdigest()
+            print(f"explorer check OK: {args.out} ({len(rendered_bytes)} bytes, sha256={digest})")
+            return 0
+        written = _write_html_file(args.out, rendered)
+        digest = hashlib.sha256(written).hexdigest()
+        print(f"wrote {args.out} ({len(written)} bytes, sha256={digest})")
+        return 0
+    except (OSError, KeyError, TypeError, ValueError) as exc:
+        parser.error(str(exc))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

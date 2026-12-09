@@ -1,0 +1,61 @@
+{
+  "scenarios": [
+    {
+      "handoffs": [
+        {
+          "completed_minute": 1,
+          "evidence_recorded": false,
+          "job_id": "retrieval-01"
+        },
+        {
+          "completed_minute": 11,
+          "evidence_recorded": false,
+          "job_id": "retrieval-02"
+        },
+        {
+          "completed_minute": 21,
+          "evidence_recorded": false,
+          "job_id": "retrieval-03"
+        },
+        {
+          "completed_minute": 31,
+          "evidence_recorded": false,
+          "job_id": "retrieval-04"
+        }
+      ],
+      "id": "retrieval-batch-01",
+      "jobs": [
+        {
+          "due_minute": 15,
+          "id": "retrieval-01",
+          "ready_minute": 0
+        },
+        {
+          "depends_on": [
+            "retrieval-01"
+          ],
+          "due_minute": 25,
+          "id": "retrieval-02",
+          "ready_minute": 10
+        },
+        {
+          "depends_on": [
+            "retrieval-02"
+          ],
+          "due_minute": 35,
+          "id": "retrieval-03",
+          "ready_minute": 20
+        },
+        {
+          "depends_on": [
+            "retrieval-03"
+          ],
+          "due_minute": 45,
+          "id": "retrieval-04",
+          "ready_minute": 30
+        }
+      ]
+    }
+  ],
+  "schema": "synthetic-aerial-handoffs/1"
+}

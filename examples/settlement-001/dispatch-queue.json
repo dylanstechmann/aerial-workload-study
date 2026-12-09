@@ -1,0 +1,220 @@
+{
+  "as_of_minute": 60,
+  "construction_authorized": false,
+  "controls_flight": false,
+  "controls_robot": false,
+  "gate_status_changed": false,
+  "human_review_still_required": true,
+  "notice": "Synthetic aerial-dispatch queue summary for settlement-001 only. All quantities and handoff schedules are illustrative; BG-001..015 remain UNRESOLVED, sustainability remains not_assessed, and no flight, robot, site, or construction authorization is granted. Human review remains required.",
+  "pending_gates": [
+    "Owner review and approval of synthetic settlement-001 aerial-dispatch queue pending (AI-assisted, agent-run).",
+    "BG-001..015 remain UNRESOLVED (human authority required; gateStatusChanged=false, resolvedGates=[], constructionAuthorized=false).",
+    "Sustainability remains not_assessed across all settlement-001 sites.",
+    "Unconfirmed/overdue handoffs (3 queued at minute 60) and skipped-point survey receipts (2 flagged in batch rollup) require human review and are never auto-confirmed."
+  ],
+  "physical_operation_authorized": false,
+  "repo": "aerial-workload-study",
+  "resolved_gates": [],
+  "resolves_human_gate": false,
+  "scenario_id": "settlement-001",
+  "scenario_sha256": "7f0afd3e4553a3ba2560fba8256aba6ba68c4c8fb0c75b495e51cb2317f73e00",
+  "schema": "synthetic-aerial-settlement-dispatch-queue/1",
+  "site": "earth-subsurface",
+  "site_approved": false,
+  "sources": {
+    "handoffs_sha256": "f3989d733fee95ce56bdea8fb51b67bf4c2ef7095d7db54fc7ff986312323f4d",
+    "rollup_sha256": "a163a5a6a2362fc76cc2e6a06777e99ad3bf44de74e0aa3baa90ee2245cd3ea9",
+    "rollup_source": "vendored_examples_batch_rollup"
+  },
+  "sustainability": "not_assessed",
+  "synthetic": true,
+  "totals": {
+    "crew_review_hours_per_day": 1.833333,
+    "dispatch_span_minutes": 110,
+    "flagged_rollup_receipt_count": 2,
+    "overdue_job_count": 1,
+    "pending_job_count": 0,
+    "review_queue_count": 3,
+    "rollup_duration_s": 32.0,
+    "rollup_receipt_count": 3,
+    "scheduled_job_count": 6,
+    "scheduled_window_minutes": 180,
+    "total_pending_review_items": 5,
+    "unconfirmed_job_count": 2,
+    "zone_count": 2
+  },
+  "unresolved_bg_gates": [
+    "BG-001",
+    "BG-002",
+    "BG-003",
+    "BG-004",
+    "BG-005",
+    "BG-006",
+    "BG-007",
+    "BG-008",
+    "BG-009",
+    "BG-010",
+    "BG-011",
+    "BG-012",
+    "BG-013",
+    "BG-014",
+    "BG-015"
+  ],
+  "zone_id": "drone-ops",
+  "zones": [
+    {
+      "dispatch_span_minutes": 50,
+      "domains": [
+        "last-mile-delivery"
+      ],
+      "flagged_rollup_receipt_count": 0,
+      "handoff_scenarios": [
+        {
+          "dispatch_span_minutes": 50,
+          "domain": "last-mile-delivery",
+          "job_count": 3,
+          "review_queue": [
+            {
+              "completed_minute": 50,
+              "due_minute": 45,
+              "evidence_recorded": false,
+              "job_id": "parcel-02",
+              "status": "unconfirmed"
+            },
+            {
+              "completed_minute": null,
+              "due_minute": 45,
+              "evidence_recorded": null,
+              "job_id": "parcel-03",
+              "status": "overdue"
+            }
+          ],
+          "scenario": "last-mile-delivery",
+          "scheduled_window_minutes": 100,
+          "status_counts": {
+            "confirmed_late": 0,
+            "confirmed_on_time": 1,
+            "not_ready": 0,
+            "overdue": 1,
+            "pending": 0,
+            "unconfirmed": 1
+          }
+        }
+      ],
+      "overdue_job_count": 1,
+      "pending_gates": [
+        "Pending/unconfirmed aerial handoff review queue items require human follow-up: last-mile-delivery:parcel-02 (unconfirmed), last-mile-delivery:parcel-03 (overdue).",
+        "Human review still required; no flight, robot, site, or construction authorization granted."
+      ],
+      "pending_job_count": 0,
+      "pending_review_item_count": 2,
+      "review_queue_count": 2,
+      "rollup_domains": [],
+      "rollup_duration_s": 0.0,
+      "rollup_receipt_count": 0,
+      "scheduled_job_count": 3,
+      "scheduled_window_minutes": 100,
+      "target_zone": "drone-ops",
+      "unconfirmed_job_count": 1
+    },
+    {
+      "dispatch_span_minutes": 60,
+      "domains": [
+        "construction-imagery",
+        "oce-humanoid-work-packages"
+      ],
+      "flagged_rollup_receipt_count": 2,
+      "handoff_scenarios": [
+        {
+          "dispatch_span_minutes": 60,
+          "domain": "construction-imagery",
+          "job_count": 3,
+          "review_queue": [
+            {
+              "completed_minute": 58,
+              "due_minute": 60,
+              "evidence_recorded": false,
+              "job_id": "bw-016-restoration-photos",
+              "status": "unconfirmed"
+            }
+          ],
+          "scenario": "construction-imagery",
+          "scheduled_window_minutes": 80,
+          "status_counts": {
+            "confirmed_late": 1,
+            "confirmed_on_time": 1,
+            "not_ready": 0,
+            "overdue": 0,
+            "pending": 0,
+            "unconfirmed": 1
+          }
+        }
+      ],
+      "overdue_job_count": 0,
+      "pending_gates": [
+        "BG-001..015 remain UNRESOLVED (human authority required; constructionAuthorized=false, gateStatusChanged=false, resolvedGates=[]).",
+        "Pending/unconfirmed aerial handoff review queue items require human follow-up: construction-imagery:bw-016-restoration-photos (unconfirmed).",
+        "Skipped-point survey receipts remain flagged and unconfirmed in batch rollup: bunker-corridor-gap-cluster-survey (skipped=2), bunker-corridor-gap-spread-survey (skipped=2).",
+        "Human review still required; no flight, robot, site, or construction authorization granted."
+      ],
+      "pending_job_count": 0,
+      "pending_review_item_count": 3,
+      "review_queue_count": 1,
+      "rollup_domains": [
+        {
+          "flagged_receipt_count": 2,
+          "receipt_count": 3,
+          "receipts": [
+            {
+              "coverage_attached": false,
+              "duration_s": 9.0,
+              "fixes": 10,
+              "fixture_id": "bunker-corridor-survey",
+              "has_skipped_points": false,
+              "has_unlocated_skips": false,
+              "receipt_sha256": "0085cfd03d953f451009be4ee51d8ffeee18dca42b8cec4f4bddb079ccd6d0f8",
+              "review_flags": [],
+              "skipped": 0
+            },
+            {
+              "coverage_attached": true,
+              "duration_s": 11.0,
+              "fixes": 10,
+              "fixture_id": "bunker-corridor-gap-cluster-survey",
+              "has_skipped_points": true,
+              "has_unlocated_skips": true,
+              "receipt_sha256": "59eb8fa08f0f4b79c8bae9c504e85f549ede9e5601fabc2f24ac1752c68a7798",
+              "review_flags": [
+                "skipped_points_present"
+              ],
+              "skipped": 2
+            },
+            {
+              "coverage_attached": true,
+              "duration_s": 12.0,
+              "fixes": 10,
+              "fixture_id": "bunker-corridor-gap-spread-survey",
+              "has_skipped_points": true,
+              "has_unlocated_skips": true,
+              "receipt_sha256": "bd17676220785065f383cf402b1ef4da1fdf5113fb0075010cfd44cda841c557",
+              "review_flags": [
+                "skipped_points_present"
+              ],
+              "skipped": 2
+            }
+          ],
+          "target_mode": "oce-humanoid-work-packages",
+          "total_duration_s": 32.0,
+          "total_fixes": 30,
+          "total_skipped": 4
+        }
+      ],
+      "rollup_duration_s": 32.0,
+      "rollup_receipt_count": 3,
+      "scheduled_job_count": 3,
+      "scheduled_window_minutes": 80,
+      "target_zone": "fabrication-yard",
+      "unconfirmed_job_count": 1
+    }
+  ]
+}
