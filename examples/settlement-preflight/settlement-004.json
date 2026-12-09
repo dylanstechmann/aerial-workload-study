@@ -1,0 +1,44 @@
+{
+  "artifact": {
+    "bytes": 7812,
+    "path": "examples/settlement-004/operations-contribution.json",
+    "sha256": "e004e9b1691886388ec6041529b1477431f138e0c19027dd83bf147490d27205"
+  },
+  "authorizes": [],
+  "checks": {
+    "byte_cap": true,
+    "contribution_contract": true,
+    "duplicate_keys": true,
+    "no_symlink_parent": true,
+    "nonfinite_numbers": true,
+    "schema": true,
+    "strict_regular_file": true,
+    "utf8": true
+  },
+  "construction_authorized": false,
+  "controls_flight": false,
+  "controls_robot": false,
+  "error_count": 0,
+  "errors": [],
+  "errors_truncated": false,
+  "human_review_still_required": true,
+  "max_input_bytes": 1048576,
+  "notes": [
+    "additive strict preflight only; pinned vendored contracts and fixtures are not replaced or modified",
+    "synthetic offline bookkeeping only; no physical or gate authorization",
+    "a valid receipt still requires human review"
+  ],
+  "physical_operation_authorized": false,
+  "resolves_human_gate": false,
+  "scenario": {
+    "bytes": 12094,
+    "path": "examples/settlement-004/scenario.json",
+    "sha256": "a6294aebab8d506ac3039c3cfb3256060952581cf8ce54d9908264246b12846b"
+  },
+  "schema": "synthetic-aerial-settlement-preflight/1",
+  "settlement": "004",
+  "site_approved": false,
+  "software_auto_clears_unconfirmed_or_overdue": false,
+  "synthetic": true,
+  "valid": true
+}
