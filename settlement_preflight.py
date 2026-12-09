@@ -29,6 +29,8 @@ import strict_inputs
 
 SCHEMA = "synthetic-aerial-settlement-preflight/1"
 MAX_ERRORS = 20
+MAX_ERROR_CHARS = 400
+MAX_ERROR_TEXT_BYTES = 16 * 1024
 REPO_ROOT = Path(__file__).resolve().parent
 CANONICAL_DIR = REPO_ROOT / "examples" / "settlement-preflight"
 
@@ -83,29 +85,60 @@ def _repo_relative(path: Path, repo_root: Path) -> str:
     return relative.as_posix()
 
 
-def _parse_document(
-    raw: bytes,
-    displayed_path: str,
+def _try_load(
+    path: Path,
+    *,
     label: str,
+    displayed_path: str,
     checks: dict[str, bool],
     errors: list[str],
-) -> Any:
+) -> tuple[Any, bytes, str | None, bool, str | None]:
+    """Strictly read and parse one document, recording failures instead of raising."""
     try:
-        raw.decode("utf-8")
-    except UnicodeDecodeError as exc:
-        checks["utf8"] = False
-        errors.append(f"{label} {displayed_path}: invalid UTF-8: {exc}")
-        return None
+        raw = strict_inputs.read_regular_file(
+            path, max_bytes=strict_inputs.MAX_INPUT_BYTES, label=label
+        )
+    except strict_inputs.StrictInputError as exc:
+        checks["strict_regular_file"] = False
+        if "symlinked parent" in exc.reason:
+            checks["no_symlink_parent"] = False
+        if "byte" in exc.reason and "limit" in exc.reason:
+            checks["byte_cap"] = False
+        errors.append(f"{label} {displayed_path}: {exc.reason}")
+        return None, b"", None, False, exc.reason
+    digest = hashlib.sha256(raw).hexdigest()
     try:
-        return strict_inputs.parse_strict_json(raw, displayed_path)
+        obj = strict_inputs.parse_strict_json(raw, displayed_path)
     except strict_inputs.StrictInputError as exc:
         reason = exc.reason
         if reason.startswith("duplicate JSON object key"):
             checks["duplicate_keys"] = False
         elif reason.startswith(("nonstandard JSON number", "nonfinite JSON number")) or " digit" in reason:
             checks["nonfinite_numbers"] = False
+        elif "UTF-8" in reason:
+            checks["utf8"] = False
         errors.append(f"{label} {displayed_path}: {reason}")
-        return None
+        return None, raw, digest, False, reason
+    return obj, raw, digest, True, None
+
+
+def _bound_errors(errors: list[str]) -> tuple[list[str], bool]:
+    """Bound receipt errors by entry count, per-entry length, and aggregate bytes."""
+    truncated = len(errors) > MAX_ERRORS
+    bounded: list[str] = []
+    total = 0
+    for error in errors[:MAX_ERRORS]:
+        text = error
+        if len(text) > MAX_ERROR_CHARS:
+            text = text[:MAX_ERROR_CHARS]
+            truncated = True
+        size = len(text.encode("utf-8"))
+        if total + size > MAX_ERROR_TEXT_BYTES:
+            truncated = True
+            break
+        bounded.append(text)
+        total += size
+    return bounded, truncated
 
 
 def _validate_scenario(module: Any, settlement: str, scenario: Any) -> list[str]:
@@ -137,43 +170,55 @@ def _validate_contribution(
 def evaluate(
     settlement: str, scenario_path: Path, artifact_path: Path, repo_root: Path
 ) -> dict[str, Any]:
-    """Build one receipt. Read-level StrictInputError escapes; parse errors are recorded."""
-    scenario_raw = strict_inputs.read_regular_file(
-        scenario_path, max_bytes=strict_inputs.MAX_INPUT_BYTES, label="scenario"
-    )
-    artifact_raw = strict_inputs.read_regular_file(
-        artifact_path, max_bytes=strict_inputs.MAX_INPUT_BYTES, label="artifact"
-    )
+    """Build one receipt. Read and parse failures are recorded, never raised."""
     scenario_display = _repo_relative(scenario_path, repo_root)
     artifact_display = _repo_relative(artifact_path, repo_root)
-    scenario_sha = hashlib.sha256(scenario_raw).hexdigest()
-    artifact_sha = hashlib.sha256(artifact_raw).hexdigest()
     checks = {key: True for key in CHECK_KEYS}
     errors: list[str] = []
 
     module = _contract(settlement)
     _, scenario_schema, artifact_schema = SETTLEMENTS[settlement]
 
-    scenario = _parse_document(scenario_raw, scenario_display, "scenario", checks, errors)
-    artifact = _parse_document(artifact_raw, artifact_display, "artifact", checks, errors)
+    scenario, scenario_raw, scenario_sha, scenario_ok, _ = _try_load(
+        scenario_path, label="scenario", displayed_path=scenario_display, checks=checks, errors=errors
+    )
+    artifact, artifact_raw, artifact_sha, artifact_ok, _ = _try_load(
+        artifact_path, label="artifact", displayed_path=artifact_display, checks=checks, errors=errors
+    )
 
-    if scenario is not None and (
-        not isinstance(scenario, dict) or scenario.get("schema") != scenario_schema
-    ):
+    if not scenario_ok or not artifact_ok:
         checks["schema"] = False
-        errors.append(f"scenario {scenario_display}: schema must be {scenario_schema!r}")
-    if artifact is not None and (
-        not isinstance(artifact, dict) or artifact.get("schema") != artifact_schema
-    ):
-        checks["schema"] = False
-        errors.append(f"artifact {artifact_display}: schema must be {artifact_schema!r}")
+        checks["contribution_contract"] = False
+
+    if scenario_ok:
+        if not isinstance(scenario, dict):
+            checks["schema"] = False
+            checks["contribution_contract"] = False
+            errors.append(f"scenario {scenario_display}: scenario root must be a JSON object")
+        elif scenario.get("schema") != scenario_schema:
+            checks["schema"] = False
+            errors.append(f"scenario {scenario_display}: schema must be {scenario_schema!r}")
+    if artifact_ok:
+        if not isinstance(artifact, dict):
+            checks["schema"] = False
+            checks["contribution_contract"] = False
+            errors.append(f"artifact {artifact_display}: artifact root must be a JSON object")
+        elif artifact.get("schema") != artifact_schema:
+            checks["schema"] = False
+            errors.append(f"artifact {artifact_display}: schema must be {artifact_schema!r}")
 
     scenario_errors: list[str] = []
-    if scenario is not None:
+    if scenario_ok:
         scenario_errors = _validate_scenario(module, settlement, scenario)
         errors.extend(f"scenario {scenario_display}: {error}" for error in scenario_errors)
 
-    if artifact is not None and isinstance(scenario, dict) and not scenario_errors:
+    if (
+        artifact_ok
+        and isinstance(artifact, dict)
+        and scenario_ok
+        and isinstance(scenario, dict)
+        and not scenario_errors
+    ):
         contract_errors = _validate_contribution(
             module, settlement, artifact, scenario, scenario_sha, repo_root
         )
@@ -182,19 +227,18 @@ def evaluate(
             errors.extend(f"artifact {artifact_display}: {error}" for error in contract_errors)
     else:
         checks["contribution_contract"] = False
-        if artifact is not None and scenario is not None and not isinstance(scenario, dict):
-            errors.append(f"artifact {artifact_display}: scenario root must be a JSON object")
 
     error_count = len(errors)
+    bounded_errors, errors_truncated = _bound_errors(errors)
     receipt: dict[str, Any] = {
         "schema": SCHEMA,
         "settlement": settlement,
         "scenario": {"path": scenario_display, "bytes": len(scenario_raw), "sha256": scenario_sha},
         "artifact": {"path": artifact_display, "bytes": len(artifact_raw), "sha256": artifact_sha},
-        "valid": error_count == 0,
+        "valid": error_count == 0 and all(checks.values()),
         "error_count": error_count,
-        "errors": errors[:MAX_ERRORS],
-        "errors_truncated": error_count > MAX_ERRORS,
+        "errors": bounded_errors,
+        "errors_truncated": errors_truncated,
         "checks": checks,
         "authorizes": [],
         "notes": list(NOTES),
@@ -255,6 +299,7 @@ def _cmd_preflight(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 0
+    unsafe_io = not receipt["checks"]["strict_regular_file"] or not receipt["checks"]["byte_cap"]
     print(
         f"INVALID: settlement-{args.settlement} preflight failed "
         f"({receipt['error_count']} errors)",
@@ -263,15 +308,20 @@ def _cmd_preflight(args: argparse.Namespace) -> int:
     for error in receipt["errors"]:
         print(f"- {error}", file=sys.stderr)
     if receipt["errors_truncated"]:
-        print(f"- ... {receipt['error_count'] - MAX_ERRORS} more", file=sys.stderr)
-    return 1
+        print(
+            f"- ... {receipt['error_count'] - len(receipt['errors'])} more or truncated",
+            file=sys.stderr,
+        )
+    return 2 if unsafe_io else 1
 
 
-def _cmd_check(args: argparse.Namespace) -> int:
+def check_receipts(examples_dir: Path) -> int:
+    """Regenerate, byte-compare, and validity-check all four canonical receipts."""
+    examples_dir = Path(examples_dir)
     for settlement in sorted(SETTLEMENTS):
         scenario_path = REPO_ROOT / "examples" / f"settlement-{settlement}" / "scenario.json"
         artifact_path = REPO_ROOT / "examples" / f"settlement-{settlement}" / "operations-contribution.json"
-        expected_path = CANONICAL_DIR / f"settlement-{settlement}.json"
+        expected_path = examples_dir / f"settlement-{settlement}.json"
         try:
             receipt = evaluate(settlement, scenario_path, artifact_path, REPO_ROOT)
             expected = expected_path.read_bytes()
@@ -286,11 +336,22 @@ def _cmd_check(args: argparse.Namespace) -> int:
                 file=sys.stderr,
             )
             return 1
+        if not receipt["valid"]:
+            print(
+                f"INVALID: {_repo_relative(expected_path, REPO_ROOT)} "
+                f"(valid=false, {receipt['error_count']} errors)",
+                file=sys.stderr,
+            )
+            return 1
         print(
             f"OK: {_repo_relative(expected_path, REPO_ROOT)} "
-            f"(valid={str(receipt['valid']).lower()}, {len(payload)} bytes)"
+            f"(valid=true, {len(payload)} bytes)"
         )
     return 0
+
+
+def _cmd_check(args: argparse.Namespace) -> int:
+    return check_receipts(CANONICAL_DIR)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -301,7 +362,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_pre.add_argument("--settlement", required=True, choices=sorted(SETTLEMENTS))
     p_pre.add_argument("--scenario", required=True)
     p_pre.add_argument("--artifact", required=True)
-    p_pre.add_argument("--repo-root", default=None)
+    p_pre.add_argument(
+        "--repo-root",
+        default=None,
+        help=(
+            "Reference root for repo-relative receipt paths and source_ref "
+            "existence checks (default: current working directory)."
+        ),
+    )
     p_pre.add_argument("--out", default=None)
     p_pre.set_defaults(func=_cmd_preflight)
 

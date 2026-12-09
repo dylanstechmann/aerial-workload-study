@@ -2,6 +2,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -128,6 +129,19 @@ class ParseStrictJsonTests(unittest.TestCase):
     def test_integer_at_digit_limit_is_allowed(self):
         obj = self._parse(b'{"n": ' + b"9" * 4300 + b"}")
         self.assertEqual(len(str(obj["n"])), 4300)
+
+    def test_runtime_digit_limit_below_cap_is_strict_error(self):
+        if not hasattr(sys, "set_int_max_str_digits"):
+            self.skipTest("sys.set_int_max_str_digits unavailable")
+        original = sys.get_int_max_str_digits()
+        sys.set_int_max_str_digits(640)
+        try:
+            with self.assertRaises(si.StrictInputError) as caught:
+                self._parse(b'{"n": ' + b"9" * 1000 + b"}")
+            self.assertIn("1000 digits", caught.exception.reason)
+            self.assertIn("640", caught.exception.reason)
+        finally:
+            sys.set_int_max_str_digits(original)
 
     def test_invalid_utf8_is_rejected(self):
         with self.assertRaises(si.StrictInputError) as caught:

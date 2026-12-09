@@ -24,7 +24,7 @@
   errors; tampered, wrong-generation, and unsafe-I/O cases fail closed with the
   documented exit codes.
 - Canonical receipts committed under `examples/settlement-preflight/`; `check`
-  compares them byte-exactly.
+  compares them byte-exactly and rejects `valid: false` receipts.
 - Full unittest discovery, `settlement_preflight.py check`,
   `settlement_007_dispatch_audit.py check`, `settlement_007_contribution.py
   check`, `build_explorer.py --check`, and `py_compile` passed before commit.

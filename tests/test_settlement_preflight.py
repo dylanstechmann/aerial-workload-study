@@ -1,11 +1,15 @@
+import contextlib
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 import settlement_preflight as sp
 
@@ -253,6 +257,113 @@ class InvalidPreflightTests(unittest.TestCase):
             self.assertEqual(len(receipt["errors"]), 20)
             self.assertTrue(receipt["errors_truncated"])
             self.assertIn("more", proc.stderr)
+
+    def test_null_artifact_is_invalid(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            artifact = Path(tmp) / "artifact.json"
+            artifact.write_bytes(b"null")
+            proc, receipt = self._preflight(artifact)
+            self.assertEqual(proc.returncode, 1)
+            self.assertFalse(receipt["valid"])
+            self.assertGreater(receipt["error_count"], 0)
+            self.assertTrue(any("artifact root must be a JSON object" in error for error in receipt["errors"]))
+            expected_checks = {key: True for key in CHECKS}
+            expected_checks.update({"schema": False, "contribution_contract": False})
+            self.assertEqual(receipt["checks"], expected_checks)
+
+    def test_null_scenario_is_invalid(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            scenario = Path(tmp) / "scenario.json"
+            artifact = Path(tmp) / "artifact.json"
+            scenario.write_bytes(b"null")
+            artifact.write_bytes(_pair("007")[1].read_bytes())
+            proc, receipt = self._preflight(artifact, scenario=scenario)
+            self.assertEqual(proc.returncode, 1)
+            self.assertFalse(receipt["valid"])
+            self.assertGreater(receipt["error_count"], 0)
+            self.assertTrue(any("scenario root must be a JSON object" in error for error in receipt["errors"]))
+            expected_checks = {key: True for key in CHECKS}
+            expected_checks.update({"schema": False, "contribution_contract": False})
+            self.assertEqual(receipt["checks"], expected_checks)
+
+    def test_both_null_are_invalid(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            scenario = Path(tmp) / "scenario.json"
+            artifact = Path(tmp) / "artifact.json"
+            scenario.write_bytes(b"null")
+            artifact.write_bytes(b"null")
+            proc, receipt = self._preflight(artifact, scenario=scenario)
+            self.assertEqual(proc.returncode, 1)
+            self.assertFalse(receipt["valid"])
+            self.assertGreater(receipt["error_count"], 0)
+            self.assertTrue(any("scenario root must be a JSON object" in error for error in receipt["errors"]))
+            self.assertTrue(any("artifact root must be a JSON object" in error for error in receipt["errors"]))
+            expected_checks = {key: True for key in CHECKS}
+            expected_checks.update({"schema": False, "contribution_contract": False})
+            self.assertEqual(receipt["checks"], expected_checks)
+
+    def test_huge_extra_key_receipt_stays_bounded(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            artifact = self._artifact(tmp, lambda obj: obj.__setitem__("x" * 20000, True))
+            proc, receipt = self._preflight(artifact)
+            self.assertEqual(proc.returncode, 1)
+            self.assertFalse(receipt["valid"])
+            self.assertTrue(receipt["errors_truncated"])
+            self.assertLessEqual(len(receipt["errors"][0]), sp.MAX_ERROR_CHARS)
+            self.assertLess(len(sp.serialize_receipt(receipt)), 20 * 1024)
+
+
+class ErrorBoundTests(unittest.TestCase):
+    def test_bounding_caps_aggregate_error_text(self):
+        bounded, truncated = sp._bound_errors(["\U0001f600" * 400 for _ in range(20)])
+        self.assertTrue(truncated)
+        self.assertLess(len(bounded), 20)
+        self.assertLessEqual(
+            sum(len(error.encode("utf-8")) for error in bounded), sp.MAX_ERROR_TEXT_BYTES
+        )
+
+    def test_short_errors_are_untruncated(self):
+        bounded, truncated = sp._bound_errors(["a", "b"])
+        self.assertEqual(bounded, ["a", "b"])
+        self.assertFalse(truncated)
+
+
+class CheckGateTests(unittest.TestCase):
+    def test_check_fails_on_byte_identical_invalid_receipt(self):
+        scenario, artifact = _pair("007")
+        original_evaluate = sp.evaluate
+
+        def fake_evaluate(settlement, scenario_path, artifact_path, repo_root):
+            receipt = original_evaluate(settlement, scenario_path, artifact_path, repo_root)
+            if settlement == "007":
+                receipt["valid"] = False
+                receipt["error_count"] = 1
+                receipt["errors"] = ["forced invalid"]
+            return receipt
+
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp)
+            for settlement in ("004", "005", "006", "007"):
+                shutil.copyfile(
+                    CANONICAL / f"settlement-{settlement}.json",
+                    target / f"settlement-{settlement}.json",
+                )
+            forced = fake_evaluate("007", scenario, artifact, ROOT)
+            self.assertFalse(forced["valid"])
+            (target / "settlement-007.json").write_bytes(sp.serialize_receipt(forced))
+
+            with (
+                mock.patch.object(sp, "CANONICAL_DIR", target),
+                mock.patch.object(sp, "evaluate", fake_evaluate),
+            ):
+                stdout = io.StringIO()
+                stderr = io.StringIO()
+                with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                    code = sp.main(["check"])
+            self.assertEqual(code, 1)
+            self.assertIn("INVALID:", stderr.getvalue())
+            self.assertIn("settlement-007.json", stderr.getvalue())
+            self.assertIn("valid=false", stderr.getvalue())
 
 
 class UnsafeInputTests(unittest.TestCase):

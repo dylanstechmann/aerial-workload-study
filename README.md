@@ -215,7 +215,7 @@ python3 -B settlement_preflight.py preflight --settlement 007 \
 python3 -B settlement_preflight.py check
 ```
 
-Canonical receipts live in `examples/settlement-preflight/`; `check` verifies them byte-exactly. See `docs/settlement-preflight.md` for receipt fields, digests, checks, exit codes, limits, and non-claims.
+Canonical receipts live in `examples/settlement-preflight/`; `check` verifies them byte-exactly and rejects any `valid: false` receipt. See `docs/settlement-preflight.md` for receipt fields, digests, checks, exit codes, limits, and non-claims.
 
 ## Synthetic and safety boundary
 

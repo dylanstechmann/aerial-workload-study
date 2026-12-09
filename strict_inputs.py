@@ -19,6 +19,7 @@ import math
 import os
 from pathlib import Path
 import stat
+import sys
 from typing import Any
 
 MAX_INPUT_BYTES = 1_048_576
@@ -115,11 +116,23 @@ def parse_strict_json(raw: bytes, path: Path | str, *, max_bytes: int = MAX_INPU
 
     def parse_int(token: str) -> int:
         digits = token[1:] if token.startswith("-") else token
-        if len(digits) > MAX_INT_DIGITS:
+        limit = MAX_INT_DIGITS
+        get_runtime_limit = getattr(sys, "get_int_max_str_digits", None)
+        if get_runtime_limit is not None:
+            try:
+                runtime_limit = get_runtime_limit()
+            except (AttributeError, ValueError):
+                runtime_limit = 0
+            if runtime_limit and runtime_limit < limit:
+                limit = runtime_limit
+        if len(digits) > limit:
             raise StrictInputError(
-                path, f"integer literal has {len(digits)} digits, above {MAX_INT_DIGITS}"
+                path, f"integer literal has {len(digits)} digits, above {limit}"
             )
-        return int(token)
+        try:
+            return int(token)
+        except ValueError as exc:
+            raise StrictInputError(path, f"integer literal is not convertible: {exc}") from exc
 
     def parse_float(token: str) -> float:
         value = float(token)

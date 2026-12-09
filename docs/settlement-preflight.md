@@ -15,7 +15,10 @@ missing checks outside them. It is a preflight, not a replacement contract.
 
 ## Additive and pinned relationship
 
-- New files only: `strict_inputs.py` and `settlement_preflight.py`.
+- New modules `strict_inputs.py` and `settlement_preflight.py`, new tests
+  `tests/test_strict_inputs.py` and `tests/test_settlement_preflight.py`, and
+  this document, plus additive edits to the existing `test_settlement_006.py`
+  and `test_settlement_007.py` symlink CLI tests.
 - The vendored `settlement_004_contract.py`..`settlement_007_contract.py` and
   every `examples/settlement-001..007/*` file remain byte-identical.
 - The pinned in-memory validators (`validate_scenario`,
@@ -37,10 +40,11 @@ python3 -B settlement_preflight.py check
 ```
 
 `preflight` accepts an optional `--repo-root PATH` (default: the current working
-directory) used only to render repo-relative receipt paths. `check` regenerates
-all four canonical receipts in memory and compares them byte-exactly with
-`examples/settlement-preflight/settlement-00X.json`, printing one `OK` line per
-file.
+directory) used to render repo-relative receipt paths and passed to the pinned
+validators for source-reference existence checks. `check` regenerates all four
+canonical receipts in memory, compares them byte-exactly with
+`examples/settlement-preflight/settlement-00X.json`, and additionally fails when
+any receipt has `valid: false`; it prints one `OK` line per file.
 
 ## Receipt fields
 
@@ -51,7 +55,10 @@ newline. There are no timestamps.
 - `settlement`: `004`, `005`, `006`, or `007`.
 - `scenario` / `artifact`: repo-relative POSIX path, exact byte count, and
   lowercase hex SHA-256 of the exact bytes.
-- `valid`, `error_count`, `errors` (at most 20), `errors_truncated`.
+- `valid`, `error_count`, `errors` (at most 20 entries), `errors_truncated`.
+  Each error string is truncated to 400 characters and aggregate error text is
+  capped at 16 KiB; `errors_truncated` is set when the count, per-entry, or
+  aggregate cap is hit. `error_count` is the pre-truncation total.
 - `checks`: `strict_regular_file`, `no_symlink_parent`, `byte_cap`, `utf8`,
   `duplicate_keys`, `nonfinite_numbers`, `schema`, `contribution_contract`.
 - `authorizes: []` and the fail-closed constants `synthetic: true`,
@@ -66,20 +73,30 @@ newline. There are no timestamps.
 
 Every input must be a regular, non-symlink final component with no symlinked
 parent component, opened with `O_RDONLY|O_NOFOLLOW|O_NONBLOCK`. Directories,
-FIFOs, devices, dangling links, and missing files are rejected. The byte cap is
+FIFOs, devices, dangling links, and missing files are rejected. Parent
+components are checked on the spelling of the path as given; a symlinked
+current working directory is not resolved or rejected. The byte cap is
 1,048,576 bytes per document. JSON parsing rejects invalid UTF-8, malformed
 JSON, duplicate object keys, `NaN`/`Infinity`, non-finite or overflowing float
-tokens, deeper-than-recursion nesting, and integer literals above 4300 digits.
-All four canonical pairs must also pass their pinned contract validators and
-the generation-specific schema pairing.
+tokens, deeper-than-recursion nesting, integer literals above 4300 digits, and
+integer literals above a lower `PYTHONINTMAXSTRDIGITS`/
+`sys.set_int_max_str_digits` runtime limit. A parsed `null` root is not treated
+as success: schema pairing must still match and each non-object root records an
+explicit "root must be a JSON object" error. All four canonical pairs must also
+pass their pinned contract validators and the generation-specific schema
+pairing. Read and parse failures still emit a deterministic receipt; the
+recorded byte count and SHA-256 are zero/`null` only when the bytes could not be
+read.
 
 ## Exit codes
 
 - `0`: valid receipt emitted.
-- `1`: content invalid; a receipt with `valid: false` is still emitted (summary
-  and bounded errors on stderr), or a `check` comparison diff/error occurred.
-- `2`: unsafe I/O (symlink, missing file, directory, FIFO, device, byte-cap
-  breach, bad output destination).
+- `1`: content invalid (including a `null` root); a receipt with `valid: false`
+  is still emitted with summary and bounded errors on stderr. Also returned for
+  `check` byte drift, a byte-identical receipt with `valid: false`, or a
+  `check` comparison error.
+- `2`: unsafe I/O only (symlink, missing file, directory, FIFO, device,
+  byte-cap breach, bad output destination). A receipt is still emitted.
 
 ## Canonical receipt digests
 
@@ -95,7 +112,7 @@ Generated 2026-12-09 from the canonical pairs on branch
 
 Source artifact digests recorded in those receipts are the pinned
 `operations-contribution.json` digests from `docs/settlement-004.md` through
-`docs/settlement-007.md` / `docs/settlement-007.md`.
+`docs/settlement-007.md`.
 
 ## Strict limits
 
@@ -103,8 +120,11 @@ Source artifact digests recorded in those receipts are the pinned
 - 4300 integer digits maximum per literal.
 - 20 receipt errors maximum.
 - Symlinked final files and symlinked parent components are rejected.
-- Output refuses an existing symlink or non-regular destination and requires an
-  existing, non-symlink parent directory.
+- An existing regular `--out` file is overwritten in place; an existing symlink
+  or non-regular destination is refused, and the parent directory must already
+  exist and not be a symlink.
+- Error strings are truncated to 400 characters and aggregate error text is
+  capped at 16 KiB with `errors_truncated: true`.
 
 ## Non-claims
 
