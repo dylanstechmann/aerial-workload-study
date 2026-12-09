@@ -42,9 +42,13 @@ python3 -B settlement_preflight.py check
 `preflight` accepts an optional `--repo-root PATH` (default: the current working
 directory) used to render repo-relative receipt paths and passed to the pinned
 validators for source-reference existence checks. `check` regenerates all four
-canonical receipts in memory, compares them byte-exactly with
-`examples/settlement-preflight/settlement-00X.json`, and additionally fails when
-any receipt has `valid: false`; it prints one `OK` line per file.
+canonical receipts in memory and reads each committed
+`examples/settlement-preflight/settlement-00X.json` with the same strict
+regular-file rules (non-symlink, 1,048,576-byte cap, strict UTF-8/duplicate-key
+JSON). It compares the regenerated payload byte-exactly and additionally fails
+when any receipt has `valid: false`; a good receipt prints one `OK` line, while
+an invalid, symlinked, or unreadable/corrupt receipt prints `INVALID` or `ERROR`
+with a nonzero exit instead of `OK`.
 
 ## Receipt fields
 
@@ -56,9 +60,12 @@ newline. There are no timestamps.
 - `scenario` / `artifact`: repo-relative POSIX path, exact byte count, and
   lowercase hex SHA-256 of the exact bytes.
 - `valid`, `error_count`, `errors` (at most 20 entries), `errors_truncated`.
-  Each error string is truncated to 400 characters and aggregate error text is
-  capped at 16 KiB; `errors_truncated` is set when the count, per-entry, or
-  aggregate cap is hit. `error_count` is the pre-truncation total.
+  Identical error strings are deduplicated while preserving first-seen order, so
+  a `null` or non-object root records one error even when both the root check
+  and a pinned validator report the same message. Each error string is truncated
+  to 400 characters and aggregate error text is capped at 16 KiB;
+  `errors_truncated` is set when the count, per-entry, or aggregate cap is hit.
+  `error_count` is the deduplicated pre-truncation total.
 - `checks`: `strict_regular_file`, `no_symlink_parent`, `byte_cap`, `utf8`,
   `duplicate_keys`, `nonfinite_numbers`, `schema`, `contribution_contract`.
 - `authorizes: []` and the fail-closed constants `synthetic: true`,
@@ -95,8 +102,11 @@ read.
   is still emitted with summary and bounded errors on stderr. Also returned for
   `check` byte drift, a byte-identical receipt with `valid: false`, or a
   `check` comparison error.
-- `2`: unsafe I/O only (symlink, missing file, directory, FIFO, device,
-  byte-cap breach, bad output destination). A receipt is still emitted.
+- `2`: unsafe I/O only (symlink, missing file, directory, FIFO, device, or
+  byte-cap breach on an input document). A receipt is still emitted for unsafe
+  input I/O. When the `--out` destination itself is unusable (symlinked,
+  non-regular, or a missing/symlinked parent) the run still exits 2, but no
+  receipt can be written to that destination.
 
 ## Canonical receipt digests
 
@@ -123,6 +133,7 @@ Source artifact digests recorded in those receipts are the pinned
 - An existing regular `--out` file is overwritten in place; an existing symlink
   or non-regular destination is refused, and the parent directory must already
   exist and not be a symlink.
+- Identical error strings are deduplicated in first-seen order.
 - Error strings are truncated to 400 characters and aggregate error text is
   capped at 16 KiB with `errors_truncated: true`.
 

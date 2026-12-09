@@ -280,8 +280,15 @@ class InvalidPreflightTests(unittest.TestCase):
             proc, receipt = self._preflight(artifact, scenario=scenario)
             self.assertEqual(proc.returncode, 1)
             self.assertFalse(receipt["valid"])
-            self.assertGreater(receipt["error_count"], 0)
-            self.assertTrue(any("scenario root must be a JSON object" in error for error in receipt["errors"]))
+            self.assertEqual(receipt["error_count"], 1)
+            self.assertEqual(len(receipt["errors"]), 1)
+            self.assertEqual(
+                receipt["errors"],
+                [
+                    "scenario %s: scenario root must be a JSON object"
+                    % sp._repo_relative(scenario, Path.cwd())
+                ],
+            )
             expected_checks = {key: True for key in CHECKS}
             expected_checks.update({"schema": False, "contribution_contract": False})
             self.assertEqual(receipt["checks"], expected_checks)
@@ -295,7 +302,8 @@ class InvalidPreflightTests(unittest.TestCase):
             proc, receipt = self._preflight(artifact, scenario=scenario)
             self.assertEqual(proc.returncode, 1)
             self.assertFalse(receipt["valid"])
-            self.assertGreater(receipt["error_count"], 0)
+            self.assertEqual(receipt["error_count"], 2)
+            self.assertEqual(len(receipt["errors"]), 2)
             self.assertTrue(any("scenario root must be a JSON object" in error for error in receipt["errors"]))
             self.assertTrue(any("artifact root must be a JSON object" in error for error in receipt["errors"]))
             expected_checks = {key: True for key in CHECKS}
@@ -326,6 +334,10 @@ class ErrorBoundTests(unittest.TestCase):
         bounded, truncated = sp._bound_errors(["a", "b"])
         self.assertEqual(bounded, ["a", "b"])
         self.assertFalse(truncated)
+
+    def test_dedupe_preserves_first_seen_order(self):
+        self.assertEqual(sp._dedupe_errors(["a", "b", "a", "c", "b"]), ["a", "b", "c"])
+        self.assertEqual(sp._dedupe_errors([]), [])
 
 
 class CheckGateTests(unittest.TestCase):
@@ -364,6 +376,46 @@ class CheckGateTests(unittest.TestCase):
             self.assertIn("INVALID:", stderr.getvalue())
             self.assertIn("settlement-007.json", stderr.getvalue())
             self.assertIn("valid=false", stderr.getvalue())
+
+    def test_check_fails_on_symlinked_receipt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp)
+            for settlement in ("005", "006", "007"):
+                shutil.copyfile(
+                    CANONICAL / f"settlement-{settlement}.json",
+                    target / f"settlement-{settlement}.json",
+                )
+            os.symlink(
+                CANONICAL / "settlement-004.json", target / "settlement-004.json"
+            )
+            with mock.patch.object(sp, "CANONICAL_DIR", target):
+                stdout = io.StringIO()
+                stderr = io.StringIO()
+                with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                    code = sp.main(["check"])
+            self.assertNotEqual(code, 0)
+            self.assertIn("ERROR:", stderr.getvalue())
+            self.assertIn("settlement-004.json", stderr.getvalue())
+            self.assertIn("symlink", stderr.getvalue())
+            self.assertNotIn("OK:", stdout.getvalue())
+
+    def test_check_fails_on_corrupt_receipt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp)
+            for settlement in ("005", "006", "007"):
+                shutil.copyfile(
+                    CANONICAL / f"settlement-{settlement}.json",
+                    target / f"settlement-{settlement}.json",
+                )
+            (target / "settlement-004.json").write_bytes(b'{"valid": true, "valid": false}')
+            with mock.patch.object(sp, "CANONICAL_DIR", target):
+                stdout = io.StringIO()
+                stderr = io.StringIO()
+                with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                    code = sp.main(["check"])
+            self.assertNotEqual(code, 0)
+            self.assertIn("ERROR:", stderr.getvalue())
+            self.assertIn("duplicate JSON object key", stderr.getvalue())
 
 
 class UnsafeInputTests(unittest.TestCase):

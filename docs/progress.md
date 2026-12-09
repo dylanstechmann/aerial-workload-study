@@ -30,3 +30,17 @@
   check`, `build_explorer.py --check`, and `py_compile` passed before commit.
 - Pinned contracts, fixtures, and prior emitter bytes unchanged.
 - Agent-run; owner review pending. No authorization is claimed.
+
+## 2026-12-09 — strict-preflight fix2
+
+- Deduplicated receipt error strings in `settlement_preflight.evaluate` while
+  preserving first-seen order, so a `null`/non-object scenario root records one
+  error and both-null records two; tests assert those exact counts.
+- `check_receipts` now reads each canonical receipt through
+  `strict_inputs.read_regular_file` with the 1 MiB cap and strict JSON parsing,
+  so symlinked and corrupt receipts fail nonzero; tests cover a symlinked and a
+  duplicate-key receipt.
+- Corrected exit-code documentation: exit 2 still emits a receipt for unsafe
+  input I/O, but not when the `--out` destination itself is unusable; `check`
+  prints `INVALID`, not `OK`, for a bad receipt. Documented dedupe behavior.
+- Full gates green; canonical receipt bytes and pinned files unchanged.

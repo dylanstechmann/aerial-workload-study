@@ -122,6 +122,18 @@ def _try_load(
     return obj, raw, digest, True, None
 
 
+def _dedupe_errors(errors: list[str]) -> list[str]:
+    """Drop repeated strings while preserving first-seen order."""
+    seen: set[str] = set()
+    unique: list[str] = []
+    for error in errors:
+        if error in seen:
+            continue
+        seen.add(error)
+        unique.append(error)
+    return unique
+
+
 def _bound_errors(errors: list[str]) -> tuple[list[str], bool]:
     """Bound receipt errors by entry count, per-entry length, and aggregate bytes."""
     truncated = len(errors) > MAX_ERRORS
@@ -228,6 +240,7 @@ def evaluate(
     else:
         checks["contribution_contract"] = False
 
+    errors = _dedupe_errors(errors)
     error_count = len(errors)
     bounded_errors, errors_truncated = _bound_errors(errors)
     receipt: dict[str, Any] = {
@@ -324,7 +337,12 @@ def check_receipts(examples_dir: Path) -> int:
         expected_path = examples_dir / f"settlement-{settlement}.json"
         try:
             receipt = evaluate(settlement, scenario_path, artifact_path, REPO_ROOT)
-            expected = expected_path.read_bytes()
+            expected = strict_inputs.read_regular_file(
+                expected_path,
+                max_bytes=strict_inputs.MAX_INPUT_BYTES,
+                label="canonical receipt",
+            )
+            strict_inputs.parse_strict_json(expected, expected_path)
         except (OSError, strict_inputs.StrictInputError) as exc:
             print(f"ERROR: settlement-{settlement}: {exc}", file=sys.stderr)
             return 1

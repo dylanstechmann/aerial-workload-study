@@ -205,7 +205,7 @@ python3 -B settlement_preflight.py check
 
 ## Additive strict settlement preflight
 
-`settlement_preflight.py` is a new additive strict-I/O preflight for the pinned `settlement-004`..`settlement-007` canonical scenario/contribution pairs (agent-run; owner review pending). It reads each pair with `O_NOFOLLOW`, a regular-file `S_ISREG` check, a 1,048,576-byte cap, UTF-8/duplicate-key/nonfinite/overflowing-float/4300-digit-integer rejection, and generation-specific schema pairing, then calls the pinned validators in memory. The vendored contracts and settlement fixtures stay byte-identical. Invalid content emits a deterministic receipt with `valid: false` and exits 1; unsafe I/O exits 2.
+`settlement_preflight.py` is a new additive strict-I/O preflight for the pinned `settlement-004`..`settlement-007` canonical scenario/contribution pairs (agent-run; owner review pending). It reads each pair with `O_NOFOLLOW`, a regular-file `S_ISREG` check, a 1,048,576-byte cap, UTF-8/duplicate-key/nonfinite/overflowing-float/4300-digit-integer rejection, and generation-specific schema pairing, then calls the pinned validators in memory. The vendored contracts and settlement fixtures stay byte-identical. Identical error strings are deduplicated in first-seen order. Invalid content emits a deterministic receipt with `valid: false` and exits 1; unsafe input I/O emits a receipt and exits 2, while an unusable `--out` destination exits 2 without one.
 
 ```bash
 python3 -B settlement_preflight.py preflight --settlement 007 \
@@ -215,7 +215,7 @@ python3 -B settlement_preflight.py preflight --settlement 007 \
 python3 -B settlement_preflight.py check
 ```
 
-Canonical receipts live in `examples/settlement-preflight/`; `check` verifies them byte-exactly and rejects any `valid: false` receipt. See `docs/settlement-preflight.md` for receipt fields, digests, checks, exit codes, limits, and non-claims.
+Canonical receipts live in `examples/settlement-preflight/`; `check` reads them through the same strict regular-file rules, verifies them byte-exactly, and prints `INVALID` instead of `OK` for any `valid: false`, symlinked, or corrupt receipt. See `docs/settlement-preflight.md` for receipt fields, digests, checks, exit codes, limits, and non-claims.
 
 ## Synthetic and safety boundary
 
