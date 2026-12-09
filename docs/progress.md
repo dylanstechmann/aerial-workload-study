@@ -42,5 +42,7 @@
   duplicate-key receipt.
 - Corrected exit-code documentation: exit 2 still emits a receipt for unsafe
   input I/O, but not when the `--out` destination itself is unusable; `check`
-  prints `INVALID`, not `OK`, for a bad receipt. Documented dedupe behavior.
+  prints `ERROR` for symlinked or corrupt receipts, `DRIFT` for byte drift, and
+  `INVALID` for a `valid: false` baseline, all exiting 1. Documented dedupe
+  behavior.
 - Full gates green; canonical receipt bytes and pinned files unchanged.

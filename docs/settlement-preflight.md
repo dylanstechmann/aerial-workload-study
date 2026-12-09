@@ -46,9 +46,9 @@ canonical receipts in memory and reads each committed
 `examples/settlement-preflight/settlement-00X.json` with the same strict
 regular-file rules (non-symlink, 1,048,576-byte cap, strict UTF-8/duplicate-key
 JSON). It compares the regenerated payload byte-exactly and additionally fails
-when any receipt has `valid: false`; a good receipt prints one `OK` line, while
-an invalid, symlinked, or unreadable/corrupt receipt prints `INVALID` or `ERROR`
-with a nonzero exit instead of `OK`.
+when any receipt has `valid: false`; a good receipt prints one `OK` line; a
+symlinked or corrupt receipt prints `ERROR`, byte drift prints `DRIFT`, and a
+`valid: false` baseline prints `INVALID`, all with exit 1.
 
 ## Receipt fields
 

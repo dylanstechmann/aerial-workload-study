@@ -215,7 +215,7 @@ python3 -B settlement_preflight.py preflight --settlement 007 \
 python3 -B settlement_preflight.py check
 ```
 
-Canonical receipts live in `examples/settlement-preflight/`; `check` reads them through the same strict regular-file rules, verifies them byte-exactly, and prints `INVALID` instead of `OK` for any `valid: false`, symlinked, or corrupt receipt. See `docs/settlement-preflight.md` for receipt fields, digests, checks, exit codes, limits, and non-claims.
+Canonical receipts live in `examples/settlement-preflight/`; `check` reads them through the same strict regular-file rules and verifies them byte-exactly. Symlinked or corrupt receipts print `ERROR`, byte drift prints `DRIFT`, and a `valid: false` baseline prints `INVALID`; all exit 1. See `docs/settlement-preflight.md` for receipt fields, digests, checks, exit codes, limits, and non-claims.
 
 ## Synthetic and safety boundary
 

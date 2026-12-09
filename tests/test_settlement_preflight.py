@@ -417,6 +417,27 @@ class CheckGateTests(unittest.TestCase):
             self.assertIn("ERROR:", stderr.getvalue())
             self.assertIn("duplicate JSON object key", stderr.getvalue())
 
+    def test_check_fails_on_oversized_receipt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp)
+            for settlement in ("005", "006", "007"):
+                shutil.copyfile(
+                    CANONICAL / f"settlement-{settlement}.json",
+                    target / f"settlement-{settlement}.json",
+                )
+            (target / "settlement-004.json").write_bytes(
+                b" " * (sp.strict_inputs.MAX_INPUT_BYTES + 1)
+            )
+            with mock.patch.object(sp, "CANONICAL_DIR", target):
+                stdout = io.StringIO()
+                stderr = io.StringIO()
+                with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                    code = sp.main(["check"])
+            self.assertNotEqual(code, 0)
+            self.assertIn("ERROR:", stderr.getvalue())
+            self.assertIn("settlement-004.json", stderr.getvalue())
+            self.assertIn("byte limit", stderr.getvalue())
+
 
 class UnsafeInputTests(unittest.TestCase):
     def test_symlinked_scenario_exits_two(self):
