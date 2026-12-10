@@ -724,9 +724,15 @@ class CheckGateTests(unittest.TestCase):
                     target = _copy_receipts(tmp)
                     receipt_path = target / "settlement-004.json"
                     receipt = json.loads(receipt_path.read_bytes())
+                    runtime_version = receipt["python_version"]
                     mutate(receipt)
                     receipt_path.write_bytes(sp.serialize_receipt(receipt))
-                    with mock.patch.object(sp, "CANONICAL_DIR", target):
+                    with (
+                        mock.patch.object(sp, "CANONICAL_DIR", target),
+                        mock.patch.object(
+                            sp.platform, "python_version", return_value=runtime_version
+                        ),
+                    ):
                         code, _, stderr = _run_main("check")
                 self.assertEqual(code, 1)
                 self.assertIn("DRIFT:", stderr)
@@ -739,10 +745,14 @@ class CheckGateTests(unittest.TestCase):
             target = _copy_receipts(tmp)
             receipt_path = target / "settlement-007.json"
             receipt = json.loads(receipt_path.read_bytes())
+            runtime_version = receipt["python_version"]
             receipt["python_version"] = "3.11.99"
             receipt["settlement"] = "008"
             receipt_path.write_bytes(sp.serialize_receipt(receipt))
-            with mock.patch.object(sp, "CANONICAL_DIR", target):
+            with (
+                mock.patch.object(sp, "CANONICAL_DIR", target),
+                mock.patch.object(sp.platform, "python_version", return_value=runtime_version),
+            ):
                 code, _, stderr = _run_main("check")
             self.assertEqual(code, 1)
             drift_lines = [line for line in stderr.splitlines() if line.startswith("DRIFT:")]
