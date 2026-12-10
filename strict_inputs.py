@@ -32,7 +32,7 @@ MAX_PIN_BYTES = 8 * 1024 * 1024
 MAX_INT_DIGITS = 4300
 MAX_JSON_DEPTH = 64
 MAX_JSON_NODES = 100_000
-MAX_CONTAINER_ENTRIES = 100_000
+MAX_CONTAINER_ENTRIES = 20_000
 
 KIND_OTHER = "other"
 KIND_MISSING = "missing"
@@ -51,6 +51,8 @@ KIND_TOO_DEEP = "too_deep"
 KIND_WORK_CAP = "work_cap"
 KIND_MEMORY = "memory"
 KIND_OUTPUT = "output"
+KIND_LIMIT = "limit"
+KIND_PATH = "invalid_path"
 
 
 class StrictInputError(ValueError):
@@ -68,6 +70,8 @@ def _lstat(path: Path | str, label: str, kind: str = KIND_READ_ERROR) -> os.stat
         return os.lstat(path)
     except FileNotFoundError as exc:
         raise StrictInputError(path, f"{label} does not exist", KIND_MISSING) from exc
+    except ValueError as exc:
+        raise StrictInputError(path, f"{label} path is not usable: {exc}", KIND_PATH) from exc
     except OSError as exc:
         raise StrictInputError(
             path, f"{label} is not readable: {exc.strerror or exc}", kind
@@ -83,11 +87,22 @@ def _close(descriptor: int, path: Path, label: str) -> None:
         ) from exc
 
 
+def _check_max_bytes(path: Path, max_bytes: Any) -> int:
+    if isinstance(max_bytes, bool) or not isinstance(max_bytes, int):
+        raise StrictInputError(
+            path,
+            f"max_bytes must be an integer, got {type(max_bytes).__name__} {max_bytes!r}",
+            KIND_LIMIT,
+        )
+    if max_bytes < 0:
+        raise StrictInputError(path, f"max_bytes must be non-negative, got {max_bytes}", KIND_LIMIT)
+    return max_bytes
+
+
 def read_regular_file(path: Path | str, *, max_bytes: int, label: str) -> bytes:
     """Read one bounded regular file without following symlinks anywhere."""
-    if max_bytes < 0:
-        raise ValueError("max_bytes must be non-negative")
     path = Path(path)
+    _check_max_bytes(path, max_bytes)
 
     for parent in path.parents:
         try:
@@ -97,6 +112,10 @@ def read_regular_file(path: Path | str, *, max_bytes: int, label: str) -> bytes:
                 path,
                 f"{label} parent directory does not exist: {parent}",
                 KIND_PARENT_MISSING,
+            ) from exc
+        except ValueError as exc:
+            raise StrictInputError(
+                path, f"{label} parent path is not usable: {exc}", KIND_PATH
             ) from exc
         except OSError as exc:
             raise StrictInputError(
@@ -124,6 +143,8 @@ def read_regular_file(path: Path | str, *, max_bytes: int, label: str) -> bytes:
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     try:
         descriptor = os.open(path, flags)
+    except ValueError as exc:
+        raise StrictInputError(path, f"{label} path is not usable: {exc}", KIND_PATH) from exc
     except OSError as exc:
         raise StrictInputError(
             path,

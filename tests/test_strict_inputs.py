@@ -194,6 +194,19 @@ class WorkBoundTests(unittest.TestCase):
         self.assertEqual(caught.exception.kind, si.KIND_WORK_CAP)
         self.assertIn("entries", caught.exception.reason)
 
+    def test_default_entry_cap_trips_before_node_cap(self):
+        payload = ("[" + ",".join(["0"] * (si.MAX_CONTAINER_ENTRIES + 5)) + "]").encode()
+        self.assertLessEqual(2 * si.MAX_CONTAINER_ENTRIES, si.MAX_JSON_NODES)
+        with self.assertRaises(si.StrictInputError) as caught:
+            si.parse_strict_json(payload, "doc.json")
+        self.assertEqual(caught.exception.kind, si.KIND_WORK_CAP)
+        self.assertIn("entries", caught.exception.reason)
+
+    def test_many_small_containers_under_node_cap_pass(self):
+        count = 15_000
+        payload = ("[" + ",".join(["{}"] * count) + "]").encode()
+        self.assertEqual(len(si.parse_strict_json(payload, "doc.json")), count)
+
     def test_depth_cap_is_checked_before_recursion(self):
         with self.assertRaises(si.StrictInputError) as caught:
             si.parse_strict_json(b"[" * 1000 + b"]" * 1000, "doc.json", max_depth=8)
@@ -258,6 +271,37 @@ class DescriptorFailureTests(unittest.TestCase):
                     si.read_regular_file(path, max_bytes=64, label="input")
             self.assertEqual(caught.exception.kind, si.KIND_READ_ERROR)
             self.assertIn("cannot be closed", caught.exception.reason)
+
+    def test_negative_limit_is_a_strict_error(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = self._path(directory)
+            with self.assertRaises(si.StrictInputError) as caught:
+                si.read_regular_file(path, max_bytes=-5, label="input")
+            self.assertEqual(caught.exception.kind, si.KIND_LIMIT)
+            self.assertIn("non-negative", caught.exception.reason)
+
+    def test_bool_limit_is_a_strict_error(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = self._path(directory)
+            with self.assertRaises(si.StrictInputError) as caught:
+                si.read_regular_file(path, max_bytes=True, label="input")
+            self.assertEqual(caught.exception.kind, si.KIND_LIMIT)
+            self.assertIn("must be an integer", caught.exception.reason)
+
+    def test_string_limit_is_a_strict_error(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = self._path(directory)
+            with self.assertRaises(si.StrictInputError) as caught:
+                si.read_regular_file(path, max_bytes="64", label="input")
+            self.assertEqual(caught.exception.kind, si.KIND_LIMIT)
+
+    def test_nul_in_path_is_a_strict_error(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / ("da\x00ta.json")
+            with self.assertRaises(si.StrictInputError) as caught:
+                si.read_regular_file(path, max_bytes=64, label="input")
+            self.assertEqual(caught.exception.kind, si.KIND_PATH)
+            self.assertIn("not usable", caught.exception.reason)
 
     def test_read_memoryerror_is_wrapped(self):
         with tempfile.TemporaryDirectory() as directory:
