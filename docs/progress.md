@@ -24,7 +24,7 @@
   errors; tampered, wrong-generation, and unsafe-I/O cases fail closed with the
   documented exit codes.
 - Canonical receipts committed under `examples/settlement-preflight/`; `check`
-  compares every substantive field byte-exactly, tolerates only a differing
+  compares every substantive JSON value exactly, tolerates only a differing
   nonempty `python_version` runtime tag with a warning, and rejects
   `valid: false` receipts.
 - Full unittest discovery, `settlement_preflight.py check`,
@@ -44,14 +44,14 @@
   duplicate-key receipt.
 - Corrected exit-code documentation: exit 2 still emits a receipt for unsafe
   input I/O, but not when the `--out` destination itself is unusable; `check`
-  prints `ERROR` for symlinked or corrupt receipts, `DRIFT` for byte drift, and
+  prints `ERROR` for symlinked or corrupt receipts, `DRIFT` for content drift, and
   `INVALID` for a `valid: false` baseline, all exiting 1. Documented dedupe
   behavior.
 - Full gates green; canonical receipt bytes and pinned files unchanged.
 
 ## 2026-12-10 — portable receipt checks
 
-- `check` keeps byte comparisons for every substantive receipt field and adds
+- `check` keeps byte-first comparisons for every substantive receipt field and adds
   `_python_version_only_difference`: a sole differing `python_version` is
   tolerated only when both values are nonempty strings and is printed as a
   bounded `WARNING` with the receipt/runtime pair instead of `DRIFT`. A missing,

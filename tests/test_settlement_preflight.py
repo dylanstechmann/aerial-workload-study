@@ -732,6 +732,7 @@ class CheckGateTests(unittest.TestCase):
                 self.assertIn("DRIFT:", stderr)
                 self.assertIn("settlement-004.json", stderr)
                 self.assertIn("python_version", stderr)
+                self.assertNotIn("WARNING:", stderr)
 
     def test_check_detects_version_plus_substantive_drift(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -748,6 +749,7 @@ class CheckGateTests(unittest.TestCase):
             self.assertEqual(len(drift_lines), 1)
             self.assertIn("settlement-007.json", drift_lines[0])
             self.assertIn("python_version, settlement)", drift_lines[0])
+            self.assertNotIn("WARNING:", stderr)
 
     def test_check_version_tolerance_still_hits_invalid_gate(self):
         scenario, artifact = _pair("007")

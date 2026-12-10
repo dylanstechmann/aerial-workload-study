@@ -217,7 +217,7 @@ still lets the validator run.
 - `0`: valid receipt emitted.
 - `1`: content invalid (including a `null` root); a receipt with `valid: false`
   is still emitted with summary and bounded errors on stderr. Also returned for
-  `check` byte drift (`DRIFT`) or a byte-identical receipt with `valid: false`
+  `check` content drift (`DRIFT`) or a byte-identical receipt with `valid: false`
   (`INVALID`).
 - `2`: usage or unsafe I/O (bad `--repo-root`; a symlink, missing file or
   missing parent directory, directory, FIFO, device, or byte-cap breach on an
