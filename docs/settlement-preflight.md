@@ -146,8 +146,11 @@ Checks whose preconditions never ran are `not_evaluated`, never a silent
 `work_cap`, `schema`, `pins`, and `contribution_contract` `not_evaluated`; a
 failed parse leaves `schema`, `pins`, and `contribution_contract`
 `not_evaluated`; and a failed scenario validation leaves
-`contribution_contract` `not_evaluated`. `valid` is recomputed as "every check is
-`pass` and `error_count` is zero".
+`contribution_contract` `not_evaluated`. A NUL in a path leaves
+`no_symlink_parent` `not_evaluated`. A `MemoryError` from hashing leaves the
+affected digest `null` and fails `strict_regular_file`, `pins`, or
+`contract_pin` while still emitting a content-invalid receipt. `valid` is
+recomputed as "every check is `pass` and `error_count` is zero".
 
 All four canonical pairs must also pass their pinned contract validators, the
 generation-specific schema pairing, and every embedded pin. Read and parse
@@ -238,10 +241,10 @@ Regenerated 2026-12-10 from the canonical pairs on branch
 
 | Receipt | Bytes | SHA-256 |
 | --- | ---: | --- |
-| `examples/settlement-preflight/settlement-004.json` | 2284 | `c9c2a98d6fb706bb3fd6c868f10ce6b19bb6b369ac10519456123ed82d163bf6` |
-| `examples/settlement-preflight/settlement-005.json` | 2285 | `355bab5c158c3ff5ce510c171ef16dac20cbbbee85be3ba15d7f20828c504cbc` |
-| `examples/settlement-preflight/settlement-006.json` | 2285 | `4dd0d0b7117a746b8fea7fe405ea338f10e54018d0a26eb009f4cde94f8c6d92` |
-| `examples/settlement-preflight/settlement-007.json` | 2288 | `754b3faecaa70c649bc671ace74e44c125321aea88576493dba2547256ffe29d` |
+| `examples/settlement-preflight/settlement-004.json` | 2284 | `d3c62146dd88efcd4e1e8a38dc365eea808799fce5d2f6c474dadb7be3c939c8` |
+| `examples/settlement-preflight/settlement-005.json` | 2285 | `d0d6f53e86e4d3d16272b7539bf0e53eeb96b6c587c83dd1c652261b47b5a9f9` |
+| `examples/settlement-preflight/settlement-006.json` | 2285 | `ab5921709128115c6c859364c87712474601c2524e6955e4adf374b8a0bbf5d0` |
+| `examples/settlement-preflight/settlement-007.json` | 2288 | `b315d96d466c441493adfb65dbb942f6239d2f8a7b7392c4a917c7a3562766dd` |
 
 Source artifact digests recorded in those receipts are the pinned
 `operations-contribution.json` digests from `docs/settlement-004.md` through

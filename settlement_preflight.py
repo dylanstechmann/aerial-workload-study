@@ -147,6 +147,14 @@ def _repo_relative(path: Path, repo_root: Path) -> str:
     return relative.as_posix()
 
 
+def _sha256(data: bytes) -> str | None:
+    """SHA-256 hex digest, or None when hashing cannot allocate."""
+    try:
+        return hashlib.sha256(data).hexdigest()
+    except MemoryError:
+        return None
+
+
 def _resolve_repo_root(value: str | None) -> Path:
     root = Path(value) if value else REPO_ROOT
     if not root.is_dir():
@@ -173,6 +181,7 @@ def _try_load(
         "ok_parse": False,
         "read_kind": None,
         "parse_kind": None,
+        "hash_failed": False,
     }
     try:
         result["raw"] = strict_inputs.read_regular_file(
@@ -187,7 +196,10 @@ def _try_load(
         result["read_kind"] = strict_inputs.KIND_MEMORY
         return result
     result["ok_read"] = True
-    result["sha256"] = hashlib.sha256(result["raw"]).hexdigest()
+    result["sha256"] = _sha256(result["raw"])
+    if result["sha256"] is None:
+        result["hash_failed"] = True
+        errors.append(f"{label} {displayed_path}: out of memory while hashing")
     try:
         result["obj"] = strict_inputs.parse_strict_json(result["raw"], displayed_path)
     except strict_inputs.StrictInputError as exc:
@@ -332,7 +344,11 @@ def _verify_pins(
                 f"pin {display}: byte mismatch (expected {expected_bytes}, found {len(raw)})"
             )
             continue
-        digest = hashlib.sha256(raw).hexdigest()
+        digest = _sha256(raw)
+        if digest is None:
+            failures += 1
+            errors.append(f"pin {display}: out of memory while hashing")
+            continue
         if expected_sha is not None and digest != expected_sha:
             failures += 1
             errors.append(
@@ -364,7 +380,11 @@ def _verify_contract_pin(
         errors.append(f"contract {name}: {exc.reason}")
         return info
     info["bytes"] = len(raw)
-    info["sha256"] = hashlib.sha256(raw).hexdigest()
+    info["sha256"] = _sha256(raw)
+    if info["sha256"] is None:
+        checks["contract_pin"] = CHECK_FAIL
+        errors.append(f"contract {name}: out of memory while hashing")
+        return info
     if len(raw) != expected_bytes:
         checks["contract_pin"] = CHECK_FAIL
         errors.append(
@@ -464,13 +484,15 @@ def evaluate(
     read_kinds = [r["read_kind"] for r in (scenario, artifact) if r["read_kind"]]
     parse_kinds = [r["parse_kind"] for r in (scenario, artifact) if r["parse_kind"]]
 
-    if read_kinds:
+    if read_kinds or scenario["hash_failed"] or artifact["hash_failed"]:
         checks["strict_regular_file"] = CHECK_FAIL
     else:
         checks["strict_regular_file"] = CHECK_PASS
     if strict_inputs.KIND_SYMLINK_PARENT in read_kinds:
         checks["no_symlink_parent"] = CHECK_FAIL
-    elif read_kinds and strict_inputs.KIND_PARENT_MISSING not in read_kinds:
+    elif strict_inputs.KIND_PATH in read_kinds or strict_inputs.KIND_PARENT_MISSING in read_kinds:
+        pass
+    elif read_kinds:
         checks["no_symlink_parent"] = CHECK_PASS
     elif not read_kinds:
         checks["no_symlink_parent"] = CHECK_PASS
@@ -566,11 +588,11 @@ def evaluate(
     error_count = len(errors)
     bounded_errors, errors_truncated = _bound_errors(errors)
     try:
-        generator_sha = hashlib.sha256(
+        generator_sha = _sha256(
             strict_inputs.read_regular_file(
                 Path(__file__).resolve(), max_bytes=strict_inputs.MAX_INPUT_BYTES, label="generator"
             )
-        ).hexdigest()
+        )
     except (strict_inputs.StrictInputError, MemoryError):
         generator_sha = None
     receipt: dict[str, Any] = {

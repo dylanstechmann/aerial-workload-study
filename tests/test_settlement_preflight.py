@@ -257,6 +257,7 @@ class InvalidPreflightTests(unittest.TestCase):
             proc, receipt = self._preflight(artifact)
             self.assertEqual(proc.returncode, 1)
             self.assertFalse(receipt["valid"])
+            self.assertFalse(receipt["unsafe_io"])
             self.assertGreater(receipt["error_count"], 0)
             self.assertTrue(any("scenario_sha256 mismatch" in error for error in receipt["errors"]))
             self.assertTrue(any("INVALID" in line for line in proc.stderr.splitlines()))
@@ -883,6 +884,7 @@ class UnsafeInputTests(unittest.TestCase):
             self.assertEqual(code, 2)
             receipt = json.loads(out.read_bytes())
             self.assertEqual(receipt["checks"]["strict_regular_file"], sp.CHECK_FAIL)
+            self.assertTrue(receipt["unsafe_io"])
             self.assertTrue(any("cannot be read" in error for error in receipt["errors"]))
             self.assertIn("INVALID", stderr)
 
@@ -1106,6 +1108,26 @@ class InvalidPathTests(unittest.TestCase):
             self.assertEqual(receipt["checks"]["pins"], sp.CHECK_FAIL)
             self.assertTrue(any("not usable" in error for error in receipt["errors"]))
 
+    def test_nul_in_parent_component_leaves_parent_check_unverified(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "receipt.json"
+            code, _, stderr = _run_main(
+                "preflight",
+                "--settlement",
+                "007",
+                "--scenario",
+                "examples/settlement-007/\x00/scenario.json",
+                "--artifact",
+                "examples/settlement-007/operations-contribution.json",
+                "--out",
+                str(out),
+            )
+            self.assertNotIn("Traceback", stderr)
+            self.assertEqual(code, 1, stderr)
+            receipt = json.loads(out.read_bytes())
+            self.assertEqual(receipt["checks"]["no_symlink_parent"], sp.CHECK_NOT_EVALUATED)
+            self.assertTrue(any("parent path is not usable" in e for e in receipt["errors"]))
+
     def test_nul_in_scenario_argument_is_invalid(self):
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp) / "receipt.json"
@@ -1125,6 +1147,7 @@ class InvalidPathTests(unittest.TestCase):
             receipt = json.loads(out.read_bytes())
             self.assertFalse(receipt["valid"])
             self.assertEqual(receipt["checks"]["strict_regular_file"], sp.CHECK_FAIL)
+            self.assertEqual(receipt["checks"]["no_symlink_parent"], sp.CHECK_NOT_EVALUATED)
             self.assertTrue(any("not usable" in error for error in receipt["errors"]))
 
 
@@ -1285,6 +1308,65 @@ class GeneratorDigestFailureTests(unittest.TestCase):
             receipt = json.loads(out.read_bytes())
             self.assertTrue(receipt["valid"])
             self.assertIsNone(receipt["generator"]["sha256"])
+
+class HashFailureTests(unittest.TestCase):
+    """A forced MemoryError from hashing must not escape as a traceback."""
+
+    def _run_raising_at(self, call_number, settlement="007"):
+        real = sp.hashlib.sha256
+        calls = {"count": 0}
+
+        def fake(data):
+            calls["count"] += 1
+            if calls["count"] == call_number:
+                raise MemoryError
+            return real(data)
+
+        scenario, artifact = _pair(settlement)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        out = Path(tmp.name) / "receipt.json"
+        with mock.patch.object(sp.hashlib, "sha256", side_effect=fake):
+            code, _, stderr = _run_main(
+                "preflight",
+                "--settlement",
+                settlement,
+                "--scenario",
+                str(scenario),
+                "--artifact",
+                str(artifact),
+                "--out",
+                str(out),
+            )
+        self.assertNotIn("Traceback", stderr)
+        self.assertEqual(code, 1, stderr)
+        return json.loads(out.read_bytes())
+
+    def test_scenario_digest_memoryerror(self):
+        receipt = self._run_raising_at(2)
+        self.assertIsNone(receipt["scenario"]["sha256"])
+        self.assertEqual(receipt["checks"]["strict_regular_file"], sp.CHECK_FAIL)
+        self.assertFalse(receipt["unsafe_io"])
+        self.assertTrue(any("out of memory while hashing" in e for e in receipt["errors"]))
+
+    def test_artifact_digest_memoryerror(self):
+        receipt = self._run_raising_at(3)
+        self.assertIsNone(receipt["artifact"]["sha256"])
+        self.assertEqual(receipt["checks"]["strict_regular_file"], sp.CHECK_FAIL)
+        self.assertFalse(receipt["unsafe_io"])
+
+    def test_pin_digest_memoryerror(self):
+        receipt = self._run_raising_at(4)
+        self.assertEqual(receipt["checks"]["pins"], sp.CHECK_FAIL)
+        self.assertEqual(receipt["pin_failures"], 1)
+        self.assertTrue(any("out of memory while hashing" in e for e in receipt["errors"]))
+
+    def test_contract_digest_memoryerror(self):
+        receipt = self._run_raising_at(1)
+        self.assertIsNone(receipt["contract"]["sha256"])
+        self.assertEqual(receipt["checks"]["contract_pin"], sp.CHECK_FAIL)
+        self.assertFalse(receipt["unsafe_io"])
+        self.assertTrue(any("out of memory while hashing" in e for e in receipt["errors"]))
 
 
 if __name__ == "__main__":
