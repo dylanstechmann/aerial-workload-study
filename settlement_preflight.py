@@ -1,10 +1,15 @@
 #!/usr/bin/env python3
 """Additive strict preflight for the pinned settlement-004..007 contract pairs.
 
-Reads the canonical scenario/artifact pairs with :mod:`strict_inputs`, then calls
-the pinned vendored validators in memory. The pinned contracts and artifacts are
-never modified. The emitted receipt is deterministic synthetic bookkeeping and
-carries fail-closed non-authorization flags.
+Reads the canonical scenario/artifact pairs with :mod:`strict_inputs`, verifies
+their embedded base/retired pinned fixtures and the pinned contract module,
+then calls the pinned vendored validators in memory. The pinned contracts and
+artifacts are never modified. The emitted receipt is deterministic synthetic
+bookkeeping and carries fail-closed non-authorization flags.
+
+Relative ``--scenario``/``--artifact`` inputs resolve against ``--repo-root``
+(default: this repository). ``--out`` stays relative to the current working
+directory.
 
 Usage:
     python3 -B settlement_preflight.py preflight --settlement 007 \
@@ -17,28 +22,44 @@ from __future__ import annotations
 
 import argparse
 import hashlib
-import importlib
+import importlib.util
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+import platform
+import re
 import stat
 import sys
 from typing import Any
 
 import strict_inputs
 
-SCHEMA = "synthetic-aerial-settlement-preflight/1"
+SCHEMA = "synthetic-aerial-settlement-preflight/2"
+GENERATOR_NAME = "settlement_preflight.py"
+GENERATOR_VERSION = "2"
 MAX_ERRORS = 20
 MAX_ERROR_CHARS = 400
 MAX_ERROR_TEXT_BYTES = 16 * 1024
-REPO_ROOT = Path(__file__).resolve().parent
+MODULE_DIR = Path(__file__).resolve().parent
+REPO_ROOT = MODULE_DIR
 CANONICAL_DIR = REPO_ROOT / "examples" / "settlement-preflight"
 
+CHECK_PASS = "pass"
+CHECK_FAIL = "fail"
+CHECK_NOT_EVALUATED = "not_evaluated"
+
 SETTLEMENTS: dict[str, tuple[str, str, str]] = {
-    "004": ("settlement_004_contract", "settlement-operations-scenario/2", "operations-contribution/2"),
-    "005": ("settlement_005_contract", "settlement-operations-scenario/3", "operations-contribution/3"),
-    "006": ("settlement_006_contract", "settlement-operations-scenario/4", "operations-contribution/4"),
-    "007": ("settlement_007_contract", "settlement-operations-scenario/5", "operations-contribution/5"),
+    "004": ("settlement_004_contract.py", "settlement-operations-scenario/2", "operations-contribution/2"),
+    "005": ("settlement_005_contract.py", "settlement-operations-scenario/3", "operations-contribution/3"),
+    "006": ("settlement_006_contract.py", "settlement-operations-scenario/4", "operations-contribution/4"),
+    "007": ("settlement_007_contract.py", "settlement-operations-scenario/5", "operations-contribution/5"),
+}
+
+CONTRACT_PINS: dict[str, tuple[int, str]] = {
+    "004": (47100, "79caca0e4e5c874382bf08ba822a8ce6b73cd934e2cd99ef1244705afa416a47"),
+    "005": (66976, "e7835fac2ac0c7d4af753f0c92c229546ca0ee2c5e6a015a1b4ac8db3dfd5607"),
+    "006": (96957, "334ecabac318a5b1de02e80c9c0de48862f680bea3ca8269428d02e5cadc6aca"),
+    "007": (107744, "90c3245a41067833281c309ffb885be0e30c7be7a5256885f92b5f444c2f511e"),
 }
 
 CHECK_KEYS = (
@@ -48,7 +69,10 @@ CHECK_KEYS = (
     "utf8",
     "duplicate_keys",
     "nonfinite_numbers",
+    "work_cap",
     "schema",
+    "pins",
+    "contract_pin",
     "contribution_contract",
 )
 
@@ -66,13 +90,38 @@ FAIL_CLOSED_FLAGS = {
 
 NOTES = (
     "additive strict preflight only; pinned vendored contracts and fixtures are not replaced or modified",
+    "embedded base/retired pins and the contract module are verified against the repo root",
     "synthetic offline bookkeeping only; no physical or gate authorization",
     "a valid receipt still requires human review",
 )
 
+SCENARIO_ID_RE = re.compile(r"settlement-[0-9]{3}")
+
+_contract_cache: dict[str, Any] = {}
+
+
+class UsageError(ValueError):
+    """A CLI usage or repo-root problem."""
+
+
+def _contract_path(settlement: str) -> Path:
+    return MODULE_DIR / SETTLEMENTS[settlement][0]
+
 
 def _contract(settlement: str) -> Any:
-    return importlib.import_module(SETTLEMENTS[settlement][0])
+    """Import the pinned contract module from this repository, not sys.path."""
+    cached = _contract_cache.get(settlement)
+    if cached is not None:
+        return cached
+    path = _contract_path(settlement)
+    name = f"_settlement_preflight_contract_{settlement}"
+    spec = importlib.util.spec_from_file_location(name, path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"cannot load contract module {path}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    _contract_cache[settlement] = module
+    return module
 
 
 def _repo_relative(path: Path, repo_root: Path) -> str:
@@ -85,41 +134,63 @@ def _repo_relative(path: Path, repo_root: Path) -> str:
     return relative.as_posix()
 
 
+def _resolve_repo_root(value: str | None) -> Path:
+    root = Path(value) if value else REPO_ROOT
+    if not root.is_dir():
+        raise UsageError(f"--repo-root is not a directory: {root}")
+    return Path(os.path.abspath(root))
+
+
+def _resolve_input(value: str, repo_root: Path) -> Path:
+    path = Path(value)
+    if not path.is_absolute():
+        path = repo_root / path
+    return path
+
+
 def _try_load(
-    path: Path,
-    *,
-    label: str,
-    displayed_path: str,
-    checks: dict[str, bool],
-    errors: list[str],
-) -> tuple[Any, bytes, str | None, bool, str | None]:
+    path: Path, *, label: str, displayed_path: str, errors: list[str]
+) -> dict[str, Any]:
     """Strictly read and parse one document, recording failures instead of raising."""
+    result: dict[str, Any] = {
+        "obj": None,
+        "raw": b"",
+        "sha256": None,
+        "ok_read": False,
+        "ok_parse": False,
+        "read_kind": None,
+        "parse_kind": None,
+    }
     try:
-        raw = strict_inputs.read_regular_file(
+        result["raw"] = strict_inputs.read_regular_file(
             path, max_bytes=strict_inputs.MAX_INPUT_BYTES, label=label
         )
     except strict_inputs.StrictInputError as exc:
-        checks["strict_regular_file"] = False
-        if "symlinked parent" in exc.reason:
-            checks["no_symlink_parent"] = False
-        if "byte" in exc.reason and "limit" in exc.reason:
-            checks["byte_cap"] = False
         errors.append(f"{label} {displayed_path}: {exc.reason}")
-        return None, b"", None, False, exc.reason
-    digest = hashlib.sha256(raw).hexdigest()
+        result["read_kind"] = exc.kind
+        return result
+    except MemoryError:
+        errors.append(f"{label} {displayed_path}: out of memory while reading")
+        result["read_kind"] = strict_inputs.KIND_MEMORY
+        return result
+    result["ok_read"] = True
+    result["sha256"] = hashlib.sha256(result["raw"]).hexdigest()
     try:
-        obj = strict_inputs.parse_strict_json(raw, displayed_path)
+        result["obj"] = strict_inputs.parse_strict_json(result["raw"], displayed_path)
     except strict_inputs.StrictInputError as exc:
-        reason = exc.reason
-        if reason.startswith("duplicate JSON object key"):
-            checks["duplicate_keys"] = False
-        elif reason.startswith(("nonstandard JSON number", "nonfinite JSON number")) or " digit" in reason:
-            checks["nonfinite_numbers"] = False
-        elif "UTF-8" in reason:
-            checks["utf8"] = False
-        errors.append(f"{label} {displayed_path}: {reason}")
-        return None, raw, digest, False, reason
-    return obj, raw, digest, True, None
+        errors.append(f"{label} {displayed_path}: {exc.reason}")
+        result["parse_kind"] = exc.kind
+        return result
+    except MemoryError:
+        errors.append(f"{label} {displayed_path}: out of memory while parsing JSON")
+        result["parse_kind"] = strict_inputs.KIND_MEMORY
+        return result
+    except RecursionError:
+        errors.append(f"{label} {displayed_path}: malformed JSON: nesting exceeds the parser recursion limit")
+        result["parse_kind"] = strict_inputs.KIND_TOO_DEEP
+        return result
+    result["ok_parse"] = True
+    return result
 
 
 def _dedupe_errors(errors: list[str]) -> list[str]:
@@ -153,17 +224,171 @@ def _bound_errors(errors: list[str]) -> tuple[list[str], bool]:
     return bounded, truncated
 
 
-def _validate_scenario(module: Any, settlement: str, scenario: Any) -> list[str]:
+def _safe_pin_path(repo_root: Path, value: str) -> Path:
+    pure = PurePosixPath(value)
+    if pure.is_absolute() or ".." in pure.parts:
+        raise strict_inputs.StrictInputError(
+            value, "pin path is not a safe repo-relative POSIX path", strict_inputs.KIND_OTHER
+        )
+    return repo_root.joinpath(*pure.parts)
+
+
+def _collect_pins(scenario: dict[str, Any]) -> list[dict[str, Any]]:
+    """Collect every embedded base/retired pin as path plus expected size/digest."""
+    pins: list[dict[str, Any]] = []
+    base = scenario.get("base_scenario")
+    if isinstance(base, dict):
+        for key, value in base.items():
+            if not key.endswith("_path") or not isinstance(value, str):
+                continue
+            prefix = key[: -len("_path")]
+            digest_key = "sha256" if key == "scenario_path" else f"{prefix}_sha256"
+            pins.append(
+                {
+                    "key": f"base_scenario.{key}",
+                    "path": value,
+                    "bytes": base.get(f"{prefix}_bytes"),
+                    "sha256": base.get(digest_key),
+                }
+            )
+        if "scenario_path" not in base:
+            scenario_id = base.get("scenario_id")
+            if isinstance(scenario_id, str) and SCENARIO_ID_RE.fullmatch(scenario_id):
+                pins.append(
+                    {
+                        "key": "base_scenario.sha256",
+                        "path": f"examples/{scenario_id}/scenario.json",
+                        "bytes": base.get("scenario_bytes"),
+                        "sha256": base.get("sha256"),
+                    }
+                )
+                if "allocation_sha256" in base:
+                    pins.append(
+                        {
+                            "key": "base_scenario.allocation_sha256",
+                            "path": f"examples/{scenario_id}/allocation/allocation.json",
+                            "bytes": None,
+                            "sha256": base.get("allocation_sha256"),
+                        }
+                    )
+    retired = scenario.get("retired_repos")
+    if isinstance(retired, list):
+        for index, item in enumerate(retired):
+            if not isinstance(item, dict):
+                continue
+            value = item.get("frozen_settlement_004_contribution_path")
+            if not isinstance(value, str):
+                continue
+            pins.append(
+                {
+                    "key": f"retired_repos[{index}].frozen_settlement_004_contribution_path",
+                    "path": value,
+                    "bytes": item.get("frozen_settlement_004_bytes"),
+                    "sha256": item.get("frozen_settlement_004_sha256"),
+                }
+            )
+    pins.sort(key=lambda pin: (pin["path"], pin["key"]))
+    return pins
+
+
+def _verify_pins(
+    scenario: dict[str, Any], repo_root: Path, checks: dict[str, str], errors: list[str]
+) -> tuple[int, int]:
+    """Verify every embedded pin; return (pin count, failure count)."""
+    pins = _collect_pins(scenario)
+    failures = 0
+    for pin in pins:
+        display = pin["path"]
+        expected_bytes = pin["bytes"] if isinstance(pin["bytes"], int) else None
+        expected_sha = pin["sha256"] if isinstance(pin["sha256"], str) else None
+        cap = expected_bytes if expected_bytes is not None else strict_inputs.MAX_PIN_BYTES
+        try:
+            path = _safe_pin_path(repo_root, display)
+            raw = strict_inputs.read_regular_file(path, max_bytes=cap, label="pin")
+        except strict_inputs.StrictInputError as exc:
+            failures += 1
+            errors.append(f"pin {display}: {exc.reason}")
+            continue
+        except MemoryError:
+            failures += 1
+            errors.append(f"pin {display}: out of memory while reading")
+            continue
+        if expected_bytes is not None and len(raw) != expected_bytes:
+            failures += 1
+            errors.append(
+                f"pin {display}: byte mismatch (expected {expected_bytes}, found {len(raw)})"
+            )
+            continue
+        digest = hashlib.sha256(raw).hexdigest()
+        if expected_sha is not None and digest != expected_sha:
+            failures += 1
+            errors.append(
+                f"pin {display}: sha256 mismatch (expected {expected_sha}, found {digest})"
+            )
+    checks["pins"] = CHECK_FAIL if failures else CHECK_PASS
+    return len(pins), failures
+
+
+def _verify_contract_pin(
+    settlement: str, checks: dict[str, str], errors: list[str]
+) -> dict[str, Any]:
+    """Read and compare the pinned contract module, recording identity info."""
+    name = SETTLEMENTS[settlement][0]
+    expected_bytes, expected_sha = CONTRACT_PINS[settlement]
+    info: dict[str, Any] = {
+        "name": name,
+        "bytes": None,
+        "sha256": None,
+        "pinned_bytes": expected_bytes,
+        "pinned_sha256": expected_sha,
+    }
+    try:
+        raw = strict_inputs.read_regular_file(
+            MODULE_DIR / name, max_bytes=expected_bytes, label="contract module"
+        )
+    except strict_inputs.StrictInputError as exc:
+        checks["contract_pin"] = CHECK_FAIL
+        errors.append(f"contract {name}: {exc.reason}")
+        return info
+    info["bytes"] = len(raw)
+    info["sha256"] = hashlib.sha256(raw).hexdigest()
+    if len(raw) != expected_bytes:
+        checks["contract_pin"] = CHECK_FAIL
+        errors.append(
+            f"contract {name}: byte mismatch (expected {expected_bytes}, found {len(raw)})"
+        )
+    elif info["sha256"] != expected_sha:
+        checks["contract_pin"] = CHECK_FAIL
+        errors.append(
+            f"contract {name}: sha256 mismatch (expected {expected_sha}, found {info['sha256']})"
+        )
+    else:
+        checks["contract_pin"] = CHECK_PASS
+    return info
+
+
+def _validate_scenario(
+    module: Any, settlement: str, scenario: Any, checks: dict[str, str], errors: list[str]
+) -> list[str]:
     try:
         if settlement == "004":
             return list(module.validate_scenario(scenario))
         return list(module.validate_scenario(scenario, raise_on_error=False))
-    except (KeyError, TypeError, ValueError) as exc:
+    except (KeyError, TypeError, ValueError, AttributeError) as exc:
         return [f"scenario validator failed: {exc}"]
+    except (MemoryError, RecursionError) as exc:
+        checks["work_cap"] = CHECK_FAIL
+        return [f"scenario validator exhausted resources: {type(exc).__name__}"]
 
 
 def _validate_contribution(
-    module: Any, settlement: str, artifact: Any, scenario: Any, scenario_sha: str, repo_root: Path
+    module: Any,
+    settlement: str,
+    artifact: Any,
+    scenario: Any,
+    scenario_sha: str,
+    repo_root: Path,
+    checks: dict[str, str],
 ) -> list[str]:
     try:
         if settlement == "004":
@@ -175,87 +400,199 @@ def _validate_contribution(
                 artifact, scenario, scenario_sha, repo_root=repo_root, raise_on_error=False
             )
         )
-    except (KeyError, TypeError, ValueError) as exc:
+    except (KeyError, TypeError, ValueError, AttributeError) as exc:
         return [f"contribution validator failed: {exc}"]
+    except (MemoryError, RecursionError) as exc:
+        checks["work_cap"] = CHECK_FAIL
+        return [f"contribution validator exhausted resources: {type(exc).__name__}"]
+
+
+def _aggregate_stage(
+    checks: dict[str, str],
+    key: str,
+    read_kinds: list[str],
+    parse_kinds: list[str],
+    *,
+    fail_kinds: tuple[str, ...],
+    ok_when_all_parsed: bool,
+) -> None:
+    if any(kind in fail_kinds for kind in [*read_kinds, *parse_kinds]):
+        checks[key] = CHECK_FAIL
+    elif ok_when_all_parsed and not read_kinds and not parse_kinds:
+        checks[key] = CHECK_PASS
 
 
 def evaluate(
     settlement: str, scenario_path: Path, artifact_path: Path, repo_root: Path
 ) -> dict[str, Any]:
-    """Build one receipt. Read and parse failures are recorded, never raised."""
+    """Build one receipt. Read, parse, and resource failures are recorded, never raised."""
     scenario_display = _repo_relative(scenario_path, repo_root)
     artifact_display = _repo_relative(artifact_path, repo_root)
-    checks = {key: True for key in CHECK_KEYS}
+    checks = {key: CHECK_NOT_EVALUATED for key in CHECK_KEYS}
     errors: list[str] = []
 
-    module = _contract(settlement)
+    contract_info = _verify_contract_pin(settlement, checks, errors)
+    module: Any = None
+    if checks["contract_pin"] == CHECK_PASS:
+        try:
+            module = _contract(settlement)
+        except (ImportError, OSError, SyntaxError, ValueError, AttributeError) as exc:
+            checks["contract_pin"] = CHECK_FAIL
+            errors.append(f"contract {contract_info['name']}: import failed: {exc}")
+
     _, scenario_schema, artifact_schema = SETTLEMENTS[settlement]
 
-    scenario, scenario_raw, scenario_sha, scenario_ok, _ = _try_load(
-        scenario_path, label="scenario", displayed_path=scenario_display, checks=checks, errors=errors
+    scenario = _try_load(
+        scenario_path, label="scenario", displayed_path=scenario_display, errors=errors
     )
-    artifact, artifact_raw, artifact_sha, artifact_ok, _ = _try_load(
-        artifact_path, label="artifact", displayed_path=artifact_display, checks=checks, errors=errors
+    artifact = _try_load(
+        artifact_path, label="artifact", displayed_path=artifact_display, errors=errors
+    )
+    read_kinds = [r["read_kind"] for r in (scenario, artifact) if r["read_kind"]]
+    parse_kinds = [r["parse_kind"] for r in (scenario, artifact) if r["parse_kind"]]
+
+    if read_kinds:
+        checks["strict_regular_file"] = CHECK_FAIL
+    else:
+        checks["strict_regular_file"] = CHECK_PASS
+    if strict_inputs.KIND_SYMLINK_PARENT in read_kinds:
+        checks["no_symlink_parent"] = CHECK_FAIL
+    elif read_kinds and strict_inputs.KIND_PARENT_MISSING not in read_kinds:
+        checks["no_symlink_parent"] = CHECK_PASS
+    elif not read_kinds:
+        checks["no_symlink_parent"] = CHECK_PASS
+    if strict_inputs.KIND_TOO_LARGE in read_kinds:
+        checks["byte_cap"] = CHECK_FAIL
+    elif not read_kinds:
+        checks["byte_cap"] = CHECK_PASS
+
+    _aggregate_stage(
+        checks, "utf8", [], parse_kinds, fail_kinds=(strict_inputs.KIND_UTF8,), ok_when_all_parsed=True
+    )
+    _aggregate_stage(
+        checks,
+        "duplicate_keys",
+        [],
+        parse_kinds,
+        fail_kinds=(strict_inputs.KIND_DUPLICATE_KEY,),
+        ok_when_all_parsed=True,
+    )
+    _aggregate_stage(
+        checks,
+        "nonfinite_numbers",
+        [],
+        parse_kinds,
+        fail_kinds=(strict_inputs.KIND_NONFINITE, strict_inputs.KIND_INT_DIGITS),
+        ok_when_all_parsed=True,
+    )
+    _aggregate_stage(
+        checks,
+        "work_cap",
+        read_kinds,
+        parse_kinds,
+        fail_kinds=(strict_inputs.KIND_TOO_DEEP, strict_inputs.KIND_WORK_CAP, strict_inputs.KIND_MEMORY),
+        ok_when_all_parsed=True,
     )
 
-    if not scenario_ok or not artifact_ok:
-        checks["schema"] = False
-        checks["contribution_contract"] = False
+    parse_ok = scenario["ok_parse"] and artifact["ok_parse"]
+    if parse_ok:
+        schema_failed = False
+        for label, result, expected, display in (
+            ("scenario", scenario, scenario_schema, scenario_display),
+            ("artifact", artifact, artifact_schema, artifact_display),
+        ):
+            obj = result["obj"]
+            if not isinstance(obj, dict):
+                schema_failed = True
+                errors.append(f"{label} {display}: {label} root must be a JSON object")
+            elif obj.get("schema") != expected:
+                schema_failed = True
+                errors.append(f"{label} {display}: schema must be {expected!r}")
+        checks["schema"] = CHECK_FAIL if schema_failed else CHECK_PASS
 
-    if scenario_ok:
-        if not isinstance(scenario, dict):
-            checks["schema"] = False
-            checks["contribution_contract"] = False
-            errors.append(f"scenario {scenario_display}: scenario root must be a JSON object")
-        elif scenario.get("schema") != scenario_schema:
-            checks["schema"] = False
-            errors.append(f"scenario {scenario_display}: schema must be {scenario_schema!r}")
-    if artifact_ok:
-        if not isinstance(artifact, dict):
-            checks["schema"] = False
-            checks["contribution_contract"] = False
-            errors.append(f"artifact {artifact_display}: artifact root must be a JSON object")
-        elif artifact.get("schema") != artifact_schema:
-            checks["schema"] = False
-            errors.append(f"artifact {artifact_display}: schema must be {artifact_schema!r}")
+    pin_count = 0
+    pin_failures = 0
+    if scenario["ok_parse"] and isinstance(scenario["obj"], dict):
+        pin_count, pin_failures = _verify_pins(scenario["obj"], repo_root, checks, errors)
 
     scenario_errors: list[str] = []
-    if scenario_ok:
-        scenario_errors = _validate_scenario(module, settlement, scenario)
+    if scenario["ok_parse"] and module is not None:
+        scenario_errors = _validate_scenario(
+            module, settlement, scenario["obj"], checks, errors
+        )
         errors.extend(f"scenario {scenario_display}: {error}" for error in scenario_errors)
 
-    if (
-        artifact_ok
-        and isinstance(artifact, dict)
-        and scenario_ok
-        and isinstance(scenario, dict)
+    contract_ready = (
+        module is not None
+        and artifact["ok_parse"]
+        and isinstance(artifact["obj"], dict)
+        and scenario["ok_parse"]
+        and isinstance(scenario["obj"], dict)
         and not scenario_errors
-    ):
+    )
+    if contract_ready:
         contract_errors = _validate_contribution(
-            module, settlement, artifact, scenario, scenario_sha, repo_root
+            module,
+            settlement,
+            artifact["obj"],
+            scenario["obj"],
+            scenario["sha256"],
+            repo_root,
+            checks,
         )
         if contract_errors:
-            checks["contribution_contract"] = False
             errors.extend(f"artifact {artifact_display}: {error}" for error in contract_errors)
-    else:
-        checks["contribution_contract"] = False
+        checks["contribution_contract"] = CHECK_FAIL if contract_errors else CHECK_PASS
 
     errors = _dedupe_errors(errors)
     error_count = len(errors)
     bounded_errors, errors_truncated = _bound_errors(errors)
+    try:
+        generator_sha = hashlib.sha256(
+            strict_inputs.read_regular_file(
+                Path(__file__).resolve(), max_bytes=strict_inputs.MAX_INPUT_BYTES, label="generator"
+            )
+        ).hexdigest()
+    except strict_inputs.StrictInputError:
+        generator_sha = None
     receipt: dict[str, Any] = {
         "schema": SCHEMA,
         "settlement": settlement,
-        "scenario": {"path": scenario_display, "bytes": len(scenario_raw), "sha256": scenario_sha},
-        "artifact": {"path": artifact_display, "bytes": len(artifact_raw), "sha256": artifact_sha},
-        "valid": error_count == 0 and all(checks.values()),
+        "generator": {
+            "name": GENERATOR_NAME,
+            "version": GENERATOR_VERSION,
+            "sha256": generator_sha,
+        },
+        "contract": contract_info,
+        "python_version": platform.python_version(),
+        "repo_root": {
+            "marker": GENERATOR_NAME,
+            "anchored": Path(os.path.abspath(repo_root)) == MODULE_DIR,
+        },
+        "scenario": {
+            "path": scenario_display,
+            "bytes": len(scenario["raw"]),
+            "sha256": scenario["sha256"],
+        },
+        "artifact": {
+            "path": artifact_display,
+            "bytes": len(artifact["raw"]),
+            "sha256": artifact["sha256"],
+        },
+        "valid": error_count == 0 and all(value == CHECK_PASS for value in checks.values()),
         "error_count": error_count,
         "errors": bounded_errors,
         "errors_truncated": errors_truncated,
         "checks": checks,
+        "pin_count": pin_count,
+        "pin_failures": pin_failures,
         "authorizes": [],
         "notes": list(NOTES),
         "max_input_bytes": strict_inputs.MAX_INPUT_BYTES,
+        "max_pin_bytes": strict_inputs.MAX_PIN_BYTES,
+        "max_json_depth": strict_inputs.MAX_JSON_DEPTH,
+        "max_json_nodes": strict_inputs.MAX_JSON_NODES,
+        "max_container_entries": strict_inputs.MAX_CONTAINER_ENTRIES,
     }
     receipt.update(FAIL_CLOSED_FLAGS)
     return receipt
@@ -267,65 +604,155 @@ def serialize_receipt(receipt: dict[str, Any]) -> bytes:
 
 def _write_receipt(out_path: Path, receipt: dict[str, Any]) -> None:
     payload = serialize_receipt(receipt)
-    parent = out_path.parent
-    if parent.is_symlink():
-        raise strict_inputs.StrictInputError(out_path, "output parent directory is a symlink")
-    if not parent.exists():
-        raise strict_inputs.StrictInputError(out_path, "output parent directory does not exist")
-    if out_path.is_symlink():
-        raise strict_inputs.StrictInputError(out_path, "output destination is a symlink")
-    if out_path.exists() and not stat.S_ISREG(os.lstat(out_path).st_mode):
-        raise strict_inputs.StrictInputError(out_path, "output destination is not a regular file")
+    raw_parent = out_path.parent
+    try:
+        parent = raw_parent.resolve(strict=True)
+    except OSError as exc:
+        raise strict_inputs.StrictInputError(
+            out_path,
+            f"output parent directory does not exist or is unreadable: {raw_parent} ({exc})",
+            strict_inputs.KIND_OUTPUT,
+        ) from exc
+    if not parent.is_dir():
+        raise strict_inputs.StrictInputError(
+            out_path, f"output parent is not a directory: {parent}", strict_inputs.KIND_OUTPUT
+        )
+    try:
+        destination_stat = os.lstat(out_path)
+    except FileNotFoundError:
+        destination_stat = None
+    except OSError as exc:
+        raise strict_inputs.StrictInputError(
+            out_path, f"output destination cannot be inspected: {exc.strerror or exc}", strict_inputs.KIND_OUTPUT
+        ) from exc
+    if destination_stat is not None:
+        if stat.S_ISLNK(destination_stat.st_mode):
+            raise strict_inputs.StrictInputError(
+                out_path, f"output destination is a symlink (parent {parent})", strict_inputs.KIND_OUTPUT
+            )
+        if not stat.S_ISREG(destination_stat.st_mode):
+            raise strict_inputs.StrictInputError(
+                out_path, f"output destination is not a regular file (parent {parent})", strict_inputs.KIND_OUTPUT
+            )
     flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
     try:
         descriptor = os.open(out_path, flags, 0o644)
     except OSError as exc:
-        raise strict_inputs.StrictInputError(out_path, f"cannot open output: {exc.strerror or exc}") from exc
+        raise strict_inputs.StrictInputError(
+            out_path, f"cannot open output under {parent}: {exc.strerror or exc}", strict_inputs.KIND_OUTPUT
+        ) from exc
     try:
         view = memoryview(payload)
         while view:
-            written = os.write(descriptor, view)
+            try:
+                written = os.write(descriptor, view)
+            except OSError as exc:
+                raise strict_inputs.StrictInputError(
+                    out_path, f"cannot write output under {parent}: {exc.strerror or exc}", strict_inputs.KIND_OUTPUT
+                ) from exc
+            if written <= 0:
+                raise strict_inputs.StrictInputError(
+                    out_path, f"short write under {parent}: wrote 0 bytes", strict_inputs.KIND_OUTPUT
+                )
             view = view[written:]
     finally:
-        os.close(descriptor)
+        try:
+            os.close(descriptor)
+        except OSError as exc:
+            raise strict_inputs.StrictInputError(
+                out_path, f"cannot close output under {parent}: {exc.strerror or exc}", strict_inputs.KIND_OUTPUT
+            ) from exc
+
+
+def _emit_verdict(receipt: dict[str, Any], settlement: str, stream: Any) -> bool:
+    if receipt["valid"]:
+        print(
+            f"OK: settlement-{settlement} preflight passed "
+            f"(valid=true, {receipt['artifact']['bytes']} artifact bytes, "
+            f"sha256={receipt['artifact']['sha256']})",
+            file=stream,
+        )
+        return True
+    print(
+        f"INVALID: settlement-{settlement} preflight failed "
+        f"(valid=false, {receipt['error_count']} errors)",
+        file=stream,
+    )
+    for error in receipt["errors"]:
+        print(f"- {error}", file=stream)
+    if receipt["errors_truncated"]:
+        print(
+            f"- ... {receipt['error_count'] - len(receipt['errors'])} more or truncated",
+            file=stream,
+        )
+    return False
 
 
 def _cmd_preflight(args: argparse.Namespace) -> int:
-    repo_root = Path(args.repo_root) if args.repo_root else Path.cwd()
     try:
-        receipt = evaluate(args.settlement, Path(args.scenario), Path(args.artifact), repo_root)
-    except strict_inputs.StrictInputError as exc:
+        repo_root = _resolve_repo_root(args.repo_root)
+    except UsageError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
+    scenario_path = _resolve_input(args.scenario, repo_root)
+    artifact_path = _resolve_input(args.artifact, repo_root)
+    receipt = evaluate(args.settlement, scenario_path, artifact_path, repo_root)
     if args.out is not None:
         try:
             _write_receipt(Path(args.out), receipt)
         except strict_inputs.StrictInputError as exc:
-            print(f"ERROR: {exc}", file=sys.stderr)
+            print(f"RECEIPT_WRITE_FAILED: {exc}", file=sys.stderr)
+            _emit_verdict(receipt, args.settlement, sys.stderr)
             return 2
     else:
         sys.stdout.write(serialize_receipt(receipt).decode("utf-8"))
+    _emit_verdict(receipt, args.settlement, sys.stderr)
     if receipt["valid"]:
-        print(
-            f"OK: settlement-{args.settlement} preflight passed "
-            f"({receipt['artifact']['bytes']} artifact bytes, sha256={receipt['artifact']['sha256']})",
-            file=sys.stderr,
-        )
         return 0
-    unsafe_io = not receipt["checks"]["strict_regular_file"] or not receipt["checks"]["byte_cap"]
-    print(
-        f"INVALID: settlement-{args.settlement} preflight failed "
-        f"({receipt['error_count']} errors)",
-        file=sys.stderr,
+    unsafe_io = (
+        receipt["checks"]["strict_regular_file"] != CHECK_PASS
+        or receipt["checks"]["byte_cap"] == CHECK_FAIL
     )
-    for error in receipt["errors"]:
-        print(f"- {error}", file=sys.stderr)
-    if receipt["errors_truncated"]:
-        print(
-            f"- ... {receipt['error_count'] - len(receipt['errors'])} more or truncated",
-            file=sys.stderr,
-        )
     return 2 if unsafe_io else 1
+
+
+def _diff_paths(expected: Any, actual: Any, prefix: str = "", out: list[str] | None = None) -> list[str]:
+    """List bounded JSON paths where two parsed receipts differ."""
+    if out is None:
+        out = []
+    if len(out) >= 8:
+        return out
+    if isinstance(expected, dict) and isinstance(actual, dict):
+        for key in sorted(set(expected) | set(actual)):
+            location = f"{prefix}.{key}" if prefix else key
+            if key not in expected or key not in actual:
+                out.append(location)
+            else:
+                _diff_paths(expected[key], actual[key], location, out)
+            if len(out) >= 8:
+                break
+        return out
+    if isinstance(expected, list) and isinstance(actual, list):
+        if len(expected) != len(actual):
+            out.append(f"{prefix} (length {len(expected)} -> {len(actual)})")
+        for index in range(min(len(expected), len(actual))):
+            _diff_paths(expected[index], actual[index], f"{prefix}[{index}]", out)
+            if len(out) >= 8:
+                break
+        return out
+    if expected != actual or type(expected) is not type(actual):
+        out.append(prefix or "<root>")
+    return out
+
+
+def _failure_summary(receipt: dict[str, Any]) -> str:
+    failing = [key for key, value in receipt["checks"].items() if value == CHECK_FAIL]
+    parts: list[str] = []
+    if failing:
+        parts.append("checks: " + ", ".join(failing))
+    if receipt["errors"]:
+        parts.append("first error: " + receipt["errors"][0][:200])
+    return "; ".join(parts) or "no failing check"
 
 
 def check_receipts(examples_dir: Path) -> int:
@@ -335,36 +762,47 @@ def check_receipts(examples_dir: Path) -> int:
         scenario_path = REPO_ROOT / "examples" / f"settlement-{settlement}" / "scenario.json"
         artifact_path = REPO_ROOT / "examples" / f"settlement-{settlement}" / "operations-contribution.json"
         expected_path = examples_dir / f"settlement-{settlement}.json"
+        display = _repo_relative(expected_path, REPO_ROOT)
         try:
             receipt = evaluate(settlement, scenario_path, artifact_path, REPO_ROOT)
+        except (MemoryError, RecursionError) as exc:
+            print(
+                f"CHECK_ERROR: settlement-{settlement}: evaluator exhausted resources: {type(exc).__name__}",
+                file=sys.stderr,
+            )
+            return 2
+        try:
             expected = strict_inputs.read_regular_file(
                 expected_path,
                 max_bytes=strict_inputs.MAX_INPUT_BYTES,
                 label="canonical receipt",
             )
-            strict_inputs.parse_strict_json(expected, expected_path)
-        except (OSError, strict_inputs.StrictInputError) as exc:
-            print(f"ERROR: settlement-{settlement}: {exc}", file=sys.stderr)
-            return 1
+            parsed_expected = strict_inputs.parse_strict_json(expected, expected_path)
+        except strict_inputs.StrictInputError as exc:
+            print(f"CHECK_ERROR: {display}: {exc.reason}", file=sys.stderr)
+            return 2
         payload = serialize_receipt(receipt)
         if payload != expected:
+            try:
+                parsed_payload = json.loads(payload)
+                changed = _diff_paths(parsed_expected, parsed_payload)
+            except ValueError:
+                changed = ["<unparseable>"]
+            detail = ", ".join(changed) if changed else "<serialization>"
             print(
-                f"DRIFT: {_repo_relative(expected_path, REPO_ROOT)} "
-                f"(expected {len(expected)} bytes, rebuilt {len(payload)} bytes)",
+                f"DRIFT: {display} differs from the regenerated receipt "
+                f"(expected {len(expected)} bytes, rebuilt {len(payload)} bytes; {detail})",
                 file=sys.stderr,
             )
             return 1
         if not receipt["valid"]:
             print(
-                f"INVALID: {_repo_relative(expected_path, REPO_ROOT)} "
-                f"(valid=false, {receipt['error_count']} errors)",
+                f"INVALID: {display} (valid=false, {receipt['error_count']} errors; "
+                f"{_failure_summary(receipt)})",
                 file=sys.stderr,
             )
             return 1
-        print(
-            f"OK: {_repo_relative(expected_path, REPO_ROOT)} "
-            f"(valid=true, {len(payload)} bytes)"
-        )
+        print(f"OK: {display} (valid=true, {len(payload)} bytes)")
     return 0
 
 
@@ -384,11 +822,14 @@ def build_parser() -> argparse.ArgumentParser:
         "--repo-root",
         default=None,
         help=(
-            "Reference root for repo-relative receipt paths and source_ref "
-            "existence checks (default: current working directory)."
+            "Repository root used to resolve relative --scenario/--artifact inputs, "
+            "verify embedded pins, and render repo-relative receipt paths "
+            "(default: the directory containing this script)."
         ),
     )
-    p_pre.add_argument("--out", default=None)
+    p_pre.add_argument(
+        "--out", default=None, help="Receipt path, resolved against the current working directory."
+    )
     p_pre.set_defaults(func=_cmd_preflight)
 
     p_check = sub.add_parser("check", help="Compare all four canonical receipts byte-exactly.")

@@ -3,8 +3,9 @@
 An AI-assisted, agent-run, owner-review-pending additive preflight for the
 canonical `settlement-004` through `settlement-007` scenario and
 `operations-contribution` pairs. It performs strict regular-file and strict JSON
-reading before the pinned vendored contract validators run, and emits a
-deterministic synthetic receipt.
+reading before the pinned vendored contract validators run, verifies the
+scenario's embedded base/retired pins and the pinned contract module itself, and
+emits a deterministic synthetic receipt.
 
 ## Purpose
 
@@ -17,10 +18,13 @@ missing checks outside them. It is a preflight, not a replacement contract.
 
 - New modules `strict_inputs.py` and `settlement_preflight.py`, new tests
   `tests/test_strict_inputs.py` and `tests/test_settlement_preflight.py`, and
-  this document, plus additive edits to the existing `test_settlement_006.py`
-  and `test_settlement_007.py` symlink CLI tests.
+  this document. Existing root CLI tests are unchanged.
 - The vendored `settlement_004_contract.py`..`settlement_007_contract.py` and
-  every `examples/settlement-001..007/*` file remain byte-identical.
+  every existing `examples/settlement-001..007/*` file remain byte-identical.
+  Pinned base fixtures that the scenarios referenced but that were absent here
+  (allocations, ledgers, closures, frozen settlement-004 contributions, and the
+  settlement-003 allocation) are vendored byte-exactly alongside them; see
+  [Pinned base fixtures](#pinned-base-fixtures).
 - The pinned in-memory validators (`validate_scenario`,
   `validate_contribution`) are called with `raise_on_error=False` where the
   generation supports it; settlement-004 returns error lists directly.
@@ -39,24 +43,38 @@ python3 -B settlement_preflight.py preflight --settlement 007 \
 python3 -B settlement_preflight.py check
 ```
 
-`preflight` accepts an optional `--repo-root PATH` (default: the current working
-directory) used to render repo-relative receipt paths and passed to the pinned
-validators for source-reference existence checks. `check` regenerates all four
-canonical receipts in memory and reads each committed
-`examples/settlement-preflight/settlement-00X.json` with the same strict
-regular-file rules (non-symlink, 1,048,576-byte cap, strict UTF-8/duplicate-key
-JSON). It compares the regenerated payload byte-exactly and additionally fails
-when any receipt has `valid: false`; a good receipt prints one `OK` line; a
-symlinked or corrupt receipt prints `ERROR`, byte drift prints `DRIFT`, and a
-`valid: false` baseline prints `INVALID`, all with exit 1.
+`preflight` accepts an optional `--repo-root PATH`. Its default is the directory
+containing `settlement_preflight.py`, not the current working directory.
+Relative `--scenario` and `--artifact` inputs resolve against `--repo-root`; a
+relative `--out` resolves against the current working directory. An unusable or
+missing `--repo-root` is a usage error. Receipted input paths stay repo-relative
+POSIX strings.
+
+`check` regenerates all four canonical receipts in memory and reads each
+committed `examples/settlement-preflight/settlement-00X.json` with the same
+strict regular-file rules (non-symlink, 1,048,576-byte cap, strict
+UTF-8/duplicate-key JSON). It compares the regenerated payload byte-exactly and
+additionally fails when any receipt has `valid: false`; a good receipt prints
+one `OK` line, a tampered or stale receipt prints `DRIFT`, a byte-identical
+receipt with `valid: false` prints `INVALID`, and an unreadable or unparseable
+receipt prints `CHECK_ERROR`. `DRIFT` and `INVALID` name the differing key or
+failing check.
 
 ## Receipt fields
 
-The receipt schema is `synthetic-aerial-settlement-preflight/1`. Keys are
+The receipt schema is `synthetic-aerial-settlement-preflight/2`. Keys are
 sorted; serialization uses two-space indent, `allow_nan=False`, and one trailing
-newline. There are no timestamps.
+newline. There are no timestamps and no host-specific paths.
 
 - `settlement`: `004`, `005`, `006`, or `007`.
+- `generator`: generator file name, generator version, and SHA-256 of the exact
+  running `settlement_preflight.py` bytes.
+- `contract`: contract module file name, actual bytes and SHA-256 (or `null`
+  when unreadable), and the pinned bytes and SHA-256 it was compared against.
+- `python_version`: `platform.python_version()` of the emitting interpreter.
+- `repo_root`: portable marker `{"marker": "settlement_preflight.py",
+  "anchored": <bool>}`; `anchored` is true when `--repo-root` resolves to the
+  directory containing the generator.
 - `scenario` / `artifact`: repo-relative POSIX path, exact byte count, and
   lowercase hex SHA-256 of the exact bytes.
 - `valid`, `error_count`, `errors` (at most 20 entries), `errors_truncated`.
@@ -66,73 +84,164 @@ newline. There are no timestamps.
   to 400 characters and aggregate error text is capped at 16 KiB;
   `errors_truncated` is set when the count, per-entry, or aggregate cap is hit.
   `error_count` is the deduplicated pre-truncation total.
-- `checks`: `strict_regular_file`, `no_symlink_parent`, `byte_cap`, `utf8`,
-  `duplicate_keys`, `nonfinite_numbers`, `schema`, `contribution_contract`.
+- `checks`: see [Checks](#checks). Values are the tri-state strings `"pass"`,
+  `"fail"`, or `"not_evaluated"`.
+- `pin_count`, `pin_failures`: embedded pins collected and pins that failed
+  (missing file, byte mismatch, or digest mismatch).
 - `authorizes: []` and the fail-closed constants `synthetic: true`,
   `controls_robot: false`, `controls_flight: false`,
   `physical_operation_authorized: false`, `construction_authorized: false`,
   `site_approved: false`, `resolves_human_gate: false`,
   `human_review_still_required: true`, and
   `software_auto_clears_unconfirmed_or_overdue: false`.
-- `max_input_bytes` and a short `notes` list.
+- `max_input_bytes`, `max_pin_bytes`, `max_json_depth`, `max_json_nodes`,
+  `max_container_entries`, and a short `notes` list.
 
 ## Checks
 
-Every input must be a regular, non-symlink final component with no symlinked
-parent component, opened with `O_RDONLY|O_NOFOLLOW|O_NONBLOCK`. Directories,
-FIFOs, devices, dangling links, and missing files are rejected. Parent
-components are checked on the spelling of the path as given; a symlinked
-current working directory is not resolved or rejected. The byte cap is
-1,048,576 bytes per document. JSON parsing rejects invalid UTF-8, malformed
-JSON, duplicate object keys, `NaN`/`Infinity`, non-finite or overflowing float
-tokens, deeper-than-recursion nesting, integer literals above 4300 digits, and
-integer literals above a lower `PYTHONINTMAXSTRDIGITS`/
-`sys.set_int_max_str_digits` runtime limit. A parsed `null` root is not treated
-as success: schema pairing must still match and each non-object root records an
-explicit "root must be a JSON object" error. All four canonical pairs must also
-pass their pinned contract validators and the generation-specific schema
-pairing. Read and parse failures still emit a deterministic receipt; the
-recorded byte count and SHA-256 are zero/`null` only when the bytes could not be
-read.
+Every scenario and artifact must be a regular, non-symlink final component with
+no symlinked parent component, opened with
+`O_RDONLY|O_NOFOLLOW|O_NONBLOCK`. Directories, FIFOs, devices, dangling links,
+and missing files are rejected. Parent components are checked on the spelling of
+the path as given; a symlinked current working directory is not resolved or
+rejected. The scenario/artifact byte cap is 1,048,576 bytes per document; pin
+files are capped at their expected byte count, or 8 MiB when a legacy scalar pin
+records no size.
+
+JSON parsing rejects invalid UTF-8, malformed JSON, duplicate object keys,
+`NaN`/`Infinity`, non-finite or overflowing float tokens, deeper-than-limit
+nesting, integer literals above 4300 digits, and integer literals above a lower
+`PYTHONINTMAXSTRDIGITS`/`sys.set_int_max_str_digits` runtime limit. Structural
+work bounds run before `json.loads` and before any validator: at most 64 nesting
+levels, 100,000 JSON nodes, and 100,000 entries in one container. `MemoryError`
+and `RecursionError` are caught around reads, parsing, and validation and still
+produce a bounded invalid receipt.
+
+A parsed `null` root is not treated as success: schema pairing must still match
+and each non-object root records an explicit "root must be a JSON object" error.
+
+Check keys:
+
+| Check | Passes when | Fails on |
+| --- | --- | --- |
+| `strict_regular_file` | both documents were read | any read failure |
+| `no_symlink_parent` | parent traversal completed with no symlinked component | a symlinked parent |
+| `byte_cap` | both documents were read within the cap | a byte-cap breach |
+| `utf8` | both documents decoded as UTF-8 | invalid UTF-8 |
+| `duplicate_keys` | both documents parsed | a duplicate key |
+| `nonfinite_numbers` | both documents parsed | `NaN`/`Infinity`, non-finite float, or over-long integer |
+| `work_cap` | both documents passed the structural bounds | depth/node/entry breach or resource exhaustion |
+| `schema` | both roots are objects with the generation schema | any root or schema mismatch |
+| `pins` | every embedded pin exists with matching bytes and digest | a missing pin, byte mismatch, or digest mismatch |
+| `contract_pin` | the contract module matches its pinned size and digest | a changed or unreadable module |
+| `contribution_contract` | the pinned validator returns no errors | any validator error |
+
+Checks whose preconditions never ran are `not_evaluated`, never a silent
+`pass`; a failed read leaves the parse checks `not_evaluated`, a failed parse
+leaves the schema, pin, and contract checks `not_evaluated`, and a failed
+scenario validation leaves `contribution_contract` `not_evaluated`. `valid` is
+recomputed as "every check is `pass` and `error_count` is zero".
+
+All four canonical pairs must also pass their pinned contract validators, the
+generation-specific schema pairing, and every embedded pin. Read and parse
+failures still emit a deterministic receipt; the recorded byte count and SHA-256
+are zero/`null` only when the bytes could not be read.
+
+## Pinned base fixtures
+
+Scenarios embed `base_scenario` and `retired_repos` references with expected
+byte counts and SHA-256 digests. The preflight collects every `*_path` with its
+matching `*_bytes`/`*_sha256` (and the settlement-003 scalar `sha256`/
+`allocation_sha256` through `base_scenario.scenario_id`), strict-reads each one
+under `--repo-root`, and reports missing files, byte mismatches, and digest
+mismatches. Unsafe absolute or `..` pin paths are rejected.
+
+These files were vendored byte-exactly from the `habitat-resource-sandbox`
+producer checkout so the pins are locally verifiable. They are fixtures only;
+they do not become contract inputs.
+
+| Vendored pin | Bytes | SHA-256 |
+| --- | ---: | --- |
+| `examples/settlement-003/allocation/allocation.json` | 292932 | `03122bf6e83c49f1d98fe61b181196f859a70617f59e6a5668a1f9b4c1a41fac` |
+| `examples/settlement-004/allocation/allocation.json` | 475173 | `2ac77b6595e4fc3edaa0bf9a10736ccd14cf9977479bf31e48377c2fe329f90f` |
+| `examples/settlement-004/deep-space-ship-ledgers-v2.json` | 49884 | `a454387f3a9640b0a123eab80d4943db8b4a233a339245838b4953b2645945d9` |
+| `examples/settlement-004/contributions/open-perfusion-rig.json` | 9265 | `a50b03113959c6033e813b6f4c171716190829548a0f278ee26f8c3a8d589580` |
+| `examples/settlement-004/contributions/organoid-oxygen-lab.json` | 9350 | `3147d836a0aef432347e1a23a6fd1fa7e875bb5560171696b8260488e21d0b86` |
+| `examples/settlement-004/contributions/organoid-phenotyping.json` | 12791 | `62a76184b31ba1552f7a9b09fca99365114577cd5f29a495c0cb818317b7790b` |
+| `examples/settlement-004/contributions/regen-benchmark-kit.json` | 6399 | `8d6a4569e6ba2920aae448b6cbd07e8c84f9631263a8b33e09bd08d21ec0b65a` |
+| `examples/settlement-004/contributions/senescence-module-score.json` | 9854 | `7d3cf133718dfc19dda35f8263be750958628f06ab9c3105079653fe4c693a24` |
+| `examples/settlement-004/contributions/senolytic-likeness-screen.json` | 6702 | `1d221852f696529d7c8e3921076be5a00437751c6ef661a691899627f6306139` |
+| `examples/settlement-005/allocation/allocation.json` | 1468270 | `9fb0aadcd290c60f155ef4da096dcb9b797b63fb6bf743c3ead6e6d26f18d178` |
+| `examples/settlement-006/allocation/allocation.json` | 1592555 | `c0ba3a89a0501267e5c3a54ebf138d2a6adfd78c59292f9a857c6e4ace77c7c9` |
+| `examples/settlement-006/habitat-bus-closure-study.json` | 35029 | `56b808f8bb82fdecefa9cb1d95e271379a0da8b214777a9e7b1ae2253742a9a6` |
+| `examples/settlement-006/deep-space-radiator-o2-closure.json` | 110129 | `b1bf34a7712a2a0507f8b34c53a48408ff60173cffa70f97eca0225ade607fa6` |
+
+`examples/settlement-003/scenario.json` was already vendored and is unchanged.
+
+## Contract pin
+
+Each settlement maps to one vendored contract module and its documented size and
+SHA-256 (`docs/settlement-004.md` through `docs/settlement-007.md`). The module
+is resolved from the repository directory containing
+`settlement_preflight.py`, not from ambient `sys.path` order, read with the
+strict reader, and compared. Any unexpected byte change, replacement, or
+deletion flips `contract_pin` to `fail` and records an error; a passing pin
+still lets the validator run.
 
 ## Exit codes
 
 - `0`: valid receipt emitted.
 - `1`: content invalid (including a `null` root); a receipt with `valid: false`
   is still emitted with summary and bounded errors on stderr. Also returned for
-  `check` byte drift, a byte-identical receipt with `valid: false`, or a
-  `check` comparison error.
-- `2`: unsafe I/O only (symlink, missing file, directory, FIFO, device, or
-  byte-cap breach on an input document). A receipt is still emitted for unsafe
-  input I/O. When the `--out` destination itself is unusable (symlinked,
-  non-regular, or a missing/symlinked parent) the run still exits 2, but no
-  receipt can be written to that destination.
+  `check` byte drift (`DRIFT`) or a byte-identical receipt with `valid: false`
+  (`INVALID`).
+- `2`: usage or unsafe I/O (bad `--repo-root`; symlink, missing file, directory,
+  FIFO, device, or byte-cap breach on an input document; unreadable, corrupt, or
+  symlinked `check` receipt; unusable or unwritable `--out` destination). A
+  receipt is still emitted for unsafe input I/O. A `check` comparison error is
+  labelled `CHECK_ERROR`.
+
+When a receipt cannot be written to `--out`, the run prints
+`RECEIPT_WRITE_FAILED`, still prints the verdict and the bounded error list to
+stderr, and exits 2. The resolved output parent directory appears only in that
+error text, never in the receipt.
+
+## Output destination
+
+An existing regular `--out` file is overwritten in place. An existing symlink or
+non-regular destination is refused. The parent directory must already exist as a
+directory; a symlinked parent is allowed and resolved for error reporting, while
+the final output component itself must not be a symlink. Output bytes are
+deterministic for the same inputs, generator, contract, and Python version.
 
 ## Canonical receipt digests
 
-Generated 2026-12-09 from the canonical pairs on branch
+Regenerated 2026-12-10 from the canonical pairs on branch
 `agy/strict-preflight-001` (agent run; owner review pending):
 
 | Receipt | Bytes | SHA-256 |
 | --- | ---: | --- |
-| `examples/settlement-preflight/settlement-004.json` | 1372 | `175e3287cc25a8a5deaaafd3dd946743d39ff6b4ddf5f35ef5a48bfbe2382a8d` |
-| `examples/settlement-preflight/settlement-005.json` | 1373 | `cb1b45176e4e1ad4ba97f8c7d0754f53c74638c6d4fa9a8d21d242234dffdb9c` |
-| `examples/settlement-preflight/settlement-006.json` | 1373 | `b2d3ed30303e1048d930c9d1f83f7916390891622bdf4a5aec01797f32480fd2` |
-| `examples/settlement-preflight/settlement-007.json` | 1373 | `fac940c9a85dde49169c16bccf02b5a3cef5a8bbb01708014c018e12146ac726` |
+| `examples/settlement-preflight/settlement-004.json` | 2263 | `056487ec79c40020bf04a6c39756d95b3e61c24b3d1864187df31bcf1fc27b4d` |
+| `examples/settlement-preflight/settlement-005.json` | 2264 | `fc2190f5c68a78a7a9d307dab8977a75714ceaa01228c9280461d27dc65b7f41` |
+| `examples/settlement-preflight/settlement-006.json` | 2264 | `6c4f0a03de83ccf6731325be8772be870f10f082c3da8ad329550d1dd16a7bf6` |
+| `examples/settlement-preflight/settlement-007.json` | 2267 | `298d3bae84389bb103e33f6cfdc8b3785f6a1c2b351838900131a259cb2ca283` |
 
 Source artifact digests recorded in those receipts are the pinned
 `operations-contribution.json` digests from `docs/settlement-004.md` through
-`docs/settlement-007.md`.
+`docs/settlement-007.md`. Only these preflight receipts changed; no settlement
+fixture changed.
 
 ## Strict limits
 
-- 1,048,576 bytes maximum per document.
+- 1,048,576 bytes maximum per scenario/artifact document; pin documents are
+  capped at their pinned byte count (8 MiB for legacy scalar pins without one).
+- 64 nesting levels maximum.
+- 100,000 JSON nodes maximum.
+- 100,000 entries maximum in one container.
 - 4300 integer digits maximum per literal.
 - 20 receipt errors maximum.
-- Symlinked final files and symlinked parent components are rejected.
-- An existing regular `--out` file is overwritten in place; an existing symlink
-  or non-regular destination is refused, and the parent directory must already
-  exist and not be a symlink.
+- Symlinked final input files and symlinked input parents are rejected;
+  symlinked output parents are allowed.
 - Identical error strings are deduplicated in first-seen order.
 - Error strings are truncated to 400 characters and aggregate error text is
   capped at 16 KiB with `errors_truncated: true`.
@@ -140,8 +249,8 @@ Source artifact digests recorded in those receipts are the pinned
 ## Non-claims
 
 - This preflight is not a contract replacement. The pinned validators remain
-  authoritative; the preflight only adds stricter I/O and parsing in front of
-  them.
+  authoritative; the preflight only adds stricter I/O, parsing, structural, and
+  pin checks in front of them.
 - A valid receipt is synthetic offline bookkeeping only. It does not authorize
   flight, robotics, construction, site use, or any human gate, and it does not
   clear unconfirmed or overdue work.
