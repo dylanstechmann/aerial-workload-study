@@ -4,6 +4,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -207,6 +208,23 @@ class CanonicalPreflightTests(unittest.TestCase):
                     )
                     committed["python_version"] = fresh["python_version"]
                     self.assertEqual(sp.serialize_receipt(committed), out.read_bytes())
+
+    def test_documented_receipt_digests_match_committed_bytes(self):
+        documentation = (ROOT / "docs" / "settlement-preflight.md").read_text(encoding="utf-8")
+        pattern = re.compile(
+            r"^\| `examples/settlement-preflight/settlement-(\d{3})\.json` "
+            r"\| (\d+) \| `([0-9a-f]{64})` \|$",
+            re.MULTILINE,
+        )
+        rows = pattern.findall(documentation)
+        self.assertEqual([row[0] for row in rows], ["004", "005", "006", "007"])
+        self.assertEqual(len(rows), 4)
+        for settlement, documented_bytes, documented_sha in rows:
+            with self.subTest(settlement=settlement):
+                canonical = CANONICAL / f"settlement-{settlement}.json"
+                committed = canonical.read_bytes()
+                self.assertEqual(int(documented_bytes), len(committed))
+                self.assertEqual(documented_sha, hashlib.sha256(committed).hexdigest())
 
     def test_check_reports_all_four_ok(self):
         proc = _run("check")
@@ -692,6 +710,72 @@ class CheckGateTests(unittest.TestCase):
             self.assertIn("DRIFT:", stderr)
             self.assertIn("settlement-004.json", stderr)
             self.assertIn("python_version", stderr)
+
+    def test_check_detects_malformed_python_version_tags(self):
+        cases = {
+            "missing": lambda receipt: receipt.pop("python_version"),
+            "null": lambda receipt: receipt.__setitem__("python_version", None),
+            "numeric": lambda receipt: receipt.__setitem__("python_version", 311),
+            "empty": lambda receipt: receipt.__setitem__("python_version", ""),
+        }
+        for label, mutate in cases.items():
+            with self.subTest(case=label):
+                with tempfile.TemporaryDirectory() as tmp:
+                    target = _copy_receipts(tmp)
+                    receipt_path = target / "settlement-004.json"
+                    receipt = json.loads(receipt_path.read_bytes())
+                    mutate(receipt)
+                    receipt_path.write_bytes(sp.serialize_receipt(receipt))
+                    with mock.patch.object(sp, "CANONICAL_DIR", target):
+                        code, _, stderr = _run_main("check")
+                self.assertEqual(code, 1)
+                self.assertIn("DRIFT:", stderr)
+                self.assertIn("settlement-004.json", stderr)
+                self.assertIn("python_version", stderr)
+
+    def test_check_detects_version_plus_substantive_drift(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = _copy_receipts(tmp)
+            receipt_path = target / "settlement-007.json"
+            receipt = json.loads(receipt_path.read_bytes())
+            receipt["python_version"] = "3.11.99"
+            receipt["settlement"] = "008"
+            receipt_path.write_bytes(sp.serialize_receipt(receipt))
+            with mock.patch.object(sp, "CANONICAL_DIR", target):
+                code, _, stderr = _run_main("check")
+            self.assertEqual(code, 1)
+            drift_lines = [line for line in stderr.splitlines() if line.startswith("DRIFT:")]
+            self.assertEqual(len(drift_lines), 1)
+            self.assertIn("settlement-007.json", drift_lines[0])
+            self.assertIn("python_version, settlement)", drift_lines[0])
+
+    def test_check_version_tolerance_still_hits_invalid_gate(self):
+        scenario, artifact = _pair("007")
+        original_evaluate = sp.evaluate
+
+        def fake_evaluate(settlement, scenario_path, artifact_path, repo_root):
+            receipt = original_evaluate(settlement, scenario_path, artifact_path, repo_root)
+            if settlement == "007":
+                receipt["valid"] = False
+                receipt["error_count"] = 1
+                receipt["errors"] = ["forced invalid"]
+            return receipt
+
+        with tempfile.TemporaryDirectory() as tmp:
+            target = _copy_receipts(tmp)
+            with mock.patch.object(sp.platform, "python_version", return_value="3.11.18"):
+                forced = fake_evaluate("007", scenario, artifact, ROOT)
+                self.assertFalse(forced["valid"])
+                (target / "settlement-007.json").write_bytes(sp.serialize_receipt(forced))
+                with (
+                    mock.patch.object(sp, "CANONICAL_DIR", target),
+                    mock.patch.object(sp, "evaluate", fake_evaluate),
+                ):
+                    code, _, stderr = _run_main("check")
+            self.assertEqual(code, 1)
+            self.assertEqual(stderr.count("WARNING:"), 3)
+            self.assertIn("INVALID:", stderr)
+            self.assertIn("settlement-007.json", stderr)
 
     def test_check_detects_single_byte_drift(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -53,12 +53,16 @@ POSIX strings.
 `check` regenerates all four canonical receipts in memory and reads each
 committed `examples/settlement-preflight/settlement-00X.json` with the same
 strict regular-file rules (non-symlink, 1,048,576-byte cap, strict
-UTF-8/duplicate-key JSON). Comparisons are byte-exact for every substantive
-field except the `python_version` runtime tag: a differing tag that is a
+UTF-8/duplicate-key JSON). Exact byte comparison is the first gate. When the
+bytes differ, both payloads are parsed and every JSON value must match exactly
+except for a sole valid `python_version` difference: a differing tag that is a
 nonempty string on both sides is reported as a `WARNING` with the receipt and
-runtime values and tolerated, while a missing, `null`, empty, or non-string tag
-still drifts. Literal receipt bytes and SHA-256 digests always include the
-generating interpreter tag. `check` additionally fails when any receipt has
+runtime values and tolerated, while any other difference, including a missing,
+`null`, empty, or non-string tag, drifts. A JSON-equivalent re-encoding
+therefore passes only when the version tag also differs, while formatting-only
+drift with equal tags reports `<serialization>`. Literal receipt bytes and
+SHA-256 digests always include the generating interpreter tag. `check`
+additionally fails when any receipt has
 `valid: false`; a good receipt (including a version-tolerant one) prints one
 `OK` line, a tampered or stale receipt prints `DRIFT`, a byte-identical receipt
 with `valid: false` prints `INVALID`, and an unreadable or unparseable receipt
@@ -262,7 +266,10 @@ pending). Digests include the emitting `python_version` tag `3.12.3`:
 Source artifact digests recorded in those receipts are the pinned
 `operations-contribution.json` digests from `docs/settlement-004.md` through
 `docs/settlement-007.md`. Only these preflight receipts changed; no settlement
-fixture changed.
+fixture changed. The table is test-enforced:
+`tests/test_settlement_preflight.py` asserts exactly these four rows in order
+and verifies each documented count and digest against the committed canonical
+bytes.
 
 ## Strict limits
 
