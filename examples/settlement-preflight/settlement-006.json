@@ -33,11 +33,11 @@
   "errors_truncated": false,
   "generator": {
     "name": "settlement_preflight.py",
-    "sha256": "222d69d0588da80bbd9c9346165c4fbc9940728a2c10cd3deb46ef6a06b48df9",
+    "sha256": "efbbd8806ebeeaad63d29ae7baaec0e265ce6c45826ccc6a94973471a11fa254",
     "version": "2"
   },
   "human_review_still_required": true,
-  "max_container_entries": 100000,
+  "max_container_entries": 20000,
   "max_input_bytes": 1048576,
   "max_json_depth": 64,
   "max_json_nodes": 100000,
@@ -67,5 +67,6 @@
   "site_approved": false,
   "software_auto_clears_unconfirmed_or_overdue": false,
   "synthetic": true,
+  "unsafe_io": false,
   "valid": true
 }

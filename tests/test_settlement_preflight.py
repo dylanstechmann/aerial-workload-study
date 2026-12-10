@@ -441,7 +441,7 @@ class WorkBoundPreflightTests(unittest.TestCase):
             self.assertEqual(receipt["checks"]["byte_cap"], sp.CHECK_FAIL)
             self.assertLessEqual(len(receipt["errors"]), sp.MAX_ERRORS)
 
-    def test_node_cap_rejects_array_below_byte_cap(self):
+    def test_large_flat_array_trips_entry_cap_below_byte_cap(self):
         scenario = json.loads(_pair("007")[0].read_bytes())
         scenario["sites"] = [0] * 200_000
         with tempfile.TemporaryDirectory() as tmp:
@@ -464,8 +464,16 @@ class WorkBoundPreflightTests(unittest.TestCase):
             receipt = json.loads(out.read_bytes())
             self.assertFalse(receipt["valid"])
             self.assertEqual(receipt["checks"]["work_cap"], sp.CHECK_FAIL)
-            self.assertTrue(any("nodes" in error for error in receipt["errors"]))
+            self.assertTrue(any("entries" in error for error in receipt["errors"]))
             self.assertLessEqual(len(receipt["errors"]), sp.MAX_ERRORS)
+
+    def test_node_cap_trips_before_entry_cap_for_small_containers(self):
+        items = ['{"a":0,"b":0,"c":0,"d":0}'] * 12_000
+        payload = ("[" + ",".join(items) + "]").encode()
+        with self.assertRaises(sp.strict_inputs.StrictInputError) as caught:
+            sp.strict_inputs.parse_strict_json(payload, "doc.json")
+        self.assertEqual(caught.exception.kind, sp.strict_inputs.KIND_WORK_CAP)
+        self.assertIn("nodes", caught.exception.reason)
 
     def test_deep_nesting_is_rejected_before_validation(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1024,6 +1032,259 @@ class PathResolutionTests(unittest.TestCase):
             )
             self.assertEqual(proc.returncode, 0, proc.stderr)
             self.assertTrue((Path(tmp) / "receipt.json").is_file())
+
+class MalformedPinTests(unittest.TestCase):
+    def _mutate(self, root, key, value):
+        scenario = root / "examples" / "settlement-007" / "scenario.json"
+        data = json.loads(scenario.read_bytes())
+        data["base_scenario"][key] = value
+        scenario.write_bytes(json.dumps(data).encode("utf-8"))
+
+    def _run_root(self, root):
+        out = root / "receipt.json"
+        proc = _run(
+            "preflight",
+            "--settlement",
+            "007",
+            "--scenario",
+            "examples/settlement-007/scenario.json",
+            "--artifact",
+            "examples/settlement-007/operations-contribution.json",
+            "--repo-root",
+            str(root),
+            "--out",
+            str(out),
+        )
+        return proc, json.loads(out.read_bytes()) if out.is_file() else None
+
+    def _assert_malformed(self, value, fragment):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _isolated_root(tmp)
+            self._mutate(root, "scenario_bytes", value)
+            proc, receipt = self._run_root(root)
+            self.assertNotIn("Traceback", proc.stderr)
+            self.assertEqual(proc.returncode, 1, proc.stderr)
+            self.assertFalse(receipt["valid"])
+            self.assertEqual(receipt["checks"]["pins"], sp.CHECK_FAIL)
+            self.assertTrue(any(fragment in error for error in receipt["errors"]))
+
+    def test_negative_pin_bytes_is_invalid(self):
+        self._assert_malformed(-5, "max_bytes must be non-negative")
+
+    def test_bool_pin_bytes_is_invalid(self):
+        self._assert_malformed(True, "max_bytes must be an integer")
+
+    def test_string_pin_bytes_is_invalid(self):
+        self._assert_malformed("abc", "max_bytes must be an integer")
+
+
+class InvalidPathTests(unittest.TestCase):
+    def test_nul_in_pin_path_is_invalid(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _isolated_root(tmp)
+            scenario = root / "examples" / "settlement-007" / "scenario.json"
+            data = json.loads(scenario.read_bytes())
+            data["base_scenario"]["deep_space_ledgers_path"] = "examples/led\u0000gers.json"
+            scenario.write_bytes(json.dumps(data).encode("utf-8"))
+            out = Path(tmp) / "receipt.json"
+            proc = _run(
+                "preflight",
+                "--settlement",
+                "007",
+                "--scenario",
+                "examples/settlement-007/scenario.json",
+                "--artifact",
+                "examples/settlement-007/operations-contribution.json",
+                "--repo-root",
+                str(root),
+                "--out",
+                str(out),
+            )
+            self.assertNotIn("Traceback", proc.stderr)
+            self.assertEqual(proc.returncode, 1, proc.stderr)
+            receipt = json.loads(out.read_bytes())
+            self.assertEqual(receipt["checks"]["pins"], sp.CHECK_FAIL)
+            self.assertTrue(any("not usable" in error for error in receipt["errors"]))
+
+    def test_nul_in_scenario_argument_is_invalid(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "receipt.json"
+            code, _, stderr = _run_main(
+                "preflight",
+                "--settlement",
+                "007",
+                "--scenario",
+                "examples/settlement-007/scen\x00ario.json",
+                "--artifact",
+                "examples/settlement-007/operations-contribution.json",
+                "--out",
+                str(out),
+            )
+            self.assertNotIn("Traceback", stderr)
+            self.assertEqual(code, 1, stderr)
+            receipt = json.loads(out.read_bytes())
+            self.assertFalse(receipt["valid"])
+            self.assertEqual(receipt["checks"]["strict_regular_file"], sp.CHECK_FAIL)
+            self.assertTrue(any("not usable" in error for error in receipt["errors"]))
+
+
+class OutputParentFailureTests(unittest.TestCase):
+    def _args(self, out):
+        scenario, artifact = _pair("007")
+        return (
+            "preflight",
+            "--settlement",
+            "007",
+            "--scenario",
+            str(scenario),
+            "--artifact",
+            str(artifact),
+            "--out",
+            str(out),
+        )
+
+    def test_symlink_loop_parent_is_write_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            a = Path(tmp) / "a"
+            b = Path(tmp) / "b"
+            os.symlink(b, a)
+            os.symlink(a, b)
+            code, _, stderr = _run_main(*self._args(a / "receipt.json"))
+            self.assertNotIn("Traceback", stderr)
+            self.assertEqual(code, 2)
+            self.assertIn("RECEIPT_WRITE_FAILED", stderr)
+            self.assertIn("valid=true", stderr)
+            self.assertNotIn("OK:", stderr)
+
+    def test_dangling_parent_is_write_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            link = Path(tmp) / "dangling"
+            os.symlink(Path(tmp) / "missing", link)
+            code, _, stderr = _run_main(*self._args(link / "receipt.json"))
+            self.assertEqual(code, 2)
+            self.assertIn("RECEIPT_WRITE_FAILED", stderr)
+            self.assertIn("does not exist", stderr)
+
+    def test_permission_denied_parent_is_write_failure(self):
+        if os.geteuid() == 0:
+            self.skipTest("root bypasses directory permissions")
+        with tempfile.TemporaryDirectory() as tmp:
+            denied = Path(tmp) / "denied"
+            denied.mkdir()
+            os.chmod(denied, 0)
+            try:
+                code, _, stderr = _run_main(*self._args(denied / "receipt.json"))
+            finally:
+                os.chmod(denied, 0o755)
+            self.assertEqual(code, 2)
+            self.assertIn("RECEIPT_WRITE_FAILED", stderr)
+
+
+class FailedReadCascadeTests(unittest.TestCase):
+    def _preflight(self, tmp, artifact, scenario=None):
+        out = Path(tmp) / "receipt.json"
+        proc = _run(
+            "preflight",
+            "--settlement",
+            "007",
+            "--scenario",
+            str(scenario or _pair("007")[0]),
+            "--artifact",
+            str(artifact),
+            "--out",
+            str(out),
+        )
+        return proc, json.loads(out.read_bytes())
+
+    def _assert_not_evaluated(self, receipt):
+        for key in ("utf8", "duplicate_keys", "nonfinite_numbers"):
+            self.assertEqual(receipt["checks"][key], sp.CHECK_NOT_EVALUATED, key)
+
+    def test_missing_artifact_does_not_pass_parse_checks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            _, receipt = self._preflight(tmp, Path(tmp) / "missing.json")
+            self._assert_not_evaluated(receipt)
+
+    def test_directory_artifact_does_not_pass_parse_checks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp) / "dir"
+            directory.mkdir()
+            _, receipt = self._preflight(tmp, directory)
+            self._assert_not_evaluated(receipt)
+
+    def test_symlinked_parent_does_not_pass_parse_checks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            real = Path(tmp) / "real"
+            real.mkdir()
+            shutil.copyfile(_pair("007")[1], real / "artifact.json")
+            link = Path(tmp) / "linked"
+            os.symlink(real, link)
+            _, receipt = self._preflight(tmp, link / "artifact.json")
+            self._assert_not_evaluated(receipt)
+            self.assertEqual(receipt["checks"]["no_symlink_parent"], sp.CHECK_FAIL)
+
+    def test_oversized_artifact_does_not_pass_parse_checks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            artifact = Path(tmp) / "artifact.json"
+            artifact.write_bytes(b" " * (sp.strict_inputs.MAX_INPUT_BYTES + 1))
+            _, receipt = self._preflight(tmp, artifact)
+            self._assert_not_evaluated(receipt)
+            self.assertEqual(receipt["checks"]["byte_cap"], sp.CHECK_FAIL)
+
+
+class SymlinkedRepoRootTests(unittest.TestCase):
+    def test_symlinked_repo_root_is_resolved(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            link = Path(tmp) / "root-link"
+            os.symlink(ROOT, link)
+            out = Path(tmp) / "receipt.json"
+            proc = _run(
+                "preflight",
+                "--settlement",
+                "007",
+                "--scenario",
+                "examples/settlement-007/scenario.json",
+                "--artifact",
+                "examples/settlement-007/operations-contribution.json",
+                "--repo-root",
+                str(link),
+                "--out",
+                str(out),
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            receipt = json.loads(out.read_bytes())
+            self.assertTrue(receipt["valid"])
+            self.assertTrue(receipt["repo_root"]["anchored"])
+
+
+class GeneratorDigestFailureTests(unittest.TestCase):
+    def test_memoryerror_leaves_generator_digest_null(self):
+        real = sp.strict_inputs.read_regular_file
+
+        def fake(path, *, max_bytes, label):
+            if label == "generator":
+                raise MemoryError
+            return real(path, max_bytes=max_bytes, label=label)
+
+        scenario, artifact = _pair("007")
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "receipt.json"
+            with mock.patch.object(sp.strict_inputs, "read_regular_file", side_effect=fake):
+                code, _, _ = _run_main(
+                    "preflight",
+                    "--settlement",
+                    "007",
+                    "--scenario",
+                    str(scenario),
+                    "--artifact",
+                    str(artifact),
+                    "--out",
+                    str(out),
+                )
+            self.assertEqual(code, 0)
+            receipt = json.loads(out.read_bytes())
+            self.assertTrue(receipt["valid"])
+            self.assertIsNone(receipt["generator"]["sha256"])
 
 
 if __name__ == "__main__":

@@ -88,6 +88,9 @@ newline. There are no timestamps and no host-specific paths.
   `"fail"`, or `"not_evaluated"`.
 - `pin_count`, `pin_failures`: embedded pins collected and pins that failed
   (missing file, byte mismatch, or digest mismatch).
+- `unsafe_io`: true when the run classifies as unsafe input I/O and exits 2;
+  false for content-invalid runs (including malformed embedded pin data) that
+  exit 1.
 - `authorizes: []` and the fail-closed constants `synthetic: true`,
   `controls_robot: false`, `controls_flight: false`,
   `physical_operation_authorized: false`, `construction_authorized: false`,
@@ -113,9 +116,11 @@ JSON parsing rejects invalid UTF-8, malformed JSON, duplicate object keys,
 nesting, integer literals above 4300 digits, and integer literals above a lower
 `PYTHONINTMAXSTRDIGITS`/`sys.set_int_max_str_digits` runtime limit. Structural
 work bounds run before `json.loads` and before any validator: at most 64 nesting
-levels, 100,000 JSON nodes, and 100,000 entries in one container. `MemoryError`
+levels, 100,000 JSON nodes, and 20,000 entries in one container. `MemoryError`
 and `RecursionError` are caught around reads, parsing, and validation and still
-produce a bounded invalid receipt.
+produce a bounded invalid receipt. An embedded pin that records a non-integer,
+boolean, or negative `*_bytes` limit, or a path containing a NUL, is a content
+failure: the pin fails, the receipt is invalid, and the exit code is 1.
 
 A parsed `null` root is not treated as success: schema pairing must still match
 and each non-object root records an explicit "root must be a JSON object" error.
@@ -137,10 +142,12 @@ Check keys:
 | `contribution_contract` | the pinned validator returns no errors | any validator error |
 
 Checks whose preconditions never ran are `not_evaluated`, never a silent
-`pass`; a failed read leaves the parse checks `not_evaluated`, a failed parse
-leaves the schema, pin, and contract checks `not_evaluated`, and a failed
-scenario validation leaves `contribution_contract` `not_evaluated`. `valid` is
-recomputed as "every check is `pass` and `error_count` is zero".
+`pass`. A failed read leaves `utf8`, `duplicate_keys`, `nonfinite_numbers`,
+`work_cap`, `schema`, `pins`, and `contribution_contract` `not_evaluated`; a
+failed parse leaves `schema`, `pins`, and `contribution_contract`
+`not_evaluated`; and a failed scenario validation leaves
+`contribution_contract` `not_evaluated`. `valid` is recomputed as "every check is
+`pass` and `error_count` is zero".
 
 All four canonical pairs must also pass their pinned contract validators, the
 generation-specific schema pairing, and every embedded pin. Read and parse
@@ -195,24 +202,34 @@ still lets the validator run.
   is still emitted with summary and bounded errors on stderr. Also returned for
   `check` byte drift (`DRIFT`) or a byte-identical receipt with `valid: false`
   (`INVALID`).
-- `2`: usage or unsafe I/O (bad `--repo-root`; symlink, missing file, directory,
-  FIFO, device, or byte-cap breach on an input document; unreadable, corrupt, or
-  symlinked `check` receipt; unusable or unwritable `--out` destination). A
-  receipt is still emitted for unsafe input I/O. A `check` comparison error is
-  labelled `CHECK_ERROR`.
+- `2`: usage or unsafe I/O (bad `--repo-root`; a symlink, missing file or
+  missing parent directory, directory, FIFO, device, or byte-cap breach on an
+  input document; unreadable, corrupt, or symlinked `check` receipt; unusable,
+  looping, dangling, permission-denied, or unwritable `--out` destination). A
+  receipt is still emitted for unsafe input I/O.
+
+A missing embedded pin *file* inside a readable scenario is content-invalid
+(exit 1, `pins` fail), while a missing parent directory of the `--scenario` or
+`--artifact` document itself is unsafe I/O (exit 2). A NUL in an input or pin
+path is content-invalid (exit 1).
 
 When a receipt cannot be written to `--out`, the run prints
 `RECEIPT_WRITE_FAILED`, still prints the verdict and the bounded error list to
-stderr, and exits 2. The resolved output parent directory appears only in that
-error text, never in the receipt.
+stderr, and exits 2. A valid verdict is printed as `VALID (receipt not
+written)` rather than `OK`, so the label matches the failed write. An output
+parent symlink loop is resolved before use and reported as a write failure. The
+resolved output parent directory appears only in that error text, never in the
+receipt.
 
 ## Output destination
 
 An existing regular `--out` file is overwritten in place. An existing symlink or
 non-regular destination is refused. The parent directory must already exist as a
-directory; a symlinked parent is allowed and resolved for error reporting, while
-the final output component itself must not be a symlink. Output bytes are
-deterministic for the same inputs, generator, contract, and Python version.
+directory; a symlinked parent (including a symlink chain) is resolved and
+allowed, while the final output component itself must not be a symlink. A
+relative `--out` always resolves against the current working directory. Output
+bytes are deterministic for the same inputs, generator, contract, and Python
+version.
 
 ## Canonical receipt digests
 
@@ -221,10 +238,10 @@ Regenerated 2026-12-10 from the canonical pairs on branch
 
 | Receipt | Bytes | SHA-256 |
 | --- | ---: | --- |
-| `examples/settlement-preflight/settlement-004.json` | 2263 | `056487ec79c40020bf04a6c39756d95b3e61c24b3d1864187df31bcf1fc27b4d` |
-| `examples/settlement-preflight/settlement-005.json` | 2264 | `fc2190f5c68a78a7a9d307dab8977a75714ceaa01228c9280461d27dc65b7f41` |
-| `examples/settlement-preflight/settlement-006.json` | 2264 | `6c4f0a03de83ccf6731325be8772be870f10f082c3da8ad329550d1dd16a7bf6` |
-| `examples/settlement-preflight/settlement-007.json` | 2267 | `298d3bae84389bb103e33f6cfdc8b3785f6a1c2b351838900131a259cb2ca283` |
+| `examples/settlement-preflight/settlement-004.json` | 2284 | `c9c2a98d6fb706bb3fd6c868f10ce6b19bb6b369ac10519456123ed82d163bf6` |
+| `examples/settlement-preflight/settlement-005.json` | 2285 | `355bab5c158c3ff5ce510c171ef16dac20cbbbee85be3ba15d7f20828c504cbc` |
+| `examples/settlement-preflight/settlement-006.json` | 2285 | `4dd0d0b7117a746b8fea7fe405ea338f10e54018d0a26eb009f4cde94f8c6d92` |
+| `examples/settlement-preflight/settlement-007.json` | 2288 | `754b3faecaa70c649bc671ace74e44c125321aea88576493dba2547256ffe29d` |
 
 Source artifact digests recorded in those receipts are the pinned
 `operations-contribution.json` digests from `docs/settlement-004.md` through
@@ -237,7 +254,8 @@ fixture changed.
   capped at their pinned byte count (8 MiB for legacy scalar pins without one).
 - 64 nesting levels maximum.
 - 100,000 JSON nodes maximum.
-- 100,000 entries maximum in one container.
+- 20,000 entries maximum in one container (deliberately below the node cap so
+  the entry bound is reachable first for wide arrays).
 - 4300 integer digits maximum per literal.
 - 20 receipt errors maximum.
 - Symlinked final input files and symlinked input parents are rejected;

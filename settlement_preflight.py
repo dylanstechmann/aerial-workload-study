@@ -62,6 +62,19 @@ CONTRACT_PINS: dict[str, tuple[int, str]] = {
     "007": (107744, "90c3245a41067833281c309ffb885be0e30c7be7a5256885f92b5f444c2f511e"),
 }
 
+UNSAFE_READ_KINDS = frozenset(
+    {
+        strict_inputs.KIND_MISSING,
+        strict_inputs.KIND_PARENT_MISSING,
+        strict_inputs.KIND_SYMLINK,
+        strict_inputs.KIND_SYMLINK_PARENT,
+        strict_inputs.KIND_NOT_REGULAR,
+        strict_inputs.KIND_TOO_LARGE,
+        strict_inputs.KIND_READ_ERROR,
+        strict_inputs.KIND_MEMORY,
+    }
+)
+
 CHECK_KEYS = (
     "strict_regular_file",
     "no_symlink_parent",
@@ -138,7 +151,7 @@ def _resolve_repo_root(value: str | None) -> Path:
     root = Path(value) if value else REPO_ROOT
     if not root.is_dir():
         raise UsageError(f"--repo-root is not a directory: {root}")
-    return Path(os.path.abspath(root))
+    return root.resolve()
 
 
 def _resolve_input(value: str, repo_root: Path) -> Path:
@@ -299,7 +312,7 @@ def _verify_pins(
     failures = 0
     for pin in pins:
         display = pin["path"]
-        expected_bytes = pin["bytes"] if isinstance(pin["bytes"], int) else None
+        expected_bytes = pin["bytes"]
         expected_sha = pin["sha256"] if isinstance(pin["sha256"], str) else None
         cap = expected_bytes if expected_bytes is not None else strict_inputs.MAX_PIN_BYTES
         try:
@@ -467,12 +480,17 @@ def evaluate(
         checks["byte_cap"] = CHECK_PASS
 
     _aggregate_stage(
-        checks, "utf8", [], parse_kinds, fail_kinds=(strict_inputs.KIND_UTF8,), ok_when_all_parsed=True
+        checks,
+        "utf8",
+        read_kinds,
+        parse_kinds,
+        fail_kinds=(strict_inputs.KIND_UTF8,),
+        ok_when_all_parsed=True,
     )
     _aggregate_stage(
         checks,
         "duplicate_keys",
-        [],
+        read_kinds,
         parse_kinds,
         fail_kinds=(strict_inputs.KIND_DUPLICATE_KEY,),
         ok_when_all_parsed=True,
@@ -480,7 +498,7 @@ def evaluate(
     _aggregate_stage(
         checks,
         "nonfinite_numbers",
-        [],
+        read_kinds,
         parse_kinds,
         fail_kinds=(strict_inputs.KIND_NONFINITE, strict_inputs.KIND_INT_DIGITS),
         ok_when_all_parsed=True,
@@ -553,7 +571,7 @@ def evaluate(
                 Path(__file__).resolve(), max_bytes=strict_inputs.MAX_INPUT_BYTES, label="generator"
             )
         ).hexdigest()
-    except strict_inputs.StrictInputError:
+    except (strict_inputs.StrictInputError, MemoryError):
         generator_sha = None
     receipt: dict[str, Any] = {
         "schema": SCHEMA,
@@ -580,6 +598,8 @@ def evaluate(
             "sha256": artifact["sha256"],
         },
         "valid": error_count == 0 and all(value == CHECK_PASS for value in checks.values()),
+        "unsafe_io": checks["byte_cap"] == CHECK_FAIL
+        or bool(UNSAFE_READ_KINDS.intersection(read_kinds)),
         "error_count": error_count,
         "errors": bounded_errors,
         "errors_truncated": errors_truncated,
@@ -607,10 +627,11 @@ def _write_receipt(out_path: Path, receipt: dict[str, Any]) -> None:
     raw_parent = out_path.parent
     try:
         parent = raw_parent.resolve(strict=True)
-    except OSError as exc:
+    except (OSError, RuntimeError, ValueError) as exc:
         raise strict_inputs.StrictInputError(
             out_path,
-            f"output parent directory does not exist or is unreadable: {raw_parent} ({exc})",
+            f"output parent directory does not exist, loops, or is unreadable: "
+            f"{raw_parent} ({exc})",
             strict_inputs.KIND_OUTPUT,
         ) from exc
     if not parent.is_dir():
@@ -664,18 +685,22 @@ def _write_receipt(out_path: Path, receipt: dict[str, Any]) -> None:
             ) from exc
 
 
-def _emit_verdict(receipt: dict[str, Any], settlement: str, stream: Any) -> bool:
+def _emit_verdict(
+    receipt: dict[str, Any], settlement: str, stream: Any, *, receipt_written: bool = True
+) -> bool:
+    suffix = "" if receipt_written else " (receipt not written)"
     if receipt["valid"]:
+        label = "OK" if receipt_written else "VALID"
         print(
-            f"OK: settlement-{settlement} preflight passed "
+            f"{label}: settlement-{settlement} preflight passed "
             f"(valid=true, {receipt['artifact']['bytes']} artifact bytes, "
-            f"sha256={receipt['artifact']['sha256']})",
+            f"sha256={receipt['artifact']['sha256']}){suffix}",
             file=stream,
         )
         return True
     print(
         f"INVALID: settlement-{settlement} preflight failed "
-        f"(valid=false, {receipt['error_count']} errors)",
+        f"(valid=false, {receipt['error_count']} errors){suffix}",
         file=stream,
     )
     for error in receipt["errors"]:
@@ -702,18 +727,14 @@ def _cmd_preflight(args: argparse.Namespace) -> int:
             _write_receipt(Path(args.out), receipt)
         except strict_inputs.StrictInputError as exc:
             print(f"RECEIPT_WRITE_FAILED: {exc}", file=sys.stderr)
-            _emit_verdict(receipt, args.settlement, sys.stderr)
+            _emit_verdict(receipt, args.settlement, sys.stderr, receipt_written=False)
             return 2
     else:
         sys.stdout.write(serialize_receipt(receipt).decode("utf-8"))
     _emit_verdict(receipt, args.settlement, sys.stderr)
     if receipt["valid"]:
         return 0
-    unsafe_io = (
-        receipt["checks"]["strict_regular_file"] != CHECK_PASS
-        or receipt["checks"]["byte_cap"] == CHECK_FAIL
-    )
-    return 2 if unsafe_io else 1
+    return 2 if receipt["unsafe_io"] else 1
 
 
 def _diff_paths(expected: Any, actual: Any, prefix: str = "", out: list[str] | None = None) -> list[str]:
