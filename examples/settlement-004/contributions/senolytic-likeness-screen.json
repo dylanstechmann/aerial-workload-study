@@ -1,0 +1,92 @@
+{
+  "capabilities": [],
+  "dependencies": [
+    {
+      "on_repo": "habitat-resource-sandbox",
+      "reason": "Canonical settlement-004 scenario contract (settlement-operations-scenario/2) and crew capacity baseline for S3_crew_judgement_only chemical-triage boundary review across the 7 crewed research sites."
+    },
+    {
+      "on_repo": "regen-workbench",
+      "reason": "Shared medical-research S0_software_only software_agent capacity for automated ChEMBL + RDKit triage runs and optional downstream structure visualization workflow (regen pubchem / regen pymol-png noted in README.md)."
+    }
+  ],
+  "disclaimer": "AI-assisted personal hobby and learning operations and longevity contribution for senolytic-likeness-screen (settlement-004, zone_id: medical-research). All weekly task hours and longevity links are synthetic and illustrative. Descriptor-space proximity to reference senolytics is a chemistry triage aid only and makes no biological activity, ADMET, dosing, safety, therapeutic, or efficacy claims. BG-001..015 remain UNRESOLVED, sustainability remains not_assessed, physical_flight_ready remains false, and habitability_assessed remains false. No flight, clinical, wet-lab protocol, therapeutic, habitation, life-support, agronomic, fabrication, or construction readiness is claimed.",
+  "gates": [
+    "BG-001..015 remain UNRESOLVED (human authority required; constructionBlocked=true, nonHabitable=true).",
+    "Sustainability remains not_assessed, physical_flight_ready remains false, and habitability_assessed remains false across all 9 settlement-004 sites (including comparative_transit_ledger deep-space-ship).",
+    "Descriptor-space proximity scores (1/(1 + nearest Euclidean z-distance) over 9 RDKit physicochemical descriptors) are chemistry triage aids only; they carry no biological activity, ADMET, dosing, safety, or efficacy claims, and many descriptor neighbors will be biologically inert.",
+    "Human chemical-triage boundary review remains strictly S3_crew_judgement_only; automated ChEMBL + RDKit descriptor-proximity runs remain S0_software_only and cannot authorize wet-lab assays, dosing, or clinical/therapeutic claims.",
+    "senolytic-likeness-screen supplies no performer capabilities (capabilities=[]); executing weekly S0 triage and S3 boundary review depends on shared software_agent and crew capacities from sibling repositories.",
+    "Owner review and approval of synthetic settlement-004 task hours and longevity-link framing pending (AI-assisted personal hobby and learning prototype)."
+  ],
+  "generated_by": "python3 -B scripts/settlement_004.py emit-settlement-004 --out examples/settlement-004/operations-contribution.json",
+  "longevity_links": [
+    {
+      "approach": "pharmacological",
+      "description": "In-silico descriptor-space proximity triage ranking a ChEMBL candidate pool relative to 7 published reference senolytics and senolytic-combination partners (navitoclax, dasatinib, quercetin, fisetin, piperlongumine, ruxolitinib, venetoclax) using 9 locally computed, largest-fragment salt-stripped, z-standardized RDKit physicochemical descriptors (MW, MolLogP, TPSA, HBD, HBA, rotatable bonds, ring count, aromatic proportion, fraction sp3) scored by 1/(1 + nearest Euclidean distance). Strictly an in-silico chemistry triage aid for prioritizing compounds to inspect in a downstream assay or structure-based workflow; carries no biological activity, ADMET, dosing, safety, therapeutic, or efficacy claims (zero biological activity, ADMET, dosing, or efficacy prediction), and many descriptor neighbors will be biologically inert.",
+      "evidence_depth": "in_silico_or_synthetic_only",
+      "evidence_level": "in_silico_model",
+      "hallmarks": [
+        "cellular_senescence"
+      ],
+      "link_id": "senolytic-likeness-screen:cellular-senescence-descriptor-proximity-triage",
+      "source_ref": "reference_compounds.tsv"
+    }
+  ],
+  "longevity_note": "senolytic-likeness-screen contributes a single in_silico_model / in_silico_or_synthetic_only descriptor-space proximity triage link for cellular_senescence anchored to the 7 literature reference senolytics in reference_compounds.tsv (navitoclax, dasatinib, quercetin, fisetin, piperlongumine, ruxolitinib, venetoclax). Descriptor-space proximity is not biological activity, ADMET, dosing, or efficacy prediction; no clinical, therapeutic, or wet-lab protocol readiness is claimed. The remaining 11 López-Otín et al. (2023) aging hallmarks (altered_intercellular_communication, chronic_inflammation, deregulated_nutrient_sensing, disabled_macroautophagy, dysbiosis, epigenetic_alterations, genomic_instability, loss_of_proteostasis, mitochondrial_dysfunction, stem_cell_exhaustion, telomere_attrition) are intentionally omitted as outside the scope of this repository.",
+  "repo": "senolytic-likeness-screen",
+  "scenario_id": "settlement-004",
+  "scenario_sha256": "a6294aebab8d506ac3039c3cfb3256060952581cf8ce54d9908264246b12846b",
+  "schema": "operations-contribution/2",
+  "tasks": [
+    {
+      "hours_per_week": "0.5",
+      "longevity_hallmarks": [
+        "cellular_senescence"
+      ],
+      "required_skills": [
+        "data_review_evidence"
+      ],
+      "safety_class": "S3_crew_judgement_only",
+      "site_ids": [
+        "deep-space-ship",
+        "earth-subsurface",
+        "earth-underwater",
+        "mars-subsurface",
+        "moon-subsurface",
+        "orbital-station",
+        "sky-island"
+      ],
+      "source_ref": "REPORT.md",
+      "status": "declared_assumption",
+      "task_id": "senolytic-likeness-screen:chemical-triage-boundary-review",
+      "title": "Human chemical-triage boundary review of descriptor-proximity rankings and non-claim caveats (no biological activity, ADMET, dosing, or efficacy claims)",
+      "zone_id": "medical-research"
+    },
+    {
+      "hours_per_week": "1.5",
+      "longevity_hallmarks": [
+        "cellular_senescence"
+      ],
+      "required_skills": [
+        "data_review_evidence"
+      ],
+      "safety_class": "S0_software_only",
+      "site_ids": [
+        "deep-space-ship",
+        "earth-subsurface",
+        "earth-underwater",
+        "mars-subsurface",
+        "moon-subsurface",
+        "orbital-station",
+        "sky-island"
+      ],
+      "source_ref": "scripts/screen.py",
+      "status": "declared_assumption",
+      "task_id": "senolytic-likeness-screen:descriptor-proximity-triage-run",
+      "title": "Automated ChEMBL + RDKit descriptor-proximity triage run against 7 literature reference senolytics (descriptor similarity only; no biological activity, ADMET, or efficacy prediction)",
+      "zone_id": "medical-research"
+    }
+  ],
+  "zone_id": "medical-research"
+}

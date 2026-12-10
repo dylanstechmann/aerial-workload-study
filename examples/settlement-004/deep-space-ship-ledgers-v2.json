@@ -1,0 +1,1015 @@
+{
+  "bg_gates_status": "BG-001..015 UNRESOLVED",
+  "boundary_ledgers_complete": true,
+  "boundary_ref": "examples/spaceship-concept-boundary.json",
+  "boundary_sha256": "5ffe222f2f3343e3e4473f19df1f0007c89e319fa5b9a50ce6b675526c5e7cbb",
+  "comparative_ledger_ready": true,
+  "comparison_boundary": {
+    "may_enter_comparative_operations_scenario": true,
+    "may_enter_shared_bus_dispatch": false,
+    "may_enter_site_comparison": false,
+    "may_export_support_interface": false
+  },
+  "disclaimer": "AI-assisted personal hobby and learning prototype completing all 5 synthetic, illustrative physical ledgers referenced against examples/spaceship-concept-boundary.json for comparative transit bookkeeping in settlement-004. All radiator, ISRU, rocket-equation, ventilation, phase-separation, shielding-mass, and radiation dose-budget figures are synthetic illustrative bookkeeping calculations (NOT a Monte Carlo, HZETRN, or OLTARIS radiation transport simulation). BG-001..015 remain UNRESOLVED, physical_flight_ready=false, habitability_assessed=false, and sustainability=not_assessed. Not a spacecraft design, mission study, flight qualification, ECLSS sizing, safety case, or habitability assessment.",
+  "generated_by": "python3 -B deep_space_ledgers_v2.py emit --out examples/settlement-004/deep-space-ship-ledgers-v2.json --csv-out examples/settlement-004/deep-space-ship-ledgers-v2.csv",
+  "habitability_assessed": false,
+  "implemented_ledgers": [
+    "deep_space_radiator_sink",
+    "zero_local_isru_collection",
+    "tanked_propellant_and_consumable_resupply_mass",
+    "microgravity_fluid_and_ventilation_separation",
+    "radiation_shielding_and_dose_budget"
+  ],
+  "ledgers": {
+    "deep_space_radiator_sink": {
+      "albedo_and_view_factor_note": "Matches v1 Stefan-Boltzmann radiator physics exactly (Q_load = 15.651524 kW baseline; A_req = 45.953428 m^2 at T_sink = 50 K and 59.335634 m^2 at sunlit 200 K). Also reports augmented required area if Ledger 4 microgravity ventilation/separation/hydroponic electrical load is added directly on top of the orbital-station electrical baseline.",
+      "category": "thermal",
+      "declared_parameters": {
+        "emissivity": 0.85,
+        "emissivity_status": "declared_assumption",
+        "nominal_radiator_area_m2": 50.0,
+        "nominal_radiator_area_status": "declared_assumption",
+        "primary_sink_temperature_k": 50.0,
+        "primary_sink_temperature_status": "declared_assumption",
+        "radiator_temperature_c": 16.85,
+        "radiator_temperature_k": 290.0,
+        "radiator_temperature_status": "declared_assumption"
+      },
+      "formula": "Q = emissivity * sigma * A * (T_r^4 - T_sink^4); A_req = Q_load / (emissivity * sigma * (T_r^4 - T_sink^4))",
+      "heat_load_reference": {
+        "augmented_heat_load_with_microgravity_eclss_kw": 18.661022,
+        "crew_heat_kw_per_person": 0.1,
+        "crew_metabolic_heat_kw": 2.4,
+        "crew_metabolic_heat_w": 2400.0,
+        "habitat_base_electrical_kw": 4.0,
+        "habitat_base_electrical_kwh_per_day": 96.0,
+        "habitat_base_plus_crew_heat_load_kw": 6.4,
+        "habitat_base_plus_crew_heat_load_w": 6400.0,
+        "microgravity_eclss_incremental_electrical_kw": 3.009499,
+        "orbital_station_electrical_demand_kw": 13.251524,
+        "orbital_station_electrical_demand_kwh_per_day": 318.036569,
+        "orbital_station_electrical_demand_w": 13251.523708,
+        "primary_heat_load_kw": 15.651524,
+        "primary_heat_load_w": 15651.523708,
+        "residents": 24,
+        "source_refs": [
+          "examples/deep-space-ship-ledgers.json",
+          "examples/settlement-002/balance/multisite-balance.json",
+          "examples/thermal-profiles.json",
+          "examples/iss-like-station-resource-exploration.json"
+        ]
+      },
+      "id": "deep_space_radiator_sink",
+      "planetary_conduction_w": 0,
+      "primary_case": {
+        "augmented_with_microgravity_eclss_required_area_m2": 54.789422,
+        "case_id": "deep_space_cruise_nominal",
+        "habitat_base_plus_crew_required_area_m2": 18.790627,
+        "net_radiative_flux_w_per_m2": 340.595349,
+        "nominal_margin_kw": 1.378244,
+        "nominal_margin_w": 1378.24374,
+        "nominal_rejected_kw": 17.029767,
+        "nominal_rejected_w": 17029.767448,
+        "note": "Primary declared deep-space cruise effective sink accounting for finite structural view factor and hull backloading.",
+        "required_area_m2": 45.953428,
+        "sink_temperature_k": 50.0,
+        "sufficient_at_nominal_area": true
+      },
+      "sink_temperature_sensitivity": [
+        {
+          "augmented_with_microgravity_eclss_required_area_m2": 54.741007,
+          "case_id": "cmb_ideal_deep_space",
+          "habitat_base_plus_crew_required_area_m2": 18.774022,
+          "net_radiative_flux_w_per_m2": 340.896585,
+          "nominal_margin_kw": 1.393306,
+          "nominal_margin_w": 1393.305544,
+          "nominal_rejected_kw": 17.044829,
+          "nominal_rejected_w": 17044.829252,
+          "note": "Ideal unobstructed cosmic microwave background limit (view factor = 1.0, zero solar/planetary flux).",
+          "required_area_m2": 45.91282,
+          "sink_temperature_k": 2.7,
+          "sufficient_at_nominal_area": true
+        },
+        {
+          "augmented_with_microgravity_eclss_required_area_m2": 54.789422,
+          "case_id": "deep_space_cruise_nominal",
+          "habitat_base_plus_crew_required_area_m2": 18.790627,
+          "net_radiative_flux_w_per_m2": 340.595349,
+          "nominal_margin_kw": 1.378244,
+          "nominal_margin_w": 1378.24374,
+          "nominal_rejected_kw": 17.029767,
+          "nominal_rejected_w": 17029.767448,
+          "note": "Primary declared deep-space cruise effective sink accounting for finite structural view factor and hull backloading.",
+          "required_area_m2": 45.953428,
+          "sink_temperature_k": 50.0,
+          "sufficient_at_nominal_area": true
+        },
+        {
+          "augmented_with_microgravity_eclss_required_area_m2": 70.74478,
+          "case_id": "sunlit_near_planet_conservative",
+          "habitat_base_plus_crew_required_area_m2": 24.26269,
+          "net_radiative_flux_w_per_m2": 263.779496,
+          "nominal_margin_kw": -2.462549,
+          "nominal_margin_w": -2462.548933,
+          "nominal_rejected_kw": 13.188975,
+          "nominal_rejected_w": 13188.974775,
+          "note": "Conservative sunlit / near-planet effective sink bound incorporating solar irradiance and planetary albedo/IR backload.",
+          "required_area_m2": 59.335634,
+          "sink_temperature_k": 200.0,
+          "sufficient_at_nominal_area": false
+        },
+        {
+          "augmented_with_microgravity_eclss_required_area_m2": 103.107213,
+          "case_id": "warm_planetary_high_beta_stress",
+          "habitat_base_plus_crew_required_area_m2": 35.361737,
+          "net_radiative_flux_w_per_m2": 180.986585,
+          "nominal_margin_kw": -6.602194,
+          "nominal_margin_w": -6602.194437,
+          "nominal_rejected_kw": 9.049329,
+          "nominal_rejected_w": 9049.329271,
+          "note": "Severe near-planet / high-beta thermal-environment stress case illustrating T^4 rejection-flux compression.",
+          "required_area_m2": 86.478916,
+          "sink_temperature_k": 240.0,
+          "sufficient_at_nominal_area": false
+        }
+      ],
+      "status": "implemented_synthetic_ledger",
+      "stefan_boltzmann_codata_source": "CODATA 2018/2022 exact SI definition (2 * pi^5 * k_B^4 / (15 * h^3 * c^2))",
+      "stefan_boltzmann_sigma_exact_str": "5.670374419e-8",
+      "stefan_boltzmann_sigma_w_per_m2_k4": 5.670374419e-08,
+      "unmodeled_exclusions": [
+        "Two-sided radiator view-factor geometry matrices, fin efficiency, and fluid-loop temperature drop.",
+        "Thermal-control loop pumping power, heat-exchanger effectiveness, and working-fluid freeze protection.",
+        "Transient orbital eclipse cycling, coating optical aging (alpha_s/epsilon), and micrometeoroid redundancy."
+      ]
+    },
+    "microgravity_fluid_and_ventilation_separation": {
+      "category": "eclss_fluid_mechanics",
+      "combined_nominal_electrical_overhead": {
+        "hydroponic_delivery_kw": 0.12111,
+        "primary_ventilation_kw": 1.70598,
+        "rotary_separator_kw": 1.182408,
+        "total_microgravity_fluid_ventilation_kw": 3.009499,
+        "total_microgravity_fluid_ventilation_kwh_per_day": 72.227967
+      },
+      "forced_cabin_ventilation": {
+        "ach_sensitivity": [
+          {
+            "air_changes_per_hour": 6.0,
+            "blower_energy_kwh_per_day": 30.70764,
+            "blower_power_kw": 1.279485,
+            "cabin_airflow_m3_per_hour": 7238.229474,
+            "cabin_airflow_m3_per_min": 120.637158,
+            "case_id": "minimum_6_ach",
+            "note": "Lower-bound continuous forced mixing to suppress stagnant CO2 pockets in 0 g.",
+            "per_resident_airflow_m3_per_min": 5.026548
+          },
+          {
+            "air_changes_per_hour": 8.0,
+            "blower_energy_kwh_per_day": 40.94352,
+            "blower_power_kw": 1.70598,
+            "cabin_airflow_m3_per_hour": 9650.972632,
+            "cabin_airflow_m3_per_min": 160.849544,
+            "case_id": "nominal_8_ach",
+            "note": "Primary declared cabin air-exchange rate for 24-resident microgravity habitat.",
+            "per_resident_airflow_m3_per_min": 6.702064
+          },
+          {
+            "air_changes_per_hour": 10.0,
+            "blower_energy_kwh_per_day": 51.1794,
+            "blower_power_kw": 2.132475,
+            "cabin_airflow_m3_per_hour": 12063.71579,
+            "cabin_airflow_m3_per_min": 201.06193,
+            "case_id": "elevated_10_ach",
+            "note": "Elevated mixing mode during exercise periods or localized crew clustering.",
+            "per_resident_airflow_m3_per_min": 8.37758
+          },
+          {
+            "air_changes_per_hour": 12.0,
+            "blower_energy_kwh_per_day": 61.41528,
+            "blower_power_kw": 2.55897,
+            "cabin_airflow_m3_per_hour": 14476.458948,
+            "cabin_airflow_m3_per_min": 241.274316,
+            "case_id": "high_purge_12_ach",
+            "note": "High-rate cabin purge / contingency circulation bound.",
+            "per_resident_airflow_m3_per_min": 10.053096
+          }
+        ],
+        "anti_co2_pocketing_note": "With natural_convection_buoyancy_g = 0, continuous forced cabin circulation (6-12 ACH) is required to sweep exhaled CO2 (23.04 kg/day across 24 residents from examples/atmosphere-profiles.json) away from crew breathing zones.",
+        "blower_efficiency": 0.55,
+        "blower_pressure_drop_pa": 350.0,
+        "crew_co2_generation_kg_per_day": 23.04,
+        "formula": "Q = ACH * V_hab; P_blower = (Q_m3_s * delta_p_pa) / eta_blower",
+        "habitable_volume_m3": 1206.371579,
+        "primary_ach": 8.0,
+        "residents": 24,
+        "status": "declared_assumption"
+      },
+      "id": "microgravity_fluid_and_ventilation_separation",
+      "microgravity_hydroponic_root_zone": {
+        "control_and_membrane_degasser_power_w": 120.0,
+        "delivery_mechanism": "porous_tube_capillary_negative_matric_pressure",
+        "formula": "P_hyd_w = (Q_recirc_m3_s * delta_p_loop_pa) / eta_pump; 0 < suction_min < suction_nom < suction_max < bubble_point",
+        "hydraulic_pumping_power_w": 1.110119,
+        "loop_pressure_drop_kpa": 40.0,
+        "matric_suction_max_kpa": 3.0,
+        "matric_suction_min_kpa": 0.5,
+        "matric_suction_nominal_kpa": 1.5,
+        "net_crop_water_makeup_l_per_day": 41.9625,
+        "porous_tube_bubble_point_kpa": 15.0,
+        "pump_efficiency": 0.35,
+        "recirculation_flow_l_per_day": 839.25,
+        "recirculation_flow_l_per_hour": 34.96875,
+        "recirculation_multiplier": 20.0,
+        "status": "declared_assumption",
+        "total_hydroponic_delivery_energy_kwh_per_day": 2.906643,
+        "total_hydroponic_delivery_power_kw": 0.12111
+      },
+      "natural_convection_buoyancy_g": 0,
+      "rotary_two_phase_separator": {
+        "biolab_aqueous_return_l_per_day": 0.5192,
+        "centrifugal_distillation_specific_kwh_per_l": 0.12,
+        "centripetal_acceleration_g": 193.232556,
+        "centripetal_acceleration_m_s2": 1894.964045,
+        "design_peak_factor": 1.5,
+        "design_peak_throughput_l_per_day": 279.72255,
+        "formula": "P_sep_kwh_day = P_base_kw * 24 + Q_water_l_day * e_specific_kwh_per_l; a_c = omega^2 * r",
+        "habitat_condensate_and_wastewater_l_per_day": 144.0,
+        "hydroponic_transpiration_and_return_l_per_day": 41.9625,
+        "rotor_radius_m": 0.12,
+        "rotor_speed_rpm": 1200.0,
+        "slurper_continuous_base_kw": 0.25,
+        "status": "declared_assumption",
+        "total_separator_energy_kwh_per_day": 28.377804,
+        "total_separator_power_kw": 1.182408,
+        "total_two_phase_throughput_l_per_day": 186.4817,
+        "total_two_phase_throughput_l_per_hour": 7.770071,
+        "variable_separation_energy_kwh_per_day": 22.377804
+      },
+      "status": "implemented_synthetic_ledger",
+      "unmodeled_exclusions": [
+        "3D cabin CFD velocity fields, crew sleep-station ducting, and local CO2 partial-pressure gradients.",
+        "Two-phase slug/annular flow instabilities, biofilm fouling of porous ceramic tubes, and urine brine precipitation.",
+        "Acoustic noise attenuation, rotary bearing wear/spares life, and redundant fan/separator fault-tree analysis."
+      ]
+    },
+    "radiation_shielding_and_dose_budget": {
+      "areal_density_conversion_kg_per_m2_per_g_cm2": 10,
+      "category": "radiation_and_structure",
+      "formula": "areal_density_kg_m2 = areal_density_g_cm2 * 10; mass_kg = areal_density_kg_m2 * surface_area_m2; thickness_cm = areal_density_g_cm2 / bulk_density_g_cm3",
+      "geometry_reference": {
+        "habitable_cylinder": {
+          "endcap_area_m2": 100.530965,
+          "lateral_area_m2": 603.185789,
+          "length_m": 24.0,
+          "radius_m": 4.0,
+          "total_surface_area_m2": 703.716754,
+          "volume_m3": 1206.371579,
+          "volume_per_resident_m3": 50.265482
+        },
+        "residents": 24,
+        "spe_storm_shelter": {
+          "endcap_area_m2": 25.132741,
+          "lateral_area_m2": 150.796447,
+          "length_m": 12.0,
+          "radius_m": 2.0,
+          "total_surface_area_m2": 175.929189,
+          "volume_m3": 150.796447,
+          "volume_per_resident_m3": 6.283185
+        },
+        "status": "declared_assumption",
+        "tanked_water_dual_use_fraction_of_20gcm2_shelter": 0.341046
+      },
+      "id": "radiation_shielding_and_dose_budget",
+      "illustrative_dose_budget": [
+        {
+          "areal_density_g_per_cm2": 20.0,
+          "case_id": "illustrative_budget_20gcm2_water_pe_eq",
+          "fraction_of_nasa_600_msv_in_180d_with_one_spe": 0.453196,
+          "illustrative_annual_total_with_one_spe_msv": 500.0,
+          "illustrative_gcr_effective_dose_msv_per_year": 450.0,
+          "illustrative_spe_storm_shelter_dose_msv_per_event": 50.0,
+          "note": "Illustrative solar-minimum GCR + one sheltered major SPE bookkeeping case at 20 g/cm^2 water/HDPE-equivalent.",
+          "status": "declared_assumption",
+          "transit_180d_gcr_only_msv": 221.917808,
+          "transit_180d_with_one_spe_msv": 271.917808,
+          "years_to_nasa_600_msv_gcr_only": 1.333333,
+          "years_to_nasa_600_msv_with_one_annual_spe": 1.2
+        },
+        {
+          "areal_density_g_per_cm2": 40.0,
+          "case_id": "illustrative_budget_40gcm2_water_pe_eq",
+          "fraction_of_nasa_600_msv_in_180d_with_one_spe": 0.345662,
+          "illustrative_annual_total_with_one_spe_msv": 400.0,
+          "illustrative_gcr_effective_dose_msv_per_year": 380.0,
+          "illustrative_spe_storm_shelter_dose_msv_per_event": 20.0,
+          "note": "Illustrative solar-minimum GCR + one sheltered major SPE bookkeeping case at 40 g/cm^2 water/HDPE-equivalent.",
+          "status": "declared_assumption",
+          "transit_180d_gcr_only_msv": 187.39726,
+          "transit_180d_with_one_spe_msv": 207.39726,
+          "years_to_nasa_600_msv_gcr_only": 1.578947,
+          "years_to_nasa_600_msv_with_one_annual_spe": 1.5
+        },
+        {
+          "areal_density_g_per_cm2": 60.0,
+          "case_id": "illustrative_budget_60gcm2_water_pe_eq",
+          "fraction_of_nasa_600_msv_in_180d_with_one_spe": 0.2879,
+          "illustrative_annual_total_with_one_spe_msv": 340.0,
+          "illustrative_gcr_effective_dose_msv_per_year": 330.0,
+          "illustrative_spe_storm_shelter_dose_msv_per_event": 10.0,
+          "note": "Illustrative solar-minimum GCR + one sheltered major SPE bookkeeping case at 60 g/cm^2 water/HDPE-equivalent.",
+          "status": "declared_assumption",
+          "transit_180d_gcr_only_msv": 162.739726,
+          "transit_180d_with_one_spe_msv": 172.739726,
+          "years_to_nasa_600_msv_gcr_only": 1.818182,
+          "years_to_nasa_600_msv_with_one_annual_spe": 1.764706
+        }
+      ],
+      "is_radiation_transport_simulation": false,
+      "reference_benchmarks": {
+        "icrp_citation": "ICRP Publication 103 / 123 occupational (20 mSv/yr 5-yr avg) and spaceflight guidance context (reference benchmark only, not clinical or mission clearance).",
+        "icrp_terrestrial_occupational_annual_avg_msv": 20.0,
+        "nasa_career_effective_dose_limit_msv": 600.0,
+        "nasa_career_limit_citation": "NASA-STD-3001 Vol. 1 (Rev B/C, 2022) universal astronaut career effective-dose limit (600 mSv)."
+      },
+      "shielding_mass_matrix": [
+        {
+          "areal_density_g_per_cm2": 20.0,
+          "areal_density_kg_per_m2": 200.0,
+          "bulk_density_g_per_cm3": 1.0,
+          "case_id": "habitable_cylinder__20gcm2__water",
+          "geometry_id": "habitable_cylinder",
+          "material_id": "water",
+          "note": "Hydrogen-rich liquid water shielding (dual-use potable/wastewater tank integration potential).",
+          "shielding_mass_kg": 140743.350881,
+          "surface_area_m2": 703.716754,
+          "wall_thickness_cm": 20.0
+        },
+        {
+          "areal_density_g_per_cm2": 20.0,
+          "areal_density_kg_per_m2": 200.0,
+          "bulk_density_g_per_cm3": 0.95,
+          "case_id": "habitable_cylinder__20gcm2__polyethylene_hdpe",
+          "geometry_id": "habitable_cylinder",
+          "material_id": "polyethylene_hdpe",
+          "note": "High-density polyethylene (HDPE) structural/lining polymer with high hydrogen mass fraction.",
+          "shielding_mass_kg": 140743.350881,
+          "surface_area_m2": 703.716754,
+          "wall_thickness_cm": 21.052632
+        },
+        {
+          "areal_density_g_per_cm2": 20.0,
+          "areal_density_kg_per_m2": 200.0,
+          "bulk_density_g_per_cm3": 2.7,
+          "case_id": "habitable_cylinder__20gcm2__aluminum_alloy",
+          "geometry_id": "habitable_cylinder",
+          "material_id": "aluminum_alloy",
+          "note": "Aerospace aluminum-alloy reference hull material (thinner per g/cm^2, higher secondary particle yield than hydrogenous shielding).",
+          "shielding_mass_kg": 140743.350881,
+          "surface_area_m2": 703.716754,
+          "wall_thickness_cm": 7.407407
+        },
+        {
+          "areal_density_g_per_cm2": 40.0,
+          "areal_density_kg_per_m2": 400.0,
+          "bulk_density_g_per_cm3": 1.0,
+          "case_id": "habitable_cylinder__40gcm2__water",
+          "geometry_id": "habitable_cylinder",
+          "material_id": "water",
+          "note": "Hydrogen-rich liquid water shielding (dual-use potable/wastewater tank integration potential).",
+          "shielding_mass_kg": 281486.701762,
+          "surface_area_m2": 703.716754,
+          "wall_thickness_cm": 40.0
+        },
+        {
+          "areal_density_g_per_cm2": 40.0,
+          "areal_density_kg_per_m2": 400.0,
+          "bulk_density_g_per_cm3": 0.95,
+          "case_id": "habitable_cylinder__40gcm2__polyethylene_hdpe",
+          "geometry_id": "habitable_cylinder",
+          "material_id": "polyethylene_hdpe",
+          "note": "High-density polyethylene (HDPE) structural/lining polymer with high hydrogen mass fraction.",
+          "shielding_mass_kg": 281486.701762,
+          "surface_area_m2": 703.716754,
+          "wall_thickness_cm": 42.105263
+        },
+        {
+          "areal_density_g_per_cm2": 40.0,
+          "areal_density_kg_per_m2": 400.0,
+          "bulk_density_g_per_cm3": 2.7,
+          "case_id": "habitable_cylinder__40gcm2__aluminum_alloy",
+          "geometry_id": "habitable_cylinder",
+          "material_id": "aluminum_alloy",
+          "note": "Aerospace aluminum-alloy reference hull material (thinner per g/cm^2, higher secondary particle yield than hydrogenous shielding).",
+          "shielding_mass_kg": 281486.701762,
+          "surface_area_m2": 703.716754,
+          "wall_thickness_cm": 14.814815
+        },
+        {
+          "areal_density_g_per_cm2": 60.0,
+          "areal_density_kg_per_m2": 600.0,
+          "bulk_density_g_per_cm3": 1.0,
+          "case_id": "habitable_cylinder__60gcm2__water",
+          "geometry_id": "habitable_cylinder",
+          "material_id": "water",
+          "note": "Hydrogen-rich liquid water shielding (dual-use potable/wastewater tank integration potential).",
+          "shielding_mass_kg": 422230.052642,
+          "surface_area_m2": 703.716754,
+          "wall_thickness_cm": 60.0
+        },
+        {
+          "areal_density_g_per_cm2": 60.0,
+          "areal_density_kg_per_m2": 600.0,
+          "bulk_density_g_per_cm3": 0.95,
+          "case_id": "habitable_cylinder__60gcm2__polyethylene_hdpe",
+          "geometry_id": "habitable_cylinder",
+          "material_id": "polyethylene_hdpe",
+          "note": "High-density polyethylene (HDPE) structural/lining polymer with high hydrogen mass fraction.",
+          "shielding_mass_kg": 422230.052642,
+          "surface_area_m2": 703.716754,
+          "wall_thickness_cm": 63.157895
+        },
+        {
+          "areal_density_g_per_cm2": 60.0,
+          "areal_density_kg_per_m2": 600.0,
+          "bulk_density_g_per_cm3": 2.7,
+          "case_id": "habitable_cylinder__60gcm2__aluminum_alloy",
+          "geometry_id": "habitable_cylinder",
+          "material_id": "aluminum_alloy",
+          "note": "Aerospace aluminum-alloy reference hull material (thinner per g/cm^2, higher secondary particle yield than hydrogenous shielding).",
+          "shielding_mass_kg": 422230.052642,
+          "surface_area_m2": 703.716754,
+          "wall_thickness_cm": 22.222222
+        },
+        {
+          "areal_density_g_per_cm2": 20.0,
+          "areal_density_kg_per_m2": 200.0,
+          "bulk_density_g_per_cm3": 1.0,
+          "case_id": "spe_storm_shelter__20gcm2__water",
+          "geometry_id": "spe_storm_shelter",
+          "material_id": "water",
+          "note": "Hydrogen-rich liquid water shielding (dual-use potable/wastewater tank integration potential).",
+          "shielding_mass_kg": 35185.83772,
+          "surface_area_m2": 175.929189,
+          "wall_thickness_cm": 20.0
+        },
+        {
+          "areal_density_g_per_cm2": 20.0,
+          "areal_density_kg_per_m2": 200.0,
+          "bulk_density_g_per_cm3": 0.95,
+          "case_id": "spe_storm_shelter__20gcm2__polyethylene_hdpe",
+          "geometry_id": "spe_storm_shelter",
+          "material_id": "polyethylene_hdpe",
+          "note": "High-density polyethylene (HDPE) structural/lining polymer with high hydrogen mass fraction.",
+          "shielding_mass_kg": 35185.83772,
+          "surface_area_m2": 175.929189,
+          "wall_thickness_cm": 21.052632
+        },
+        {
+          "areal_density_g_per_cm2": 20.0,
+          "areal_density_kg_per_m2": 200.0,
+          "bulk_density_g_per_cm3": 2.7,
+          "case_id": "spe_storm_shelter__20gcm2__aluminum_alloy",
+          "geometry_id": "spe_storm_shelter",
+          "material_id": "aluminum_alloy",
+          "note": "Aerospace aluminum-alloy reference hull material (thinner per g/cm^2, higher secondary particle yield than hydrogenous shielding).",
+          "shielding_mass_kg": 35185.83772,
+          "surface_area_m2": 175.929189,
+          "wall_thickness_cm": 7.407407
+        },
+        {
+          "areal_density_g_per_cm2": 40.0,
+          "areal_density_kg_per_m2": 400.0,
+          "bulk_density_g_per_cm3": 1.0,
+          "case_id": "spe_storm_shelter__40gcm2__water",
+          "geometry_id": "spe_storm_shelter",
+          "material_id": "water",
+          "note": "Hydrogen-rich liquid water shielding (dual-use potable/wastewater tank integration potential).",
+          "shielding_mass_kg": 70371.67544,
+          "surface_area_m2": 175.929189,
+          "wall_thickness_cm": 40.0
+        },
+        {
+          "areal_density_g_per_cm2": 40.0,
+          "areal_density_kg_per_m2": 400.0,
+          "bulk_density_g_per_cm3": 0.95,
+          "case_id": "spe_storm_shelter__40gcm2__polyethylene_hdpe",
+          "geometry_id": "spe_storm_shelter",
+          "material_id": "polyethylene_hdpe",
+          "note": "High-density polyethylene (HDPE) structural/lining polymer with high hydrogen mass fraction.",
+          "shielding_mass_kg": 70371.67544,
+          "surface_area_m2": 175.929189,
+          "wall_thickness_cm": 42.105263
+        },
+        {
+          "areal_density_g_per_cm2": 40.0,
+          "areal_density_kg_per_m2": 400.0,
+          "bulk_density_g_per_cm3": 2.7,
+          "case_id": "spe_storm_shelter__40gcm2__aluminum_alloy",
+          "geometry_id": "spe_storm_shelter",
+          "material_id": "aluminum_alloy",
+          "note": "Aerospace aluminum-alloy reference hull material (thinner per g/cm^2, higher secondary particle yield than hydrogenous shielding).",
+          "shielding_mass_kg": 70371.67544,
+          "surface_area_m2": 175.929189,
+          "wall_thickness_cm": 14.814815
+        },
+        {
+          "areal_density_g_per_cm2": 60.0,
+          "areal_density_kg_per_m2": 600.0,
+          "bulk_density_g_per_cm3": 1.0,
+          "case_id": "spe_storm_shelter__60gcm2__water",
+          "geometry_id": "spe_storm_shelter",
+          "material_id": "water",
+          "note": "Hydrogen-rich liquid water shielding (dual-use potable/wastewater tank integration potential).",
+          "shielding_mass_kg": 105557.513161,
+          "surface_area_m2": 175.929189,
+          "wall_thickness_cm": 60.0
+        },
+        {
+          "areal_density_g_per_cm2": 60.0,
+          "areal_density_kg_per_m2": 600.0,
+          "bulk_density_g_per_cm3": 0.95,
+          "case_id": "spe_storm_shelter__60gcm2__polyethylene_hdpe",
+          "geometry_id": "spe_storm_shelter",
+          "material_id": "polyethylene_hdpe",
+          "note": "High-density polyethylene (HDPE) structural/lining polymer with high hydrogen mass fraction.",
+          "shielding_mass_kg": 105557.513161,
+          "surface_area_m2": 175.929189,
+          "wall_thickness_cm": 63.157895
+        },
+        {
+          "areal_density_g_per_cm2": 60.0,
+          "areal_density_kg_per_m2": 600.0,
+          "bulk_density_g_per_cm3": 2.7,
+          "case_id": "spe_storm_shelter__60gcm2__aluminum_alloy",
+          "geometry_id": "spe_storm_shelter",
+          "material_id": "aluminum_alloy",
+          "note": "Aerospace aluminum-alloy reference hull material (thinner per g/cm^2, higher secondary particle yield than hydrogenous shielding).",
+          "shielding_mass_kg": 105557.513161,
+          "surface_area_m2": 175.929189,
+          "wall_thickness_cm": 22.222222
+        }
+      ],
+      "status": "implemented_synthetic_ledger",
+      "transport_disclaimer": "Illustrative thin-shell shielding mass and effective-dose bookkeeping ledger ONLY. NOT a Monte Carlo (Geant4/FLUKA/MCNP), HZETRN, or OLTARIS radiation transport simulation; secondary neutron/fragment buildup, organ-specific RBE/quality factors, ray-traced spacecraft mass distributions, and electronics SEE/TID are unmodeled.",
+      "unmodeled_exclusions": [
+        "3D ray-traced CAD shielding distributions, HZETRN / OLTARIS / Geant4 particle transport, and high-Z secondary neutron yields.",
+        "Solar-cycle modulation, acute SPE organ-dose thresholds (bone marrow / lens / CNS), and biological sex/age risk models.",
+        "Avionics single-event upsets (SEU/SEL) and total ionizing dose (TID) shielding budgets."
+      ]
+    },
+    "tanked_propellant_and_consumable_resupply_mass": {
+      "category": "mass_and_propulsion",
+      "docking_resupply_manifests": [
+        {
+          "closure_profile": "nominal_partial_closure_75pct_water_50pct_o2",
+          "dry_food_kg": 1350.0,
+          "manifest_id": "docking_90d_nominal_partial_closure_75pct_water_50pct_o2",
+          "net_consumables_subtotal_kg": 7533.03825,
+          "o2_makeup_kg": 907.2,
+          "o2_recovery_fraction": 0.5,
+          "packaging_and_transfer_tare_fraction": 0.15,
+          "packaging_and_transfer_tare_kg": 1129.955738,
+          "resupply_interval_days": 90,
+          "spares_and_filters_kg": 1080.0,
+          "total_docking_cargo_manifest_kg": 8662.993988,
+          "water_makeup_kg": 4195.83825,
+          "water_recovery_fraction": 0.75
+        },
+        {
+          "closure_profile": "conservative_open_loop_0pct_recovery",
+          "dry_food_kg": 1350.0,
+          "manifest_id": "docking_90d_conservative_open_loop_0pct_recovery",
+          "net_consumables_subtotal_kg": 21027.753,
+          "o2_makeup_kg": 1814.4,
+          "o2_recovery_fraction": 0.0,
+          "packaging_and_transfer_tare_fraction": 0.15,
+          "packaging_and_transfer_tare_kg": 3154.16295,
+          "resupply_interval_days": 90,
+          "spares_and_filters_kg": 1080.0,
+          "total_docking_cargo_manifest_kg": 24181.91595,
+          "water_makeup_kg": 16783.353,
+          "water_recovery_fraction": 0.0
+        },
+        {
+          "closure_profile": "nominal_partial_closure_75pct_water_50pct_o2",
+          "dry_food_kg": 2700.0,
+          "manifest_id": "docking_180d_nominal_partial_closure_75pct_water_50pct_o2",
+          "net_consumables_subtotal_kg": 15066.0765,
+          "o2_makeup_kg": 1814.4,
+          "o2_recovery_fraction": 0.5,
+          "packaging_and_transfer_tare_fraction": 0.15,
+          "packaging_and_transfer_tare_kg": 2259.911475,
+          "resupply_interval_days": 180,
+          "spares_and_filters_kg": 2160.0,
+          "total_docking_cargo_manifest_kg": 17325.987975,
+          "water_makeup_kg": 8391.6765,
+          "water_recovery_fraction": 0.75
+        },
+        {
+          "closure_profile": "conservative_open_loop_0pct_recovery",
+          "dry_food_kg": 2700.0,
+          "manifest_id": "docking_180d_conservative_open_loop_0pct_recovery",
+          "net_consumables_subtotal_kg": 42055.506,
+          "o2_makeup_kg": 3628.8,
+          "o2_recovery_fraction": 0.0,
+          "packaging_and_transfer_tare_fraction": 0.15,
+          "packaging_and_transfer_tare_kg": 6308.3259,
+          "resupply_interval_days": 180,
+          "spares_and_filters_kg": 2160.0,
+          "total_docking_cargo_manifest_kg": 48363.8319,
+          "water_makeup_kg": 33566.706,
+          "water_recovery_fraction": 0.0
+        }
+      ],
+      "dry_mass_manifest": {
+        "dry_food_kg_per_resident_day": 0.625,
+        "dry_hardware_subtotal_kg": 120600.0,
+        "initial_consumable_horizon_days": 180,
+        "initial_consumables_and_spares_subtotal_kg": 19260.0,
+        "items": [
+          {
+            "basis_status": "declared_assumption",
+            "group": "dry_hardware",
+            "item_id": "pressure_hull_and_primary_structure_kg",
+            "mass_kg": 60000.0,
+            "note": "Cylindrical pressure hull, airlocks, trusses, and docking adapters."
+          },
+          {
+            "basis_status": "declared_assumption",
+            "group": "dry_hardware",
+            "item_id": "eclss_power_thermal_and_avionics_hardware_kg",
+            "mass_kg": 25000.0,
+            "note": "ECLSS racks, radiators, loops, blowers, phase separators, power, and avionics."
+          },
+          {
+            "basis_status": "declared_assumption",
+            "group": "dry_hardware",
+            "item_id": "crew_outfitting_and_workstations_kg",
+            "mass_kg": 12000.0,
+            "note": "24-resident quarters, galley, medical/lab racks, and stowage fixtures (500 kg/resident)."
+          },
+          {
+            "basis_status": "declared_assumption",
+            "group": "dry_hardware",
+            "item_id": "radiation_storm_shelter_allowance_kg",
+            "mass_kg": 20000.0,
+            "note": "Dedicated storm-shelter structural shielding allocation (full areal-density ledger in Ledger 5)."
+          },
+          {
+            "basis_status": "derived",
+            "group": "dry_hardware",
+            "item_id": "consumable_tankage_and_plumbing_kg",
+            "mass_kg": 3600.0,
+            "note": "25% tankage, manifold, and pressurant hardware mass fraction on 14400 kg tanked water + O2."
+          },
+          {
+            "basis_status": "linked_to_ledger_2",
+            "group": "consumables_and_spares",
+            "item_id": "tanked_water_consumable_kg",
+            "mass_kg": 12000.0,
+            "note": "Pre-loaded potable/process water stock matching Ledger 2 (12000 L at 1.0 kg/L)."
+          },
+          {
+            "basis_status": "linked_to_ledger_2",
+            "group": "consumables_and_spares",
+            "item_id": "tanked_o2_consumable_kg",
+            "mass_kg": 2400.0,
+            "note": "Pre-loaded breathable oxygen stock matching Ledger 2 (2400 kg)."
+          },
+          {
+            "basis_status": "declared_assumption",
+            "group": "consumables_and_spares",
+            "item_id": "tanked_dry_food_stock_kg",
+            "mass_kg": 2700.0,
+            "note": "180-day dry food stock at 0.625 kg/(resident*day) * 24 residents = 15.0 kg/day."
+          },
+          {
+            "basis_status": "declared_assumption",
+            "group": "consumables_and_spares",
+            "item_id": "maintenance_spares_and_filters_kg",
+            "mass_kg": 2160.0,
+            "note": "180-day filters, cartridges, and maintenance spares at 0.50 kg/(resident*day) * 24 = 12.0 kg/day."
+          }
+        ],
+        "residents": 24,
+        "spares_kg_per_resident_day": 0.5,
+        "total_dry_mass_m_dry_kg": 139860.0
+      },
+      "formula": "m_wet / m_dry = exp(delta_v / (Isp * g0)); m_prop = m_wet - m_dry",
+      "id": "tanked_propellant_and_consumable_resupply_mass",
+      "propellant_sensitivity": [
+        {
+          "case_id": "storable_chemical_320s__trim_or_capture_1p0_kms",
+          "delta_v_km_s": 1.0,
+          "delta_v_m_s": 1000.0,
+          "exhaust_velocity_m_s": 3138.128,
+          "isp_s": 320.0,
+          "m_dry_kg": 139860.0,
+          "mass_ratio_wet_over_dry": 1.375285,
+          "note": "Storable hypergolic chemical propulsion reference (low boil-off; high propellant mass penalty at deep-space delta-v). Illustrative orbital trim / cislunar capture maneuver budget.",
+          "propellant_mass_fraction": 0.272878,
+          "propellant_mass_kg": 52487.42438,
+          "propulsion_mode": "storable_chemical_320s",
+          "wet_mass_kg": 192347.42438
+        },
+        {
+          "case_id": "storable_chemical_320s__cislunar_transfer_3p2_kms",
+          "delta_v_km_s": 3.2,
+          "delta_v_m_s": 3200.0,
+          "exhaust_velocity_m_s": 3138.128,
+          "isp_s": 320.0,
+          "m_dry_kg": 139860.0,
+          "mass_ratio_wet_over_dry": 2.772408,
+          "note": "Storable hypergolic chemical propulsion reference (low boil-off; high propellant mass penalty at deep-space delta-v). Illustrative LEO-to-trans-lunar injection transfer budget.",
+          "propellant_mass_fraction": 0.639303,
+          "propellant_mass_kg": 247888.965949,
+          "propulsion_mode": "storable_chemical_320s",
+          "wet_mass_kg": 387748.965949
+        },
+        {
+          "case_id": "storable_chemical_320s__deep_space_transfer_4p5_kms",
+          "delta_v_km_s": 4.5,
+          "delta_v_m_s": 4500.0,
+          "exhaust_velocity_m_s": 3138.128,
+          "isp_s": 320.0,
+          "m_dry_kg": 139860.0,
+          "mass_ratio_wet_over_dry": 4.195346,
+          "note": "Storable hypergolic chemical propulsion reference (low boil-off; high propellant mass penalty at deep-space delta-v). Illustrative heliocentric / Mars-class deep-space transfer injection budget.",
+          "propellant_mass_fraction": 0.761641,
+          "propellant_mass_kg": 446901.155423,
+          "propulsion_mode": "storable_chemical_320s",
+          "wet_mass_kg": 586761.155423
+        },
+        {
+          "case_id": "cryo_hydrolox_450s__trim_or_capture_1p0_kms",
+          "delta_v_km_s": 1.0,
+          "delta_v_m_s": 1000.0,
+          "exhaust_velocity_m_s": 4412.9925,
+          "isp_s": 450.0,
+          "m_dry_kg": 139860.0,
+          "mass_ratio_wet_over_dry": 1.254333,
+          "note": "Cryogenic LOX/LH2 chemical propulsion reference (boil-off and cryocooler mass/power penalties unmodeled). Illustrative orbital trim / cislunar capture maneuver budget.",
+          "propellant_mass_fraction": 0.202763,
+          "propellant_mass_kg": 35570.951222,
+          "propulsion_mode": "cryo_hydrolox_450s",
+          "wet_mass_kg": 175430.951222
+        },
+        {
+          "case_id": "cryo_hydrolox_450s__cislunar_transfer_3p2_kms",
+          "delta_v_km_s": 3.2,
+          "delta_v_m_s": 3200.0,
+          "exhaust_velocity_m_s": 4412.9925,
+          "isp_s": 450.0,
+          "m_dry_kg": 139860.0,
+          "mass_ratio_wet_over_dry": 2.065003,
+          "note": "Cryogenic LOX/LH2 chemical propulsion reference (boil-off and cryocooler mass/power penalties unmodeled). Illustrative LEO-to-trans-lunar injection transfer budget.",
+          "propellant_mass_fraction": 0.515739,
+          "propellant_mass_kg": 148951.276268,
+          "propulsion_mode": "cryo_hydrolox_450s",
+          "wet_mass_kg": 288811.276268
+        },
+        {
+          "case_id": "cryo_hydrolox_450s__deep_space_transfer_4p5_kms",
+          "delta_v_km_s": 4.5,
+          "delta_v_m_s": 4500.0,
+          "exhaust_velocity_m_s": 4412.9925,
+          "isp_s": 450.0,
+          "m_dry_kg": 139860.0,
+          "mass_ratio_wet_over_dry": 2.772408,
+          "note": "Cryogenic LOX/LH2 chemical propulsion reference (boil-off and cryocooler mass/power penalties unmodeled). Illustrative heliocentric / Mars-class deep-space transfer injection budget.",
+          "propellant_mass_fraction": 0.639303,
+          "propellant_mass_kg": 247888.965949,
+          "propulsion_mode": "cryo_hydrolox_450s",
+          "wet_mass_kg": 387748.965949
+        },
+        {
+          "case_id": "nuclear_thermal_ref_900s__trim_or_capture_1p0_kms",
+          "delta_v_km_s": 1.0,
+          "delta_v_m_s": 1000.0,
+          "exhaust_velocity_m_s": 8825.985,
+          "isp_s": 900.0,
+          "m_dry_kg": 139860.0,
+          "mass_ratio_wet_over_dry": 1.11997,
+          "note": "Illustrative solid-core nuclear thermal propulsion reference (reactor dry mass and neutron shielding excluded from baseline m_dry). Illustrative orbital trim / cislunar capture maneuver budget.",
+          "propellant_mass_fraction": 0.107119,
+          "propellant_mass_kg": 16778.988882,
+          "propulsion_mode": "nuclear_thermal_ref_900s",
+          "wet_mass_kg": 156638.988882
+        },
+        {
+          "case_id": "nuclear_thermal_ref_900s__cislunar_transfer_3p2_kms",
+          "delta_v_km_s": 3.2,
+          "delta_v_m_s": 3200.0,
+          "exhaust_velocity_m_s": 8825.985,
+          "isp_s": 900.0,
+          "m_dry_kg": 139860.0,
+          "mass_ratio_wet_over_dry": 1.437012,
+          "note": "Illustrative solid-core nuclear thermal propulsion reference (reactor dry mass and neutron shielding excluded from baseline m_dry). Illustrative LEO-to-trans-lunar injection transfer budget.",
+          "propellant_mass_fraction": 0.304111,
+          "propellant_mass_kg": 61120.459495,
+          "propulsion_mode": "nuclear_thermal_ref_900s",
+          "wet_mass_kg": 200980.459495
+        },
+        {
+          "case_id": "nuclear_thermal_ref_900s__deep_space_transfer_4p5_kms",
+          "delta_v_km_s": 4.5,
+          "delta_v_m_s": 4500.0,
+          "exhaust_velocity_m_s": 8825.985,
+          "isp_s": 900.0,
+          "m_dry_kg": 139860.0,
+          "mass_ratio_wet_over_dry": 1.665055,
+          "note": "Illustrative solid-core nuclear thermal propulsion reference (reactor dry mass and neutron shielding excluded from baseline m_dry). Illustrative heliocentric / Mars-class deep-space transfer injection budget.",
+          "propellant_mass_fraction": 0.399419,
+          "propellant_mass_kg": 93014.580789,
+          "propulsion_mode": "nuclear_thermal_ref_900s",
+          "wet_mass_kg": 232874.580789
+        }
+      ],
+      "propulsion_modes": [
+        {
+          "exhaust_velocity_m_s": 3138.128,
+          "isp_s": 320.0,
+          "mode_id": "storable_chemical_320s",
+          "note": "Storable hypergolic chemical propulsion reference (low boil-off; high propellant mass penalty at deep-space delta-v).",
+          "status": "declared_assumption"
+        },
+        {
+          "exhaust_velocity_m_s": 4412.9925,
+          "isp_s": 450.0,
+          "mode_id": "cryo_hydrolox_450s",
+          "note": "Cryogenic LOX/LH2 chemical propulsion reference (boil-off and cryocooler mass/power penalties unmodeled).",
+          "status": "declared_assumption"
+        },
+        {
+          "exhaust_velocity_m_s": 8825.985,
+          "isp_s": 900.0,
+          "mode_id": "nuclear_thermal_ref_900s",
+          "note": "Illustrative solid-core nuclear thermal propulsion reference (reactor dry mass and neutron shielding excluded from baseline m_dry).",
+          "status": "declared_assumption"
+        }
+      ],
+      "standard_gravity_g0_exact_str": "9.80665",
+      "standard_gravity_g0_m_s2": 9.80665,
+      "standard_gravity_source": "BIPM / ISO 80000-3 exact standard gravity (9.80665 m/s^2)",
+      "status": "implemented_synthetic_ledger",
+      "unmodeled_exclusions": [
+        "Propellant tank structural inert mass fraction (staging / drop-tank sizing), finite-burn gravity losses, and cryogenic LH2/LOX boil-off.",
+        "Nuclear thermal reactor/shielding dry-mass penalty, engine thrust-to-weight ratio, and attitude-control RCS propellant.",
+        "Rendezvous trajectory launch windows, cargo vehicle carrier dry mass, and docking port throughput constraints."
+      ]
+    },
+    "zero_local_isru_collection": {
+      "category": "resource_supply",
+      "declared_tank_reserves": {
+        "status": "declared_assumption",
+        "tanked_o2_kg": 2400.0,
+        "tanked_water_kg": 12000.0,
+        "tanked_water_l": 12000.0,
+        "water_density_kg_per_l": 1.0
+      },
+      "demand_reference": {
+        "o2_kg_per_day_24_residents": 20.16,
+        "o2_kg_per_person_hour": 0.035,
+        "o2_kg_per_resident_day": 0.84,
+        "residents": 24,
+        "source_refs": [
+          "examples/deep-space-ship-ledgers.json",
+          "examples/settlement-002/balance/multisite-balance.json",
+          "examples/atmosphere-profiles.json",
+          "examples/subsurface-profiles.json",
+          "examples/iss-like-station-resource-exploration.json"
+        ],
+        "water_l_per_day_24_residents_earth_subsurface_ref": 216.8884,
+        "water_l_per_day_24_residents_habitat_only": 144.0,
+        "water_l_per_day_24_residents_total": 186.4817,
+        "water_l_per_resident_day_habitat_only": 6.0,
+        "water_l_per_resident_day_total": 7.770071
+      },
+      "id": "zero_local_isru_collection",
+      "local_o2_kg_per_hour": 0,
+      "local_regolith_kg_per_hour": 0,
+      "local_water_l_per_hour": 0,
+      "o2_reserve_sensitivity": [
+        {
+          "case_id": "zero_recovery_open_loop",
+          "net_o2_drawdown_kg_per_day": 20.16,
+          "note": "Conservative open-loop bound with zero CO2-to-O2 chemical or bioregenerative recovery.",
+          "recovery_fraction": 0.0,
+          "reserve_days": 119.047619
+        },
+        {
+          "case_id": "partial_sabatier_50pct",
+          "net_o2_drawdown_kg_per_day": 10.08,
+          "note": "Illustrative 50% O2 recovery via CO2 reduction + water electrolysis (hydrogen mass balance and power penalties remain simplified).",
+          "recovery_fraction": 0.5,
+          "reserve_days": 238.095238
+        },
+        {
+          "case_id": "high_closure_85pct_sensitivity",
+          "net_o2_drawdown_kg_per_day": 3.024,
+          "note": "Illustrative 85% closed-loop O2 recovery upper sensitivity bound (unverified hardware/bioregenerative closure).",
+          "recovery_fraction": 0.85,
+          "reserve_days": 793.650794
+        }
+      ],
+      "planetary_baseline_comparison": {
+        "earth_subsurface_local_water_l_per_hour": 0.5,
+        "mars_subsurface_local_water_l_per_hour": 0.5,
+        "moon_subsurface_local_water_l_per_hour": 0.25,
+        "source_ref": "examples/subsurface-profiles.json"
+      },
+      "primary_reserve_summary": {
+        "conservative_open_loop": {
+          "limiting_consumable": "water",
+          "o2_recovery_fraction": 0.0,
+          "o2_reserve_days": 119.047619,
+          "transit_endurance_bound_days": 64.349478,
+          "water_recovery_fraction": 0.0,
+          "water_reserve_days": 64.349478
+        },
+        "declared_nominal_partial_closure": {
+          "limiting_consumable": "oxygen",
+          "o2_recovery_fraction": 0.5,
+          "o2_reserve_days": 238.095238,
+          "transit_endurance_bound_days": 238.095238,
+          "water_recovery_fraction": 0.75,
+          "water_reserve_days": 257.397911
+        },
+        "water_75pct_open_loop_o2": {
+          "limiting_consumable": "oxygen",
+          "o2_recovery_fraction": 0.0,
+          "o2_reserve_days": 119.047619,
+          "transit_endurance_bound_days": 119.047619,
+          "water_recovery_fraction": 0.75,
+          "water_reserve_days": 257.397911
+        }
+      },
+      "status": "implemented_synthetic_ledger",
+      "transit_invariant_note": "During deep-space transit local_water_l_per_hour, local_o2_kg_per_hour, and local_regolith_kg_per_hour are identically zero (== 0). All net consumable losses are met strictly from pre-loaded tanked reserves and discrete docking resupply (accounted in tanked_propellant_and_consumable_resupply_mass).",
+      "unmodeled_exclusions": [
+        "Cryogenic O2 boil-off kinetics, nitrogen/inert-gas makeup, cabin airlock leakage, and EVA suit consumables.",
+        "Food metabolic water release / hydration mass balance and urine brine chemistry limits."
+      ],
+      "water_reserve_sensitivity": [
+        {
+          "case_id": "zero_recovery_conservative",
+          "habitat_only_net_drawdown_l_per_day": 144.0,
+          "habitat_only_reserve_days": 83.333333,
+          "net_water_drawdown_l_per_day": 186.4817,
+          "note": "Conservative open-loop blowdown bound with zero water recycling.",
+          "recovery_fraction": 0.0,
+          "reserve_days": 64.349478
+        },
+        {
+          "case_id": "orbital_fixture_40pct_recovery",
+          "habitat_only_net_drawdown_l_per_day": 86.4,
+          "habitat_only_reserve_days": 138.888889,
+          "net_water_drawdown_l_per_day": 111.88902,
+          "note": "Matches recovery_fraction = 0.40 in examples/iss-like-station-resource-exploration.json.",
+          "recovery_fraction": 0.4,
+          "reserve_days": 107.24913
+        },
+        {
+          "case_id": "subsurface_fixture_75pct_recovery",
+          "habitat_only_net_drawdown_l_per_day": 36.0,
+          "habitat_only_reserve_days": 333.333333,
+          "net_water_drawdown_l_per_day": 46.620425,
+          "note": "Matches recovery_fraction = 0.75 in examples/subsurface-profiles.json and examples/wastewater-recycling.json.",
+          "recovery_fraction": 0.75,
+          "reserve_days": 257.397911
+        },
+        {
+          "case_id": "high_closure_90pct_sensitivity",
+          "habitat_only_net_drawdown_l_per_day": 14.4,
+          "habitat_only_reserve_days": 833.333333,
+          "net_water_drawdown_l_per_day": 18.64817,
+          "note": "Illustrative 90% microgravity condensate+urine recovery sensitivity (paired with Ledger 4 phase-separation overhead).",
+          "recovery_fraction": 0.9,
+          "reserve_days": 643.494777
+        }
+      ]
+    }
+  },
+  "ledgers_present": 5,
+  "ledgers_total_required": 5,
+  "physical_flight_ready": false,
+  "schema": "deep-space-ship-ledgers/2",
+  "site_id": "deep-space-ship",
+  "source_pins": {
+    "examples/atmosphere-profiles.json": "39324d20edfd92911bdeccd3e84b272a72e1bf3bc19de583de34ec4ba86d72c6",
+    "examples/deep-space-ship-ledgers.json": "9135e5029572eea39c0cb2b5b277f8c2e96e4a3411ccfa0e0e36e0391ff54ce8",
+    "examples/iss-like-station-resource-exploration.json": "11a7bbf1edb10ca565c07ac63a71d2a0ca0f9535fb1cd0221abf7ac68f48e6d8",
+    "examples/settlement-002/balance/multisite-balance.json": "4fe6768685526a8d5005e8c58a54e7e8ad267840a3a6e5f7844d7a89258eb736",
+    "examples/spaceship-concept-boundary.json": "5ffe222f2f3343e3e4473f19df1f0007c89e319fa5b9a50ce6b675526c5e7cbb",
+    "examples/subsurface-profiles.json": "f976c576ce1c665d397d9cb3ab2359f70cb14a8d3d83bc4ba1c2ea66acd2be5f",
+    "examples/thermal-profiles.json": "5218e4bdf1fa0a8ed60fc74c00b4542b54b65accdb66c5b781ff2dd21c1441ec"
+  },
+  "status": "comparative_transit_ledgers_complete_non_flight",
+  "still_missing": [],
+  "sustainability": "not_assessed",
+  "synthetic": true,
+  "v1_ledgers_ref": "examples/deep-space-ship-ledgers.json",
+  "v1_ledgers_sha256": "9135e5029572eea39c0cb2b5b277f8c2e96e4a3411ccfa0e0e36e0391ff54ce8",
+  "variant_id": "ship-deep-space"
+}

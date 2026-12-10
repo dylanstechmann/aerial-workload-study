@@ -1,0 +1,136 @@
+{
+  "capabilities": [],
+  "dependencies": [
+    {
+      "on_repo": "bioprinting-workbench",
+      "reason": "Supplies slab/Krogh synthetic-oxygen-profile/1 fixtures for illustrative cross-geometry diffusion comparisons (not physical equivalence)."
+    },
+    {
+      "on_repo": "geroscience-compound-atlas",
+      "reason": "Cross-linked as an explicit non-overlapping boundary under mitochondrial_dysfunction: geroscience-compound-atlas curates literature-only pharmacological mitochondrial and mitophagy compound evidence (historical E1-E3 curator grades, currently displayed as E0 pending citation-audit verification) without physical oxygen-transport modeling, whereas organoid-oxygen-lab provides uncalibrated in_silico_or_synthetic_only spherical diffusion-reaction bounds without compound dosing, efficacy, or biological calibration claims."
+    },
+    {
+      "on_repo": "habitat-resource-sandbox",
+      "reason": "Hosts the canonical settlement-004 operations scenario contract, crew capacity baselines, settlement-002 life-support ledgers, and comparative 5/5 deep-space-ship physical ledgers (physical_flight_ready=false, habitability_assessed=false)."
+    },
+    {
+      "on_repo": "open-perfusion-rig",
+      "reason": "Referenced as documentation context only for synthetic perfusion-context volumetric flow bounds; pump code is not executed and no flow-to-oxygen mapping or pump specification is assumed."
+    },
+    {
+      "on_repo": "organoid-phenotyping",
+      "reason": "Supplies organoid-size-interval-handoff/1 equivalent-radius intervals for illustrative uncalibrated oxygen size-sensitivity sweeps."
+    },
+    {
+      "on_repo": "regen-workbench",
+      "reason": "Indexes cross-repository evidence provenance and explicit non-claim boundaries for bio-lab modeling artifacts."
+    }
+  ],
+  "disclaimer": "AI-assisted personal hobby and learning operations and longevity contribution for organoid-oxygen-lab (settlement-004, zone bio-lab). All weekly task hours, boundary-setup assumptions, deep-space microgravity Biot-number boundary-layer sensitivity simulations, and longevity links (evidence_depth: in_silico_or_synthetic_only) are synthetic and illustrative, covering uncalibrated in-silico spherical diffusion-reaction oxygen transport modeling only. BG-001..015 remain UNRESOLVED, sustainability remains not_assessed, and deep-space-ship is comparative_transit_ledger only (physical_flight_ready=false, habitability_assessed=false). No wet-lab protocol, biological calibration, validated hypoxia/viability cutoff, universal %O2-to-mol/m^3 conversion, flow-to-oxygen mapping, pump specification, gravity-to-transfer correlation, flight, clinical, habitation, or life-support readiness is claimed.",
+  "gates": [
+    "BG-001..015 remain UNRESOLVED (human authority required; constructionBlocked=true, nonHabitable=true).",
+    "Sustainability remains not_assessed across all 9 settlement-004 sites.",
+    "deep-space-ship enters comparative_transit_ledger operations bookkeeping via 5/5 synthetic ledgers in habitat-resource-sandbox examples/settlement-004/deep-space-ship-ledgers-v2.json, with physical_flight_ready=false and habitability_assessed=false; organoid-oxygen-lab's deep-space-ship task is strictly S0_software_only in-silico microgravity Biot-number boundary-layer sensitivity modeling (no gravity-to-transfer correlation, CFD, wet-lab hardware, or flight readiness claimed).",
+    "All weekly task hours, boundary-setup assumptions, and longevity links (evidence_depth: in_silico_or_synthetic_only) are synthetic and illustrative (uncalibrated in-silico diffusion-reaction modeling only); no wet-lab protocol, biological calibration, validated hypoxia/viability cutoff, clinical, habitation, or life-support readiness is claimed.",
+    "No universal incubator %O2-to-dissolved-mol/m^3 conversion, no flow-to-oxygen mapping, and no pump specification are assumed or produced.",
+    "Owner review and approval of synthetic settlement-004 operations and longevity contribution pending (AI-assisted personal hobby and learning prototype)."
+  ],
+  "generated_by": "oxygenlab emit-settlement-004 --scenario examples/settlement-004/scenario.json --out examples/settlement-004/operations-contribution.json",
+  "longevity_links": [
+    {
+      "approach": "in_vitro_models",
+      "description": "In-silico steady and transient spherical diffusion-reaction modeling with Michaelis-Menten oxygen uptake quantifying radial oxygen gradients, illustrative hypoxia-threshold volume fractions, and metabolic oxygen demand bounds in idealized organoids. Strictly illustrative and uncalibrated in-silico modeling only: reporting thresholds are descriptive concentration cuts rather than validated hypoxia, viability, or potency cutoffs, and no wet-lab protocol, biological calibration, or aging/lifespan intervention claim is made (modeling context: Leedale et al. 2021; McMurtrey 2016; hallmark taxonomy: López-Otín et al. 2023).",
+      "evidence_depth": "in_silico_or_synthetic_only",
+      "evidence_level": "in_silico_model",
+      "hallmarks": [
+        "mitochondrial_dysfunction"
+      ],
+      "link_id": "organoid-oxygen-lab:michaelis-menten-oxygen-transport",
+      "source_ref": "docs/METHODS.md"
+    },
+    {
+      "approach": "in_vitro_models",
+      "description": "In-silico phenotyping size-interval intake (organoid-size-interval-handoff/1 equivalent-radius min/median/max propagation), critical-radius, and surface mass-transfer (Biot-number, including stagnant vs forced microgravity boundary-layer) sensitivity bounds assessing when organoid radius or external transfer resistance limits oxidative supply in idealized spherical organoids. Strictly uncalibrated in-silico sensitivity modeling only: no measured cell uptake, gravity-to-transfer correlation, flow-to-oxygen mapping, incubator %O2-to-mol/m^3 conversion, pump specification, or biological/clinical readiness is claimed.",
+      "evidence_depth": "in_silico_or_synthetic_only",
+      "evidence_level": "in_silico_model",
+      "hallmarks": [
+        "mitochondrial_dysfunction"
+      ],
+      "link_id": "organoid-oxygen-lab:organoid-boundary-and-size-oxygen-bounds",
+      "source_ref": "src/oxygenlab/phenotyping_intake.py"
+    }
+  ],
+  "longevity_note": "In-silico spherical diffusion-reaction modeling links to the mitochondrial_dysfunction hallmark (López-Otín et al. 2023) at evidence_depth=in_silico_or_synthetic_only solely as uncalibrated physical-transport, phenotyping size-interval, and microgravity Biot-number oxidative metabolic-demand bounds for idealized organoids. This scope is explicitly non-overlapping with literature-only pharmacological mitochondrial/mitophagy curation in geroscience-compound-atlas (historical E1-E3 curator grades, currently displayed as E0 pending citation-audit verification); organoid-oxygen-lab does not evaluate aging, rejuvenation, lifespan, compound efficacy, hypoxia viability cutoffs, or clinical outcomes, and makes no wet-lab protocol or biological calibration claim.",
+  "repo": "organoid-oxygen-lab",
+  "scenario_id": "settlement-004",
+  "scenario_sha256": "a6294aebab8d506ac3039c3cfb3256060952581cf8ce54d9908264246b12846b",
+  "schema": "operations-contribution/2",
+  "tasks": [
+    {
+      "hours_per_week": "2",
+      "longevity_hallmarks": [
+        "mitochondrial_dysfunction"
+      ],
+      "required_skills": [
+        "data_review_evidence"
+      ],
+      "safety_class": "S0_software_only",
+      "site_ids": [
+        "deep-space-ship"
+      ],
+      "source_ref": "src/oxygenlab/model.py",
+      "status": "declared_assumption",
+      "task_id": "organoid-oxygen-lab:deep-space-microgravity-boundary-layer-sensitivity",
+      "title": "Deep-space microgravity boundary-layer sensitivity simulation runs comparing stagnant vs forced Biot mass-transfer bounds",
+      "zone_id": "bio-lab"
+    },
+    {
+      "hours_per_week": "3",
+      "longevity_hallmarks": [
+        "mitochondrial_dysfunction"
+      ],
+      "required_skills": [
+        "data_review_evidence"
+      ],
+      "safety_class": "S0_software_only",
+      "site_ids": [
+        "earth-subsurface",
+        "earth-underwater",
+        "mars-subsurface",
+        "moon-subsurface",
+        "orbital-station",
+        "sky-island"
+      ],
+      "source_ref": "src/oxygenlab/model.py",
+      "status": "declared_assumption",
+      "task_id": "organoid-oxygen-lab:diffusion-reaction-simulation-runs",
+      "title": "Steady and transient spherical oxygen diffusion-reaction simulation runs and handoff review",
+      "zone_id": "bio-lab"
+    },
+    {
+      "hours_per_week": "4",
+      "longevity_hallmarks": [
+        "mitochondrial_dysfunction"
+      ],
+      "required_skills": [
+        "instrument_operation",
+        "liquid_handling"
+      ],
+      "safety_class": "S2_human_in_loop",
+      "site_ids": [
+        "earth-subsurface",
+        "earth-underwater",
+        "mars-subsurface",
+        "moon-subsurface",
+        "orbital-station",
+        "sky-island"
+      ],
+      "source_ref": "src/oxygenlab/perfusion_context.py",
+      "status": "declared_assumption",
+      "task_id": "organoid-oxygen-lab:perfusion-oxygen-boundary-setup",
+      "title": "Perfusion oxygen-boundary media conditioning and dissolved-oxygen monitor setup",
+      "zone_id": "bio-lab"
+    }
+  ],
+  "zone_id": "bio-lab"
+}

@@ -1,0 +1,151 @@
+{
+  "capabilities": [],
+  "dependencies": [
+    {
+      "on_repo": "bioprinting-workbench",
+      "reason": "Shared bio-lab zone fixture coordination for in-vitro tissue-chip and benchtop perfusion setups."
+    },
+    {
+      "on_repo": "habitat-resource-sandbox",
+      "reason": "Provides crew capacity, habitat power/environmental utilities, the canonical settlement-004 operations scenario contract, and deep-space-ship Ledger 4 (microgravity_fluid_and_ventilation_separation) comparative bookkeeping context."
+    },
+    {
+      "on_repo": "open-construction-equipment",
+      "reason": "Fabrication-bay additive printing capacity (including the compact deep-space-ship fabrication bay) and dimensional verification for R2->R3 syringe_carriage prints."
+    },
+    {
+      "on_repo": "organoid-oxygen-lab",
+      "reason": "Documentation context for synthetic volumetric liquid-volume bookkeeping in exploratory organoid batch budgets (no_flow_to_oxygen_mapping: true; not a pump program, calibration, or flow-to-oxygen transport model)."
+    }
+  ],
+  "disclaimer": "AI-assisted personal hobby and learning operations contribution for open-perfusion-rig (settlement-004, zone bio-lab). All task hours (including the comparative deep-space-ship microgravity closed-loop fluid-separation benchtop print and check task) and longevity links (evidence_depth: in_silico_or_synthetic_only) are synthetic and illustrative (measured: false, sterile_fluid_path: false). syringe_carriage is an R2 unprinted CAD/slicer fixture estimate only (not printed, not bench-tested, and R5 release is manual owner only); PLA is not a sterile fluid path and ethanol wiped on a print is not sterilization. The Arduino-style sketch has not been hardware-tested and is not an infusion pump. BG-001..015 remain UNRESOLVED, sustainability remains not_assessed, physical_flight_ready remains false, habitability_assessed remains false, and no flight, biological, clinical, wet-lab, or fabrication readiness is claimed.",
+  "gates": [
+    "BG-001..015 remain UNRESOLVED (human authority required; constructionBlocked=true, nonHabitable=true); sustainability remains not_assessed across all 9 settlement-004 sites.",
+    "deep-space-ship microgravity closed-loop fluid-separation benchtop syringe_carriage print and check task (0.82 h/wk) is comparative bookkeeping tied to open-construction-equipment's compact deep-space-ship fabrication bay and habitat-resource-sandbox Ledger 4 (microgravity_fluid_and_ventilation_separation), with physical_flight_ready=false and habitability_assessed=false.",
+    "syringe_carriage is at R2 (Slicer estimate: 10.14 g PLA / 49.2 min on an assumed generic 220x220x250 mm 0.4 mm profile, measured=false); R3 printed and R4 bench-tested owner measurements with explicit uncertainty are not recorded, and R5 manual owner release is never automated.",
+    "sterile_fluid_path=false: PLA is not a sterile fluid path and ethanol wiped on a print is not sterilization; printed hardware pushes a disposable syringe plunger only and never contacts culture medium.",
+    "Firmware firmware/perfusion_rig/perfusion_rig.ino has not been hardware-tested, does not queue commands (a transport must wait for OK DONE), and provides no flow feedback, pressure limit, or occlusion detection; gravimetric calibration belongs in perfusion-calibration-lab.",
+    "organoid-oxygen-lab references open-perfusion-rig strictly as documentation context for synthetic volumetric liquid-volume bookkeeping (no_flow_to_oxygen_mapping=true; not a pump program, calibration, or flow-to-oxygen transport model).",
+    "All task hours (0.82 h/wk enclosed-habitat print estimate, 0.82 h/wk deep-space-ship print and check estimate, 1.5 h/wk benchtop assembly, 2 h/wk calibration check) and longevity links (evidence_depth=in_silico_or_synthetic_only) are synthetic_fixture/declared_assumption placeholders for an AI-assisted personal hobby and learning project; no flight, biological, clinical, wet-lab, or fabrication readiness is claimed."
+  ],
+  "generated_by": "PYTHONPATH=src python3 -B -m perfusion.cli emit-settlement-004 --out examples/settlement-004/operations-contribution.json",
+  "longevity_links": [
+    {
+      "approach": "organ_replacement_or_perfusion",
+      "description": "Synthetic illustrative link for the non-sterile benchtop syringe-pusher carriage fixture (R2 unprinted CAD/slicer estimate, measured=false, sterile_fluid_path=false, evidence_depth=in_silico_or_synthetic_only); printed hardware pushes a disposable syringe plunger only and does not claim organ-replacement, clinical, biological, flight, or sterile-path readiness.",
+      "evidence_depth": "in_silico_or_synthetic_only",
+      "evidence_level": "synthetic_fixture",
+      "hallmarks": [
+        "altered_intercellular_communication"
+      ],
+      "link_id": "open-perfusion-rig:benchtop-perfusion-mechanics-fixture",
+      "source_ref": "fabrication/readiness.json"
+    },
+    {
+      "approach": "in_vitro_models",
+      "description": "Synthetic illustrative link for programmed syringe-pusher flow schedules and pulse-quantization math providing documentation context for volumetric liquid-volume bookkeeping alongside exploratory organoid-oxygen-lab models (no_flow_to_oxygen_mapping=true, evidence_depth=in_silico_or_synthetic_only); no biological, clinical, hardware-calibrated flow, flow-to-oxygen mapping, or sterile-path readiness is claimed.",
+      "evidence_depth": "in_silico_or_synthetic_only",
+      "evidence_level": "synthetic_fixture",
+      "hallmarks": [
+        "mitochondrial_dysfunction"
+      ],
+      "link_id": "open-perfusion-rig:organoid-oxygen-perfusion-flow-support",
+      "source_ref": "README.md"
+    }
+  ],
+  "longevity_note": "Both open-perfusion-rig longevity links are synthetic_fixture annotations graded evidence_depth=in_silico_or_synthetic_only, pairing non-sterile benchtop syringe-pusher mechanics and volumetric scheduling math (measured=false, sterile_fluid_path=false, no_flow_to_oxygen_mapping=true) with bio-lab exploratory models; no flight, biological, clinical, wet-lab protocol, or sterile fluid-path readiness is claimed.",
+  "repo": "open-perfusion-rig",
+  "scenario_id": "settlement-004",
+  "scenario_sha256": "a6294aebab8d506ac3039c3cfb3256060952581cf8ce54d9908264246b12846b",
+  "schema": "operations-contribution/2",
+  "tasks": [
+    {
+      "hours_per_week": "1.5",
+      "longevity_hallmarks": [
+        "altered_intercellular_communication"
+      ],
+      "required_skills": [
+        "manipulation_general"
+      ],
+      "safety_class": "S2_human_in_loop",
+      "site_ids": [
+        "earth-subsurface",
+        "earth-underwater",
+        "mars-subsurface",
+        "moon-subsurface",
+        "orbital-station",
+        "sky-island"
+      ],
+      "source_ref": "hardware/syringe_carriage.scad",
+      "status": "declared_assumption",
+      "task_id": "open-perfusion-rig:benchtop-carriage-pump-assembly",
+      "title": "Benchtop syringe_carriage mechanical fit and stepper pump assembly (non-sterile plunger pusher)",
+      "zone_id": "bio-lab"
+    },
+    {
+      "hours_per_week": "0.82",
+      "longevity_hallmarks": [
+        "altered_intercellular_communication"
+      ],
+      "required_skills": [
+        "additive_fabrication"
+      ],
+      "safety_class": "S1_supervised_low_risk",
+      "site_ids": [
+        "deep-space-ship"
+      ],
+      "source_ref": "fabrication/readiness.json",
+      "status": "declared_assumption",
+      "task_id": "open-perfusion-rig:deep-space-microgravity-carriage-print-check",
+      "title": "Deep-space microgravity closed-loop fluid-separation benchtop syringe_carriage print and check (R2 unprinted fixture; compact fab bay / Ledger 4 bookkeeping)",
+      "zone_id": "bio-lab"
+    },
+    {
+      "hours_per_week": "2",
+      "longevity_hallmarks": [
+        "mitochondrial_dysfunction"
+      ],
+      "required_skills": [
+        "instrument_operation"
+      ],
+      "safety_class": "S2_human_in_loop",
+      "site_ids": [
+        "earth-subsurface",
+        "earth-underwater",
+        "mars-subsurface",
+        "moon-subsurface",
+        "orbital-station",
+        "sky-island"
+      ],
+      "source_ref": "firmware/perfusion_rig/perfusion_rig.ino",
+      "status": "declared_assumption",
+      "task_id": "open-perfusion-rig:flow-rate-pressure-calibration",
+      "title": "Benchtop flow-rate, pulse-quantization, and line-pressure calibration check (untested sketch; gravimetric check external)",
+      "zone_id": "bio-lab"
+    },
+    {
+      "hours_per_week": "0.82",
+      "longevity_hallmarks": [
+        "altered_intercellular_communication"
+      ],
+      "required_skills": [
+        "additive_fabrication"
+      ],
+      "safety_class": "S1_supervised_low_risk",
+      "site_ids": [
+        "earth-subsurface",
+        "earth-underwater",
+        "mars-subsurface",
+        "moon-subsurface",
+        "orbital-station",
+        "sky-island"
+      ],
+      "source_ref": "fabrication/readiness.json",
+      "status": "declared_assumption",
+      "task_id": "open-perfusion-rig:print-syringe-carriage",
+      "title": "3D print non-sterile syringe_carriage spare (R2 slicer estimate, unprinted CAD fixture)",
+      "zone_id": "bio-lab"
+    }
+  ],
+  "zone_id": "bio-lab"
+}
