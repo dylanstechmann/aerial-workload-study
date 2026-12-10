@@ -24,7 +24,9 @@
   errors; tampered, wrong-generation, and unsafe-I/O cases fail closed with the
   documented exit codes.
 - Canonical receipts committed under `examples/settlement-preflight/`; `check`
-  compares them byte-exactly and rejects `valid: false` receipts.
+  compares every substantive field byte-exactly, tolerates only a differing
+  nonempty `python_version` runtime tag with a warning, and rejects
+  `valid: false` receipts.
 - Full unittest discovery, `settlement_preflight.py check`,
   `settlement_007_dispatch_audit.py check`, `settlement_007_contribution.py
   check`, `build_explorer.py --check`, and `py_compile` passed before commit.
@@ -46,3 +48,21 @@
   `INVALID` for a `valid: false` baseline, all exiting 1. Documented dedupe
   behavior.
 - Full gates green; canonical receipt bytes and pinned files unchanged.
+
+## 2026-12-10 — portable receipt checks
+
+- `check` keeps byte comparisons for every substantive receipt field and adds
+  `_python_version_only_difference`: a sole differing `python_version` is
+  tolerated only when both values are nonempty strings and is printed as a
+  bounded `WARNING` with the receipt/runtime pair instead of `DRIFT`. A missing,
+  `null`, empty, or non-string tag still drifts, and a version-tolerant receipt
+  still reaches the `valid: false` -> `INVALID` check.
+- Canonical receipts regenerated with the fixed generator; their literal bytes
+  and SHA-256 digests include the generating `3.12.3` tag, so cross-version
+  `check` runs (CI Python 3.11.18) pass with four `OK` lines.
+- Tests parse fresh receipts, assert the fresh tag equals
+  `platform.python_version()`, compare every other field, substitute the fresh
+  tag into the committed parse and re-serialize for exact bytes; new gate tests
+  patch the runtime tag to `3.11.18` (exit 0, four `OK`, no `DRIFT`) and set one
+  receipt tag to JSON `null` (exit 1, `DRIFT` at `python_version`).
+- Full gates green; schema `/2`, pinned fixtures, and contracts unchanged.

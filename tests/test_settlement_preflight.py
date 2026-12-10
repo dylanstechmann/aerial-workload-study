@@ -196,9 +196,17 @@ class CanonicalPreflightTests(unittest.TestCase):
                         str(out),
                     )
                     self.assertEqual(proc.returncode, 0, proc.stderr)
+                    fresh = json.loads(out.read_bytes())
+                    committed_bytes = (CANONICAL / f"settlement-{settlement}.json").read_bytes()
+                    committed = json.loads(committed_bytes)
+                    self.assertEqual(out.read_bytes(), sp.serialize_receipt(fresh))
+                    self.assertEqual(fresh["python_version"], sp.platform.python_version())
                     self.assertEqual(
-                        out.read_bytes(), (CANONICAL / f"settlement-{settlement}.json").read_bytes()
+                        {k: v for k, v in fresh.items() if k != "python_version"},
+                        {k: v for k, v in committed.items() if k != "python_version"},
                     )
+                    committed["python_version"] = fresh["python_version"]
+                    self.assertEqual(sp.serialize_receipt(committed), out.read_bytes())
 
     def test_check_reports_all_four_ok(self):
         proc = _run("check")
@@ -656,6 +664,34 @@ class CheckGateTests(unittest.TestCase):
             self.assertIn("INVALID:", stderr)
             self.assertIn("settlement-007.json", stderr)
             self.assertIn("valid=false", stderr)
+
+    def test_check_tolerates_differing_valid_python_version_tag(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = _copy_receipts(tmp)
+            with (
+                mock.patch.object(sp, "CANONICAL_DIR", target),
+                mock.patch.object(sp.platform, "python_version", return_value="3.11.18"),
+            ):
+                code, stdout, stderr = _run_main("check")
+            self.assertEqual(code, 0, stderr)
+            self.assertEqual(len([line for line in stdout.splitlines() if line.startswith("OK:")]), 4)
+            self.assertNotIn("DRIFT", stderr)
+            self.assertIn("WARNING:", stderr)
+            self.assertIn("3.11.18", stderr)
+
+    def test_check_detects_null_python_version_drift(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = _copy_receipts(tmp)
+            receipt_path = target / "settlement-004.json"
+            receipt = json.loads(receipt_path.read_bytes())
+            receipt["python_version"] = None
+            receipt_path.write_bytes(sp.serialize_receipt(receipt))
+            with mock.patch.object(sp, "CANONICAL_DIR", target):
+                code, _, stderr = _run_main("check")
+            self.assertEqual(code, 1)
+            self.assertIn("DRIFT:", stderr)
+            self.assertIn("settlement-004.json", stderr)
+            self.assertIn("python_version", stderr)
 
     def test_check_detects_single_byte_drift(self):
         with tempfile.TemporaryDirectory() as tmp:

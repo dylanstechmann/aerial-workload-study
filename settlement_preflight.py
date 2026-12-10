@@ -797,6 +797,15 @@ def _diff_paths(expected: Any, actual: Any, prefix: str = "", out: list[str] | N
     return out
 
 
+def _python_version_only_difference(expected: Any, actual: Any) -> bool:
+    """True when the only differing path is a valid nonempty python_version tag."""
+    old = expected.get("python_version") if isinstance(expected, dict) else None
+    new = actual.get("python_version") if isinstance(actual, dict) else None
+    if not (isinstance(old, str) and old and isinstance(new, str) and new):
+        return False
+    return _diff_paths(expected, actual) == ["python_version"]
+
+
 def _failure_summary(receipt: dict[str, Any]) -> str:
     failing = [key for key, value in receipt["checks"].items() if value == CHECK_FAIL]
     parts: list[str] = []
@@ -808,7 +817,7 @@ def _failure_summary(receipt: dict[str, Any]) -> str:
 
 
 def check_receipts(examples_dir: Path) -> int:
-    """Regenerate, byte-compare, and validity-check all four canonical receipts."""
+    """Regenerate, byte-compare except the runtime tag, and validity-check all four canonical receipts."""
     examples_dir = Path(examples_dir)
     for settlement in sorted(SETTLEMENTS):
         scenario_path = REPO_ROOT / "examples" / f"settlement-{settlement}" / "scenario.json"
@@ -836,17 +845,32 @@ def check_receipts(examples_dir: Path) -> int:
         payload = serialize_receipt(receipt)
         if payload != expected:
             try:
-                parsed_payload = json.loads(payload)
-                changed = _diff_paths(parsed_expected, parsed_payload)
+                parsed_payload: dict[str, Any] | None = json.loads(payload)
             except ValueError:
-                changed = ["<unparseable>"]
-            detail = ", ".join(changed) if changed else "<serialization>"
-            print(
-                f"DRIFT: {display} differs from the regenerated receipt "
-                f"(expected {len(expected)} bytes, rebuilt {len(payload)} bytes; {detail})",
-                file=sys.stderr,
-            )
-            return 1
+                parsed_payload = None
+            if parsed_payload is not None and _python_version_only_difference(
+                parsed_expected, parsed_payload
+            ):
+                old_version = parsed_expected["python_version"][:MAX_ERROR_CHARS]
+                new_version = parsed_payload["python_version"][:MAX_ERROR_CHARS]
+                print(
+                    f"WARNING: {display}: python_version differs "
+                    f"(receipt {old_version!r}, runtime {new_version!r}); "
+                    "tolerated runtime tag",
+                    file=sys.stderr,
+                )
+            else:
+                if parsed_payload is None:
+                    changed = ["<unparseable>"]
+                else:
+                    changed = _diff_paths(parsed_expected, parsed_payload)
+                detail = ", ".join(changed) if changed else "<serialization>"
+                print(
+                    f"DRIFT: {display} differs from the regenerated receipt "
+                    f"(expected {len(expected)} bytes, rebuilt {len(payload)} bytes; {detail})",
+                    file=sys.stderr,
+                )
+                return 1
         if not receipt["valid"]:
             print(
                 f"INVALID: {display} (valid=false, {receipt['error_count']} errors; "

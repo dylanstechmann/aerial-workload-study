@@ -53,12 +53,17 @@ POSIX strings.
 `check` regenerates all four canonical receipts in memory and reads each
 committed `examples/settlement-preflight/settlement-00X.json` with the same
 strict regular-file rules (non-symlink, 1,048,576-byte cap, strict
-UTF-8/duplicate-key JSON). It compares the regenerated payload byte-exactly and
-additionally fails when any receipt has `valid: false`; a good receipt prints
-one `OK` line, a tampered or stale receipt prints `DRIFT`, a byte-identical
-receipt with `valid: false` prints `INVALID`, and an unreadable or unparseable
-receipt prints `CHECK_ERROR`. `DRIFT` and `INVALID` name the differing key or
-failing check.
+UTF-8/duplicate-key JSON). Comparisons are byte-exact for every substantive
+field except the `python_version` runtime tag: a differing tag that is a
+nonempty string on both sides is reported as a `WARNING` with the receipt and
+runtime values and tolerated, while a missing, `null`, empty, or non-string tag
+still drifts. Literal receipt bytes and SHA-256 digests always include the
+generating interpreter tag. `check` additionally fails when any receipt has
+`valid: false`; a good receipt (including a version-tolerant one) prints one
+`OK` line, a tampered or stale receipt prints `DRIFT`, a byte-identical receipt
+with `valid: false` prints `INVALID`, and an unreadable or unparseable receipt
+prints `CHECK_ERROR`. `DRIFT` names the differing key or `<serialization>`, and
+`INVALID` names the failing check.
 
 ## Receipt fields
 
@@ -72,6 +77,9 @@ newline. There are no timestamps and no host-specific paths.
 - `contract`: contract module file name, actual bytes and SHA-256 (or `null`
   when unreadable), and the pinned bytes and SHA-256 it was compared against.
 - `python_version`: `platform.python_version()` of the emitting interpreter.
+  It is a runtime tag: `check` tolerates a differing value only when both sides
+  are nonempty strings, while the literal receipt bytes and digest still record
+  the generating tag.
 - `repo_root`: portable marker `{"marker": "settlement_preflight.py",
   "anchored": <bool>}`; `anchored` is true when `--repo-root` resolves to the
   directory containing the generator.
@@ -234,19 +242,22 @@ directory; a symlinked parent (including a symlink chain) is resolved and
 allowed, while the final output component itself must not be a symlink. A
 relative `--out` always resolves against the current working directory. Output
 bytes are deterministic for the same inputs, generator, contract, and Python
-version.
+version. Across interpreters the only tolerated difference is a differing
+nonempty `python_version` tag, which `check` reports and still accepts; the
+literal bytes and digests keep the generating tag.
 
 ## Canonical receipt digests
 
-Regenerated 2026-12-10 from the canonical pairs on branch
-`agy/strict-preflight-001` (agent run; owner review pending):
+Regenerated 2026-12-10 from the canonical pairs with the portable-check
+generator on branch `agy/strict-preflight-001` (agent run; owner review
+pending). Digests include the emitting `python_version` tag `3.12.3`:
 
 | Receipt | Bytes | SHA-256 |
 | --- | ---: | --- |
-| `examples/settlement-preflight/settlement-004.json` | 2314 | `b20220f0585a86132a99ecf36cbdc36d8956690c985d6edb83a34fe3a0b1a463` |
-| `examples/settlement-preflight/settlement-005.json` | 2315 | `780f6f2b8cc3cbcfa971d308522406f35edc630a46f10dacceda9008a0549c5d` |
-| `examples/settlement-preflight/settlement-006.json` | 2315 | `5ecd85ddea2e46469612768f143978264f2e74e63c37af5c12ec1da15b194356` |
-| `examples/settlement-preflight/settlement-007.json` | 2318 | `442e9134a933cd76850c38abb0aa0c53020b0835026b492d99a021497424d17e` |
+| `examples/settlement-preflight/settlement-004.json` | 2314 | `762fc46ae4057171a870e382fbc94ee353cc9282106baf3d96fee895ec24433c` |
+| `examples/settlement-preflight/settlement-005.json` | 2315 | `5ec2da15c69a7b8dc21971baef80789deb8828c7aa6c9ee96c0e9cde4e52347a` |
+| `examples/settlement-preflight/settlement-006.json` | 2315 | `be3ecfbe2211b75944a4d761a20c4928e0e616551835076a9a9c560738269a5d` |
+| `examples/settlement-preflight/settlement-007.json` | 2318 | `703ad92c420135a914dbf9424a5b7381706cf9671d23dc098d4a7042811229b7` |
 
 Source artifact digests recorded in those receipts are the pinned
 `operations-contribution.json` digests from `docs/settlement-004.md` through
