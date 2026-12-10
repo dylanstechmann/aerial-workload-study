@@ -86,6 +86,7 @@ CHECK_KEYS = (
     "schema",
     "pins",
     "contract_pin",
+    "generator_hash",
     "contribution_contract",
 )
 
@@ -570,7 +571,7 @@ def evaluate(
         and isinstance(scenario["obj"], dict)
         and not scenario_errors
     )
-    if contract_ready:
+    if contract_ready and scenario["sha256"] is not None:
         contract_errors = _validate_contribution(
             module,
             settlement,
@@ -595,6 +596,14 @@ def evaluate(
         )
     except (strict_inputs.StrictInputError, MemoryError):
         generator_sha = None
+    if generator_sha is None:
+        checks["generator_hash"] = CHECK_FAIL
+        errors.append("generator: SHA-256 unavailable; generator identity unverified")
+        errors = _dedupe_errors(errors)
+        error_count = len(errors)
+        bounded_errors, errors_truncated = _bound_errors(errors)
+    else:
+        checks["generator_hash"] = CHECK_PASS
     receipt: dict[str, Any] = {
         "schema": SCHEMA,
         "settlement": settlement,

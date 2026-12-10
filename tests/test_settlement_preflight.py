@@ -1281,7 +1281,7 @@ class SymlinkedRepoRootTests(unittest.TestCase):
 
 
 class GeneratorDigestFailureTests(unittest.TestCase):
-    def test_memoryerror_leaves_generator_digest_null(self):
+    def test_memoryerror_on_read_makes_receipt_invalid(self):
         real = sp.strict_inputs.read_regular_file
 
         def fake(path, *, max_bytes, label):
@@ -1304,10 +1304,13 @@ class GeneratorDigestFailureTests(unittest.TestCase):
                     "--out",
                     str(out),
                 )
-            self.assertEqual(code, 0)
+            self.assertEqual(code, 1)
             receipt = json.loads(out.read_bytes())
-            self.assertTrue(receipt["valid"])
+            self.assertFalse(receipt["valid"])
             self.assertIsNone(receipt["generator"]["sha256"])
+            self.assertEqual(receipt["checks"]["generator_hash"], sp.CHECK_FAIL)
+            self.assertTrue(any("generator identity unverified" in e for e in receipt["errors"]))
+            self.assertNotIn("Traceback", _)
 
 class HashFailureTests(unittest.TestCase):
     """A forced MemoryError from hashing must not escape as a traceback."""
@@ -1346,6 +1349,9 @@ class HashFailureTests(unittest.TestCase):
         receipt = self._run_raising_at(2)
         self.assertIsNone(receipt["scenario"]["sha256"])
         self.assertEqual(receipt["checks"]["strict_regular_file"], sp.CHECK_FAIL)
+        self.assertEqual(
+            receipt["checks"]["contribution_contract"], sp.CHECK_NOT_EVALUATED
+        )
         self.assertFalse(receipt["unsafe_io"])
         self.assertTrue(any("out of memory while hashing" in e for e in receipt["errors"]))
 
@@ -1360,6 +1366,13 @@ class HashFailureTests(unittest.TestCase):
         self.assertEqual(receipt["checks"]["pins"], sp.CHECK_FAIL)
         self.assertEqual(receipt["pin_failures"], 1)
         self.assertTrue(any("out of memory while hashing" in e for e in receipt["errors"]))
+
+    def test_generator_digest_memoryerror(self):
+        receipt = self._run_raising_at(15)
+        self.assertIsNone(receipt["generator"]["sha256"])
+        self.assertEqual(receipt["checks"]["generator_hash"], sp.CHECK_FAIL)
+        self.assertFalse(receipt["unsafe_io"])
+        self.assertTrue(any("generator identity unverified" in e for e in receipt["errors"]))
 
     def test_contract_digest_memoryerror(self):
         receipt = self._run_raising_at(1)

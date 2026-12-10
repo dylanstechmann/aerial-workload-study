@@ -139,6 +139,7 @@ Check keys:
 | `schema` | both roots are objects with the generation schema | any root or schema mismatch |
 | `pins` | every embedded pin exists with matching bytes and digest | a missing pin, byte mismatch, or digest mismatch |
 | `contract_pin` | the contract module matches its pinned size and digest | a changed or unreadable module |
+| `generator_hash` | the running generator's SHA-256 was computed | generator read or hash exhaustion |
 | `contribution_contract` | the pinned validator returns no errors | any validator error |
 
 Checks whose preconditions never ran are `not_evaluated`, never a silent
@@ -149,7 +150,8 @@ failed parse leaves `schema`, `pins`, and `contribution_contract`
 `contribution_contract` `not_evaluated`. A NUL in a path leaves
 `no_symlink_parent` `not_evaluated`. A `MemoryError` from hashing leaves the
 affected digest `null` and fails `strict_regular_file`, `pins`, or
-`contract_pin` while still emitting a content-invalid receipt. `valid` is
+`contract_pin`, or `generator_hash` while still emitting a content-invalid
+receipt. `valid` is
 recomputed as "every check is `pass` and `error_count` is zero".
 
 All four canonical pairs must also pass their pinned contract validators, the
@@ -241,10 +243,10 @@ Regenerated 2026-12-10 from the canonical pairs on branch
 
 | Receipt | Bytes | SHA-256 |
 | --- | ---: | --- |
-| `examples/settlement-preflight/settlement-004.json` | 2284 | `d3c62146dd88efcd4e1e8a38dc365eea808799fce5d2f6c474dadb7be3c939c8` |
-| `examples/settlement-preflight/settlement-005.json` | 2285 | `d0d6f53e86e4d3d16272b7539bf0e53eeb96b6c587c83dd1c652261b47b5a9f9` |
-| `examples/settlement-preflight/settlement-006.json` | 2285 | `ab5921709128115c6c859364c87712474601c2524e6955e4adf374b8a0bbf5d0` |
-| `examples/settlement-preflight/settlement-007.json` | 2288 | `b315d96d466c441493adfb65dbb942f6239d2f8a7b7392c4a917c7a3562766dd` |
+| `examples/settlement-preflight/settlement-004.json` | 2314 | `b20220f0585a86132a99ecf36cbdc36d8956690c985d6edb83a34fe3a0b1a463` |
+| `examples/settlement-preflight/settlement-005.json` | 2315 | `780f6f2b8cc3cbcfa971d308522406f35edc630a46f10dacceda9008a0549c5d` |
+| `examples/settlement-preflight/settlement-006.json` | 2315 | `5ecd85ddea2e46469612768f143978264f2e74e63c37af5c12ec1da15b194356` |
+| `examples/settlement-preflight/settlement-007.json` | 2318 | `442e9134a933cd76850c38abb0aa0c53020b0835026b492d99a021497424d17e` |
 
 Source artifact digests recorded in those receipts are the pinned
 `operations-contribution.json` digests from `docs/settlement-004.md` through

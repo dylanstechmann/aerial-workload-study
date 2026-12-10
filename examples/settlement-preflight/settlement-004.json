@@ -10,6 +10,7 @@
     "contract_pin": "pass",
     "contribution_contract": "pass",
     "duplicate_keys": "pass",
+    "generator_hash": "pass",
     "no_symlink_parent": "pass",
     "nonfinite_numbers": "pass",
     "pins": "pass",
@@ -33,7 +34,7 @@
   "errors_truncated": false,
   "generator": {
     "name": "settlement_preflight.py",
-    "sha256": "241ec3e727b3840c7b18a1c2fcce5a042cbac31b4a9de4456506872befcffea4",
+    "sha256": "ddccca9cec2857672b5496d1e2c391b6795b41933a0edbf8cd800ea8128403c4",
     "version": "2"
   },
   "human_review_still_required": true,
