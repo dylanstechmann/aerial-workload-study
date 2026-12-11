@@ -255,15 +255,19 @@ receipt.
 An existing regular `--out` file is replaced atomically: the receipt is written
 to a same-directory temporary file, flushed with `fsync`, and renamed with
 `os.replace`, so a failed write removes the temporary file and leaves any
-previous destination untouched. An existing symlink or non-regular destination
-is refused. The parent directory must already exist as a
+previous destination untouched. On POSIX, permissions are copied from an
+existing destination (`0644` for a new file); `fchmod` is used where available,
+with an `os.chmod` temporary-path fallback elsewhere. A close error after a
+successful replacement does not fail the run. An existing symlink or non-regular
+destination is refused. The parent directory must already exist as a
 directory; a symlinked parent (including a symlink chain) is resolved and
 allowed, while the final output component itself must not be a symlink. A
 relative `--out` always resolves against the current working directory. Output
 bytes are deterministic for the same inputs, generator, contract, and Python
 version. Across interpreters the only tolerated difference is a differing
-nonempty `python_version` tag, which `check` reports and still accepts; the
-literal bytes and digests keep the generating tag.
+`python_version` tag that matches the strict decimal `MAJOR.MINOR.PATCH`
+grammar on both sides, which `check` reports and still accepts; the literal
+bytes and digests keep the generating tag.
 
 ## Canonical receipt digests
 
@@ -273,10 +277,10 @@ pending). Digests include the emitting `python_version` tag `3.12.3`:
 
 | Receipt | Bytes | SHA-256 |
 | --- | ---: | --- |
-| `examples/settlement-preflight/settlement-004.json` | 2314 | `842022544b22befb8ae93c15581813f6e043e920945ae216ed405942cb1b21ce` |
-| `examples/settlement-preflight/settlement-005.json` | 2315 | `f8b8cea5ab6510e8a81019ed6146749ae81892c96877ba7cb5d5ccb304abd945` |
-| `examples/settlement-preflight/settlement-006.json` | 2315 | `db02e87ff541e2f6aaccead429769a5c9c156d5a2aed391ed67567bd9cff9456` |
-| `examples/settlement-preflight/settlement-007.json` | 2318 | `ff8e0b3dfbe3e7be336afb1d56147e910efaeab334c4ab49f876ce713c4d197f` |
+| `examples/settlement-preflight/settlement-004.json` | 2314 | `fbfa8e78de5fb103947cb640e829aaa91c0982f09a44e52c2fb828203ac9a95f` |
+| `examples/settlement-preflight/settlement-005.json` | 2315 | `efb679675ec056bcb0bebf4a9ff53b702687b0709d4b1fb0d2832abe9cfd1382` |
+| `examples/settlement-preflight/settlement-006.json` | 2315 | `4699e465b17d7dc37523e42351ef3261d821de91cfd9d249e4f91e222bc00863` |
+| `examples/settlement-preflight/settlement-007.json` | 2318 | `817cdf9c6f2d2e928ae70dfb99e596a457d09a51afceb156f6bc95428fd06d1b` |
 
 Source artifact digests recorded in those receipts are the pinned
 `operations-contribution.json` digests from `docs/settlement-004.md` through

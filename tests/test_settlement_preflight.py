@@ -1204,7 +1204,7 @@ class MalformedPinTests(unittest.TestCase):
             self.assertTrue(any(fragment in error for error in receipt["errors"]))
 
     def test_negative_pin_bytes_is_invalid(self):
-        self._assert_malformed(-5, "max_bytes must be non-negative")
+        self._assert_malformed(-5, "max_bytes must be positive")
 
     def test_bool_pin_bytes_is_invalid(self):
         self._assert_malformed(True, "max_bytes must be an integer")
@@ -1806,6 +1806,36 @@ class AtomicReceiptWriteTests(unittest.TestCase):
                     sp._write_receipt(out, self._receipt())
             self.assertIn("cannot set output permissions", caught.exception.reason)
             self.assertFalse(out.exists())
+            self.assertEqual(self._temps(tmp, "receipt.json"), [])
+
+    def test_missing_fchmod_falls_back_to_chmod_on_temporary_path(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "receipt.json"
+            out.write_bytes(b"old")
+            os.chmod(out, 0o640)
+            receipt = self._receipt()
+            with mock.patch.object(sp.os, "fchmod", None), mock.patch.object(
+                sp.os, "chmod", wraps=os.chmod
+            ) as chmod:
+                sp._write_receipt(out, receipt)
+            self.assertEqual(chmod.call_count, 1)
+            self.assertEqual(chmod.call_args.args[1], 0o640)
+            self.assertEqual(out.read_bytes(), sp.serialize_receipt(receipt))
+            self.assertEqual(self._temps(tmp, "receipt.json"), [])
+
+    def test_close_error_after_successful_replace_does_not_fail(self):
+        real_close = os.close
+
+        def close_then_raise(descriptor):
+            real_close(descriptor)
+            raise OSError(5, "I/O error")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "receipt.json"
+            receipt = self._receipt()
+            with mock.patch.object(sp.os, "close", side_effect=close_then_raise):
+                sp._write_receipt(out, receipt)
+            self.assertEqual(out.read_bytes(), sp.serialize_receipt(receipt))
             self.assertEqual(self._temps(tmp, "receipt.json"), [])
 
     def test_temp_create_failure_is_wrapped(self):

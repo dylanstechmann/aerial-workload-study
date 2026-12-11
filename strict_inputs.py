@@ -2,9 +2,9 @@
 """Strict regular-file and bounded JSON readers for the additive settlement preflight.
 
 Pure standard library only. Every read rejects a symlinked final component, any
-symlinked parent component, directories, FIFOs, dangling links, devices, missing
-files, and files above the explicit byte cap. JSON parsing rejects invalid
-UTF-8, duplicate object keys, ``NaN``/``Infinity`` constants, non-finite or
+symlinked or non-directory parent component, directories, FIFOs, dangling links,
+devices, missing files, and files above the explicit byte cap. JSON parsing
+rejects invalid UTF-8, duplicate object keys, ``NaN``/``Infinity`` constants, non-finite or
 overflowing float tokens, integer literals longer than 4300 digits, and
 documents above the structural work bounds (nesting depth, total nodes, and
 largest container) before ``json.loads`` runs.

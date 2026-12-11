@@ -426,7 +426,7 @@ def _verify_pins(
         elif expected_bytes <= 0:
             metadata_ok = False
             failures += 1
-            errors.append(f"{label}: max_bytes must be non-negative, got {expected_bytes}")
+            errors.append(f"{label}: max_bytes must be positive, got {expected_bytes}")
         if not metadata_ok:
             continue
         cap = expected_bytes if expected_bytes is not None else strict_inputs.MAX_PIN_BYTES
@@ -821,7 +821,11 @@ def _write_receipt(out_path: Path, receipt: dict[str, Any]) -> None:
     mode = stat.S_IMODE(destination_stat.st_mode) if destination_stat is not None else 0o644
     try:
         try:
-            os.fchmod(descriptor, mode)
+            fchmod = getattr(os, "fchmod", None)
+            if fchmod is not None:
+                fchmod(descriptor, mode)
+            else:
+                os.chmod(temporary_path, mode)
         except OSError as exc:
             raise strict_inputs.StrictInputError(
                 out_path,
@@ -857,11 +861,10 @@ def _write_receipt(out_path: Path, receipt: dict[str, Any]) -> None:
         except OSError:
             pass
         raise
-    close_error: OSError | None = None
     try:
         os.close(descriptor)
-    except OSError as exc:
-        close_error = exc
+    except OSError:
+        pass
     try:
         os.replace(temporary_path, out_path)
     except OSError as exc:
@@ -874,12 +877,6 @@ def _write_receipt(out_path: Path, receipt: dict[str, Any]) -> None:
             f"cannot replace output under {parent}: {exc.strerror or exc}",
             strict_inputs.KIND_OUTPUT,
         ) from exc
-    if close_error is not None:
-        raise strict_inputs.StrictInputError(
-            out_path,
-            f"cannot close output under {parent}: {close_error.strerror or close_error}",
-            strict_inputs.KIND_OUTPUT,
-        )
     _fsync_directory(parent)
 
 
