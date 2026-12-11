@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -673,9 +674,8 @@ class CheckGateTests(unittest.TestCase):
             self.assertFalse(forced["valid"])
             (target / "settlement-007.json").write_bytes(sp.serialize_receipt(forced))
 
-            with (
-                mock.patch.object(sp, "CANONICAL_DIR", target),
-                mock.patch.object(sp, "evaluate", fake_evaluate),
+            with mock.patch.object(sp, "CANONICAL_DIR", target), mock.patch.object(
+                sp, "evaluate", fake_evaluate
             ):
                 code, _, stderr = _run_main("check")
             self.assertEqual(code, 1)
@@ -686,9 +686,8 @@ class CheckGateTests(unittest.TestCase):
     def test_check_tolerates_differing_valid_python_version_tag(self):
         with tempfile.TemporaryDirectory() as tmp:
             target = _copy_receipts(tmp)
-            with (
-                mock.patch.object(sp, "CANONICAL_DIR", target),
-                mock.patch.object(sp.platform, "python_version", return_value="3.11.18"),
+            with mock.patch.object(sp, "CANONICAL_DIR", target), mock.patch.object(
+                sp.platform, "python_version", return_value="3.11.18"
             ):
                 code, stdout, stderr = _run_main("check")
             self.assertEqual(code, 0, stderr)
@@ -717,6 +716,13 @@ class CheckGateTests(unittest.TestCase):
             "null": lambda receipt: receipt.__setitem__("python_version", None),
             "numeric": lambda receipt: receipt.__setitem__("python_version", 311),
             "empty": lambda receipt: receipt.__setitem__("python_version", ""),
+            "banana": lambda receipt: receipt.__setitem__("python_version", "banana"),
+            "leading_space": lambda receipt: receipt.__setitem__("python_version", " 3.12.3"),
+            "trailing_space": lambda receipt: receipt.__setitem__("python_version", "3.12.3 "),
+            "extra_field": lambda receipt: receipt.__setitem__("python_version", "3.12.3.1"),
+            "two_fields": lambda receipt: receipt.__setitem__("python_version", "3.12"),
+            "v_prefix": lambda receipt: receipt.__setitem__("python_version", "v3.12.3"),
+            "leading_zero": lambda receipt: receipt.__setitem__("python_version", "3.012.3"),
         }
         for label, mutate in cases.items():
             with self.subTest(case=label):
@@ -727,11 +733,8 @@ class CheckGateTests(unittest.TestCase):
                     runtime_version = receipt["python_version"]
                     mutate(receipt)
                     receipt_path.write_bytes(sp.serialize_receipt(receipt))
-                    with (
-                        mock.patch.object(sp, "CANONICAL_DIR", target),
-                        mock.patch.object(
-                            sp.platform, "python_version", return_value=runtime_version
-                        ),
+                    with mock.patch.object(sp, "CANONICAL_DIR", target), mock.patch.object(
+                        sp.platform, "python_version", return_value=runtime_version
                     ):
                         code, _, stderr = _run_main("check")
                 self.assertEqual(code, 1)
@@ -749,9 +752,8 @@ class CheckGateTests(unittest.TestCase):
             receipt["python_version"] = "3.11.99"
             receipt["settlement"] = "008"
             receipt_path.write_bytes(sp.serialize_receipt(receipt))
-            with (
-                mock.patch.object(sp, "CANONICAL_DIR", target),
-                mock.patch.object(sp.platform, "python_version", return_value=runtime_version),
+            with mock.patch.object(sp, "CANONICAL_DIR", target), mock.patch.object(
+                sp.platform, "python_version", return_value=runtime_version
             ):
                 code, _, stderr = _run_main("check")
             self.assertEqual(code, 1)
@@ -779,9 +781,8 @@ class CheckGateTests(unittest.TestCase):
                 forced = fake_evaluate("007", scenario, artifact, ROOT)
                 self.assertFalse(forced["valid"])
                 (target / "settlement-007.json").write_bytes(sp.serialize_receipt(forced))
-                with (
-                    mock.patch.object(sp, "CANONICAL_DIR", target),
-                    mock.patch.object(sp, "evaluate", fake_evaluate),
+                with mock.patch.object(sp, "CANONICAL_DIR", target), mock.patch.object(
+                    sp, "evaluate", fake_evaluate
                 ):
                     code, _, stderr = _run_main("check")
             self.assertEqual(code, 1)
@@ -1512,6 +1513,309 @@ class HashFailureTests(unittest.TestCase):
         self.assertEqual(receipt["checks"]["contract_pin"], sp.CHECK_FAIL)
         self.assertFalse(receipt["unsafe_io"])
         self.assertTrue(any("out of memory while hashing" in e for e in receipt["errors"]))
+
+
+class VersionTagGrammarTests(unittest.TestCase):
+    def test_version_tag_grammar(self):
+        for good in ("3.12.3", "3.9.0", "3.11.18", "10.0.1", "0.0.0"):
+            with self.subTest(tag=good):
+                self.assertTrue(sp._is_version_tag(good))
+        for bad in (
+            "banana",
+            " 3.12.3",
+            "3.12.3 ",
+            "3.12.3.1",
+            "3.12",
+            "v3.12.3",
+            "3.012.3",
+            "",
+            None,
+            311,
+        ):
+            with self.subTest(tag=bad):
+                self.assertFalse(sp._is_version_tag(bad))
+
+    def test_committed_receipt_tags_match_the_strict_grammar(self):
+        for settlement in ("004", "005", "006", "007"):
+            with self.subTest(settlement=settlement):
+                receipt = json.loads((CANONICAL / f"settlement-{settlement}.json").read_bytes())
+                self.assertTrue(sp._is_version_tag(receipt["python_version"]))
+
+    def test_different_valid_tags_still_match_only_the_version(self):
+        base = {"python_version": "3.12.3", "valid": True}
+        other = {"python_version": "3.11.18", "valid": True}
+        self.assertTrue(sp._python_version_only_difference(base, other))
+        base["valid"] = False
+        self.assertFalse(sp._python_version_only_difference(base, other))
+
+
+class PinMetadataTests(unittest.TestCase):
+    def _run_root(self, root, settlement="007"):
+        out = root / "receipt.json"
+        proc = _run(
+            "preflight",
+            "--settlement",
+            settlement,
+            "--scenario",
+            f"examples/settlement-{settlement}/scenario.json",
+            "--artifact",
+            f"examples/settlement-{settlement}/operations-contribution.json",
+            "--repo-root",
+            str(root),
+            "--out",
+            str(out),
+        )
+        receipt = json.loads(out.read_bytes()) if out.is_file() else None
+        return proc, receipt
+
+    def _mutate_base(self, root, settlement, mutate):
+        scenario = root / "examples" / f"settlement-{settlement}" / "scenario.json"
+        data = json.loads(scenario.read_bytes())
+        mutate(data["base_scenario"])
+        scenario.write_bytes(json.dumps(data).encode("utf-8"))
+
+    def _assert_pin_failure(self, receipt, fragment):
+        self.assertIsNotNone(receipt)
+        self.assertFalse(receipt["valid"])
+        self.assertGreaterEqual(receipt["pin_failures"], 1)
+        self.assertEqual(receipt["checks"]["pins"], sp.CHECK_FAIL)
+        self.assertTrue(any(fragment in error for error in receipt["errors"]), receipt["errors"])
+
+    def test_missing_pin_digest_is_invalid(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _isolated_root(tmp)
+            self._mutate_base(
+                root, "007", lambda base: base.pop("deep_space_ledgers_sha256")
+            )
+            proc, receipt = self._run_root(root)
+            self.assertEqual(proc.returncode, 1, proc.stderr)
+            self._assert_pin_failure(receipt, "sha256 metadata is missing")
+
+    def test_missing_pin_size_is_invalid(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _isolated_root(tmp)
+            self._mutate_base(root, "007", lambda base: base.pop("deep_space_ledgers_bytes"))
+            proc, receipt = self._run_root(root)
+            self.assertEqual(proc.returncode, 1, proc.stderr)
+            self._assert_pin_failure(receipt, "size metadata is missing")
+
+    def test_missing_pin_size_and_digest_are_invalid(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _isolated_root(tmp)
+            self._mutate_base(
+                root,
+                "007",
+                lambda base: (
+                    base.pop("deep_space_ledgers_bytes"),
+                    base.pop("deep_space_ledgers_sha256"),
+                ),
+            )
+            proc, receipt = self._run_root(root)
+            self.assertEqual(proc.returncode, 1, proc.stderr)
+            self._assert_pin_failure(receipt, "size metadata is missing")
+            self.assertTrue(
+                any("sha256 metadata is missing" in error for error in receipt["errors"])
+            )
+
+    def test_zero_pin_scenario_fails_coverage(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _isolated_root(tmp)
+            scenario = root / "examples" / "settlement-007" / "scenario.json"
+            data = json.loads(scenario.read_bytes())
+            data.pop("base_scenario")
+            data.pop("retired_repos", None)
+            scenario.write_bytes(json.dumps(data).encode("utf-8"))
+            proc, receipt = self._run_root(root)
+            self.assertEqual(proc.returncode, 1, proc.stderr)
+            self.assertEqual(receipt["pin_count"], 0)
+            self._assert_pin_failure(receipt, "insufficient pin coverage")
+            self.assertTrue(any("expected at least 11, found 0" in error for error in receipt["errors"]))
+
+    def test_insufficient_pin_coverage_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _isolated_root(tmp)
+            scenario = root / "examples" / "settlement-007" / "scenario.json"
+            data = json.loads(scenario.read_bytes())
+            data["retired_repos"] = data["retired_repos"][:1]
+            scenario.write_bytes(json.dumps(data).encode("utf-8"))
+            proc, receipt = self._run_root(root)
+            self.assertEqual(proc.returncode, 1, proc.stderr)
+            self.assertEqual(receipt["pin_count"], 6)
+            self._assert_pin_failure(receipt, "insufficient pin coverage")
+            self.assertTrue(any("found 6" in error for error in receipt["errors"]))
+
+    def test_malformed_pin_paths_are_invalid(self):
+        cases = {
+            "absolute": "/tmp/ledgers.json",
+            "parent": "examples/../ledgers.json",
+            "empty": "",
+            "non_string": 42,
+        }
+        for label, value in cases.items():
+            with self.subTest(case=label):
+                with tempfile.TemporaryDirectory() as tmp:
+                    root = _isolated_root(tmp)
+                    self._mutate_base(
+                        root,
+                        "007",
+                        lambda base, v=value: base.__setitem__("deep_space_ledgers_path", v),
+                    )
+                    proc, receipt = self._run_root(root)
+                    self.assertEqual(proc.returncode, 1, proc.stderr)
+                    self._assert_pin_failure(receipt, "path")
+                    self.assertIn(
+                        receipt["pin_count"], (10, 11)
+                    )
+
+    def test_malformed_pin_digest_metadata_is_invalid(self):
+        cases = {"non_string": 42, "short": "abc", "uppercase": "A" * 64}
+        for label, value in cases.items():
+            with self.subTest(case=label):
+                with tempfile.TemporaryDirectory() as tmp:
+                    root = _isolated_root(tmp)
+                    self._mutate_base(
+                        root,
+                        "007",
+                        lambda base, v=value: base.__setitem__("deep_space_ledgers_sha256", v),
+                    )
+                    proc, receipt = self._run_root(root)
+                    self.assertEqual(proc.returncode, 1, proc.stderr)
+                    self._assert_pin_failure(receipt, "sha256 metadata")
+
+    def test_non_object_retired_entry_is_invalid(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _isolated_root(tmp)
+            scenario = root / "examples" / "settlement-007" / "scenario.json"
+            data = json.loads(scenario.read_bytes())
+            data["retired_repos"][0] = []
+            scenario.write_bytes(json.dumps(data).encode("utf-8"))
+            proc, receipt = self._run_root(root)
+            self.assertEqual(proc.returncode, 1, proc.stderr)
+            self._assert_pin_failure(receipt, "retired_repos[0] must be an object")
+
+    def test_symlinked_pin_parent_is_invalid(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _isolated_root(tmp)
+            source = root / "examples" / "settlement-006"
+            moved = root / "settlement-006-real"
+            source.rename(moved)
+            os.symlink(moved, source)
+            proc, receipt = self._run_root(root)
+            self.assertEqual(proc.returncode, 1, proc.stderr)
+            self._assert_pin_failure(receipt, "symlinked parent component")
+
+    def test_minimum_coverage_is_derived_from_contracts_and_fixtures(self):
+        for settlement, minimum in sp.EXPECTED_MIN_PINS.items():
+            with self.subTest(settlement=settlement):
+                module = sp._contract(settlement)
+                required = getattr(module, "REQUIRED_BASE_SCENARIO_KEYS", frozenset())
+                if "scenario_path" in required:
+                    expected = sum(1 for key in required if key.endswith("_path"))
+                else:
+                    expected = 2
+                data = json.loads(_pair(settlement)[0].read_bytes())
+                expected += len(data.get("retired_repos") or [])
+                self.assertEqual(minimum, expected)
+
+
+class AtomicReceiptWriteTests(unittest.TestCase):
+    def _receipt(self):
+        return json.loads((CANONICAL / "settlement-004.json").read_bytes())
+
+    def _temps(self, directory, name):
+        return sorted(Path(directory).glob(f".{name}.*.tmp"))
+
+    def test_successful_write_replaces_destination_without_temp_leftovers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "receipt.json"
+            out.write_bytes(b"old")
+            receipt = self._receipt()
+            sp._write_receipt(out, receipt)
+            self.assertEqual(out.read_bytes(), sp.serialize_receipt(receipt))
+            self.assertEqual(self._temps(tmp, "receipt.json"), [])
+
+    def test_existing_destination_permissions_are_preserved(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "receipt.json"
+            out.write_bytes(b"old")
+            os.chmod(out, 0o600)
+            sp._write_receipt(out, self._receipt())
+            self.assertEqual(stat.S_IMODE(os.stat(out).st_mode), 0o600)
+
+    def test_new_destination_gets_readable_permissions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "receipt.json"
+            sp._write_receipt(out, self._receipt())
+            self.assertEqual(stat.S_IMODE(os.stat(out).st_mode), 0o644)
+
+    def test_short_write_is_retried_until_complete(self):
+        real_write = os.write
+        calls = {"done": False}
+
+        def short_then_real(descriptor, data):
+            if not calls["done"]:
+                calls["done"] = True
+                return real_write(descriptor, bytes(data[:1]))
+            return real_write(descriptor, data)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "receipt.json"
+            receipt = self._receipt()
+            with mock.patch.object(sp.os, "write", side_effect=short_then_real):
+                sp._write_receipt(out, receipt)
+            self.assertEqual(out.read_bytes(), sp.serialize_receipt(receipt))
+            self.assertEqual(self._temps(tmp, "receipt.json"), [])
+
+    def test_write_failure_preserves_destination_and_cleans_temp(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "receipt.json"
+            out.write_bytes(b"old")
+            with mock.patch.object(sp.os, "write", side_effect=OSError(28, "No space left on device")):
+                with self.assertRaises(sp.strict_inputs.StrictInputError) as caught:
+                    sp._write_receipt(out, self._receipt())
+            self.assertIn("cannot write", caught.exception.reason)
+            self.assertEqual(out.read_bytes(), b"old")
+            self.assertEqual(self._temps(tmp, "receipt.json"), [])
+
+    def test_fsync_failure_cleans_temp(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "receipt.json"
+            with mock.patch.object(sp.os, "fsync", side_effect=OSError(5, "I/O error")):
+                with self.assertRaises(sp.strict_inputs.StrictInputError) as caught:
+                    sp._write_receipt(out, self._receipt())
+            self.assertIn("cannot flush", caught.exception.reason)
+            self.assertFalse(out.exists())
+            self.assertEqual(self._temps(tmp, "receipt.json"), [])
+
+    def test_replace_failure_preserves_destination_and_cleans_temp(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "receipt.json"
+            out.write_bytes(b"old")
+            with mock.patch.object(sp.os, "replace", side_effect=OSError(5, "I/O error")):
+                with self.assertRaises(sp.strict_inputs.StrictInputError) as caught:
+                    sp._write_receipt(out, self._receipt())
+            self.assertIn("cannot replace", caught.exception.reason)
+            self.assertEqual(out.read_bytes(), b"old")
+            self.assertEqual(self._temps(tmp, "receipt.json"), [])
+
+    def test_fchmod_failure_cleans_temp(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "receipt.json"
+            with mock.patch.object(sp.os, "fchmod", side_effect=OSError(5, "I/O error")):
+                with self.assertRaises(sp.strict_inputs.StrictInputError) as caught:
+                    sp._write_receipt(out, self._receipt())
+            self.assertIn("cannot set output permissions", caught.exception.reason)
+            self.assertFalse(out.exists())
+            self.assertEqual(self._temps(tmp, "receipt.json"), [])
+
+    def test_temp_create_failure_is_wrapped(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "receipt.json"
+            with mock.patch.object(sp.tempfile, "mkstemp", side_effect=OSError(28, "No space left on device")):
+                with self.assertRaises(sp.strict_inputs.StrictInputError) as caught:
+                    sp._write_receipt(out, self._receipt())
+            self.assertIn("cannot create temporary output", caught.exception.reason)
+            self.assertFalse(out.exists())
 
 
 if __name__ == "__main__":

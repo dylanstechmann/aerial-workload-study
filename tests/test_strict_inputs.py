@@ -2,6 +2,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import stat
 import sys
 import tempfile
 import unittest
@@ -50,6 +51,28 @@ class ReadRegularFileTests(unittest.TestCase):
                 si.read_regular_file(Path(directory), max_bytes=64, label="input")
             self.assertIn("not a regular file", caught.exception.reason)
             self.assertEqual(caught.exception.kind, si.KIND_NOT_REGULAR)
+
+    def test_regular_file_as_parent_is_rejected(self):
+        with tempfile.TemporaryDirectory() as directory:
+            parent = Path(directory) / "data.json"
+            parent.write_bytes(b"{}")
+            with self.assertRaises(si.StrictInputError) as caught:
+                si.read_regular_file(parent / "child.json", max_bytes=64, label="input")
+            self.assertIn("non-directory parent", caught.exception.reason)
+            self.assertEqual(caught.exception.kind, si.KIND_PARENT_NOT_DIR)
+
+    def test_character_device_is_rejected(self):
+        device = Path("/dev/null")
+        try:
+            is_char = stat.S_ISCHR(os.stat(device).st_mode)
+        except OSError:
+            self.skipTest("/dev/null unavailable")
+        if not is_char:
+            self.skipTest("/dev/null is not a character device")
+        with self.assertRaises(si.StrictInputError) as caught:
+            si.read_regular_file(device, max_bytes=64, label="input")
+        self.assertIn("not a regular file", caught.exception.reason)
+        self.assertEqual(caught.exception.kind, si.KIND_NOT_REGULAR)
 
     def test_fifo_is_rejected_without_blocking(self):
         if not hasattr(os, "mkfifo"):

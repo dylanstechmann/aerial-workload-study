@@ -40,8 +40,14 @@ The following files are pinned by in-repo tests and/or cross-repo manifests and 
 
 ```bash
 python3 -B -m unittest discover -v
-python3 -B settlement_007_dispatch_audit.py check
+python3 -B -m py_compile *.py tests/*.py
+python3 -B settlement_operations_contribution.py check
+python3 -B settlement_004_contribution.py check
+python3 -B settlement_005_contribution.py check
+python3 -B settlement_006_contribution.py check
 python3 -B settlement_007_contribution.py check
+python3 -B settlement_006_dispatch_audit.py check
+python3 -B settlement_007_dispatch_audit.py check
 python3 -B build_explorer.py --check
 python3 -B settlement_preflight.py check
 ```
