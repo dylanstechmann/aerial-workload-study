@@ -55,10 +55,11 @@ committed `examples/settlement-preflight/settlement-00X.json` with the same
 strict regular-file rules (non-symlink, 1,048,576-byte cap, strict
 UTF-8/duplicate-key JSON). Exact byte comparison is the first gate. When the
 bytes differ, both payloads are parsed and every JSON value must match exactly
-except for a sole valid `python_version` difference: a differing tag that is a
-nonempty string on both sides is reported as a `WARNING` with the receipt and
-runtime values and tolerated, while any other difference, including a missing,
-`null`, empty, or non-string tag, drifts. A JSON-equivalent re-encoding
+except for a sole valid `python_version` difference: a differing tag that
+matches the strict decimal `MAJOR.MINOR.PATCH` grammar on both sides is
+reported as a `WARNING` with the receipt and runtime values and tolerated, while
+any other difference, including a missing, `null`, empty, non-string, whitespace
+padded, or extra-field tag, drifts. A JSON-equivalent re-encoding
 therefore passes only when the version tag also differs, while formatting-only
 drift with equal tags reports `<serialization>`. Literal receipt bytes and
 SHA-256 digests always include the generating interpreter tag. `check`
@@ -82,8 +83,8 @@ newline. There are no timestamps and no host-specific paths.
   when unreadable), and the pinned bytes and SHA-256 it was compared against.
 - `python_version`: `platform.python_version()` of the emitting interpreter.
   It is a runtime tag: `check` tolerates a differing value only when both sides
-  are nonempty strings, while the literal receipt bytes and digest still record
-  the generating tag.
+  match the strict decimal `MAJOR.MINOR.PATCH` grammar, while the literal
+  receipt bytes and digest still record the generating tag.
 - `repo_root`: portable marker `{"marker": "settlement_preflight.py",
   "anchored": <bool>}`; `anchored` is true when `--repo-root` resolves to the
   directory containing the generator.
@@ -98,8 +99,9 @@ newline. There are no timestamps and no host-specific paths.
   `error_count` is the deduplicated pre-truncation total.
 - `checks`: see [Checks](#checks). Values are the tri-state strings `"pass"`,
   `"fail"`, or `"not_evaluated"`.
-- `pin_count`, `pin_failures`: embedded pins collected and pins that failed
-  (missing file, byte mismatch, or digest mismatch).
+- `pin_count`, `pin_failures`: embedded pins collected and pin failures
+  (insufficient coverage; missing/invalid path, size, or digest metadata; missing
+  file; byte mismatch; or digest mismatch).
 - `unsafe_io`: true when the run classifies as unsafe input I/O and exits 2;
   false for content-invalid runs (including malformed embedded pin data) that
   exit 1.
@@ -115,8 +117,8 @@ newline. There are no timestamps and no host-specific paths.
 ## Checks
 
 Every scenario and artifact must be a regular, non-symlink final component with
-no symlinked parent component, opened with
-`O_RDONLY|O_NOFOLLOW|O_NONBLOCK`. Directories, FIFOs, devices, dangling links,
+only directories as parent components and no symlinked parent component,
+opened with `O_RDONLY|O_NOFOLLOW|O_NONBLOCK`. Directories, FIFOs, devices, dangling links,
 and missing files are rejected. Parent components are checked on the spelling of
 the path as given; a symlinked current working directory is not resolved or
 rejected. The scenario/artifact byte cap is 1,048,576 bytes per document; pin
@@ -149,7 +151,7 @@ Check keys:
 | `nonfinite_numbers` | both documents parsed | `NaN`/`Infinity`, non-finite float, or over-long integer |
 | `work_cap` | both documents passed the structural bounds | depth/node/entry breach or resource exhaustion |
 | `schema` | both roots are objects with the generation schema | any root or schema mismatch |
-| `pins` | every embedded pin exists with matching bytes and digest | a missing pin, byte mismatch, or digest mismatch |
+| `pins` | every embedded pin has valid metadata, exists with matching bytes and digest, and the minimum count is present | missing, non-string, or invalid path/size/digest metadata; insufficient coverage; a missing pin, byte mismatch, or digest mismatch |
 | `contract_pin` | the contract module matches its pinned size and digest | a changed or unreadable module |
 | `generator_hash` | the running generator's SHA-256 was computed | generator read or hash exhaustion |
 | `contribution_contract` | the pinned validator returns no errors | any validator error |
@@ -178,7 +180,16 @@ byte counts and SHA-256 digests. The preflight collects every `*_path` with its
 matching `*_bytes`/`*_sha256` (and the settlement-003 scalar `sha256`/
 `allocation_sha256` through `base_scenario.scenario_id`), strict-reads each one
 under `--repo-root`, and reports missing files, byte mismatches, and digest
-mismatches. Unsafe absolute or `..` pin paths are rejected.
+mismatches. Every pin needs a nonempty string path and a 64-character lowercase
+hex SHA-256; path-style base and retired pins also need a positive integer byte
+size. The settlement-004 legacy scalar form may omit sizes but not digests.
+Unsafe absolute, empty, or `..` pin paths and non-string path metadata are
+rejected as `pins` failures.
+
+The preflight additionally requires at least `2`, `9`, `9`, and `11` pins for
+settlement `004` through `007`, derived from the required contract keys and the
+canonical fixtures, so a scenario that silently loses `base_scenario` or retired
+pins fails `pins` even when the generation validators still accept it.
 
 These files were vendored byte-exactly from the `habitat-resource-sandbox`
 producer checkout so the pins are locally verifiable. They are fixtures only;
@@ -220,8 +231,9 @@ still lets the validator run.
   `check` content drift (`DRIFT`) or a byte-identical receipt with `valid: false`
   (`INVALID`).
 - `2`: usage or unsafe I/O (bad `--repo-root`; a symlink, missing file or
-  missing parent directory, directory, FIFO, device, or byte-cap breach on an
-  input document; unreadable, corrupt, or symlinked `check` receipt; unusable,
+  missing or non-directory parent component, directory, FIFO, device, or
+  byte-cap breach on an input document; unreadable, corrupt, or symlinked
+  `check` receipt; unusable,
   looping, dangling, permission-denied, or unwritable `--out` destination). A
   receipt is still emitted for unsafe input I/O.
 
@@ -240,28 +252,35 @@ receipt.
 
 ## Output destination
 
-An existing regular `--out` file is overwritten in place. An existing symlink or
-non-regular destination is refused. The parent directory must already exist as a
+An existing regular `--out` file is replaced atomically: the receipt is written
+to a same-directory temporary file, flushed with `fsync`, and renamed with
+`os.replace`, so a failed write removes the temporary file and leaves any
+previous destination untouched. On POSIX, permissions are copied from an
+existing destination (`0644` for a new file); `fchmod` is used where available,
+with an `os.chmod` temporary-path fallback elsewhere. A close error after a
+successful replacement does not fail the run. An existing symlink or non-regular
+destination is refused. The parent directory must already exist as a
 directory; a symlinked parent (including a symlink chain) is resolved and
 allowed, while the final output component itself must not be a symlink. A
 relative `--out` always resolves against the current working directory. Output
 bytes are deterministic for the same inputs, generator, contract, and Python
 version. Across interpreters the only tolerated difference is a differing
-nonempty `python_version` tag, which `check` reports and still accepts; the
-literal bytes and digests keep the generating tag.
+`python_version` tag that matches the strict decimal `MAJOR.MINOR.PATCH`
+grammar on both sides, which `check` reports and still accepts; the literal
+bytes and digests keep the generating tag.
 
 ## Canonical receipt digests
 
-Regenerated 2026-12-10 from the canonical pairs with the portable-check
-generator on branch `agy/strict-preflight-001` (agent run; owner review
+Regenerated 2026-12-11 from the canonical pairs with the integrity-hardened
+generator on branch `agy/preflight-integrity-001` (agent run; owner review
 pending). Digests include the emitting `python_version` tag `3.12.3`:
 
 | Receipt | Bytes | SHA-256 |
 | --- | ---: | --- |
-| `examples/settlement-preflight/settlement-004.json` | 2314 | `762fc46ae4057171a870e382fbc94ee353cc9282106baf3d96fee895ec24433c` |
-| `examples/settlement-preflight/settlement-005.json` | 2315 | `5ec2da15c69a7b8dc21971baef80789deb8828c7aa6c9ee96c0e9cde4e52347a` |
-| `examples/settlement-preflight/settlement-006.json` | 2315 | `be3ecfbe2211b75944a4d761a20c4928e0e616551835076a9a9c560738269a5d` |
-| `examples/settlement-preflight/settlement-007.json` | 2318 | `703ad92c420135a914dbf9424a5b7381706cf9671d23dc098d4a7042811229b7` |
+| `examples/settlement-preflight/settlement-004.json` | 2314 | `fbfa8e78de5fb103947cb640e829aaa91c0982f09a44e52c2fb828203ac9a95f` |
+| `examples/settlement-preflight/settlement-005.json` | 2315 | `efb679675ec056bcb0bebf4a9ff53b702687b0709d4b1fb0d2832abe9cfd1382` |
+| `examples/settlement-preflight/settlement-006.json` | 2315 | `4699e465b17d7dc37523e42351ef3261d821de91cfd9d249e4f91e222bc00863` |
+| `examples/settlement-preflight/settlement-007.json` | 2318 | `817cdf9c6f2d2e928ae70dfb99e596a457d09a51afceb156f6bc95428fd06d1b` |
 
 Source artifact digests recorded in those receipts are the pinned
 `operations-contribution.json` digests from `docs/settlement-004.md` through
@@ -281,8 +300,8 @@ bytes.
   the entry bound is reachable first for wide arrays).
 - 4300 integer digits maximum per literal.
 - 20 receipt errors maximum.
-- Symlinked final input files and symlinked input parents are rejected;
-  symlinked output parents are allowed.
+- Symlinked final input files, symlinked input parents, and non-directory input
+  parents are rejected; symlinked output parents are allowed.
 - Identical error strings are deduplicated in first-seen order.
 - Error strings are truncated to 400 characters and aggregate error text is
   capped at 16 KiB with `errors_truncated: true`.

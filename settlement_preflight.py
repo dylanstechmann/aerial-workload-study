@@ -30,6 +30,7 @@ import platform
 import re
 import stat
 import sys
+import tempfile
 from typing import Any
 
 import strict_inputs
@@ -62,12 +63,23 @@ CONTRACT_PINS: dict[str, tuple[int, str]] = {
     "007": (107744, "90c3245a41067833281c309ffb885be0e30c7be7a5256885f92b5f444c2f511e"),
 }
 
+EXPECTED_MIN_PINS: dict[str, int] = {
+    "004": 2,
+    "005": 9,
+    "006": 9,
+    "007": 11,
+}
+
+PIN_SHA256_RE = re.compile(r"[0-9a-f]{64}")
+PYTHON_VERSION_RE = re.compile(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)")
+
 UNSAFE_READ_KINDS = frozenset(
     {
         strict_inputs.KIND_MISSING,
         strict_inputs.KIND_PARENT_MISSING,
         strict_inputs.KIND_SYMLINK,
         strict_inputs.KIND_SYMLINK_PARENT,
+        strict_inputs.KIND_PARENT_NOT_DIR,
         strict_inputs.KIND_NOT_REGULAR,
         strict_inputs.KIND_TOO_LARGE,
         strict_inputs.KIND_READ_ERROR,
@@ -250,83 +262,173 @@ def _bound_errors(errors: list[str]) -> tuple[list[str], bool]:
     return bounded, truncated
 
 
-def _safe_pin_path(repo_root: Path, value: str) -> Path:
-    pure = PurePosixPath(value)
-    if pure.is_absolute() or ".." in pure.parts:
+def _safe_pin_path(repo_root: Path, value: Any) -> Path:
+    if not isinstance(value, str) or not value:
         raise strict_inputs.StrictInputError(
-            value, "pin path is not a safe repo-relative POSIX path", strict_inputs.KIND_OTHER
+            value, "pin path must be a non-empty string", strict_inputs.KIND_PATH
+        )
+    pure = PurePosixPath(value)
+    if not pure.parts or pure.is_absolute() or ".." in pure.parts:
+        raise strict_inputs.StrictInputError(
+            value, "pin path is not a safe repo-relative POSIX path", strict_inputs.KIND_PATH
         )
     return repo_root.joinpath(*pure.parts)
 
 
-def _collect_pins(scenario: dict[str, Any]) -> list[dict[str, Any]]:
+def _add_pin(
+    pins: list[dict[str, Any]],
+    errors: list[str],
+    key: str,
+    path: Any,
+    size: Any,
+    digest: Any,
+    *,
+    size_required: bool,
+) -> None:
+    if path is None:
+        errors.append(f"pin {key}: path metadata is missing")
+        return
+    if not isinstance(path, str):
+        errors.append(f"pin {key}: path metadata must be a string")
+        return
+    pins.append(
+        {
+            "key": key,
+            "path": path,
+            "bytes": size,
+            "sha256": digest,
+            "size_required": size_required,
+        }
+    )
+
+
+def _collect_pins(scenario: dict[str, Any], errors: list[str]) -> list[dict[str, Any]]:
     """Collect every embedded base/retired pin as path plus expected size/digest."""
     pins: list[dict[str, Any]] = []
     base = scenario.get("base_scenario")
-    if isinstance(base, dict):
-        for key, value in base.items():
-            if not key.endswith("_path") or not isinstance(value, str):
+    if not isinstance(base, dict):
+        errors.append("pins: scenario.base_scenario must be an object")
+    else:
+        for key in sorted(base):
+            if not key.endswith("_path"):
                 continue
             prefix = key[: -len("_path")]
             digest_key = "sha256" if key == "scenario_path" else f"{prefix}_sha256"
-            pins.append(
-                {
-                    "key": f"base_scenario.{key}",
-                    "path": value,
-                    "bytes": base.get(f"{prefix}_bytes"),
-                    "sha256": base.get(digest_key),
-                }
+            _add_pin(
+                pins,
+                errors,
+                f"base_scenario.{key}",
+                base.get(key),
+                base.get(f"{prefix}_bytes"),
+                base.get(digest_key),
+                size_required=True,
             )
         if "scenario_path" not in base:
             scenario_id = base.get("scenario_id")
             if isinstance(scenario_id, str) and SCENARIO_ID_RE.fullmatch(scenario_id):
-                pins.append(
-                    {
-                        "key": "base_scenario.sha256",
-                        "path": f"examples/{scenario_id}/scenario.json",
-                        "bytes": base.get("scenario_bytes"),
-                        "sha256": base.get("sha256"),
-                    }
+                _add_pin(
+                    pins,
+                    errors,
+                    "base_scenario.sha256",
+                    f"examples/{scenario_id}/scenario.json",
+                    base.get("scenario_bytes"),
+                    base.get("sha256"),
+                    size_required=False,
                 )
                 if "allocation_sha256" in base:
-                    pins.append(
-                        {
-                            "key": "base_scenario.allocation_sha256",
-                            "path": f"examples/{scenario_id}/allocation/allocation.json",
-                            "bytes": None,
-                            "sha256": base.get("allocation_sha256"),
-                        }
+                    _add_pin(
+                        pins,
+                        errors,
+                        "base_scenario.allocation_sha256",
+                        f"examples/{scenario_id}/allocation/allocation.json",
+                        None,
+                        base.get("allocation_sha256"),
+                        size_required=False,
                     )
+                else:
+                    errors.append(
+                        "pin base_scenario.allocation_sha256: sha256 metadata is missing"
+                    )
+            else:
+                errors.append(
+                    "pins: base_scenario.scenario_id cannot derive legacy scalar pin paths"
+                )
     retired = scenario.get("retired_repos")
-    if isinstance(retired, list):
-        for index, item in enumerate(retired):
-            if not isinstance(item, dict):
-                continue
-            value = item.get("frozen_settlement_004_contribution_path")
-            if not isinstance(value, str):
-                continue
-            pins.append(
-                {
-                    "key": f"retired_repos[{index}].frozen_settlement_004_contribution_path",
-                    "path": value,
-                    "bytes": item.get("frozen_settlement_004_bytes"),
-                    "sha256": item.get("frozen_settlement_004_sha256"),
-                }
-            )
+    if retired is not None:
+        if not isinstance(retired, list):
+            errors.append("pins: scenario.retired_repos must be a list")
+        else:
+            for index, item in enumerate(retired):
+                if not isinstance(item, dict):
+                    errors.append(f"pins: retired_repos[{index}] must be an object")
+                    continue
+                _add_pin(
+                    pins,
+                    errors,
+                    f"retired_repos[{index}].frozen_settlement_004_contribution_path",
+                    item.get("frozen_settlement_004_contribution_path"),
+                    item.get("frozen_settlement_004_bytes"),
+                    item.get("frozen_settlement_004_sha256"),
+                    size_required=True,
+                )
     pins.sort(key=lambda pin: (pin["path"], pin["key"]))
     return pins
 
 
 def _verify_pins(
-    scenario: dict[str, Any], repo_root: Path, checks: dict[str, str], errors: list[str]
+    scenario: dict[str, Any],
+    repo_root: Path,
+    checks: dict[str, str],
+    errors: list[str],
+    settlement: str,
 ) -> tuple[int, int]:
-    """Verify every embedded pin; return (pin count, failure count)."""
-    pins = _collect_pins(scenario)
-    failures = 0
+    """Verify every embedded pin and the minimum pin coverage for the generation."""
+    before = len(errors)
+    pins = _collect_pins(scenario, errors)
+    failures = len(errors) - before
+    minimum = EXPECTED_MIN_PINS.get(settlement, 0)
+    if len(pins) < minimum:
+        failures += 1
+        errors.append(
+            f"pins: insufficient pin coverage for settlement-{settlement} "
+            f"(expected at least {minimum}, found {len(pins)})"
+        )
     for pin in pins:
         display = pin["path"]
+        label = f"pin {display} ({pin['key']})"
         expected_bytes = pin["bytes"]
-        expected_sha = pin["sha256"] if isinstance(pin["sha256"], str) else None
+        expected_sha = pin["sha256"]
+        metadata_ok = True
+        if expected_sha is None:
+            metadata_ok = False
+            failures += 1
+            errors.append(f"{label}: sha256 metadata is missing")
+        elif not isinstance(expected_sha, str):
+            metadata_ok = False
+            failures += 1
+            errors.append(f"{label}: sha256 metadata must be a string")
+        elif PIN_SHA256_RE.fullmatch(expected_sha) is None:
+            metadata_ok = False
+            failures += 1
+            errors.append(f"{label}: sha256 metadata must be a 64-char lowercase hex digest")
+        if expected_bytes is None:
+            if pin["size_required"]:
+                metadata_ok = False
+                failures += 1
+                errors.append(f"{label}: size metadata is missing")
+        elif isinstance(expected_bytes, bool) or not isinstance(expected_bytes, int):
+            metadata_ok = False
+            failures += 1
+            errors.append(
+                f"{label}: max_bytes must be an integer, got "
+                f"{type(expected_bytes).__name__} {expected_bytes!r}"
+            )
+        elif expected_bytes <= 0:
+            metadata_ok = False
+            failures += 1
+            errors.append(f"{label}: max_bytes must be positive, got {expected_bytes}")
+        if not metadata_ok:
+            continue
         cap = expected_bytes if expected_bytes is not None else strict_inputs.MAX_PIN_BYTES
         try:
             path = _safe_pin_path(repo_root, display)
@@ -350,7 +452,7 @@ def _verify_pins(
             failures += 1
             errors.append(f"pin {display}: out of memory while hashing")
             continue
-        if expected_sha is not None and digest != expected_sha:
+        if digest != expected_sha:
             failures += 1
             errors.append(
                 f"pin {display}: sha256 mismatch (expected {expected_sha}, found {digest})"
@@ -554,7 +656,9 @@ def evaluate(
     pin_count = 0
     pin_failures = 0
     if scenario["ok_parse"] and isinstance(scenario["obj"], dict):
-        pin_count, pin_failures = _verify_pins(scenario["obj"], repo_root, checks, errors)
+        pin_count, pin_failures = _verify_pins(
+            scenario["obj"], repo_root, checks, errors, settlement
+        )
 
     scenario_errors: list[str] = []
     if scenario["ok_parse"] and module is not None:
@@ -653,6 +757,23 @@ def serialize_receipt(receipt: dict[str, Any]) -> bytes:
     return (json.dumps(receipt, indent=2, sort_keys=True, allow_nan=False) + "\n").encode("utf-8")
 
 
+def _fsync_directory(parent: Path) -> None:
+    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
+    try:
+        descriptor = os.open(parent, flags)
+    except OSError:
+        return
+    try:
+        os.fsync(descriptor)
+    except OSError:
+        pass
+    finally:
+        try:
+            os.close(descriptor)
+        except OSError:
+            pass
+
+
 def _write_receipt(out_path: Path, receipt: dict[str, Any]) -> None:
     payload = serialize_receipt(receipt)
     raw_parent = out_path.parent
@@ -686,14 +807,31 @@ def _write_receipt(out_path: Path, receipt: dict[str, Any]) -> None:
             raise strict_inputs.StrictInputError(
                 out_path, f"output destination is not a regular file (parent {parent})", strict_inputs.KIND_OUTPUT
             )
-    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
     try:
-        descriptor = os.open(out_path, flags, 0o644)
+        descriptor, temporary = tempfile.mkstemp(
+            dir=parent, prefix=f".{out_path.name}.", suffix=".tmp"
+        )
     except OSError as exc:
         raise strict_inputs.StrictInputError(
-            out_path, f"cannot open output under {parent}: {exc.strerror or exc}", strict_inputs.KIND_OUTPUT
+            out_path,
+            f"cannot create temporary output under {parent}: {exc.strerror or exc}",
+            strict_inputs.KIND_OUTPUT,
         ) from exc
+    temporary_path = Path(temporary)
+    mode = stat.S_IMODE(destination_stat.st_mode) if destination_stat is not None else 0o644
     try:
+        try:
+            fchmod = getattr(os, "fchmod", None)
+            if fchmod is not None:
+                fchmod(descriptor, mode)
+            else:
+                os.chmod(temporary_path, mode)
+        except OSError as exc:
+            raise strict_inputs.StrictInputError(
+                out_path,
+                f"cannot set output permissions under {parent}: {exc.strerror or exc}",
+                strict_inputs.KIND_OUTPUT,
+            ) from exc
         view = memoryview(payload)
         while view:
             try:
@@ -707,13 +845,39 @@ def _write_receipt(out_path: Path, receipt: dict[str, Any]) -> None:
                     out_path, f"short write under {parent}: wrote 0 bytes", strict_inputs.KIND_OUTPUT
                 )
             view = view[written:]
-    finally:
         try:
-            os.close(descriptor)
+            os.fsync(descriptor)
         except OSError as exc:
             raise strict_inputs.StrictInputError(
-                out_path, f"cannot close output under {parent}: {exc.strerror or exc}", strict_inputs.KIND_OUTPUT
+                out_path, f"cannot flush output under {parent}: {exc.strerror or exc}", strict_inputs.KIND_OUTPUT
             ) from exc
+    except BaseException:
+        try:
+            os.close(descriptor)
+        except OSError:
+            pass
+        try:
+            os.unlink(temporary_path)
+        except OSError:
+            pass
+        raise
+    try:
+        os.close(descriptor)
+    except OSError:
+        pass
+    try:
+        os.replace(temporary_path, out_path)
+    except OSError as exc:
+        try:
+            os.unlink(temporary_path)
+        except OSError:
+            pass
+        raise strict_inputs.StrictInputError(
+            out_path,
+            f"cannot replace output under {parent}: {exc.strerror or exc}",
+            strict_inputs.KIND_OUTPUT,
+        ) from exc
+    _fsync_directory(parent)
 
 
 def _emit_verdict(
@@ -797,11 +961,15 @@ def _diff_paths(expected: Any, actual: Any, prefix: str = "", out: list[str] | N
     return out
 
 
+def _is_version_tag(value: Any) -> bool:
+    return isinstance(value, str) and PYTHON_VERSION_RE.fullmatch(value) is not None
+
+
 def _python_version_only_difference(expected: Any, actual: Any) -> bool:
-    """True when the only differing path is a valid nonempty python_version tag."""
+    """True when the only differing path is a strict MAJOR.MINOR.PATCH runtime tag."""
     old = expected.get("python_version") if isinstance(expected, dict) else None
     new = actual.get("python_version") if isinstance(actual, dict) else None
-    if not (isinstance(old, str) and old and isinstance(new, str) and new):
+    if not (_is_version_tag(old) and _is_version_tag(new)):
         return False
     return _diff_paths(expected, actual) == ["python_version"]
 

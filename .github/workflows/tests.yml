@@ -11,11 +11,47 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-24.04
-    container: python:3.11-bookworm
+    container: python:${{ matrix.python-version }}-bookworm
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.9", "3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Byte-compile sources and tests
+        run: python -B -m py_compile *.py tests/*.py
+      - name: Check settlement preflight canonical receipts
+        run: python -B settlement_preflight.py check
+      - name: Check settlement-003 contribution
+        run: python -B settlement_operations_contribution.py check
+      - name: Check settlement-004 contribution
+        run: python -B settlement_004_contribution.py check
+      - name: Check settlement-005 contribution
+        run: python -B settlement_005_contribution.py check
+      - name: Check settlement-006 contribution
+        run: python -B settlement_006_contribution.py check
+      - name: Check settlement-007 contribution
+        run: python -B settlement_007_contribution.py check
+      - name: Check settlement-006 dispatch audit
+        run: python -B settlement_006_dispatch_audit.py check
+      - name: Check settlement-007 dispatch audit
+        run: python -B settlement_007_dispatch_audit.py check
+      - name: Check offline explorer determinism
+        run: python -B build_explorer.py --check
+      - name: Run the test suite
+        run: python -B -m unittest discover -v
+
+  explorer-parity:
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Run the test suite
-        run: python -B -m unittest discover -v
+      - name: Report Node runtime
+        run: node --version
+      - name: Run the Node-enabled explorer test module
+        run: python3 -B -m unittest -v test_explorer

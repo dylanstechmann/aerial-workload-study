@@ -2,9 +2,9 @@
 """Strict regular-file and bounded JSON readers for the additive settlement preflight.
 
 Pure standard library only. Every read rejects a symlinked final component, any
-symlinked parent component, directories, FIFOs, dangling links, devices, missing
-files, and files above the explicit byte cap. JSON parsing rejects invalid
-UTF-8, duplicate object keys, ``NaN``/``Infinity`` constants, non-finite or
+symlinked or non-directory parent component, directories, FIFOs, dangling links,
+devices, missing files, and files above the explicit byte cap. JSON parsing
+rejects invalid UTF-8, duplicate object keys, ``NaN``/``Infinity`` constants, non-finite or
 overflowing float tokens, integer literals longer than 4300 digits, and
 documents above the structural work bounds (nesting depth, total nodes, and
 largest container) before ``json.loads`` runs.
@@ -37,6 +37,7 @@ MAX_CONTAINER_ENTRIES = 20_000
 KIND_OTHER = "other"
 KIND_MISSING = "missing"
 KIND_PARENT_MISSING = "parent_missing"
+KIND_PARENT_NOT_DIR = "parent_not_directory"
 KIND_SYMLINK = "symlink"
 KIND_SYMLINK_PARENT = "symlink_parent"
 KIND_NOT_REGULAR = "not_regular"
@@ -126,6 +127,12 @@ def read_regular_file(path: Path | str, *, max_bytes: int, label: str) -> bytes:
         if stat.S_ISLNK(parent_stat.st_mode):
             raise StrictInputError(
                 path, f"{label} has a symlinked parent component: {parent}", KIND_SYMLINK_PARENT
+            )
+        if not stat.S_ISDIR(parent_stat.st_mode):
+            raise StrictInputError(
+                path,
+                f"{label} has a non-directory parent component: {parent}",
+                KIND_PARENT_NOT_DIR,
             )
 
     final_stat = _lstat(path, label)
