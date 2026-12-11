@@ -25,6 +25,8 @@ jobs:
         run: python -B -m py_compile *.py tests/*.py
       - name: Check settlement preflight canonical receipts
         run: python -B settlement_preflight.py check
+      - name: Check settlement preflight coverage receipts
+        run: python -B settlement_preflight_coverage.py check
       - name: Check settlement-003 contribution
         run: python -B settlement_operations_contribution.py check
       - name: Check settlement-004 contribution

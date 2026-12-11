@@ -1,0 +1,84 @@
+{
+  "artifact": {
+    "bytes": 43824,
+    "path": "examples/settlement-007/multiday-recovery-and-16orbit-leo-audit.json",
+    "pinned_bytes": 43824,
+    "pinned_sha256": "f4b799e715b43a8cdef79fc6171737552a27a78e4d913bdef33d8757844ae4d9",
+    "sha256": "f4b799e715b43a8cdef79fc6171737552a27a78e4d913bdef33d8757844ae4d9"
+  },
+  "artifact_kind": "dispatch-audit",
+  "authorizes": [],
+  "checks": {
+    "artifact_validator": "pass",
+    "byte_cap": "pass",
+    "contract_pin": "pass",
+    "duplicate_keys": "pass",
+    "generator_hash": "pass",
+    "identity_pins": "pass",
+    "no_symlink_parent": "pass",
+    "nonfinite_numbers": "pass",
+    "pins": "pass",
+    "regeneration": "pass",
+    "safety_invariants": "pass",
+    "schema": "pass",
+    "strict_regular_file": "pass",
+    "utf8": "pass",
+    "work_cap": "pass"
+  },
+  "construction_authorized": false,
+  "contract": {
+    "bytes": 107744,
+    "name": "settlement_007_contract.py",
+    "pinned_bytes": 107744,
+    "pinned_sha256": "90c3245a41067833281c309ffb885be0e30c7be7a5256885f92b5f444c2f511e",
+    "sha256": "90c3245a41067833281c309ffb885be0e30c7be7a5256885f92b5f444c2f511e"
+  },
+  "controls_flight": false,
+  "controls_robot": false,
+  "error_count": 0,
+  "errors": [],
+  "errors_truncated": false,
+  "generator": {
+    "name": "settlement_preflight_coverage.py",
+    "sha256": "05ba1693a5eff137415c0c7365c3d4c76f22952b4b37df578327b44412984a1b",
+    "version": "1"
+  },
+  "human_review_still_required": true,
+  "identity_pin_count": 6,
+  "identity_pin_failures": 0,
+  "max_container_entries": 20000,
+  "max_input_bytes": 1048576,
+  "max_json_depth": 64,
+  "max_json_nodes": 100000,
+  "max_pin_bytes": 8388608,
+  "notes": [
+    "additive coverage only; pinned vendored contracts, emit modules, and fixtures are not replaced or modified",
+    "scenario, artifact, base/source identities and embedded pins are verified against the repo root",
+    "contribution receipts and dispatch-audit artifacts are distinct artifact kinds",
+    "synthetic offline bookkeeping only; no physical or gate authorization",
+    "a valid receipt still requires human review"
+  ],
+  "physical_operation_authorized": false,
+  "pin_count": 11,
+  "pin_failures": 0,
+  "python_version": "3.12.3",
+  "repo_root": {
+    "anchored": true,
+    "marker": "settlement_preflight_coverage.py"
+  },
+  "resolves_human_gate": false,
+  "scenario": {
+    "bytes": 16908,
+    "path": "examples/settlement-007/scenario.json",
+    "pinned_bytes": 16908,
+    "pinned_sha256": "c116fd948ed6bd31aa4b4f4145330ab20ae06b77cb656273a021050c145ab475",
+    "sha256": "c116fd948ed6bd31aa4b4f4145330ab20ae06b77cb656273a021050c145ab475"
+  },
+  "schema": "synthetic-aerial-settlement-preflight-coverage/1",
+  "settlement": "007",
+  "site_approved": false,
+  "software_auto_clears_unconfirmed_or_overdue": false,
+  "synthetic": true,
+  "unsafe_io": false,
+  "valid": true
+}
