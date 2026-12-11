@@ -1,0 +1,73 @@
+{
+  "artifact": {
+    "bytes": 13085,
+    "path": "examples/settlement-007/operations-contribution.json",
+    "sha256": "4c3c00ae133e7ec7b0f5ca4d651b405ddf9bf944f275a392b245f6c7edff3703"
+  },
+  "authorizes": [],
+  "checks": {
+    "byte_cap": "pass",
+    "contract_pin": "pass",
+    "contribution_contract": "pass",
+    "duplicate_keys": "pass",
+    "generator_hash": "pass",
+    "no_symlink_parent": "pass",
+    "nonfinite_numbers": "pass",
+    "pins": "pass",
+    "schema": "pass",
+    "strict_regular_file": "pass",
+    "utf8": "pass",
+    "work_cap": "pass"
+  },
+  "construction_authorized": false,
+  "contract": {
+    "bytes": 107744,
+    "name": "settlement_007_contract.py",
+    "pinned_bytes": 107744,
+    "pinned_sha256": "90c3245a41067833281c309ffb885be0e30c7be7a5256885f92b5f444c2f511e",
+    "sha256": "90c3245a41067833281c309ffb885be0e30c7be7a5256885f92b5f444c2f511e"
+  },
+  "controls_flight": false,
+  "controls_robot": false,
+  "error_count": 0,
+  "errors": [],
+  "errors_truncated": false,
+  "generator": {
+    "name": "settlement_preflight.py",
+    "sha256": "e5910c9ffc49b06c7c6e5897276218b0c0520fef27f054091aa6e61908910031",
+    "version": "2"
+  },
+  "human_review_still_required": true,
+  "max_container_entries": 20000,
+  "max_input_bytes": 1048576,
+  "max_json_depth": 64,
+  "max_json_nodes": 100000,
+  "max_pin_bytes": 8388608,
+  "notes": [
+    "additive strict preflight only; pinned vendored contracts and fixtures are not replaced or modified",
+    "embedded base/retired pins and the contract module are verified against the repo root",
+    "synthetic offline bookkeeping only; no physical or gate authorization",
+    "a valid receipt still requires human review"
+  ],
+  "physical_operation_authorized": false,
+  "pin_count": 11,
+  "pin_failures": 0,
+  "python_version": "3.12.3",
+  "repo_root": {
+    "anchored": true,
+    "marker": "settlement_preflight.py"
+  },
+  "resolves_human_gate": false,
+  "scenario": {
+    "bytes": 16908,
+    "path": "examples/settlement-007/scenario.json",
+    "sha256": "c116fd948ed6bd31aa4b4f4145330ab20ae06b77cb656273a021050c145ab475"
+  },
+  "schema": "synthetic-aerial-settlement-preflight/2",
+  "settlement": "007",
+  "site_approved": false,
+  "software_auto_clears_unconfirmed_or_overdue": false,
+  "synthetic": true,
+  "unsafe_io": false,
+  "valid": true
+}

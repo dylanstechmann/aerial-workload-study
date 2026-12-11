@@ -1,0 +1,73 @@
+{
+  "artifact": {
+    "bytes": 11498,
+    "path": "examples/settlement-005/operations-contribution.json",
+    "sha256": "73fe1949bd1e4ccb5e4c871b4a68e727ff6b8c2371bb831e8cee92d29d7040e6"
+  },
+  "authorizes": [],
+  "checks": {
+    "byte_cap": "pass",
+    "contract_pin": "pass",
+    "contribution_contract": "pass",
+    "duplicate_keys": "pass",
+    "generator_hash": "pass",
+    "no_symlink_parent": "pass",
+    "nonfinite_numbers": "pass",
+    "pins": "pass",
+    "schema": "pass",
+    "strict_regular_file": "pass",
+    "utf8": "pass",
+    "work_cap": "pass"
+  },
+  "construction_authorized": false,
+  "contract": {
+    "bytes": 66976,
+    "name": "settlement_005_contract.py",
+    "pinned_bytes": 66976,
+    "pinned_sha256": "e7835fac2ac0c7d4af753f0c92c229546ca0ee2c5e6a015a1b4ac8db3dfd5607",
+    "sha256": "e7835fac2ac0c7d4af753f0c92c229546ca0ee2c5e6a015a1b4ac8db3dfd5607"
+  },
+  "controls_flight": false,
+  "controls_robot": false,
+  "error_count": 0,
+  "errors": [],
+  "errors_truncated": false,
+  "generator": {
+    "name": "settlement_preflight.py",
+    "sha256": "e5910c9ffc49b06c7c6e5897276218b0c0520fef27f054091aa6e61908910031",
+    "version": "2"
+  },
+  "human_review_still_required": true,
+  "max_container_entries": 20000,
+  "max_input_bytes": 1048576,
+  "max_json_depth": 64,
+  "max_json_nodes": 100000,
+  "max_pin_bytes": 8388608,
+  "notes": [
+    "additive strict preflight only; pinned vendored contracts and fixtures are not replaced or modified",
+    "embedded base/retired pins and the contract module are verified against the repo root",
+    "synthetic offline bookkeeping only; no physical or gate authorization",
+    "a valid receipt still requires human review"
+  ],
+  "physical_operation_authorized": false,
+  "pin_count": 9,
+  "pin_failures": 0,
+  "python_version": "3.12.3",
+  "repo_root": {
+    "anchored": true,
+    "marker": "settlement_preflight.py"
+  },
+  "resolves_human_gate": false,
+  "scenario": {
+    "bytes": 15581,
+    "path": "examples/settlement-005/scenario.json",
+    "sha256": "0be359efe13d7fd471f9e825d8a384507638dda0080895e984ff94ad61611217"
+  },
+  "schema": "synthetic-aerial-settlement-preflight/2",
+  "settlement": "005",
+  "site_approved": false,
+  "software_auto_clears_unconfirmed_or_overdue": false,
+  "synthetic": true,
+  "unsafe_io": false,
+  "valid": true
+}

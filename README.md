@@ -35,7 +35,7 @@ Add `--compare-from MINUTE` to an `--as-of` snapshot to see which jobs entered, 
 
 The schema cannot by itself express all relational rules, so the built-in validator additionally enforces ready/completion/evidence ordering, unique scenario and job IDs, known handoffs, unique known prerequisites, and acyclic dependencies. Unexpected or missing fields and malformed top-level values are errors rather than partial reports.
 
-Run `python3 -B -m unittest -v` in this directory to check snapshot boundaries, historical visibility, queue comparisons, queue determinism, delayed evidence, dependency validation, malformed documents, minute limits, the offline OCE adapter, the synthetic survey-evidence provenance adapter, the simulation-only review-decision and batch-rollup modules, and the synthetic `settlement-001`, `settlement-002`, `settlement-003`, `settlement-004`, `settlement-005`, `settlement-006`, and `settlement-007` emitters.
+Run `python3 -B -m unittest -v` in this directory to check snapshot boundaries, historical visibility, queue comparisons, queue determinism, delayed evidence, dependency validation, malformed documents, minute limits, the offline OCE adapter, the synthetic survey-evidence provenance adapter, the simulation-only review-decision and batch-rollup modules, the additive strict settlement preflight, and the synthetic `settlement-001`, `settlement-002`, `settlement-003`, `settlement-004`, `settlement-005`, `settlement-006`, and `settlement-007` emitters.
 
 ## Offline OCE evidence-handoff adapter
 
@@ -200,7 +200,22 @@ Across the 7 sites (`earth-subsurface` and `sky-island` `applicable`; `mars-subs
 ```bash
 python3 -B sensitivity_sweep.py
 python3 -B build_explorer.py --check
+python3 -B settlement_preflight.py check
 ```
+
+## Additive strict settlement preflight
+
+`settlement_preflight.py` is a new additive strict-I/O preflight for the pinned `settlement-004`..`settlement-007` canonical scenario/contribution pairs (agent-run; owner review pending). It reads each pair with `O_NOFOLLOW`, a regular-file `S_ISREG` check, a 1,048,576-byte cap, UTF-8/duplicate-key/nonfinite/overflowing-float/4300-digit-integer rejection, and generation-specific schema pairing, then calls the pinned validators in memory. The vendored contracts and settlement fixtures stay byte-identical. Identical error strings are deduplicated in first-seen order. Invalid content emits a deterministic receipt with `valid: false` and exits 1; unsafe input I/O emits a receipt and exits 2, while an unusable `--out` destination exits 2 without one.
+
+```bash
+python3 -B settlement_preflight.py preflight --settlement 007 \
+  --scenario examples/settlement-007/scenario.json \
+  --artifact examples/settlement-007/operations-contribution.json \
+  --out /tmp/preflight-007.json
+python3 -B settlement_preflight.py check
+```
+
+Canonical receipts live in `examples/settlement-preflight/`; `check` reads them through the same strict regular-file rules and verifies every substantive JSON value exactly. Byte equality is checked first; when the bytes differ but every parsed value matches, only a sole differing nonempty `python_version` tag is warned about and tolerated, so formatting-only drift with equal tags still fails. Literal receipt bytes and digests always include the generating tag, and a missing, `null`, or malformed tag drifts. Symlinked or corrupt receipts print `ERROR`, substantive drift prints `DRIFT`, and a `valid: false` baseline prints `INVALID`; all exit 1. See `docs/settlement-preflight.md` for receipt fields, digests, checks, exit codes, limits, and non-claims.
 
 ## Synthetic and safety boundary
 

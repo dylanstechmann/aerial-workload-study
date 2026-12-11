@@ -1,0 +1,109 @@
+{
+  "capabilities": [],
+  "dependencies": [
+    {
+      "on_repo": "geroscience-compound-atlas",
+      "reason": "Downstream evidence-graded compound catalog; senescence-module-score scores transcriptome tables only and explicitly defers molecule ranking and compound evidence questions to geroscience-compound-atlas."
+    },
+    {
+      "on_repo": "habitat-resource-sandbox",
+      "reason": "Canonical settlement-004 9-site 20-repo scenario contract (settlement-operations-scenario/2), vendored settlement_004_contract.py validator, and crew capacity baselines for S3_crew_judgement_only cohort specificity audits across the 7 crewed research sites."
+    },
+    {
+      "on_repo": "regen-workbench",
+      "reason": "Research Desk software-agent execution (S0_software_only) and frozen-evaluation plan/receipt binding (studies/senescence-endothelial-challenge) for GSE160356 evaluation_receipt.json and cross-study evidence indexing."
+    }
+  ],
+  "disclaimer": "AI-assisted personal hobby and learning operations and longevity contribution for senescence-module-score (settlement-004, zone_id: medical-research). Credits Saul et al., Nature Communications 2022 (doi:10.1038/s41467-022-32552-1) for the published 125-gene SenMayo symbol list while explicitly distinguishing this repository's Seurat-style control-bin expression average from the paper's GSEA procedure, alongside a custom_unverified 55-gene SASP-oriented panel (not a source-transcribed Coppé signature) and source-pinned MSigDB C2 2025.1.Hs Fridman sets (CC BY 4.0). Preserves both public-cohort outcomes: the narrow prespecified GSE160356 retinal endothelial pass and the prespecified GSE268487 LF1 fibroblast quiescent-over-senescent source-label ranking failure. All weekly task hours and longevity links are synthetic, illustrative, or correlative software readouts only (declared_assumption / in_silico_model / E1_in_vitro_or_correlative). Makes no biological-age, diagnostic, senolytic, therapeutic, rejuvenation, clinical, wet-lab protocol, flight, or habitation readiness claim. BG-001..015 remain UNRESOLVED, sustainability remains not_assessed, physical_flight_ready remains false, and habitability_assessed remains false.",
+  "gates": [
+    "Method boundary: computes a Seurat-style control-bin expression average for the 125-gene SenMayo symbol list (Saul et al. 2022, doi:10.1038/s41467-022-32552-1), NOT the paper's GSEA procedure; CDKN1A and CDKN2A remain optional orthogonal z-scores outside SenMayo.",
+    "Scoring integrity invariants: 60% minimum gene-coverage refusal, finite-value and unique-symbol checks, and strict training-row-only control fitting (--train-samples / --fit-artifact) must remain enforced to prevent held-out cohort leakage.",
+    "Negative-control disclosure: the prespecified GSE268487 LF1 fibroblast source-label ranking failure (SenMayo directional AUROC 0.000, mean difference -0.4125; SASP AUROC 0.000, mean difference -0.7971) is NOT cancelled by the narrow GSE160356 retinal endothelial pass (3 libraries per condition, passage confounded, CDKN1A not rising, and targeted removal showing late-passage ranking rests on ~10 genes).",
+    "Custom-panel provenance boundary: SASP (55 genes, 54 overlapping SenMayo) and legacy Fridman (66 genes) remain custom_unverified and are never substituted for source-transcribed Coppé or MSigDB C2 2025.1.Hs FRIDMAN_SENESCENCE_UP/DN sets (CC BY 4.0).",
+    "Non-clinical and compound boundary: synthetic demo Cohen's d (~34.9 vs random ~0.29) is a software check only; makes no biological-age, diagnostic, senolytic, therapeutic, or rejuvenation claim, and does not rank molecules (defer compound questions to geroscience-compound-atlas).",
+    "Operations & settlement-004 gates: weekly task hours (2 h/wk S0 software runs, 1 h/wk S3 human cohort audit) are synthetic illustrative declared_assumption values across the 7 crewed research sites (including comparative_transit_ledger deep-space-ship); BG-001..015 remain UNRESOLVED, sustainability remains not_assessed, physical_flight_ready=false, habitability_assessed=false, and owner review is pending."
+  ],
+  "generated_by": "PYTHONPATH=src python3 -B -m senescore.cli emit-settlement-004 --out examples/settlement-004/operations-contribution.json",
+  "longevity_links": [
+    {
+      "approach": "in_vitro_models",
+      "description": "Project-curated custom 55-gene SASP-oriented inflammatory secretory expression panel (src/senescore/genes.py, source_status custom_unverified; not a source-transcribed Coppé signature) scored via Seurat-style control-bin averaging on public transcriptomic cohorts. Evaluated descriptively on GSE160356 endothelial libraries (validation/GSE160356/results.json; late-passage vs early-passage mean difference +0.158, directional AUROC 0.889; etoposide vs early-passage +0.377, AUROC 1.000) and GSE268487 LF1 fibroblasts (validation/GSE268487/results.json; senescent-minus-quiescent mean difference -0.7971, directional AUROC 0.000, where authors reported inflammatory/SASP enrichment in nominally quiescent libraries). Shares 54 of 55 genes with SenMayo (Pearson r=0.902 in GSE160356 and r=0.990 in GSE268487), so panel agreement is not independent assay confirmation. Correlative software readout only; makes no inflammatory diagnostic, therapeutic, or rejuvenation claim.",
+      "evidence_depth": "E1_in_vitro_or_correlative",
+      "evidence_level": "in_silico_model",
+      "hallmarks": [
+        "chronic_inflammation"
+      ],
+      "link_id": "senescence-module-score:sasp-custom-panel-inflammatory-secretory-score",
+      "source_ref": "validation/GSE160356/results.json"
+    },
+    {
+      "approach": "in_vitro_models",
+      "description": "SenMayo 125-gene symbol list (Saul et al., Nature Communications 2022, doi:10.1038/s41467-022-32552-1) scored via Seurat-style control-bin expression averaging (not the paper's GSEA procedure) with 60% minimum gene-coverage refusal and optional orthogonal CDKN1A/CDKN2A z-scores. Checked on two public in-vitro RNA-seq cohorts: GSE160356 human retinal microvascular endothelial cells (validation/GSE160356/results.json; narrow prespecified pass with directional AUROC 1.000 for late-passage +0.177 and AUROC 1.000 for etoposide +0.275 vs early passage, 3 libraries/condition, passage confounded, CDKN1A not rising, and targeted removal showing late-passage ranking rests on ~10 genes) and GSE268487 human LF1 lung fibroblasts (validation/GSE268487/results.json; prespecified source-label ranking failure where all three quiescent libraries scored above all three senescent libraries, directional AUROC 0.000, senescent-minus-quiescent mean difference -0.4125). Correlative transcriptomic expression score only; not a biological-age clock, senescence assay substitute, senolytic readout, or clinical diagnostic.",
+      "evidence_depth": "E1_in_vitro_or_correlative",
+      "evidence_level": "in_silico_model",
+      "hallmarks": [
+        "cellular_senescence"
+      ],
+      "link_id": "senescence-module-score:senmayo-control-bin-senescence-expression-score",
+      "source_ref": "validation/GSE160356/results.json"
+    }
+  ],
+  "longevity_note": "Covers only cellular_senescence (SenMayo 125-gene control-bin score; Saul et al. 2022, doi:10.1038/s41467-022-32552-1) and chronic_inflammation (custom 55-gene SASP-oriented secretory panel, not a source-transcribed Coppé signature), both graded in_silico_model / E1_in_vitro_or_correlative. Local fit dumps under artifacts/GSE160356/ and artifacts/GSE268487/ are gitignored per repository policy, so longevity_links reference git-tracked validation/GSE160356/results.json while explicitly disclosing both GSE160356 fragility limits and the GSE268487 quiescent-fibroblast source-label ranking failure (validation/GSE268487/results.json). The remaining 10 López-Otín et al. (2023) aging hallmarks are intentionally omitted; molecule ranking is out of scope and deferred to geroscience-compound-atlas.",
+  "repo": "senescence-module-score",
+  "scenario_id": "settlement-004",
+  "scenario_sha256": "a6294aebab8d506ac3039c3cfb3256060952581cf8ce54d9908264246b12846b",
+  "schema": "operations-contribution/2",
+  "tasks": [
+    {
+      "hours_per_week": "2",
+      "longevity_hallmarks": [
+        "cellular_senescence",
+        "chronic_inflammation"
+      ],
+      "required_skills": [
+        "data_review_evidence"
+      ],
+      "safety_class": "S0_software_only",
+      "site_ids": [
+        "deep-space-ship",
+        "earth-subsurface",
+        "earth-underwater",
+        "mars-subsurface",
+        "moon-subsurface",
+        "orbital-station",
+        "sky-island"
+      ],
+      "source_ref": "src/senescore/cli.py",
+      "status": "declared_assumption",
+      "task_id": "senescence-module-score:automated-senmayo-sasp-control-bin-scoring",
+      "title": "Automated SenMayo 125-gene and custom 55-gene SASP control-bin scoring runs with training-only fit artifacts and 60% coverage enforcement",
+      "zone_id": "medical-research"
+    },
+    {
+      "hours_per_week": "1",
+      "longevity_hallmarks": [
+        "cellular_senescence",
+        "chronic_inflammation"
+      ],
+      "required_skills": [
+        "data_review_evidence"
+      ],
+      "safety_class": "S3_crew_judgement_only",
+      "site_ids": [
+        "deep-space-ship",
+        "earth-subsurface",
+        "earth-underwater",
+        "mars-subsurface",
+        "moon-subsurface",
+        "orbital-station",
+        "sky-island"
+      ],
+      "source_ref": "DATA_SOURCES.md",
+      "status": "declared_assumption",
+      "task_id": "senescence-module-score:human-public-cohort-specificity-and-negative-control-audit",
+      "title": "Human public-cohort specificity, negative-control, and non-diagnostic boundary audit (GSE160356 and GSE268487)",
+      "zone_id": "medical-research"
+    }
+  ],
+  "zone_id": "medical-research"
+}

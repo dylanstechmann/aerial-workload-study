@@ -1,0 +1,728 @@
+{
+  "building_gates_status": "BG-001..015 UNRESOLVED",
+  "disclaimer": "AI-assisted personal hobby and learning shared-bus electrical closure study (settlement-006; agent-run analysis; owner review pending). Built programmatically from frozen examples/settlement-005/allocation/allocation.json, frozen examples/settlement-002/balance/multisite-balance.json, and examples/shared-bus-profiles.json without modifying any upstream artifact. All CEA dehumidification/LED splits, LED efficacy targets, +8% thermal-rejection coupling factors, fission/PV/umbilical sizing estimates, dark-period battery masses, and dimensionless womb support-interface exports are synthetic and illustrative. BG-001..015 remain UNRESOLVED, sustainability remains not_assessed, habitability_assessed remains false, and physical_flight_ready remains false. No construction, habitation, life-support, electrical, nuclear, agronomic, or clinical readiness is claimed.",
+  "generated_by": "python3 -B shared_bus_closure_study.py emit --out examples/settlement-006/habitat-bus-closure-study.json --csv-out examples/settlement-006/habitat-bus-closure-study.csv --womb-out examples/settlement-006/habitat-bus-closure-womb-input.json",
+  "habitability_assessed": false,
+  "model_parameters": {
+    "cea_1x_dehumidification_kwh_per_day": "360",
+    "cea_1x_leds_kwh_per_day": "183.6",
+    "cea_1x_other_indoor_kwh_per_day": "241",
+    "cea_indoor_1x_total_kwh_per_day": "784.6",
+    "led_baseline_efficacy_umol_per_j": "2.4",
+    "led_target_efficacies_umol_per_j": [
+      "3",
+      "3.5",
+      "4"
+    ],
+    "parameter_status": "declared_assumption",
+    "storage_discharge_efficiency": "0.9",
+    "storage_pack_specific_energy_kwh_per_kg": "0.2",
+    "storage_usable_dod": "0.8",
+    "thermal_rejection_coupling_kwh_per_kwh": "0.08"
+  },
+  "owner_review_status": "pending",
+  "physical_flight_ready": false,
+  "scenario_id": "settlement-006",
+  "schema": "habitat-bus-closure-study/1",
+  "sites": [
+    {
+      "baseline_electrical_kwh_per_day": {
+        "active_14_repo_adjusted_demand": "976.402514",
+        "active_14_repo_adjusted_net": "-832.402514",
+        "frozen_settlement_002_demand": "988.650014",
+        "pruned_retired_demand": "12.2475",
+        "supply": "144",
+        "uncoupled_deficit": "832.402514"
+      },
+      "cea_scale_factor": "1",
+      "demand_decomposition_kwh_per_day": {
+        "active_repo_breakdown": {
+          "bioprinting-workbench": "4.701548",
+          "follow-me-drone-agent": "0.250729",
+          "habitat-resource-sandbox": "120",
+          "humanoid-robotics": "20.380952",
+          "open-construction-equipment": "14.030952",
+          "regen-workbench": "1.41",
+          "rural-florida-agriculture": "811.933333",
+          "uniStemCourseSimulators": "3.695"
+        },
+        "cea_dehumidification": "360",
+        "cea_dehumidification_share_of_deficit_pct": "43.248308",
+        "cea_dehumidification_share_of_demand_pct": "36.87004",
+        "cea_leds": "183.6",
+        "cea_leds_share_of_deficit_pct": "22.056637",
+        "cea_leds_share_of_demand_pct": "18.803721",
+        "cea_machinery_or_indoor_humanoid_residual": "27.333333",
+        "cea_other_indoor_pumps_controls_coldroom": "241",
+        "cea_total_farm_repo": "811.933333",
+        "habitat_base_life_support": "120",
+        "other_active_repos_subtotal": "44.469181"
+      },
+      "generation_and_storage_sizing": {
+        "converged_thermal_incremental_continuous_kwe": "38.221128",
+        "coupled_incremental_continuous_kwe": "37.938113",
+        "coupled_total_continuous_kwe": "43.938113",
+        "dark_period_hours": "24",
+        "dark_period_label": "24h_terrestrial_grid_or_weather_outage_buffer",
+        "dark_period_li_ion_pack_mass_kg": "7323.018855",
+        "dark_period_nameplate_storage_kwh": "1464.603771",
+        "dark_period_usable_storage_kwh": "1054.514715",
+        "generation_trade_note": "Terrestrial subsurface site can close 37.94 kWe incremental (+8% thermal) via grid tie, geothermal/micro-CHP, or hybrid PV + 24h storage without space-launch mass constraints.",
+        "post_led_4p0_incremental_continuous_kwe": "34.633313",
+        "post_led_4p0_total_continuous_kwe": "40.633313",
+        "primary_generation_architecture": "terrestrial_grid_geothermal_or_microreactor_plus_24h_battery",
+        "uncoupled_incremental_continuous_kwe": "34.683438"
+      },
+      "habitat_archetype": "earth-bunker",
+      "is_enclosed_habitat": true,
+      "led_efficacy_levers": [
+        {
+          "coupled_deficit_closed_pct": "4.355514",
+          "direct_electrical_savings_kwh_per_day": "36.72",
+          "led_power_reduction_pct": "20",
+          "remaining_coupled_deficit_kwh_per_day": "870.857115",
+          "remaining_uncoupled_deficit_kwh_per_day": "795.682514",
+          "target_efficacy_umol_per_j": "3",
+          "thermal_coupled_savings_kwh_per_day": "39.6576",
+          "uncoupled_deficit_closed_pct": "4.411327"
+        },
+        {
+          "coupled_deficit_closed_pct": "6.84438",
+          "direct_electrical_savings_kwh_per_day": "57.702857",
+          "led_power_reduction_pct": "31.428571",
+          "remaining_coupled_deficit_kwh_per_day": "848.195629",
+          "remaining_uncoupled_deficit_kwh_per_day": "774.699657",
+          "target_efficacy_umol_per_j": "3.5",
+          "thermal_coupled_savings_kwh_per_day": "62.319086",
+          "uncoupled_deficit_closed_pct": "6.932086"
+        },
+        {
+          "coupled_deficit_closed_pct": "8.711029",
+          "direct_electrical_savings_kwh_per_day": "73.44",
+          "led_power_reduction_pct": "40",
+          "remaining_coupled_deficit_kwh_per_day": "831.199515",
+          "remaining_uncoupled_deficit_kwh_per_day": "758.962514",
+          "target_efficacy_umol_per_j": "4",
+          "thermal_coupled_savings_kwh_per_day": "79.3152",
+          "uncoupled_deficit_closed_pct": "8.822655"
+        }
+      ],
+      "site_id": "earth-subsurface",
+      "thermal_rejection_coupling": {
+        "converged_fixed_point_deficit_kwh_per_day": "917.30708",
+        "converged_fixed_point_demand_kwh_per_day": "1061.30708",
+        "coupled_deficit_kwh_per_day": "910.514715",
+        "coupled_net_kwh_per_day": "-910.514715",
+        "coupled_total_demand_kwh_per_day": "1054.514715",
+        "coupling_kwh_per_rejected_kwh": "0.08",
+        "first_order_thermal_overhead_kwh_per_day": "78.112201"
+      }
+    },
+    {
+      "baseline_electrical_kwh_per_day": {
+        "active_14_repo_adjusted_demand": "948.390716",
+        "active_14_repo_adjusted_net": "-828.390716",
+        "frozen_settlement_002_demand": "955.379466",
+        "pruned_retired_demand": "6.98875",
+        "supply": "120",
+        "uncoupled_deficit": "828.390716"
+      },
+      "cea_scale_factor": "1",
+      "demand_decomposition_kwh_per_day": {
+        "active_repo_breakdown": {
+          "bioprinting-workbench": "4.626907",
+          "follow-me-drone-agent": "0",
+          "habitat-resource-sandbox": "120",
+          "humanoid-robotics": "15.047619",
+          "open-construction-equipment": "18.01119",
+          "regen-workbench": "1.41",
+          "rural-florida-agriculture": "785.6",
+          "uniStemCourseSimulators": "3.695"
+        },
+        "cea_dehumidification": "360",
+        "cea_dehumidification_share_of_deficit_pct": "43.457754",
+        "cea_dehumidification_share_of_demand_pct": "37.959039",
+        "cea_leds": "183.6",
+        "cea_leds_share_of_deficit_pct": "22.163455",
+        "cea_leds_share_of_demand_pct": "19.35911",
+        "cea_machinery_or_indoor_humanoid_residual": "1",
+        "cea_other_indoor_pumps_controls_coldroom": "241",
+        "cea_total_farm_repo": "785.6",
+        "habitat_base_life_support": "120",
+        "other_active_repos_subtotal": "42.790716"
+      },
+      "generation_and_storage_sizing": {
+        "converged_thermal_incremental_continuous_kwe": "37.952478",
+        "coupled_incremental_continuous_kwe": "37.677582",
+        "coupled_total_continuous_kwe": "42.677582",
+        "dark_period_hours": "354",
+        "dark_period_label": "354h_lunar_night_dark_period",
+        "dark_period_li_ion_pack_mass_kg": "104915.722958",
+        "dark_period_nameplate_storage_kwh": "20983.144592",
+        "dark_period_usable_storage_kwh": "15107.864106",
+        "generation_trade_note": "354h lunar night requires ~15.1 MWh usable (~21.0 MWh nameplate, ~105 t Li-ion) for PV+battery closure; continuous ~36-38 kWe incremental (~42.7 kWe gross, FSP-class) fission strongly dominates.",
+        "post_led_4p0_incremental_continuous_kwe": "34.372782",
+        "post_led_4p0_total_continuous_kwe": "39.372782",
+        "primary_generation_architecture": "continuous_surface_fission_36_to_38kwe_class_vs_pv_battery",
+        "uncoupled_incremental_continuous_kwe": "34.51628"
+      },
+      "habitat_archetype": "lunar-lava-tube",
+      "is_enclosed_habitat": true,
+      "led_efficacy_levers": [
+        {
+          "coupled_deficit_closed_pct": "4.385632",
+          "direct_electrical_savings_kwh_per_day": "36.72",
+          "led_power_reduction_pct": "20",
+          "remaining_coupled_deficit_kwh_per_day": "864.604373",
+          "remaining_uncoupled_deficit_kwh_per_day": "791.670716",
+          "target_efficacy_umol_per_j": "3",
+          "thermal_coupled_savings_kwh_per_day": "39.6576",
+          "uncoupled_deficit_closed_pct": "4.432691"
+        },
+        {
+          "coupled_deficit_closed_pct": "6.891707",
+          "direct_electrical_savings_kwh_per_day": "57.702857",
+          "led_power_reduction_pct": "31.428571",
+          "remaining_coupled_deficit_kwh_per_day": "841.942888",
+          "remaining_uncoupled_deficit_kwh_per_day": "770.687859",
+          "target_efficacy_umol_per_j": "3.5",
+          "thermal_coupled_savings_kwh_per_day": "62.319086",
+          "uncoupled_deficit_closed_pct": "6.965657"
+        },
+        {
+          "coupled_deficit_closed_pct": "8.771263",
+          "direct_electrical_savings_kwh_per_day": "73.44",
+          "led_power_reduction_pct": "40",
+          "remaining_coupled_deficit_kwh_per_day": "824.946773",
+          "remaining_uncoupled_deficit_kwh_per_day": "754.950716",
+          "target_efficacy_umol_per_j": "4",
+          "thermal_coupled_savings_kwh_per_day": "79.3152",
+          "uncoupled_deficit_closed_pct": "8.865382"
+        }
+      ],
+      "site_id": "moon-subsurface",
+      "thermal_rejection_coupling": {
+        "converged_fixed_point_deficit_kwh_per_day": "910.859474",
+        "converged_fixed_point_demand_kwh_per_day": "1030.859474",
+        "coupled_deficit_kwh_per_day": "904.261973",
+        "coupled_net_kwh_per_day": "-904.261973",
+        "coupled_total_demand_kwh_per_day": "1024.261973",
+        "coupling_kwh_per_rejected_kwh": "0.08",
+        "first_order_thermal_overhead_kwh_per_day": "75.871257"
+      }
+    },
+    {
+      "baseline_electrical_kwh_per_day": {
+        "active_14_repo_adjusted_demand": "948.217892",
+        "active_14_repo_adjusted_net": "-828.217892",
+        "frozen_settlement_002_demand": "955.206642",
+        "pruned_retired_demand": "6.98875",
+        "supply": "120",
+        "uncoupled_deficit": "828.217892"
+      },
+      "cea_scale_factor": "1",
+      "demand_decomposition_kwh_per_day": {
+        "active_repo_breakdown": {
+          "bioprinting-workbench": "4.555473",
+          "follow-me-drone-agent": "0.003134",
+          "habitat-resource-sandbox": "120",
+          "humanoid-robotics": "16.485714",
+          "open-construction-equipment": "16.468571",
+          "regen-workbench": "1.41",
+          "rural-florida-agriculture": "785.6",
+          "uniStemCourseSimulators": "3.695"
+        },
+        "cea_dehumidification": "360",
+        "cea_dehumidification_share_of_deficit_pct": "43.466822",
+        "cea_dehumidification_share_of_demand_pct": "37.965957",
+        "cea_leds": "183.6",
+        "cea_leds_share_of_deficit_pct": "22.168079",
+        "cea_leds_share_of_demand_pct": "19.362638",
+        "cea_machinery_or_indoor_humanoid_residual": "1",
+        "cea_other_indoor_pumps_controls_coldroom": "241",
+        "cea_total_farm_repo": "785.6",
+        "habitat_base_life_support": "120",
+        "other_active_repos_subtotal": "42.617892"
+      },
+      "generation_and_storage_sizing": {
+        "converged_thermal_incremental_continuous_kwe": "37.944651",
+        "coupled_incremental_continuous_kwe": "37.669805",
+        "coupled_total_continuous_kwe": "42.669805",
+        "dark_period_hours": "192",
+        "dark_period_label": "192h_martian_dust_storm_dark_period",
+        "dark_period_li_ion_pack_mass_kg": "56893.07352",
+        "dark_period_nameplate_storage_kwh": "11378.614704",
+        "dark_period_usable_storage_kwh": "8192.602587",
+        "generation_trade_note": "192h dust-storm blackout requires ~8.19 MWh usable (~11.4 MWh nameplate, ~56.9 t Li-ion) plus dust-derated PV; continuous ~36-38 kWe incremental (~42.7 kWe gross) fission strongly dominates.",
+        "post_led_4p0_incremental_continuous_kwe": "34.365005",
+        "post_led_4p0_total_continuous_kwe": "39.365005",
+        "primary_generation_architecture": "continuous_surface_fission_36_to_38kwe_class_vs_pv_battery",
+        "uncoupled_incremental_continuous_kwe": "34.509079"
+      },
+      "habitat_archetype": "mars-regolith-bunker",
+      "is_enclosed_habitat": true,
+      "led_efficacy_levers": [
+        {
+          "coupled_deficit_closed_pct": "4.386537",
+          "direct_electrical_savings_kwh_per_day": "36.72",
+          "led_power_reduction_pct": "20",
+          "remaining_coupled_deficit_kwh_per_day": "864.417723",
+          "remaining_uncoupled_deficit_kwh_per_day": "791.497892",
+          "target_efficacy_umol_per_j": "3",
+          "thermal_coupled_savings_kwh_per_day": "39.6576",
+          "uncoupled_deficit_closed_pct": "4.433616"
+        },
+        {
+          "coupled_deficit_closed_pct": "6.89313",
+          "direct_electrical_savings_kwh_per_day": "57.702857",
+          "led_power_reduction_pct": "31.428571",
+          "remaining_coupled_deficit_kwh_per_day": "841.756238",
+          "remaining_uncoupled_deficit_kwh_per_day": "770.515035",
+          "target_efficacy_umol_per_j": "3.5",
+          "thermal_coupled_savings_kwh_per_day": "62.319086",
+          "uncoupled_deficit_closed_pct": "6.967111"
+        },
+        {
+          "coupled_deficit_closed_pct": "8.773074",
+          "direct_electrical_savings_kwh_per_day": "73.44",
+          "led_power_reduction_pct": "40",
+          "remaining_coupled_deficit_kwh_per_day": "824.760123",
+          "remaining_uncoupled_deficit_kwh_per_day": "754.777892",
+          "target_efficacy_umol_per_j": "4",
+          "thermal_coupled_savings_kwh_per_day": "79.3152",
+          "uncoupled_deficit_closed_pct": "8.867232"
+        }
+      ],
+      "site_id": "mars-subsurface",
+      "thermal_rejection_coupling": {
+        "converged_fixed_point_deficit_kwh_per_day": "910.671622",
+        "converged_fixed_point_demand_kwh_per_day": "1030.671622",
+        "coupled_deficit_kwh_per_day": "904.075323",
+        "coupled_net_kwh_per_day": "-904.075323",
+        "coupled_total_demand_kwh_per_day": "1024.075323",
+        "coupling_kwh_per_rejected_kwh": "0.08",
+        "first_order_thermal_overhead_kwh_per_day": "75.857431"
+      }
+    },
+    {
+      "baseline_electrical_kwh_per_day": {
+        "active_14_repo_adjusted_demand": "610.279036",
+        "active_14_repo_adjusted_net": "-478.279036",
+        "frozen_settlement_002_demand": "617.267786",
+        "pruned_retired_demand": "6.98875",
+        "supply": "132",
+        "uncoupled_deficit": "478.279036"
+      },
+      "cea_scale_factor": "0.5",
+      "demand_decomposition_kwh_per_day": {
+        "active_repo_breakdown": {
+          "bioprinting-workbench": "3.474036",
+          "follow-me-drone-agent": "0",
+          "habitat-resource-sandbox": "192",
+          "humanoid-robotics": "12",
+          "open-construction-equipment": "4.9",
+          "regen-workbench": "1.41",
+          "rural-florida-agriculture": "392.8",
+          "uniStemCourseSimulators": "3.695"
+        },
+        "cea_dehumidification": "180",
+        "cea_dehumidification_share_of_deficit_pct": "37.634934",
+        "cea_dehumidification_share_of_demand_pct": "29.494705",
+        "cea_leds": "91.8",
+        "cea_leds_share_of_deficit_pct": "19.193816",
+        "cea_leds_share_of_demand_pct": "15.042299",
+        "cea_machinery_or_indoor_humanoid_residual": "0.5",
+        "cea_other_indoor_pumps_controls_coldroom": "120.5",
+        "cea_total_farm_repo": "392.8",
+        "habitat_base_life_support": "192",
+        "other_active_repos_subtotal": "25.479036"
+      },
+      "generation_and_storage_sizing": {
+        "converged_thermal_incremental_continuous_kwe": "22.139449",
+        "coupled_incremental_continuous_kwe": "21.962557",
+        "coupled_total_continuous_kwe": "27.462557",
+        "dark_period_hours": "48",
+        "dark_period_label": "48h_surface_umbilical_storm_interruption",
+        "dark_period_li_ion_pack_mass_kg": "9154.18554",
+        "dark_period_nameplate_storage_kwh": "1830.837108",
+        "dark_period_usable_storage_kwh": "1318.202718",
+        "generation_trade_note": "Surface umbilical cable closes 21.96 kWe incremental (+8% thermal) directly, paired with ~1.32 MWh usable (~1.83 MWh nameplate) subsea battery buffer for 48h storm umbilical disconnects.",
+        "post_led_4p0_incremental_continuous_kwe": "20.310157",
+        "post_led_4p0_total_continuous_kwe": "25.810157",
+        "primary_generation_architecture": "subsea_surface_umbilical_cable_plus_48h_backup_battery",
+        "uncoupled_incremental_continuous_kwe": "19.928293"
+      },
+      "habitat_archetype": "underwater-habitat",
+      "is_enclosed_habitat": true,
+      "led_efficacy_levers": [
+        {
+          "coupled_deficit_closed_pct": "3.761857",
+          "direct_electrical_savings_kwh_per_day": "18.36",
+          "led_power_reduction_pct": "20",
+          "remaining_coupled_deficit_kwh_per_day": "507.272559",
+          "remaining_uncoupled_deficit_kwh_per_day": "459.919036",
+          "target_efficacy_umol_per_j": "3",
+          "thermal_coupled_savings_kwh_per_day": "19.8288",
+          "uncoupled_deficit_closed_pct": "3.838763"
+        },
+        {
+          "coupled_deficit_closed_pct": "5.91149",
+          "direct_electrical_savings_kwh_per_day": "28.851429",
+          "led_power_reduction_pct": "31.428571",
+          "remaining_coupled_deficit_kwh_per_day": "495.941816",
+          "remaining_uncoupled_deficit_kwh_per_day": "449.427607",
+          "target_efficacy_umol_per_j": "3.5",
+          "thermal_coupled_savings_kwh_per_day": "31.159543",
+          "uncoupled_deficit_closed_pct": "6.032342"
+        },
+        {
+          "coupled_deficit_closed_pct": "7.523714",
+          "direct_electrical_savings_kwh_per_day": "36.72",
+          "led_power_reduction_pct": "40",
+          "remaining_coupled_deficit_kwh_per_day": "487.443759",
+          "remaining_uncoupled_deficit_kwh_per_day": "441.559036",
+          "target_efficacy_umol_per_j": "4",
+          "thermal_coupled_savings_kwh_per_day": "39.6576",
+          "uncoupled_deficit_closed_pct": "7.677527"
+        }
+      ],
+      "site_id": "earth-underwater",
+      "thermal_rejection_coupling": {
+        "converged_fixed_point_deficit_kwh_per_day": "531.346778",
+        "converged_fixed_point_demand_kwh_per_day": "663.346778",
+        "coupled_deficit_kwh_per_day": "527.101359",
+        "coupled_net_kwh_per_day": "-527.101359",
+        "coupled_total_demand_kwh_per_day": "659.101359",
+        "coupling_kwh_per_rejected_kwh": "0.08",
+        "first_order_thermal_overhead_kwh_per_day": "48.822323"
+      }
+    },
+    {
+      "baseline_electrical_kwh_per_day": {
+        "active_14_repo_adjusted_demand": "311.047819",
+        "active_14_repo_adjusted_net": "-207.047819",
+        "frozen_settlement_002_demand": "318.036569",
+        "pruned_retired_demand": "6.98875",
+        "supply": "104",
+        "uncoupled_deficit": "207.047819"
+      },
+      "cea_scale_factor": "0.25",
+      "demand_decomposition_kwh_per_day": {
+        "active_repo_breakdown": {
+          "bioprinting-workbench": "3.867819",
+          "follow-me-drone-agent": "0",
+          "habitat-resource-sandbox": "96",
+          "humanoid-robotics": "6",
+          "open-construction-equipment": "3.675",
+          "regen-workbench": "1.41",
+          "rural-florida-agriculture": "196.4",
+          "uniStemCourseSimulators": "3.695"
+        },
+        "cea_dehumidification": "90",
+        "cea_dehumidification_share_of_deficit_pct": "43.468219",
+        "cea_dehumidification_share_of_demand_pct": "28.934458",
+        "cea_leds": "45.9",
+        "cea_leds_share_of_deficit_pct": "22.168792",
+        "cea_leds_share_of_demand_pct": "14.756573",
+        "cea_machinery_or_indoor_humanoid_residual": "0.25",
+        "cea_other_indoor_pumps_controls_coldroom": "60.25",
+        "cea_total_farm_repo": "196.4",
+        "habitat_base_life_support": "96",
+        "other_active_repos_subtotal": "18.647819"
+      },
+      "generation_and_storage_sizing": {
+        "converged_thermal_incremental_continuous_kwe": "9.753977",
+        "coupled_incremental_continuous_kwe": "9.663819",
+        "coupled_total_continuous_kwe": "13.997152",
+        "dark_period_hours": "0.6",
+        "dark_period_label": "0p6h_36min_leo_eclipse_window",
+        "dark_period_li_ion_pack_mass_kg": "58.321466",
+        "dark_period_nameplate_storage_kwh": "11.664293",
+        "dark_period_usable_storage_kwh": "8.398291",
+        "generation_trade_note": "Short 0.6h LEO eclipse requires only ~8.40 kWh usable (~11.7 kWh nameplate, ~58 kg) battery; expanded solar wings (~23.3 kWe sunlit average at 60% insolation) close the 9.66 kWe incremental bus.",
+        "post_led_4p0_incremental_continuous_kwe": "8.837619",
+        "post_led_4p0_total_continuous_kwe": "13.170952",
+        "primary_generation_architecture": "leo_solar_array_expansion_plus_eclipse_battery",
+        "uncoupled_incremental_continuous_kwe": "8.626992"
+      },
+      "habitat_archetype": "orbital-station",
+      "is_enclosed_habitat": true,
+      "led_efficacy_levers": [
+        {
+          "coupled_deficit_closed_pct": "4.274708",
+          "direct_electrical_savings_kwh_per_day": "9.18",
+          "led_power_reduction_pct": "20",
+          "remaining_coupled_deficit_kwh_per_day": "222.017245",
+          "remaining_uncoupled_deficit_kwh_per_day": "197.867819",
+          "target_efficacy_umol_per_j": "3",
+          "thermal_coupled_savings_kwh_per_day": "9.9144",
+          "uncoupled_deficit_closed_pct": "4.433758"
+        },
+        {
+          "coupled_deficit_closed_pct": "6.717398",
+          "direct_electrical_savings_kwh_per_day": "14.425714",
+          "led_power_reduction_pct": "31.428571",
+          "remaining_coupled_deficit_kwh_per_day": "216.351873",
+          "remaining_uncoupled_deficit_kwh_per_day": "192.622105",
+          "target_efficacy_umol_per_j": "3.5",
+          "thermal_coupled_savings_kwh_per_day": "15.579771",
+          "uncoupled_deficit_closed_pct": "6.967335"
+        },
+        {
+          "coupled_deficit_closed_pct": "8.549416",
+          "direct_electrical_savings_kwh_per_day": "18.36",
+          "led_power_reduction_pct": "40",
+          "remaining_coupled_deficit_kwh_per_day": "212.102845",
+          "remaining_uncoupled_deficit_kwh_per_day": "188.687819",
+          "target_efficacy_umol_per_j": "4",
+          "thermal_coupled_savings_kwh_per_day": "19.8288",
+          "uncoupled_deficit_closed_pct": "8.867517"
+        }
+      ],
+      "site_id": "orbital-station",
+      "thermal_rejection_coupling": {
+        "converged_fixed_point_deficit_kwh_per_day": "234.095455",
+        "converged_fixed_point_demand_kwh_per_day": "338.095455",
+        "coupled_deficit_kwh_per_day": "231.931645",
+        "coupled_net_kwh_per_day": "-231.931645",
+        "coupled_total_demand_kwh_per_day": "335.931645",
+        "coupling_kwh_per_rejected_kwh": "0.08",
+        "first_order_thermal_overhead_kwh_per_day": "24.883826"
+      }
+    },
+    {
+      "baseline_electrical_kwh_per_day": {
+        "active_14_repo_adjusted_demand": "293.264401",
+        "active_14_repo_adjusted_net": "-233.264401",
+        "frozen_settlement_002_demand": "300.253151",
+        "pruned_retired_demand": "6.98875",
+        "supply": "60",
+        "uncoupled_deficit": "233.264401"
+      },
+      "cea_scale_factor": "0.25",
+      "demand_decomposition_kwh_per_day": {
+        "active_repo_breakdown": {
+          "bioprinting-workbench": "3.714036",
+          "follow-me-drone-agent": "0.125365",
+          "habitat-resource-sandbox": "72",
+          "humanoid-robotics": "12",
+          "open-construction-equipment": "3.92",
+          "regen-workbench": "1.41",
+          "rural-florida-agriculture": "196.4",
+          "uniStemCourseSimulators": "3.695"
+        },
+        "cea_dehumidification": "90",
+        "cea_dehumidification_share_of_deficit_pct": "38.582827",
+        "cea_dehumidification_share_of_demand_pct": "30.68903",
+        "cea_leds": "45.9",
+        "cea_leds_share_of_deficit_pct": "19.677242",
+        "cea_leds_share_of_demand_pct": "15.651405",
+        "cea_machinery_or_indoor_humanoid_residual": "0.25",
+        "cea_other_indoor_pumps_controls_coldroom": "60.25",
+        "cea_total_farm_repo": "196.4",
+        "habitat_base_life_support": "72",
+        "other_active_repos_subtotal": "24.864401"
+      },
+      "generation_and_storage_sizing": {
+        "converged_thermal_incremental_continuous_kwe": "10.781902",
+        "coupled_incremental_continuous_kwe": "10.696898",
+        "coupled_total_continuous_kwe": "13.196898",
+        "dark_period_hours": "24",
+        "dark_period_label": "24h_high_altitude_wind_lull_and_night",
+        "dark_period_li_ion_pack_mass_kg": "2199.483008",
+        "dark_period_nameplate_storage_kwh": "439.896602",
+        "dark_period_usable_storage_kwh": "316.725553",
+        "generation_trade_note": "High-altitude wind + PV hybrid closes 10.70 kWe incremental (+8% thermal) with ~316.7 kWh usable (~439.9 kWh nameplate) storage to ride through a 24h wind lull.",
+        "post_led_4p0_incremental_continuous_kwe": "9.870698",
+        "post_led_4p0_total_continuous_kwe": "12.370698",
+        "primary_generation_architecture": "high_altitude_wind_pv_hybrid_plus_24h_lull_storage",
+        "uncoupled_incremental_continuous_kwe": "9.71935"
+      },
+      "habitat_archetype": "sky-island",
+      "is_enclosed_habitat": true,
+      "led_efficacy_levers": [
+        {
+          "coupled_deficit_closed_pct": "3.861867",
+          "direct_electrical_savings_kwh_per_day": "9.18",
+          "led_power_reduction_pct": "20",
+          "remaining_coupled_deficit_kwh_per_day": "246.811153",
+          "remaining_uncoupled_deficit_kwh_per_day": "224.084401",
+          "target_efficacy_umol_per_j": "3",
+          "thermal_coupled_savings_kwh_per_day": "9.9144",
+          "uncoupled_deficit_closed_pct": "3.935448"
+        },
+        {
+          "coupled_deficit_closed_pct": "6.068649",
+          "direct_electrical_savings_kwh_per_day": "14.425714",
+          "led_power_reduction_pct": "31.428571",
+          "remaining_coupled_deficit_kwh_per_day": "241.145782",
+          "remaining_uncoupled_deficit_kwh_per_day": "218.838687",
+          "target_efficacy_umol_per_j": "3.5",
+          "thermal_coupled_savings_kwh_per_day": "15.579771",
+          "uncoupled_deficit_closed_pct": "6.184276"
+        },
+        {
+          "coupled_deficit_closed_pct": "7.723734",
+          "direct_electrical_savings_kwh_per_day": "18.36",
+          "led_power_reduction_pct": "40",
+          "remaining_coupled_deficit_kwh_per_day": "236.896753",
+          "remaining_uncoupled_deficit_kwh_per_day": "214.904401",
+          "target_efficacy_umol_per_j": "4",
+          "thermal_coupled_savings_kwh_per_day": "19.8288",
+          "uncoupled_deficit_closed_pct": "7.870897"
+        }
+      ],
+      "site_id": "sky-island",
+      "thermal_rejection_coupling": {
+        "converged_fixed_point_deficit_kwh_per_day": "258.765653",
+        "converged_fixed_point_demand_kwh_per_day": "318.765653",
+        "coupled_deficit_kwh_per_day": "256.725553",
+        "coupled_net_kwh_per_day": "-256.725553",
+        "coupled_total_demand_kwh_per_day": "316.725553",
+        "coupling_kwh_per_rejected_kwh": "0.08",
+        "first_order_thermal_overhead_kwh_per_day": "23.461152"
+      }
+    },
+    {
+      "baseline_electrical_kwh_per_day": {
+        "active_14_repo_adjusted_demand": "50.24",
+        "active_14_repo_adjusted_net": "-6.24",
+        "frozen_settlement_002_demand": "50.24",
+        "pruned_retired_demand": "0",
+        "supply": "44",
+        "uncoupled_deficit": "6.24"
+      },
+      "cea_scale_factor": "0",
+      "demand_decomposition_kwh_per_day": {
+        "active_repo_breakdown": {
+          "bioprinting-workbench": "0",
+          "follow-me-drone-agent": "0",
+          "habitat-resource-sandbox": "48",
+          "humanoid-robotics": "2",
+          "open-construction-equipment": "0",
+          "regen-workbench": "0.24",
+          "rural-florida-agriculture": "0",
+          "uniStemCourseSimulators": "0"
+        },
+        "cea_dehumidification": "0",
+        "cea_dehumidification_share_of_deficit_pct": "0",
+        "cea_dehumidification_share_of_demand_pct": "0",
+        "cea_leds": "0",
+        "cea_leds_share_of_deficit_pct": "0",
+        "cea_leds_share_of_demand_pct": "0",
+        "cea_machinery_or_indoor_humanoid_residual": "0",
+        "cea_other_indoor_pumps_controls_coldroom": "0",
+        "cea_total_farm_repo": "0",
+        "habitat_base_life_support": "48",
+        "other_active_repos_subtotal": "2.24"
+      },
+      "generation_and_storage_sizing": {
+        "converged_thermal_incremental_continuous_kwe": "0.442029",
+        "coupled_incremental_continuous_kwe": "0.427467",
+        "coupled_total_continuous_kwe": "2.2608",
+        "dark_period_hours": "8",
+        "dark_period_label": "8h_fixture_synthetic_eclipse_window",
+        "dark_period_li_ion_pack_mass_kg": "125.6",
+        "dark_period_nameplate_storage_kwh": "25.12",
+        "dark_period_usable_storage_kwh": "18.0864",
+        "generation_trade_note": "Uncrewed satellite platform has 0 CEA load; a small 0.43 kWe incremental (+8% thermal) solar array trim and ~18.1 kWh usable (~25.1 kWh nameplate) battery closes the 8h fixture eclipse window.",
+        "post_led_4p0_incremental_continuous_kwe": "0.427467",
+        "post_led_4p0_total_continuous_kwe": "2.2608",
+        "primary_generation_architecture": "orbital_solar_array_trim_plus_eclipse_battery",
+        "uncoupled_incremental_continuous_kwe": "0.26"
+      },
+      "habitat_archetype": "satellite-platform",
+      "is_enclosed_habitat": false,
+      "led_efficacy_levers": [
+        {
+          "coupled_deficit_closed_pct": "0",
+          "direct_electrical_savings_kwh_per_day": "0",
+          "led_power_reduction_pct": "20",
+          "remaining_coupled_deficit_kwh_per_day": "10.2592",
+          "remaining_uncoupled_deficit_kwh_per_day": "6.24",
+          "target_efficacy_umol_per_j": "3",
+          "thermal_coupled_savings_kwh_per_day": "0",
+          "uncoupled_deficit_closed_pct": "0"
+        },
+        {
+          "coupled_deficit_closed_pct": "0",
+          "direct_electrical_savings_kwh_per_day": "0",
+          "led_power_reduction_pct": "31.428571",
+          "remaining_coupled_deficit_kwh_per_day": "10.2592",
+          "remaining_uncoupled_deficit_kwh_per_day": "6.24",
+          "target_efficacy_umol_per_j": "3.5",
+          "thermal_coupled_savings_kwh_per_day": "0",
+          "uncoupled_deficit_closed_pct": "0"
+        },
+        {
+          "coupled_deficit_closed_pct": "0",
+          "direct_electrical_savings_kwh_per_day": "0",
+          "led_power_reduction_pct": "40",
+          "remaining_coupled_deficit_kwh_per_day": "10.2592",
+          "remaining_uncoupled_deficit_kwh_per_day": "6.24",
+          "target_efficacy_umol_per_j": "4",
+          "thermal_coupled_savings_kwh_per_day": "0",
+          "uncoupled_deficit_closed_pct": "0"
+        }
+      ],
+      "site_id": "satellite-platform",
+      "thermal_rejection_coupling": {
+        "converged_fixed_point_deficit_kwh_per_day": "10.608696",
+        "converged_fixed_point_demand_kwh_per_day": "54.608696",
+        "coupled_deficit_kwh_per_day": "10.2592",
+        "coupled_net_kwh_per_day": "-10.2592",
+        "coupled_total_demand_kwh_per_day": "54.2592",
+        "coupling_kwh_per_rejected_kwh": "0.08",
+        "first_order_thermal_overhead_kwh_per_day": "4.0192"
+      }
+    }
+  ],
+  "source_pins": {
+    "examples/settlement-002/balance/multisite-balance.json": {
+      "bytes": 720262,
+      "modified": false,
+      "sha256": "4fe6768685526a8d5005e8c58a54e7e8ad267840a3a6e5f7844d7a89258eb736"
+    },
+    "examples/settlement-005/allocation/allocation.json": {
+      "bytes": 1468270,
+      "modified": false,
+      "sha256": "9fb0aadcd290c60f155ef4da096dcb9b797b63fb6bf743c3ead6e6d26f18d178"
+    },
+    "examples/shared-bus-profiles.json": {
+      "bytes": 1016,
+      "modified": false,
+      "sha256": "1055a9977f2f97fc65a2bd16ade558f7bd92821ab0239ba9f80cebbb785eeddc"
+    }
+  },
+  "summary_findings": {
+    "cea_1x_dehumidification_share_of_demand_pct_range": [
+      "36.87004",
+      "37.965957"
+    ],
+    "cea_leds_share_of_demand_pct_range_across_6_habitats": [
+      "14.756573",
+      "19.362638"
+    ],
+    "enclosed_habitat_count": 6,
+    "key_takeaway": "Across the three 1.0x subsurface habitats, 360 kWh/d CEA dehumidification accounts for 36.87004-37.965957% of total 14-repo demand (28.934458-37.965957% across all 6 scaled enclosed habitats at 0.25x-1.0x), while CEA LEDs (183.6 kWh/d at 1.0x) account for 18.803721-19.362638% at 1.0x (14.756573-19.362638% across all 6 scaled enclosed habitats). Upgrading LEDs alone from 2.4 to 3.5-4.0 umol/J closes only 6.032342-8.867517% of the uncoupled electrical deficit, proving site-matched generation closure is mandatory. With +8% thermal-rejection electrical coupling (0.08 kWh/kWh), Moon (354h night) and Mars (192h dust storm) require ~37.7 kWe incremental continuous power (~34.4 kWe after 4.0 umol/J LEDs; ~42.7 kWe total gross), where ~36-38 kWe fission strongly dominates PV + 57-105 t battery banks.",
+    "led_only_3p5_umol_j_deficit_closed_pct_range": [
+      "6.032342",
+      "6.967335"
+    ],
+    "led_only_4p0_umol_j_deficit_closed_pct_range": [
+      "7.677527",
+      "8.867517"
+    ],
+    "total_sites_analyzed": 7
+  },
+  "sustainability": "not_assessed",
+  "synthetic_illustrative_only": true,
+  "womb_interface_export": {
+    "bytes": 21522,
+    "path": "examples/settlement-006/habitat-bus-closure-womb-input.json",
+    "scenario_count": 20,
+    "schema": "synthetic-habitat-support-interface-input/1",
+    "sha256": "65369136972a829e452bd9c7ebedd6944e25ca7f573c1a20d3eff4e41eb4cd55",
+    "source_schema": "synthetic-habitat-site-comparison/1"
+  }
+}

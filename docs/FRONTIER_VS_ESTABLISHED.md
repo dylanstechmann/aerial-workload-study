@@ -21,6 +21,30 @@ On wave branch `agy/audit-hardening-001` branched from `agy/settlement-007` (`50
 
 These checks establish only deterministic offline JSON/HTML bookkeeping on the declared synthetic fixtures in the tested environment.
 
+## Update 2026-12-09: additive strict settlement preflight
+
+On branch `agy/strict-preflight-001` (from `main`; `origin/main` untouched),
+agent-run offline checks established only that the pinned vendored
+`settlement-004`..`settlement-007` validators can be fronted by an additive
+strict reader without changing either the contracts or the canonical fixtures:
+
+- New `strict_inputs.py` and `settlement_preflight.py` reject symlinked files,
+  symlinked parent components, directories, FIFOs, dangling links, missing
+  files, and documents above 1,048,576 bytes; JSON parsing additionally rejects
+  invalid UTF-8, duplicate keys, `NaN`/`Infinity`, overflowing floats,
+  `>4300`-digit integers, and recursion-depth failures.
+- All four canonical pairs pass with `valid: true`, zero errors, and exact
+  byte/SHA-256 records. Wrong-generation artifacts, tampered digests, wrong
+  schemas, and extra keys fail with a bounded `valid: false` receipt.
+- `python3 -B -m unittest discover -v` and
+  `python3 -B settlement_preflight.py check` pass, alongside the existing
+  settlement-007 audit/contribution and explorer checks.
+- Pinned file digests remain unchanged.
+
+This remains synthetic offline bookkeeping. The frontier below is unchanged:
+the preflight does not fly hardware, establish survey control, resolve a gate,
+or substitute for the pinned contracts or human review.
+
 ## Frontier / not established
 
 - **Flight, hardware, and physical operations:** No aircraft, drone, free-flyer, battery pack, ground control station, or robot is controlled, built, flown, or physically validated (`controls_flight: false`, `controls_robot: false`, `physical_flight_ready: false`, `physical_operation_authorized: false`).

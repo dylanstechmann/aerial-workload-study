@@ -1,0 +1,104 @@
+{
+  "capabilities": [
+    {
+      "capability_id": "regen-benchmark-kit:grouped-cv-evaluation-agent",
+      "hours_per_week": "24",
+      "max_safety_class": "S0_software_only",
+      "performer_class": "software_agent",
+      "readiness": "software",
+      "site_ids": [
+        "deep-space-ship",
+        "earth-subsurface",
+        "earth-surface-rural-florida",
+        "earth-underwater",
+        "mars-subsurface",
+        "moon-subsurface",
+        "orbital-station",
+        "satellite-platform",
+        "sky-island"
+      ],
+      "skills": [
+        "data_review_evidence"
+      ],
+      "source_ref": "src/regenbench/benchmark.py",
+      "status": "declared_assumption"
+    }
+  ],
+  "dependencies": [
+    {
+      "on_repo": "habitat-resource-sandbox",
+      "reason": "Canonical settlement-004 scenario contract and crew capacity baseline for S3_crew_judgement_only fold-grouping and non-biological-claim audits across the 7 crewed research sites."
+    },
+    {
+      "on_repo": "regen-workbench",
+      "reason": "Downstream consumer of regen-benchmark-kit metrics.json reports via its regenbench-metrics/1 frozen-evaluation adapter (verified by tests/test_workbench_contract.py)."
+    },
+    {
+      "on_repo": "senescence-module-score",
+      "reason": "Related upstream feature-scoring repository whose cohort-dependent control selection must be fitted inside training folds rather than pre-scored across the full table before grouped evaluation."
+    }
+  ],
+  "disclaimer": "AI-assisted personal hobby and learning operations contribution for regen-benchmark-kit (settlement-004, zone_id: medical-research). All weekly task hours and software-agent capacity values are synthetic and illustrative declared_assumption entries. regen-benchmark-kit is a methodological group-aware evaluation and SHA-256 input-byte provenance layer only: nuclear-area MAE on the three-well NIST iPSC phase-image benchmark does not establish biological identity, potency, pluripotency, senescence, or external biological generalization, and synthetic fixtures are software diagnostics only. BG-001..015 remain UNRESOLVED, sustainability remains not_assessed, physical_flight_ready remains false, and habitability_assessed remains false. No biological, clinical, wet-lab protocol, therapeutic, flight, habitation, life-support, agronomic, fabrication, or construction readiness is claimed.",
+  "gates": [
+    "BG-001..015 remain UNRESOLVED (human authority required; constructionBlocked=true, nonHabitable=true).",
+    "Sustainability remains not_assessed across all 9 settlement-004 sites; deep-space-ship enters comparative_transit_ledger operations bookkeeping only with physical_flight_ready=false and habitability_assessed=false.",
+    "Methodological boundary (AGENTS.md): regen-benchmark-kit provides group-aware leakage-safe evaluation and input-byte SHA-256 provenance only; nuclear-area MAE on the three-well NIST iPSC phase-image benchmark does not establish biological identity, potency, pluripotency, senescence, or external generalization, and synthetic fixtures (examples/synthetic_features.csv and leakage-check) are software diagnostics only.",
+    "Connected-component grouping preserves transitive donor/batch/plate/well links rather than concatenating group IDs, hyperparameters must not be tuned against reported folds and quoted as confirmation, and upstream fold-local preprocessing remains the study owner's responsibility.",
+    "Fold-grouping hierarchy review, unblocked-overlap sign-off, and non-biological-claim governance audits remain S3_crew_judgement_only; regen-benchmark-kit:grouped-cv-evaluation-agent is bounded to S0_software_only execution.",
+    "All weekly task hours and software-agent capacity values in this settlement-004 contribution are synthetic illustrative declared_assumption entries; owner review and approval remain pending (AI-assisted personal hobby and learning prototype)."
+  ],
+  "generated_by": "regenbench emit-settlement-004 --out examples/settlement-004/operations-contribution.json",
+  "longevity_links": [],
+  "longevity_note": "regen-benchmark-kit is a methodological group-aware, leakage-safe evaluation and SHA-256 input-byte provenance layer for regenerative-medicine feature tables (exercised on the three-well NIST iPSC phase-image nuclear-area regression benchmark and synthetic classification/leakage software fixtures). It makes no biological aging-hallmark claims and does not establish biological identity, potency, pluripotency, senescence, rejuvenation, assay validity, or clinical validity; nuclear-area MAE is an exploratory imaging-measurement summary only, so longevity_links is intentionally empty.",
+  "repo": "regen-benchmark-kit",
+  "scenario_id": "settlement-004",
+  "scenario_sha256": "a6294aebab8d506ac3039c3cfb3256060952581cf8ce54d9908264246b12846b",
+  "schema": "operations-contribution/2",
+  "tasks": [
+    {
+      "hours_per_week": "0.5",
+      "longevity_hallmarks": [],
+      "required_skills": [
+        "data_review_evidence"
+      ],
+      "safety_class": "S3_crew_judgement_only",
+      "site_ids": [
+        "deep-space-ship",
+        "earth-subsurface",
+        "earth-underwater",
+        "mars-subsurface",
+        "moon-subsurface",
+        "orbital-station",
+        "sky-island"
+      ],
+      "source_ref": "docs/DATA_MODEL_CARD.md",
+      "status": "declared_assumption",
+      "task_id": "regen-benchmark-kit:fold-grouping-and-non-biological-claim-audit",
+      "title": "Human fold-grouping hierarchy review, unblocked-overlap check, and non-biological-claim governance audit",
+      "zone_id": "medical-research"
+    },
+    {
+      "hours_per_week": "1.5",
+      "longevity_hallmarks": [],
+      "required_skills": [
+        "data_review_evidence"
+      ],
+      "safety_class": "S0_software_only",
+      "site_ids": [
+        "deep-space-ship",
+        "earth-subsurface",
+        "earth-underwater",
+        "mars-subsurface",
+        "moon-subsurface",
+        "orbital-station",
+        "sky-island"
+      ],
+      "source_ref": "src/regenbench/benchmark.py",
+      "status": "declared_assumption",
+      "task_id": "regen-benchmark-kit:grouped-cv-leakage-and-provenance-verification",
+      "title": "Automated group-aware leakage, connected-component holdout, and SHA-256 input-byte provenance verification",
+      "zone_id": "medical-research"
+    }
+  ],
+  "zone_id": "medical-research"
+}

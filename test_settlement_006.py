@@ -348,6 +348,24 @@ class Settlement006Tests(unittest.TestCase):
             )
             self.assertNotEqual(proc_bad.returncode, 0)
 
+    def test_cli_check_rejects_symlinked_contribution(self):
+        import os
+
+        with tempfile.TemporaryDirectory() as tmp:
+            link = Path(tmp) / "contribution-link.json"
+            os.symlink(CONTRIBUTION_PATH, link)
+            script = ROOT / "settlement_006_contribution.py"
+            proc = subprocess.run(
+                [sys.executable, "-B", str(script), "check", "--contribution", str(link)],
+                cwd=ROOT,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("symlink", proc.stderr.lower())
+            self.assertNotIn("Traceback", proc.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

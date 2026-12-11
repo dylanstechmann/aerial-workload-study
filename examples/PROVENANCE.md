@@ -178,3 +178,35 @@ chained `depends_on` edges (`retrieval-01` -> `retrieval-02` -> `retrieval-03`
 - Contains anonymous job IDs, relative minutes, `depends_on` links, and
   `evidence_recorded: false` only — no coordinates, paths, people, or real
   flight/delivery claims.
+
+## Settlement base pin fixtures
+
+Thirteen fixtures were copied byte-exactly into this repository from the
+`habitat-resource-sandbox` sibling checkout so the `settlement-004..007`
+scenario pins can be verified offline with the preflight. Source checkout HEAD
+`e9a95f1693a60fb9e000e1d4c5bfbed0613977d6` (read only here). Command used, run
+from the source repository root:
+
+```sh
+cp <relative path> ../aerial-workload-study/<relative path>
+```
+
+Each copied file matches the byte count and SHA-256 embedded in the
+corresponding vendored scenario, and the preflight records the same values.
+They are inputs to pin verification only, not new settlement contract inputs.
+
+| Vendored path | Bytes | SHA-256 |
+| --- | ---: | --- |
+| `examples/settlement-003/allocation/allocation.json` | 292932 | `03122bf6e83c49f1d98fe61b181196f859a70617f59e6a5668a1f9b4c1a41fac` |
+| `examples/settlement-004/allocation/allocation.json` | 475173 | `2ac77b6595e4fc3edaa0bf9a10736ccd14cf9977479bf31e48377c2fe329f90f` |
+| `examples/settlement-004/deep-space-ship-ledgers-v2.json` | 49884 | `a454387f3a9640b0a123eab80d4943db8b4a233a339245838b4953b2645945d9` |
+| `examples/settlement-004/contributions/open-perfusion-rig.json` | 9265 | `a50b03113959c6033e813b6f4c171716190829548a0f278ee26f8c3a8d589580` |
+| `examples/settlement-004/contributions/organoid-oxygen-lab.json` | 9350 | `3147d836a0aef432347e1a23a6fd1fa7e875bb5560171696b8260488e21d0b86` |
+| `examples/settlement-004/contributions/organoid-phenotyping.json` | 12791 | `62a76184b31ba1552f7a9b09fca99365114577cd5f29a495c0cb818317b7790b` |
+| `examples/settlement-004/contributions/regen-benchmark-kit.json` | 6399 | `8d6a4569e6ba2920aae448b6cbd07e8c84f9631263a8b33e09bd08d21ec0b65a` |
+| `examples/settlement-004/contributions/senescence-module-score.json` | 9854 | `7d3cf133718dfc19dda35f8263be750958628f06ab9c3105079653fe4c693a24` |
+| `examples/settlement-004/contributions/senolytic-likeness-screen.json` | 6702 | `1d221852f696529d7c8e3921076be5a00437751c6ef661a691899627f6306139` |
+| `examples/settlement-005/allocation/allocation.json` | 1468270 | `9fb0aadcd290c60f155ef4da096dcb9b797b63fb6bf743c3ead6e6d26f18d178` |
+| `examples/settlement-006/allocation/allocation.json` | 1592555 | `c0ba3a89a0501267e5c3a54ebf138d2a6adfd78c59292f9a857c6e4ace77c7c9` |
+| `examples/settlement-006/habitat-bus-closure-study.json` | 35029 | `56b808f8bb82fdecefa9cb1d95e271379a0da8b214777a9e7b1ae2253742a9a6` |
+| `examples/settlement-006/deep-space-radiator-o2-closure.json` | 110129 | `b1bf34a7712a2a0507f8b34c53a48408ff60173cffa70f97eca0225ade607fa6` |
