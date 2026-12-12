@@ -1,5 +1,20 @@
 # Progress log
 
+## 2026-12-11 — preflight coverage parity (Wave 2B)
+
+- Added additive `settlement_preflight_coverage.py` for settlement `001`-`003`
+  contribution artifacts and the separate `006`/`007` dispatch audits, reusing
+  the base strict reader, receipt, and atomic-write layer without changing
+  `settlement_preflight.py` or its `004`-`007` receipts.
+- Verified scenario/artifact/base/source/contract identities, per-generation
+  embedded-pin minima, matching validators, audit safety invariants, and
+  byte-exact regeneration; added versioned receipts and focused negative,
+  drift, replay, and legacy-compatibility tests.
+- Updated CI, `AGENTS.md`, README, and `docs/settlement-preflight-coverage.md`.
+- Review fixes: precise contract/emitter pin wording, per-input tri-state docs,
+  direct structural/safety negative tests, and resolved `repo_root` propagation
+  into safety validation.
+
 ## 2026-12-09 — strict settlement input preflight (Wave B)
 
 ### Plan

@@ -1,0 +1,85 @@
+{
+  "artifact": {
+    "bytes": 21337,
+    "path": "examples/settlement-006/multisite-storm-workshop-dispatch-audit.json",
+    "pinned_bytes": 21337,
+    "pinned_sha256": "d8b8784aeaaaf5347a1f45b18fd5177910f7464daa51575d3eb2f62f0d1b5f6a",
+    "sha256": "d8b8784aeaaaf5347a1f45b18fd5177910f7464daa51575d3eb2f62f0d1b5f6a"
+  },
+  "artifact_kind": "dispatch-audit",
+  "authorizes": [],
+  "checks": {
+    "artifact_validator": "pass",
+    "byte_cap": "pass",
+    "contract_pin": "pass",
+    "duplicate_keys": "pass",
+    "generator_hash": "pass",
+    "identity_pins": "pass",
+    "no_symlink_parent": "pass",
+    "nonfinite_numbers": "pass",
+    "pins": "pass",
+    "regeneration": "pass",
+    "safety_invariants": "pass",
+    "schema": "pass",
+    "strict_regular_file": "pass",
+    "utf8": "pass",
+    "work_cap": "pass"
+  },
+  "construction_authorized": false,
+  "contract": {
+    "bytes": 96957,
+    "name": "settlement_006_contract.py",
+    "pinned_bytes": 96957,
+    "pinned_sha256": "334ecabac318a5b1de02e80c9c0de48862f680bea3ca8269428d02e5cadc6aca",
+    "sha256": "334ecabac318a5b1de02e80c9c0de48862f680bea3ca8269428d02e5cadc6aca"
+  },
+  "controls_flight": false,
+  "controls_robot": false,
+  "error_count": 0,
+  "errors": [],
+  "errors_truncated": false,
+  "generator": {
+    "name": "settlement_preflight_coverage.py",
+    "sha256": "6b9494ca390779599a6db84f575e34cea5ad223f54c86236a500ff1591baf872",
+    "version": "1"
+  },
+  "human_review_still_required": true,
+  "identity_pin_count": 6,
+  "identity_pin_failures": 0,
+  "max_container_entries": 20000,
+  "max_input_bytes": 1048576,
+  "max_json_depth": 64,
+  "max_json_nodes": 100000,
+  "max_pin_bytes": 8388608,
+  "notes": [
+    "additive coverage only; pinned contract modules plus emitters and fixtures are not replaced or modified",
+    "scenario, artifact, base/source identities and embedded pins are verified against the repo root",
+    "contribution kinds call their matching validators; artifact_validator records structural/safety checks for other kinds",
+    "contribution receipts and dispatch-audit artifacts are distinct artifact kinds",
+    "synthetic offline bookkeeping only; no physical or gate authorization",
+    "a valid receipt still requires human review"
+  ],
+  "physical_operation_authorized": false,
+  "pin_count": 9,
+  "pin_failures": 0,
+  "python_version": "3.12.3",
+  "repo_root": {
+    "anchored": true,
+    "marker": "settlement_preflight_coverage.py"
+  },
+  "resolves_human_gate": false,
+  "scenario": {
+    "bytes": 16069,
+    "path": "examples/settlement-006/scenario.json",
+    "pinned_bytes": 16069,
+    "pinned_sha256": "ede4fbba0218b1fc2a05c4cf329e0730f952c81094161a45395d13ed16e92ff8",
+    "sha256": "ede4fbba0218b1fc2a05c4cf329e0730f952c81094161a45395d13ed16e92ff8"
+  },
+  "schema": "synthetic-aerial-settlement-preflight-coverage/1",
+  "settlement": "006",
+  "site_approved": false,
+  "software_auto_clears_unconfirmed_or_overdue": false,
+  "synthetic": true,
+  "unsafe_io": false,
+  "valid": true
+}

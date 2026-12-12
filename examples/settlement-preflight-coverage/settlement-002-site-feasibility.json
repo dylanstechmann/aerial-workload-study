@@ -1,0 +1,85 @@
+{
+  "artifact": {
+    "bytes": 17300,
+    "path": "examples/settlement-002/site-feasibility.json",
+    "pinned_bytes": 17300,
+    "pinned_sha256": "abc54cd94d8ac7a4650d36f6ba5ac9232e4e6da6aa5e9415da2a46d23ba24564",
+    "sha256": "abc54cd94d8ac7a4650d36f6ba5ac9232e4e6da6aa5e9415da2a46d23ba24564"
+  },
+  "artifact_kind": "site-feasibility",
+  "authorizes": [],
+  "checks": {
+    "artifact_validator": "pass",
+    "byte_cap": "pass",
+    "contract_pin": "pass",
+    "duplicate_keys": "pass",
+    "generator_hash": "pass",
+    "identity_pins": "pass",
+    "no_symlink_parent": "pass",
+    "nonfinite_numbers": "pass",
+    "pins": "pass",
+    "regeneration": "pass",
+    "safety_invariants": "pass",
+    "schema": "pass",
+    "strict_regular_file": "pass",
+    "utf8": "pass",
+    "work_cap": "pass"
+  },
+  "construction_authorized": false,
+  "contract": {
+    "bytes": 73828,
+    "name": "settlement_multisite.py",
+    "pinned_bytes": 73828,
+    "pinned_sha256": "303ac60cfe14b04afacfc4b64c71e3cc3211de03e90dfaeb768a9eb817891f23",
+    "sha256": "303ac60cfe14b04afacfc4b64c71e3cc3211de03e90dfaeb768a9eb817891f23"
+  },
+  "controls_flight": false,
+  "controls_robot": false,
+  "error_count": 0,
+  "errors": [],
+  "errors_truncated": false,
+  "generator": {
+    "name": "settlement_preflight_coverage.py",
+    "sha256": "6b9494ca390779599a6db84f575e34cea5ad223f54c86236a500ff1591baf872",
+    "version": "1"
+  },
+  "human_review_still_required": true,
+  "identity_pin_count": 4,
+  "identity_pin_failures": 0,
+  "max_container_entries": 20000,
+  "max_input_bytes": 1048576,
+  "max_json_depth": 64,
+  "max_json_nodes": 100000,
+  "max_pin_bytes": 8388608,
+  "notes": [
+    "additive coverage only; pinned contract modules plus emitters and fixtures are not replaced or modified",
+    "scenario, artifact, base/source identities and embedded pins are verified against the repo root",
+    "contribution kinds call their matching validators; artifact_validator records structural/safety checks for other kinds",
+    "contribution receipts and dispatch-audit artifacts are distinct artifact kinds",
+    "synthetic offline bookkeeping only; no physical or gate authorization",
+    "a valid receipt still requires human review"
+  ],
+  "physical_operation_authorized": false,
+  "pin_count": 0,
+  "pin_failures": 0,
+  "python_version": "3.12.3",
+  "repo_root": {
+    "anchored": true,
+    "marker": "settlement_preflight_coverage.py"
+  },
+  "resolves_human_gate": false,
+  "scenario": {
+    "bytes": 9129,
+    "path": "examples/settlement-002/scenario.json",
+    "pinned_bytes": 9129,
+    "pinned_sha256": "6ea84242c01b3dfdb44ce62723e6de99651c0ccab531f7f120cfd0ea1b35e9ea",
+    "sha256": "6ea84242c01b3dfdb44ce62723e6de99651c0ccab531f7f120cfd0ea1b35e9ea"
+  },
+  "schema": "synthetic-aerial-settlement-preflight-coverage/1",
+  "settlement": "002",
+  "site_approved": false,
+  "software_auto_clears_unconfirmed_or_overdue": false,
+  "synthetic": true,
+  "unsafe_io": false,
+  "valid": true
+}

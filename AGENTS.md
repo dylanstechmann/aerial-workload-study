@@ -50,6 +50,7 @@ python3 -B settlement_006_dispatch_audit.py check
 python3 -B settlement_007_dispatch_audit.py check
 python3 -B build_explorer.py --check
 python3 -B settlement_preflight.py check
+python3 -B settlement_preflight_coverage.py check
 ```
 
 - When changing fixtures or `build_explorer.py`, regenerate `docs/index.html` with `python3 -B build_explorer.py` and re-run `python3 -B build_explorer.py --check`.

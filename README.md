@@ -35,7 +35,7 @@ Add `--compare-from MINUTE` to an `--as-of` snapshot to see which jobs entered, 
 
 The schema cannot by itself express all relational rules, so the built-in validator additionally enforces ready/completion/evidence ordering, unique scenario and job IDs, known handoffs, unique known prerequisites, and acyclic dependencies. Unexpected or missing fields and malformed top-level values are errors rather than partial reports.
 
-Run `python3 -B -m unittest -v` in this directory to check snapshot boundaries, historical visibility, queue comparisons, queue determinism, delayed evidence, dependency validation, malformed documents, minute limits, the offline OCE adapter, the synthetic survey-evidence provenance adapter, the simulation-only review-decision and batch-rollup modules, the additive strict settlement preflight, and the synthetic `settlement-001`, `settlement-002`, `settlement-003`, `settlement-004`, `settlement-005`, `settlement-006`, and `settlement-007` emitters.
+Run `python3 -B -m unittest -v` in this directory to check snapshot boundaries, historical visibility, queue comparisons, queue determinism, delayed evidence, dependency validation, malformed documents, minute limits, the offline OCE adapter, the synthetic survey-evidence provenance adapter, the simulation-only review-decision and batch-rollup modules, the additive strict settlement preflight and coverage layers, and the synthetic `settlement-001`, `settlement-002`, `settlement-003`, `settlement-004`, `settlement-005`, `settlement-006`, and `settlement-007` emitters.
 
 ## Offline OCE evidence-handoff adapter
 
@@ -201,6 +201,7 @@ Across the 7 sites (`earth-subsurface` and `sky-island` `applicable`; `mars-subs
 python3 -B sensitivity_sweep.py
 python3 -B build_explorer.py --check
 python3 -B settlement_preflight.py check
+python3 -B settlement_preflight_coverage.py check
 ```
 
 ## Additive strict settlement preflight
@@ -213,9 +214,25 @@ python3 -B settlement_preflight.py preflight --settlement 007 \
   --artifact examples/settlement-007/operations-contribution.json \
   --out /tmp/preflight-007.json
 python3 -B settlement_preflight.py check
+python3 -B settlement_preflight_coverage.py check
 ```
 
 Canonical receipts live in `examples/settlement-preflight/`; `check` reads them through the same strict regular-file rules and verifies every substantive JSON value exactly. Byte equality is checked first; when the bytes differ but every parsed value matches, only a sole differing numeric `MAJOR.MINOR.PATCH` `python_version` tag is warned about and tolerated, so formatting-only drift with equal tags still fails. Literal receipt bytes and digests always include the generating tag, and a missing, `null`, or malformed tag drifts. Symlinked or corrupt receipts print `ERROR`, substantive drift prints `DRIFT`, and a `valid: false` baseline prints `INVALID`; all exit 1. See `docs/settlement-preflight.md` for receipt fields, digests, checks, exit codes, limits, and non-claims.
+
+### Additive coverage for settlements 001-003 and the 006/007 dispatch audits
+
+`settlement_preflight_coverage.py` extends the same strict layer without changing `settlement_preflight.py` or its canonical `004`-`007` receipts. It covers the canonical `settlement-001` contribution and dispatch queue, `settlement-002` contribution and site feasibility, `settlement-003` operations contribution, and the separate `settlement-006`/`007` dispatch-audit artifacts. Contribution kinds call their matching pinned validators; the dispatch queue, site feasibility, and dispatch audits record structural/safety checks under `artifact_validator` (audits include zero-collision and non-auto-clear invariants) and are re-emitted byte-exactly. Scenarios, artifacts, base/source files, contracts, and minimum pin counts are identity-pinned from the fixtures. Artifact kinds stay distinct in the versioned `synthetic-aerial-settlement-preflight-coverage/1` receipt and in `examples/settlement-preflight-coverage/` filenames.
+
+```bash
+python3 -B settlement_preflight_coverage.py coverage --settlement 006 \
+  --artifact-kind dispatch-audit \
+  --scenario examples/settlement-006/scenario.json \
+  --artifact examples/settlement-006/multisite-storm-workshop-dispatch-audit.json \
+  --out /tmp/coverage-006.json
+python3 -B settlement_preflight_coverage.py check
+```
+
+See `docs/settlement-preflight-coverage.md` for kinds, pins, checks, digests, and non-claims.
 
 ## Synthetic and safety boundary
 
