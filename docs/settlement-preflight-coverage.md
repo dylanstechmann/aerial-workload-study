@@ -16,13 +16,14 @@ contracts, and the `006`/`007` dispatch audits are generated audit artifacts
 rather than contribution receipts. This coverage command applies the same
 strict read/parse/structural gates, verifies each generation's pinned scenario,
 artifact, contract, base, and source identities and the scenario's embedded
-pins, then calls the matching in-repo or vendored validator. Dispatch audits
-have no contribution validator, so they are structurally validated and
-re-emitted byte-exactly instead. The two families never share a kind or a
-receipt file.
+pins. Contribution kinds then call their matching in-repo or vendored
+validator; the dispatch queue, site feasibility, and dispatch audits have no
+contribution validator, so their `artifact_validator` records structural and
+safety checks and they are re-emitted byte-exactly instead. The two families
+never share a kind or a receipt file.
 
-This is coverage, not a contract replacement. The pinned validators and
-generators remain authoritative.
+This is coverage, not a contract replacement. Pinned contract validators and
+canonical generators remain authoritative.
 
 ## CLI
 
@@ -47,8 +48,11 @@ python3 -B settlement_preflight_coverage.py check
 
 A kind that is not valid for the settlement is a usage error (exit 2).
 `--repo-root` defaults to the directory containing the coverage generator.
-Relative `--scenario`/`--artifact` inputs resolve against it; a relative `--out`
-resolves against the current working directory.
+Relative `--scenario`/`--artifact` inputs and all pin reads resolve against it; a
+relative `--out` resolves against the current working directory. Contract
+modules and canonical builders still load from the script directory when
+`--repo-root` points elsewhere, so cross-checking a copied tree never imports
+ambient `sys.path` modules.
 
 `check` regenerates all seven canonical receipts in memory, strict-reads each
 committed receipt under `examples/settlement-preflight-coverage/`, compares
@@ -59,23 +63,28 @@ same meanings and exit codes as the base preflight `check`.
 ## Validators, pins, and regeneration
 
 Each pair is gated on its generation-specific scenario and artifact schema.
-The matching validators are called in memory:
+Contribution kinds call the matching validators in memory:
 
 - `settlement-001`: `settlement_contribution.validate_scenario` /
   `validate_contribution`;
 - `settlement-002`: `settlement_multisite.validate_scenario_v2` /
   `validate_contribution_v2`;
 - `settlement-003`: `settlement_operations.validate_scenario` /
-  `validate_contribution` with `--repo-root` source-ref checks;
-- `settlement-006`/`007` dispatch audits: contract scenario validators plus
-  audit-specific structural, cross-link, source-list, and zero-collision /
-  non-auto-clear safety checks.
+  `validate_contribution` with `--repo-root` source-ref checks.
 
-Embedded `base_scenario`/`retired_repos` pins are strict-read and checked by
-path, byte count, and SHA-256. The settlement-003 base scenario is a scalar
-`scenario_id`/`sha256` pin and must resolve to the pinned settlement-002
-scenario. Minimum embedded-pin coverage is derived from each contract:
-`0`, `0`, `1`, `9`, and `11` for `001`, `002`, `003`, `006`, and `007`.
+The other kinds record structural and safety checks under `artifact_validator`
+instead: the dispatch queue checks its source digest/source marker, zone and
+totals shape, BG-gate list, and fail-closed flags; site feasibility checks its
+7-site summary and source cross-links; dispatch audits check their source list,
+scenario cross-link, collision summary, and non-auto-clear invariants. For
+`006`/`007` the pinned contract scenario validator still runs.
+
+Embedded `base_scenario`/`retired_repos` path pins are strict-read and checked
+by path, byte count, and SHA-256. The settlement-003 base scenario is a scalar
+`scenario_id`/`sha256` pin with no size metadata; it is read under the 8 MiB
+pin cap and must resolve to the pinned settlement-002 scenario. Minimum
+embedded-pin coverage is derived from each contract: `0`, `0`, `1`, `9`, and
+`11` for `001`, `002`, `003`, `006`, and `007`.
 
 Identity requirements are also derived from the fixtures, not a blanket count:
 
@@ -84,12 +93,18 @@ Identity requirements are also derived from the fixtures, not a blanket count:
   `audit.py`, `settlement_multisite.py`) must match documented pins;
 - settlement-003 `source_ref` files (`audit.py`,
   `domain_survey_evidence.py`, `review_decision.py`) and its base scenario must
-  match documented pins;
-- the validators and generators themselves are contract-pinned by byte count
-  and digest.
+  match documented pins.
 
-`regeneration` re-emits contribution/dispatch artifacts through their own
-generators (`build_settlement_contribution`, `build_multisite_artifacts`,
+Contract modules are pinned by byte count and digest where listed in
+`CONTRACT_PINS`; the `001`/`002` emitters are themselves those pinned contract
+modules, while the `003`/`006`/`007` emitter modules are not separately
+source-pinned. Artifact identity bytes are pinned for every kind, and
+`regeneration` deterministically re-emits through the module found in the
+script directory. It can therefore detect output drift even when an emitter's
+source identity is not separately pinned.
+
+`regeneration` re-emits every artifact through its canonical builder
+(`build_settlement_contribution`, `build_multisite_artifacts`,
 `build_operations_contribution`, or `build_dispatch_audit`) and compares exact
 canonical bytes. Dispatch audits therefore verify the actual audit artifact and
 are never confused with contribution receipts.
@@ -107,10 +122,14 @@ there are no timestamps.
 
 Check keys add `identity_pins`, `artifact_validator`, `safety_invariants`, and
 `regeneration` to the base reader/parser/schema/pin/contract/generator checks.
-Checks whose preconditions never ran stay `not_evaluated`. A read failure keeps
-validator, safety, identity, and regeneration checks unevaluated; a parse
-failure keeps schema, pins, and the staged checks unevaluated; a failed
-scenario validation keeps the artifact validator unevaluated.
+Checks whose preconditions never ran stay `not_evaluated`, and behavior is per
+input. A scenario read or parse failure leaves `schema`, `pins`, identity,
+`artifact_validator`, and `regeneration` unevaluated while artifact-only
+`safety_invariants` may still run. An artifact read or parse failure leaves
+`schema`, `artifact_validator`, `safety_invariants`, identity, and
+`regeneration` unevaluated while scenario pins and scenario validation may
+still run. A failed scenario validation leaves `artifact_validator`
+unevaluated.
 
 ## Exit codes
 
@@ -128,20 +147,20 @@ byte-identical.
 
 | Receipt | Bytes | SHA-256 |
 | --- | ---: | --- |
-| `examples/settlement-preflight-coverage/settlement-001-contribution.json` | 2841 | `c36ec2ec47fdac5be6763059cc46949b9c92d14f4301312b30c3208a2c41bd48` |
-| `examples/settlement-preflight-coverage/settlement-001-dispatch-queue.json` | 2845 | `e77b92f996251e75d6300b9dbe669764fbb15a96ea9154406c1f95ce7230a74e` |
-| `examples/settlement-preflight-coverage/settlement-002-contribution.json` | 2840 | `0219e26163e91df1b30a933b72f89a2209d8c6ea88ebba72e8c5346bcc855efc` |
-| `examples/settlement-preflight-coverage/settlement-002-site-feasibility.json` | 2848 | `adc0a45f1947775112287be406390af21087e1d6b05d119c1dae0fdb00d2f034` |
-| `examples/settlement-preflight-coverage/settlement-003-operations-contribution.json` | 2863 | `06f2746cf6675b8b7ae8295f6e93de2cca19bf838e6fdecb9d3f16e98bda23d7` |
-| `examples/settlement-preflight-coverage/settlement-006-dispatch-audit.json` | 2874 | `f9a2895197b7bad7bc6e5e538f129c0283109622fe49f15ecc923b817e6e898f` |
-| `examples/settlement-preflight-coverage/settlement-007-dispatch-audit.json` | 2877 | `fa8c6f4981bea254c10d656659bc9434784ccfd40da9daee19dd2c9e344bacfe` |
+| `examples/settlement-preflight-coverage/settlement-001-contribution.json` | 2964 | `95dadec43eabb91ca128b3bbd31afff005afbce26b380feac3ccb05e9cb78f35` |
+| `examples/settlement-preflight-coverage/settlement-001-dispatch-queue.json` | 2968 | `5cf74a09fb521ff73865d795d53e09f4e293c86832e9f2cac39cd98525ba35dc` |
+| `examples/settlement-preflight-coverage/settlement-002-contribution.json` | 2963 | `5fd687f8b3d282ac3a57aa1101d78fad1990bc7e6d3103c6dfdf2d7284db4fb3` |
+| `examples/settlement-preflight-coverage/settlement-002-site-feasibility.json` | 2971 | `457ca9a6d49fdca483889c6fbe3c5ab4076fb5b968908110cdc8a86ed15a8f35` |
+| `examples/settlement-preflight-coverage/settlement-003-operations-contribution.json` | 2986 | `eaea7329bf808d2d96026a19ae77b9227de5d62ea03a193f730206701e63ca39` |
+| `examples/settlement-preflight-coverage/settlement-006-dispatch-audit.json` | 2997 | `a18460fb88ad54272160fe591dc6d751c098d77c1a5efe07cf8d9da63b5b6dc4` |
+| `examples/settlement-preflight-coverage/settlement-007-dispatch-audit.json` | 3000 | `ca8b519b6b691da96ba673540ec07e805e392a192331476e956117cffb478c84` |
 
 The table is test-enforced.
 
 ## Non-claims
 
 - The coverage layer is additive; it does not replace the pinned contracts,
-  validators, generators, or the base preflight.
+  contract validators, canonical generators, or the base preflight.
 - A valid receipt is synthetic offline bookkeeping only. It does not authorize
   flight, robotics, construction, site use, or any human gate, and it does not
   clear unconfirmed or overdue work.

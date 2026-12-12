@@ -45,6 +45,36 @@ This remains synthetic offline bookkeeping. The frontier below is unchanged:
 the preflight does not fly hardware, establish survey control, resolve a gate,
 or substitute for the pinned contracts or human review.
 
+## Update 2026-12-11: additive coverage for 001-003 and the 006/007 dispatch audits
+
+On branch `agy/preflight-coverage-001` (from `origin/main` `bfe3fff`;
+`origin/main` untouched), agent-run offline checks established only that the
+same strict layer can front the earlier contribution artifacts and the separate
+dispatch-audit artifacts:
+
+- New `settlement_preflight_coverage.py`, versioned
+  `synthetic-aerial-settlement-preflight-coverage/1` receipts, and focused
+  tests cover the settlement-001 contribution/dispatch queue, settlement-002
+  contribution/site feasibility, settlement-003 operations contribution, and
+  the settlement-006/007 dispatch-audit artifacts.
+- Contribution kinds call their matching in-repo or vendored validators.
+  Dispatch queue, site feasibility, and dispatch audits record structural and
+  safety checks under `artifact_validator`, then re-emit byte-exactly through
+  their canonical builders.
+- Scenario, artifact, base, and source identities and per-contract embedded-pin
+  minima are byte/digest checked. Contract modules are pinned where listed;
+  every artifact's identity bytes are pinned, but the 003/006/007 emitter
+  modules are not separately source-pinned.
+- All seven canonical coverage pairs pass with zero errors and deterministic
+  replay; the base `settlement_preflight.py` and its `004`-`007` receipts remain
+  byte-identical.
+- The full suite and all explicit gates pass on Python 3.9, 3.11, 3.12, and
+  3.13, including Node explorer parity.
+
+This remains synthetic offline bookkeeping. Coverage receipts do not fly
+hardware, establish survey control, resolve a gate, or substitute for the
+contracts or human review.
+
 ## Frontier / not established
 
 - **Flight, hardware, and physical operations:** No aircraft, drone, free-flyer, battery pack, ground control station, or robot is controlled, built, flown, or physically validated (`controls_flight: false`, `controls_robot: false`, `physical_flight_ready: false`, `physical_operation_authorized: false`).

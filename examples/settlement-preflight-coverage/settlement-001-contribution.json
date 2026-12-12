@@ -40,7 +40,7 @@
   "errors_truncated": false,
   "generator": {
     "name": "settlement_preflight_coverage.py",
-    "sha256": "05ba1693a5eff137415c0c7365c3d4c76f22952b4b37df578327b44412984a1b",
+    "sha256": "6b9494ca390779599a6db84f575e34cea5ad223f54c86236a500ff1591baf872",
     "version": "1"
   },
   "human_review_still_required": true,
@@ -52,8 +52,9 @@
   "max_json_nodes": 100000,
   "max_pin_bytes": 8388608,
   "notes": [
-    "additive coverage only; pinned vendored contracts, emit modules, and fixtures are not replaced or modified",
+    "additive coverage only; pinned contract modules plus emitters and fixtures are not replaced or modified",
     "scenario, artifact, base/source identities and embedded pins are verified against the repo root",
+    "contribution kinds call their matching validators; artifact_validator records structural/safety checks for other kinds",
     "contribution receipts and dispatch-audit artifacts are distinct artifact kinds",
     "synthetic offline bookkeeping only; no physical or gate authorization",
     "a valid receipt still requires human review"

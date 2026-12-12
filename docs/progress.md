@@ -11,6 +11,9 @@
   byte-exact regeneration; added versioned receipts and focused negative,
   drift, replay, and legacy-compatibility tests.
 - Updated CI, `AGENTS.md`, README, and `docs/settlement-preflight-coverage.md`.
+- Review fixes: precise contract/emitter pin wording, per-input tri-state docs,
+  direct structural/safety negative tests, and resolved `repo_root` propagation
+  into safety validation.
 
 ## 2026-12-09 — strict settlement input preflight (Wave B)
 

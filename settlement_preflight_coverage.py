@@ -4,10 +4,11 @@
 Extends the additive :mod:`settlement_preflight` layer without changing it. Reads
 the canonical scenario/artifact pairs with :mod:`strict_inputs`, verifies their
 pinned identity requirements and embedded scenario pins, and calls the matching
-pinned validators in memory (the pinned contracts and artifacts are never
-modified). Dispatch-audit artifacts are structurally validated and re-emitted
-byte-exactly; contribution receipts and dispatch-audit artifacts stay distinct
-through the ``artifact_kind`` receipt field and separate receipt files.
+pinned validators in memory for contribution kinds (the pinned contracts and
+artifacts are never modified). Other kinds record structural/safety checks
+under ``artifact_validator`` and are re-emitted byte-exactly; contribution
+receipts and dispatch-audit artifacts stay distinct through the
+``artifact_kind`` receipt field and separate receipt files.
 
 Relative ``--scenario``/``--artifact`` inputs resolve against ``--repo-root``
 (default: this repository). ``--out`` stays relative to the current working
@@ -164,8 +165,9 @@ CHECK_KEYS = (
 FAIL_CLOSED_FLAGS = dict(sp.FAIL_CLOSED_FLAGS)
 
 NOTES = (
-    "additive coverage only; pinned vendored contracts, emit modules, and fixtures are not replaced or modified",
+    "additive coverage only; pinned contract modules plus emitters and fixtures are not replaced or modified",
     "scenario, artifact, base/source identities and embedded pins are verified against the repo root",
+    "contribution kinds call their matching validators; artifact_validator records structural/safety checks for other kinds",
     "contribution receipts and dispatch-audit artifacts are distinct artifact kinds",
     "synthetic offline bookkeeping only; no physical or gate authorization",
     "a valid receipt still requires human review",
@@ -457,7 +459,7 @@ def _validate_dispatch_queue(
 ) -> list[str]:
     errors: list[str] = []
     if not isinstance(artifact, dict):
-        return ["artefact root must be a JSON object"]
+        return ["artifact root must be a JSON object"]
     _require_keys(artifact, DISPATCH_QUEUE_KEYS, errors, "artifact")
     _check_scenario_header(
         artifact,
@@ -798,19 +800,24 @@ def _validate_safety(
     artifact: Any,
     scenario: Any,
     scenario_sha: str,
+    repo_root: Path,
     errors: list[str],
 ) -> list[str]:
     if kind in ("contribution", "operations-contribution"):
         return _validate_contribution_safety(artifact, settlement, errors)
     if kind == "dispatch-queue":
-        return _validate_dispatch_queue(artifact, scenario, scenario_sha, settlement, REPO_ROOT)
+        return _validate_dispatch_queue(
+            artifact, scenario, scenario_sha, settlement, repo_root
+        )
     if kind == "site-feasibility":
-        return _validate_site_feasibility(artifact, scenario, scenario_sha, settlement, REPO_ROOT)
+        return _validate_site_feasibility(
+            artifact, scenario, scenario_sha, settlement, repo_root
+        )
     if kind == "dispatch-audit":
         return (
-            _validate_audit_006(artifact, scenario, scenario_sha, settlement, REPO_ROOT)
+            _validate_audit_006(artifact, scenario, scenario_sha, settlement, repo_root)
             if settlement == "006"
-            else _validate_audit_007(artifact, scenario, scenario_sha, settlement, REPO_ROOT)
+            else _validate_audit_007(artifact, scenario, scenario_sha, settlement, repo_root)
         )
     return [f"unknown artifact kind {kind!r}"]
 
@@ -1516,6 +1523,7 @@ def evaluate(
             artifact["obj"],
             scenario["obj"] if isinstance(scenario["obj"], dict) else {},
             scenario["sha256"] or "",
+            repo_root,
             [],
         )
         if safety_errors:

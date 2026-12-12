@@ -562,6 +562,177 @@ class InvalidCoverageTests(unittest.TestCase):
             self.assertTrue(receipt["errors_truncated"])
 
 
+class StructuralValidatorTests(unittest.TestCase):
+    def _load(self, settlement, kind):
+        artifact = json.loads(_artifact(settlement, kind).read_bytes())
+        scenario_path = _scenario(settlement)
+        scenario = json.loads(scenario_path.read_bytes())
+        scenario_sha = hashlib.sha256(scenario_path.read_bytes()).hexdigest()
+        return artifact, scenario, scenario_sha
+
+    def test_flag_errors_reports_value_and_type_mismatch(self):
+        errors = []
+        cov._flag_errors(
+            {"controls_flight": True, "synthetic": 1},
+            cov.SAFETY_FLAGS,
+            {"controls_flight", "synthetic"},
+            errors,
+        )
+        self.assertIn("controls_flight must be False, got True", errors)
+        self.assertIn("synthetic must be True, got 1", errors)
+
+    def test_dispatch_queue_rejects_gate_status_change(self):
+        artifact, scenario, scenario_sha = self._load("001", "dispatch-queue")
+        artifact["gate_status_changed"] = True
+        errors = cov._validate_dispatch_queue(
+            artifact, scenario, scenario_sha, "001", ROOT
+        )
+        self.assertIn("gate_status_changed must be false", errors)
+
+    def test_dispatch_queue_rejects_bad_bg_gate_list(self):
+        artifact, scenario, scenario_sha = self._load("001", "dispatch-queue")
+        artifact["unresolved_bg_gates"] = ["BG-001"]
+        errors = cov._validate_dispatch_queue(
+            artifact, scenario, scenario_sha, "001", ROOT
+        )
+        self.assertIn("unresolved_bg_gates must list BG-001..015", errors)
+
+    def test_dispatch_queue_rejects_zone_count_mismatch(self):
+        artifact, scenario, scenario_sha = self._load("001", "dispatch-queue")
+        artifact["totals"]["zone_count"] = 0
+        errors = cov._validate_dispatch_queue(
+            artifact, scenario, scenario_sha, "001", ROOT
+        )
+        self.assertIn("totals.zone_count must equal len(zones)", errors)
+
+    def test_dispatch_queue_rejects_safety_flag(self):
+        artifact, scenario, scenario_sha = self._load("001", "dispatch-queue")
+        artifact["controls_flight"] = True
+        errors = cov._validate_dispatch_queue(
+            artifact, scenario, scenario_sha, "001", ROOT
+        )
+        self.assertIn("controls_flight must be False, got True", errors)
+
+    def test_dispatch_queue_rejects_malformed_totals(self):
+        artifact, scenario, scenario_sha = self._load("001", "dispatch-queue")
+        artifact["totals"] = []
+        errors = cov._validate_dispatch_queue(
+            artifact, scenario, scenario_sha, "001", ROOT
+        )
+        self.assertIn("totals must be an object", errors)
+
+    def test_dispatch_queue_rejects_nonfinite_zone_count(self):
+        artifact, scenario, scenario_sha = self._load("001", "dispatch-queue")
+        artifact["totals"]["zone_count"] = float("inf")
+        errors = cov._validate_dispatch_queue(
+            artifact, scenario, scenario_sha, "001", ROOT
+        )
+        self.assertIn("totals.zone_count must be a non-negative integer", errors)
+
+    def test_structural_validators_reject_non_object_root(self):
+        artifact, scenario, scenario_sha = self._load("002", "site-feasibility")
+        self.assertIn(
+            "artifact root must be a JSON object",
+            cov._validate_dispatch_queue([], scenario, scenario_sha, "001", ROOT),
+        )
+        self.assertIn(
+            "artifact root must be a JSON object",
+            cov._validate_site_feasibility([], scenario, scenario_sha, "002", ROOT),
+        )
+
+    def test_site_feasibility_rejects_site_count(self):
+        artifact, scenario, scenario_sha = self._load("002", "site-feasibility")
+        artifact["summary"]["site_count"] = 6
+        errors = cov._validate_site_feasibility(
+            artifact, scenario, scenario_sha, "002", ROOT
+        )
+        self.assertIn("summary.site_count must be 7", errors)
+
+    def test_site_feasibility_rejects_applicability_counts(self):
+        artifact, scenario, scenario_sha = self._load("002", "site-feasibility")
+        artifact["summary"]["applicability_counts"] = {}
+        errors = cov._validate_site_feasibility(
+            artifact, scenario, scenario_sha, "002", ROOT
+        )
+        self.assertIn(
+            "summary.applicability_counts must be applicable=2 limited_envelope=2 not_applicable=3",
+            errors,
+        )
+
+    def test_site_feasibility_rejects_gate_status_change(self):
+        artifact, scenario, scenario_sha = self._load("002", "site-feasibility")
+        artifact["gate_status_changed"] = True
+        errors = cov._validate_site_feasibility(
+            artifact, scenario, scenario_sha, "002", ROOT
+        )
+        self.assertIn("gate_status_changed must be false", errors)
+
+    def test_site_feasibility_rejects_malformed_summary(self):
+        artifact, scenario, scenario_sha = self._load("002", "site-feasibility")
+        artifact["summary"] = "bad"
+        errors = cov._validate_site_feasibility(
+            artifact, scenario, scenario_sha, "002", ROOT
+        )
+        self.assertIn("summary must be an object", errors)
+
+    def test_audit_rejects_mutated_sources(self):
+        for settlement in ("006", "007"):
+            with self.subTest(settlement=settlement):
+                artifact, scenario, scenario_sha = self._load(settlement, "dispatch-audit")
+                artifact["sources"] = ["audit.py"]
+                validate = (
+                    cov._validate_audit_006 if settlement == "006" else cov._validate_audit_007
+                )
+                errors = validate(
+                    artifact, scenario, scenario_sha, settlement, ROOT
+                )
+                self.assertTrue(
+                    any(f"sources must list the {settlement} scenario" in error for error in errors)
+                )
+
+    def test_audit_rejects_safety_flag(self):
+        artifact, scenario, scenario_sha = self._load("007", "dispatch-audit")
+        artifact["controls_robot"] = True
+        errors = cov._validate_audit_007(
+            artifact, scenario, scenario_sha, "007", ROOT
+        )
+        self.assertIn("controls_robot must be False, got True", errors)
+
+    def test_validate_safety_uses_passed_repo_root(self):
+        root = Path("/tmp/passed-root")
+        with mock.patch.object(cov, "_validate_dispatch_queue", return_value=[]) as fake:
+            cov._validate_safety("001", "dispatch-queue", {}, {}, "", root, [])
+        self.assertIs(fake.call_args.args[4], root)
+
+    def test_cli_wiring_maps_structural_failure_to_artifact_validator(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            artifact = _mutated_artifact(
+                tmp,
+                "001",
+                "dispatch-queue",
+                lambda obj: obj.__setitem__("gate_status_changed", True),
+            )
+            proc = _run(
+                "coverage",
+                "--settlement",
+                "001",
+                "--artifact-kind",
+                "dispatch-queue",
+                "--scenario",
+                str(_scenario("001")),
+                "--artifact",
+                str(artifact),
+                "--out",
+                str(Path(tmp) / "receipt.json"),
+            )
+            receipt = json.loads((Path(tmp) / "receipt.json").read_bytes())
+            self.assertEqual(proc.returncode, 1)
+            self.assertEqual(receipt["checks"]["artifact_validator"], cov.CHECK_FAIL)
+            self.assertTrue(
+                any("gate_status_changed must be false" in error for error in receipt["errors"])
+            )
+
+
 class PinVerificationTests(unittest.TestCase):
     def _coverage_in(self, root, settlement, kind):
         out = root / "receipt.json"
