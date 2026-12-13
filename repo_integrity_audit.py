@@ -111,10 +111,17 @@ NOTES: tuple[str, ...] = (
 
 HOST_WORKSPACE_MARKER = "/" + "workspace/"
 _HOST_PATH_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
-    ("host workspace path", re.compile("/" + r"workspace(?:/|['\"\s]|$)")),
-    ("host /home path", re.compile("/" + r"home/[A-Za-z0-9._-]+/")),
-    ("host /Users path", re.compile("/" + r"Users/[A-Za-z0-9._-]+/")),
-    ("host Windows user path", re.compile(r"[A-Za-z]:\\+" + "Users" + r"\\+")),
+    ("host workspace path", re.compile("/" + r"workspace(?=(?:/|['\"\s,;:\)]|$))")),
+    ("host /home path", re.compile("/" + r"home/[A-Za-z0-9._-]+(?=(?:/|['\"\s,;:\)]|$))")),
+    (
+        "host Windows user path",
+        re.compile(
+            r"[A-Za-z]:(?:\\+|/)"
+            + "[Uu][Ss][Ee][Rr][Ss]"
+            + r"(?:(?:\\+|/)[A-Za-z0-9._-]+)?(?=(?:\\|/|['\"\s,;:\)]|$))"
+        ),
+    ),
+    ("host /Users path", re.compile("/" + r"Users/[A-Za-z0-9._-]+(?=(?:/|['\"\s,;:\)]|$))")),
 )
 ALLOWED_HTML_URLS = frozenset({"http://www.w3.org/2000/svg"})
 FORBIDDEN_HTML_SCRIPT_RE = re.compile(
@@ -701,16 +708,21 @@ def _find_host_path_leak(text: str) -> str | None:
     return None
 
 
-def _redact_host_paths(text: str, repo_root: Path) -> str:
-    redacted = (
-        text.replace(str(repo_root) + "/", "")
-        .replace(str(repo_root), "<repo>")
-        .replace(str(REPO_ROOT) + "/", "")
-        .replace(str(REPO_ROOT), "<repo>")
-        .replace(HOST_WORKSPACE_MARKER, "<host>/")
-    )
+def _redact_host_paths(text: str, repo_root: Path | None = None) -> str:
+    redacted = text
+    candidate_roots = [r for r in (repo_root, REPO_ROOT) if r is not None and r.parent != r]
+    candidate_roots.sort(key=lambda r: len(str(r)), reverse=True)
+    for root in candidate_roots:
+        root_str = str(root).rstrip("/\\")
+        if not root_str:
+            continue
+        redacted = (
+            redacted.replace(root_str + "/", "")
+            .replace(root_str + "\\", "")
+            .replace(root_str, "<repo>")
+        )
     for _, pattern in _HOST_PATH_PATTERNS:
-        redacted = pattern.sub("<host>/", redacted)
+        redacted = pattern.sub("<host>", redacted)
     return redacted
 
 
@@ -813,13 +825,28 @@ def _audit_offline_html(html_text: str, rel_path: str) -> list[str]:
     return findings
 
 
-def _resolve_repo_root(value: str | None) -> Path:
+def _resolve_repo_root(value: Path | str | None) -> Path:
     if value is None:
         root = REPO_ROOT
     else:
-        if not isinstance(value, str) or value == "" or "\x00" in value:
+        if not isinstance(value, (str, os.PathLike)):
             raise UsageError(f"--repo-root is invalid: {value!r}")
-        root = Path(value)
+        raw = os.fspath(value)
+        if not isinstance(raw, str) or raw == "" or "\x00" in raw:
+            raise UsageError(f"--repo-root is invalid: {value!r}")
+        root = Path(raw)
+        for parent in reversed(root.parents):
+            try:
+                p_st = os.lstat(parent)
+            except (OSError, ValueError) as exc:
+                detail = getattr(exc, "strerror", None) or str(exc)
+                raise UsageError(
+                    f"--repo-root parent directory is not accessible: {parent} ({detail})"
+                ) from exc
+            if stat.S_ISLNK(p_st.st_mode):
+                raise UsageError(f"--repo-root has a symlinked parent component: {parent}")
+            if not stat.S_ISDIR(p_st.st_mode):
+                raise UsageError(f"--repo-root has a non-directory parent component: {parent}")
     try:
         st = os.lstat(root)
     except (OSError, ValueError) as exc:
@@ -1234,7 +1261,9 @@ def _run_cli_gates(repo_root: Path, errors: list[str]) -> tuple[list[dict[str, A
                 script_path, max_bytes=strict_inputs.MAX_PIN_BYTES, label=script_rel
             )
         except strict_inputs.StrictInputError as exc:
-            errors.append(f"cli gate {gate_name} ({script_rel}): {exc.reason}")
+            errors.append(
+                f"cli gate {gate_name} ({script_rel}): {_redact_host_paths(exc.reason, repo_root)}"
+            )
             results.append({"gate": gate_name, "passed": False, "returncode": 2, "script": script_rel})
             all_passed = False
             if exc.kind in UNSAFE_READ_KINDS:
@@ -1260,7 +1289,10 @@ def _run_cli_gates(repo_root: Path, errors: list[str]) -> tuple[list[dict[str, A
             all_passed = False
             continue
         except OSError as exc:
-            errors.append(f"cli gate {gate_name} ({script_rel}) failed to launch: {exc.strerror or exc}")
+            errors.append(
+                f"cli gate {gate_name} ({script_rel}) failed to launch: "
+                f"{_redact_host_paths(str(exc.strerror or exc), repo_root)}"
+            )
             results.append({"gate": gate_name, "passed": False, "returncode": 2, "script": script_rel})
             all_passed = False
             continue
@@ -1286,7 +1318,7 @@ def _run_cli_gates(repo_root: Path, errors: list[str]) -> tuple[list[dict[str, A
 
 def evaluate(repo_root: Path | str | None = None, *, run_cli_gates: bool = False) -> dict[str, Any]:
     """Run deterministic repository integrity audit and return a fail-closed report object."""
-    resolved_root = _resolve_repo_root(str(repo_root) if repo_root is not None else None)
+    resolved_root = _resolve_repo_root(repo_root)
     anchored = resolved_root == REPO_ROOT.resolve()
     scope = "full" if run_cli_gates else "static"
     check_keys = FULL_CHECK_KEYS if run_cli_gates else STATIC_CHECK_KEYS
@@ -1564,7 +1596,8 @@ def evaluate(repo_root: Path | str | None = None, *, run_cli_gates: bool = False
         else (CHECK_PASS if evaluated_any_read else CHECK_NOT_EVALUATED)
     )
 
-    bounded_errors, truncated = _dedupe_and_bound_errors(errors)
+    redacted_errors = [_redact_host_paths(msg, resolved_root) for msg in errors]
+    bounded_errors, truncated = _dedupe_and_bound_errors(redacted_errors)
     valid = (
         not unsafe_io
         and len(bounded_errors) == 0
@@ -1650,7 +1683,7 @@ def _run_command(args: argparse.Namespace, *, run_cli_gates: bool) -> int:
     try:
         repo_root = _resolve_repo_root(args.repo_root)
     except UsageError as exc:
-        print(f"USAGE_ERROR: {exc}", file=sys.stderr)
+        print(f"USAGE_ERROR: {_redact_host_paths(str(exc), REPO_ROOT)}", file=sys.stderr)
         return 2
 
     report = evaluate(repo_root, run_cli_gates=run_cli_gates)
@@ -1667,7 +1700,10 @@ def _run_command(args: argparse.Namespace, *, run_cli_gates: bool) -> int:
                 fsync=True,
             )
         except (safe_outputs.SafeOutputError, OSError) as exc:
-            print(f"REPORT_WRITE_FAILED: {exc}", file=sys.stderr)
+            print(
+                f"REPORT_WRITE_FAILED: {_redact_host_paths(str(exc), repo_root)}",
+                file=sys.stderr,
+            )
             return 2
 
     if args.json:
