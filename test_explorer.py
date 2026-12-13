@@ -101,7 +101,140 @@ class ExplorerTests(unittest.TestCase):
         self.assertEqual(data["storm_72h"]["peak_crew_review_minutes_per_day"], 50)
         self.assertEqual(data["leo_16orbit"]["leo_eclipse_collision_count"], 0)
         self.assertEqual(data["domain_rollup_v2"]["schema"], "synthetic-aerial-domain-rollup/2")
-        self.assertEqual(data["domain_rollup_v2"]["receipt_count"], 3)
+        self.assertEqual(data["domain_rollup_v2"]["receipt_count"], 5)
+        self.assertEqual(
+            data["domain_rollup_v2"]["counts_by_target_mode"],
+            {
+                "agriculture-yard": 1,
+                "habitat-site": 1,
+                "humanoid-workspace": 0,
+                "oce-humanoid-work-packages": 3,
+            },
+        )
+        self.assertLess(len(html.encode("utf-8")), be.MAX_HTML_BYTES)
+
+    def test_explorer_v2_sections_5_6_7_payload_and_rendering(self):
+        html = INDEX_HTML.read_text(encoding="utf-8")
+        data = _extract_embedded_json(html)
+
+        # Section 5: gap-cluster (11.0 s) vs gap-spread (12.0 s) skipped-point contrast
+        gc_section = data["domain_rollup_v2"]["gap_contrast"]
+        self.assertEqual(
+            gc_section["shared_signature"],
+            {
+                "fixes": 10,
+                "skipped": 2,
+                "gap_threshold_s": 2.0,
+                "gap_count_over_threshold": 1,
+                "max_inter_fix_gap_s": 3.0,
+            },
+        )
+        self.assertEqual(len(gc_section["cases"]), 2)
+        gc, gs = gc_section["cases"]
+        self.assertEqual(gc["label"], "gap-cluster")
+        self.assertEqual(gs["label"], "gap-spread")
+        self.assertEqual(gc["duration_s"], 11.0)
+        self.assertEqual(gs["duration_s"], 12.0)
+        self.assertEqual(gc["fixes"], gs["fixes"])
+        self.assertEqual(gc["skipped"], gs["skipped"])
+        self.assertEqual(gc["max_inter_fix_gap_s"], gs["max_inter_fix_gap_s"])
+        self.assertNotEqual(gc["evidence_sha256_short"], gs["evidence_sha256_short"])
+        self.assertNotEqual(gc["coverage_sha256_short"], gs["coverage_sha256_short"])
+        self.assertNotEqual(gc["gpx_sha256_short"], gs["gpx_sha256_short"])
+        for item in (gc, gs):
+            self.assertIs(item["has_unlocated_skips"], True)
+            self.assertEqual(item["audit_status"], "unconfirmed")
+            self.assertIs(item["evidence_recorded"], False)
+            self.assertIs(item["in_review_queue"], True)
+            self.assertIs(item["resolves_human_gate"], False)
+            self.assertEqual(item["review_decision_status"], "unconfirmed")
+
+        # Section 6: 16 canonical preflight receipts + PROVENANCE.md 24 files / 14 digests
+        pf = data["preflight_ledger"]
+        self.assertEqual(pf["receipt_count"], 16)
+        self.assertEqual(pf["valid_count"], 16)
+        self.assertEqual(
+            pf["counts_by_family"],
+            {
+                "settlement-preflight": 4,
+                "settlement-preflight-coverage": 7,
+                "evidence-preflight": 5,
+            },
+        )
+        self.assertEqual(pf["tri_state_totals"], {"pass": 218, "fail": 0, "not_evaluated": 0})
+        self.assertEqual(len(pf["receipts"]), 16)
+        for rec in pf["receipts"]:
+            self.assertIs(rec["valid"], True)
+            self.assertIs(rec["unsafe_io"], False)
+            self.assertEqual(rec["error_count"], 0)
+            self.assertEqual(rec["authorizes"], [])
+            self.assertEqual(len(rec["sha256_short"]), 12)
+            self.assertEqual(rec["pin_counts"]["failures"], 0)
+
+        prov = pf["provenance"]
+        self.assertEqual(prov["doc_path"], "examples/PROVENANCE.md")
+        self.assertEqual(prov["file_count"], 24)
+        self.assertEqual(prov["verified_file_count"], 24)
+        self.assertEqual(prov["non_settlement_count"], 11)
+        self.assertEqual(prov["settlement_base_pin_count"], 13)
+        self.assertEqual(prov["embedded_digest_count"], 14)
+        self.assertEqual(prov["verified_embedded_digest_count"], 14)
+        self.assertEqual(len(prov["files"]), 24)
+        self.assertTrue(all(f["disk_match"] is True for f in prov["files"]))
+        self.assertTrue(all(f["embedded_match"] is True for f in prov["files"]))
+        self.assertTrue(
+            all(e["verified"] is True for f in prov["files"] for e in f["embedded_digests"])
+        )
+
+        # Section 7: settlement-001..007 cross-generation ledger
+        sl = data["settlement_ledger"]
+        self.assertEqual(sl["generation_count"], 7)
+        self.assertEqual(sl["site_scope_progression"], "1 -> 7 -> 9 sites")
+        self.assertIs(sl["all_bg_gates_unresolved"], True)
+        self.assertIs(sl["all_fail_closed_non_authorizing"], True)
+        self.assertEqual(
+            [g["generation"] for g in sl["generations"]],
+            [f"settlement-00{i}" for i in range(1, 8)],
+        )
+        self.assertEqual(
+            [g["schema"] for g in sl["generations"]],
+            [
+                "settlement-contribution/1",
+                "settlement-contribution/2",
+                "operations-contribution/1",
+                "operations-contribution/2",
+                "operations-contribution/3",
+                "operations-contribution/4",
+                "operations-contribution/5",
+            ],
+        )
+        self.assertEqual([g["modeled_sites"] for g in sl["generations"]], [1, 7, 9, 9, 9, 9, 9])
+        self.assertEqual(
+            [g["s0_hours_per_week"] for g in sl["generations"][2:]],
+            [3.5, 4.5, 7.0, 7.0, 7.0],
+        )
+        self.assertEqual(
+            [g["s3_hours_per_week"] for g in sl["generations"][2:]],
+            [1.0, 1.5, 2.0, 2.0, 2.0],
+        )
+        self.assertEqual(
+            [g["generation"] for g in sl["generations"] if g["companion"] is not None],
+            ["settlement-001", "settlement-002", "settlement-006", "settlement-007"],
+        )
+
+        # HTML structure markers for Sections 5-7
+        for marker in (
+            'id="gapContrastBody"',
+            'id="preflight"',
+            'id="preflightFamilyFilters"',
+            'id="preflightReceiptSelect"',
+            'id="provenanceFilters"',
+            'id="settlements"',
+            'id="settlementFilters"',
+            'id="settlementTableBody"',
+        ):
+            with self.subTest(marker=marker):
+                self.assertIn(marker, html)
 
     def test_cli_check_detects_stale_missing_and_symlink_paths(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -173,7 +306,7 @@ class ExplorerTests(unittest.TestCase):
                 self.assertEqual(fifo_check.returncode, 2)
                 self.assertIn("regular file", fifo_check.stderr)
 
-            # Directory target rejected cleanly in --check
+            # Directory target rejected cleanly in --check and --out
             subdir = tmp / "subdir"
             subdir.mkdir()
             dir_check = subprocess.run(
@@ -182,6 +315,120 @@ class ExplorerTests(unittest.TestCase):
             )
             self.assertEqual(dir_check.returncode, 2)
             self.assertIn("regular file", dir_check.stderr)
+
+            dir_write = subprocess.run(
+                [sys.executable, "-B", "build_explorer.py", "--out", str(subdir)],
+                cwd=ROOT, check=False, capture_output=True, text=True,
+            )
+            self.assertEqual(dir_write.returncode, 2)
+            self.assertIn("non-symlink", dir_write.stderr)
+
+            # Symlinked parent directory rejected before mkdir on --out and on --check
+            real_target = tmp / "real-target"
+            real_target.mkdir()
+            parent_link = tmp / "parent-link"
+            os.symlink(real_target, parent_link)
+
+            sym_parent_nested = parent_link / "new-sub" / "index.html"
+            sym_parent_write = subprocess.run(
+                [sys.executable, "-B", "build_explorer.py", "--out", str(sym_parent_nested)],
+                cwd=ROOT, check=False, capture_output=True, text=True,
+            )
+            self.assertEqual(sym_parent_write.returncode, 2)
+            self.assertIn("symlink", sym_parent_write.stderr.lower())
+            self.assertFalse(
+                (real_target / "new-sub").exists(),
+                "must reject symlinked parent before mkdir creates any subdirectory",
+            )
+
+            sym_parent_check = subprocess.run(
+                [sys.executable, "-B", "build_explorer.py", "--check", "--out", str(parent_link / "index.html")],
+                cwd=ROOT, check=False, capture_output=True, text=True,
+            )
+            self.assertEqual(sym_parent_check.returncode, 2)
+            self.assertIn("symlink", sym_parent_check.stderr.lower())
+
+            # Missing real parent directory in --check reports missing (exit 1)
+            missing_parent_check = subprocess.run(
+                [
+                    sys.executable, "-B", "build_explorer.py", "--check",
+                    "--out", str(tmp / "uncreated" / "nested" / "index.html"),
+                ],
+                cwd=ROOT, check=False, capture_output=True, text=True,
+            )
+            self.assertEqual(missing_parent_check.returncode, 1)
+            self.assertIn("missing", missing_parent_check.stderr)
+
+            # Missing directory followed by '..' into a symlinked parent must NOT create any dir
+            sneaky_dotdot = tmp / "missing-before-dotdot" / ".." / "parent-link" / "escaped" / "index.html"
+            sneaky_write = subprocess.run(
+                [sys.executable, "-B", "build_explorer.py", "--out", str(sneaky_dotdot)],
+                cwd=ROOT, check=False, capture_output=True, text=True,
+            )
+            self.assertEqual(sneaky_write.returncode, 2)
+            self.assertIn("..", sneaky_write.stderr)
+            self.assertFalse((tmp / "missing-before-dotdot").exists())
+            self.assertFalse((real_target / "escaped").exists())
+
+            # Non-directory parent component rejected cleanly on --out and --check
+            plain_parent = tmp / "not-a-dir.txt"
+            plain_parent.write_text("x", encoding="utf-8")
+            nondir_write = subprocess.run(
+                [sys.executable, "-B", "build_explorer.py", "--out", str(plain_parent / "sub" / "index.html")],
+                cwd=ROOT, check=False, capture_output=True, text=True,
+            )
+            self.assertEqual(nondir_write.returncode, 2)
+            self.assertIn("directory", nondir_write.stderr.lower())
+
+            # Relative filename in CWD works for both write and --check
+            rel_write = subprocess.run(
+                [sys.executable, "-B", str(ROOT / "build_explorer.py"), "--out", "rel-index.html"],
+                cwd=tmp, check=False, capture_output=True, text=True,
+            )
+            self.assertEqual(rel_write.returncode, 0, rel_write.stderr)
+            rel_check = subprocess.run(
+                [sys.executable, "-B", str(ROOT / "build_explorer.py"), "--check", "--out", "rel-index.html"],
+                cwd=tmp, check=False, capture_output=True, text=True,
+            )
+            self.assertEqual(rel_check.returncode, 0, rel_check.stderr)
+
+            # Atomic write respects process umask for new files and preserves existing file mode
+            import stat as stat_mod
+
+            if hasattr(os, "umask"):
+                umask_target = tmp / "umask-fresh.html"
+                prev_umask = os.umask(0o077)
+                try:
+                    be._write_html_file(umask_target, INDEX_HTML.read_text(encoding="utf-8"))
+                finally:
+                    os.umask(prev_umask)
+                self.assertEqual(stat_mod.S_IMODE(os.lstat(umask_target).st_mode), 0o600)
+
+                os.chmod(umask_target, 0o640)
+                overwrite_mode = subprocess.run(
+                    [sys.executable, "-B", "build_explorer.py", "--out", str(umask_target)],
+                    cwd=ROOT, check=False, capture_output=True, text=True,
+                )
+                self.assertEqual(overwrite_mode.returncode, 0, overwrite_mode.stderr)
+                self.assertEqual(stat_mod.S_IMODE(os.lstat(umask_target).st_mode), 0o640)
+
+            # Atomic write into nested real directory + atomic overwrite leave zero .tmp files
+            nested_out = tmp / "fresh" / "nested" / "index.html"
+            nested_write = subprocess.run(
+                [sys.executable, "-B", "build_explorer.py", "--out", str(nested_out)],
+                cwd=ROOT, check=False, capture_output=True, text=True,
+            )
+            self.assertEqual(nested_write.returncode, 0, nested_write.stderr)
+            self.assertTrue(nested_out.is_file())
+            self.assertEqual(list(nested_out.parent.glob("*.tmp")), [])
+
+            overwrite_run = subprocess.run(
+                [sys.executable, "-B", "build_explorer.py", "--out", str(nested_out)],
+                cwd=ROOT, check=False, capture_output=True, text=True,
+            )
+            self.assertEqual(overwrite_run.returncode, 0, overwrite_run.stderr)
+            self.assertEqual(list(nested_out.parent.glob("*.tmp")), [])
+            self.assertEqual(nested_out.read_bytes(), INDEX_HTML.read_bytes())
 
     @unittest.skipUnless(shutil.which("node"), "node not available for JS-vs-Python parity test")
     def test_embedded_js_audit_logic_matches_python_audit_py_exactly(self):

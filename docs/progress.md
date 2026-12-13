@@ -1,5 +1,23 @@
 # Progress log
 
+## 2026-12-13 — direct-CLI strict I/O parity & offline Explorer v2 (`agy/explorer-strict-io-001`)
+
+### Plan
+
+1. Create wave branch `agy/explorer-strict-io-001` stacked on `agy/evidence-preflight-001` (`4da4189`), keeping `origin/main` untouched and preserving all 82 immutable files (65/65 JSON files, 16 pinned/self-hashed Python modules, `examples/PROVENANCE.md`) byte-identically.
+2. Route `oce_evidence.read_json_file()` through `strict_inputs.py` with an explicit `StrictInputError.kind` translator preserving all legacy `ValueError` substrings; route `settlement_006_dispatch_audit.py` and `settlement_007_dispatch_audit.py` reads through `strict_inputs.py`; add pre-write/pre-`mkdir` `os.lstat` parent-symlink validation to `domain_rollup_v2.py`, `sensitivity_sweep.py`, and `build_explorer.py`, plus atomic `mkstemp` + `fsync` + `os.replace` writes in `build_explorer.py`.
+3. Upgrade `build_explorer.py` and regenerate `docs/index.html` with Section 5 `gap-cluster` (`11.0 s`) vs `gap-spread` (`12.0 s`) contrast (`receipt_count: 5`), Section 6 Strict Preflight & `PROVENANCE.md` Integrity Ledger (16 receipts + 24 files / 14 embedded digests), and Section 7 `settlement-001..007` Cross-Generation Ledger.
+4. Expand tests in `test_explorer.py`, `test_oce_evidence.py`, `test_domain_rollup_v2.py`, `test_sensitivity_sweep.py`, `test_settlement_006.py`, and `test_settlement_007.py`; sync `AGENTS.md`, `README.md`, `docs/FRONTIER_VS_ESTABLISHED.md`, and `docs/progress.md`; verify across Python 3.9, 3.11, 3.12, and 3.13, Node `test_explorer` parity, Chromium 1247 (`1280x900` & `390x844` light/dark), Python 3.9 AST audit, and 82/82 immutable-file SHA-256 checks.
+
+### Result
+
+- Hardened `oce_evidence.py`, `settlement_006_dispatch_audit.py`, `settlement_007_dispatch_audit.py`, `domain_rollup_v2.py`, `sensitivity_sweep.py`, and `build_explorer.py` with direct-CLI strict I/O parity and atomic `mkstemp` + `fsync` + `os.replace` writes (including pre-`mkdir` parent-symlink & missing-dir-then-`..` checks, umask-respecting/mode-preserving permissions, FIFO write rejection, and non-symlink-following default handoff path checks) without modifying any pinned module or fixture.
+- Upgraded `build_explorer.py` and regenerated `docs/index.html` (`153,677` bytes, `sha256=8924fa5ee49cdb72e3816ba57fc88a07c73e42b991dce91ea15493ed6010a5ba`, strict `default-src 'none'` CSP, zero external requests, valid HTML5 `<label for>` associations, layout-stable `.preset-btn` hover styling, and real 14/14 embedded-digest JSON verification) covering all 7 sections.
+- Verified in offline Chromium 1247 at `1280x900` and `390x844` in light and dark themes: `0` console/page errors, `0` non-`file://` requests, `0` SVG text clips/overlaps, `0 px` viewport overflow on both viewports, `0 px` horizontal overflow across all 10 tables on desktop, and working interactive filters/inspectors/theme sync across all 7 sections.
+- Verified **425/425 unit tests**, all 12 CLI gates, Node `v24.18.1` `test_explorer` parity across Python `3.9.18`, `3.11.18`, `3.12.16`, and `3.13.18`, Python 3.9 AST audit across all 51 `.py` files, and **82/82 immutable files** (plus `strict_inputs.py`) byte-identical.
+- Synced `AGENTS.md` (adding omitted `evidence_preflight.py` and the 82-file immutable baseline), `README.md`, and `docs/FRONTIER_VS_ESTABLISHED.md`.
+- Agent-run; owner review pending. No authorization is claimed.
+
 ## 2026-12-13 — non-settlement evidence & `PROVENANCE.md` strict preflight (`agy/evidence-preflight-001`)
 
 ### Plan

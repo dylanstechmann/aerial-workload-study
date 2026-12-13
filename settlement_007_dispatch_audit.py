@@ -46,13 +46,17 @@ import argparse
 from datetime import datetime, timezone
 from decimal import Decimal, ROUND_HALF_EVEN
 from fractions import Fraction
+import os
 from pathlib import Path
+import stat
 import sys
+import tempfile
 from typing import Any
 
 import audit
 import settlement_007_contract as s7
 import settlement_multisite as sm
+import strict_inputs
 
 REPO_ROOT = Path(__file__).resolve().parent
 REPO_NAME = "aerial-workload-study"
@@ -260,15 +264,183 @@ def _fmt_pct_4dp(ratio: Fraction) -> str:
     return s7.fmt_decimal(pct)
 
 
-def _reject_symlink_path(path: Path, *, action: str) -> None:
-    if path.is_symlink() or any(parent.is_symlink() for parent in path.parents):
-        raise s7.ContractError(f"refusing to {action} through symlink path: {path}")
+def _default_file_mode() -> int:
+    umask = os.umask(0o077)
+    os.umask(umask)
+    return 0o644 & ~umask
+
+
+def _fsync_directory(parent: Path) -> None:
+    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
+    try:
+        descriptor = os.open(parent, flags)
+    except OSError:
+        return
+    try:
+        os.fsync(descriptor)
+    except OSError:
+        pass
+    finally:
+        try:
+            os.close(descriptor)
+        except OSError:
+            pass
+
+
+def _ensure_safe_output_parent_dirs(out_path: Path) -> None:
+    """Validate existing parent components via lstat and create missing tail dirs safely."""
+    parents_top_down = list(reversed(out_path.parents))
+    for idx, parent in enumerate(parents_top_down):
+        try:
+            parent_stat = os.lstat(parent)
+        except FileNotFoundError as exc:
+            if any(rem.name == ".." for rem in parents_top_down[idx:]):
+                raise s7.ContractError(
+                    f"refusing to traverse '..' after a missing directory in output path: {out_path}"
+                ) from exc
+            for rem in parents_top_down[idx:]:
+                try:
+                    os.mkdir(rem)
+                except FileExistsError:
+                    rem_stat = os.lstat(rem)
+                    if stat.S_ISLNK(rem_stat.st_mode):
+                        raise s7.ContractError(
+                            f"refusing to write through symlink path: {out_path}"
+                        ) from None
+                    if not stat.S_ISDIR(rem_stat.st_mode):
+                        raise s7.ContractError(
+                            f"refusing to write under non-directory parent: {rem}"
+                        ) from None
+                except OSError as mkdir_exc:
+                    raise s7.ContractError(
+                        f"could not create output parent directory safely: {rem}"
+                    ) from mkdir_exc
+            break
+        except OSError as exc:
+            raise s7.ContractError(f"output parent directory is not accessible: {parent}") from exc
+        if stat.S_ISLNK(parent_stat.st_mode):
+            raise s7.ContractError(f"refusing to write through symlink path: {out_path}")
+        if not stat.S_ISDIR(parent_stat.st_mode):
+            raise s7.ContractError(f"refusing to write under non-directory parent: {parent}")
+
+    for parent in parents_top_down:
+        try:
+            parent_stat = os.lstat(parent)
+        except OSError as exc:
+            raise s7.ContractError(f"output parent directory is not accessible: {parent}") from exc
+        if stat.S_ISLNK(parent_stat.st_mode):
+            raise s7.ContractError(f"refusing to write through symlink path: {out_path}")
+        if not stat.S_ISDIR(parent_stat.st_mode):
+            raise s7.ContractError(f"refusing to write under non-directory parent: {parent}")
+
+
+def _write_json_out(out_path: Path, obj: Any) -> int:
+    """Atomically write canonical JSON to a regular non-symlink output path."""
+    out_path = Path(out_path)
+    try:
+        if out_path.name in ("", ".", ".."):
+            raise s7.ContractError(f"refusing to write to non-regular file path: {out_path}")
+        _ensure_safe_output_parent_dirs(out_path)
+        try:
+            existing = os.lstat(out_path)
+        except FileNotFoundError:
+            existing = None
+        except OSError as exc:
+            raise s7.ContractError(f"output path is not accessible: {out_path}") from exc
+        if existing is not None:
+            if stat.S_ISLNK(existing.st_mode):
+                raise s7.ContractError(f"refusing to write through symlink path: {out_path}")
+            if not stat.S_ISREG(existing.st_mode):
+                raise s7.ContractError(
+                    f"refusing to write to non-regular file path: {out_path}"
+                )
+            mode = stat.S_IMODE(existing.st_mode)
+        else:
+            mode = _default_file_mode()
+
+        payload = s7.canonical_json_bytes(obj)
+        if len(payload) > strict_inputs.MAX_INPUT_BYTES:
+            raise s7.ContractError(
+                f"output exceeds {strict_inputs.MAX_INPUT_BYTES}-byte limit: {len(payload)}"
+            )
+
+        descriptor, tmp_name = tempfile.mkstemp(
+            dir=out_path.parent, prefix=f".{out_path.name}.", suffix=".tmp"
+        )
+        tmp_path = Path(tmp_name)
+        closed = False
+        try:
+            view = memoryview(payload)
+            while view:
+                written = os.write(descriptor, view)
+                if written <= 0:
+                    raise s7.ContractError(f"output write made no progress: {out_path}")
+                view = view[written:]
+            fchmod = getattr(os, "fchmod", None)
+            if fchmod is not None:
+                fchmod(descriptor, mode)
+            else:
+                os.chmod(tmp_path, mode)
+            os.fsync(descriptor)
+            os.close(descriptor)
+            closed = True
+            try:
+                pre_replace = os.lstat(out_path)
+            except FileNotFoundError:
+                pre_replace = None
+            if pre_replace is not None:
+                if stat.S_ISLNK(pre_replace.st_mode):
+                    raise s7.ContractError(f"refusing to write through symlink path: {out_path}")
+                if not stat.S_ISREG(pre_replace.st_mode):
+                    raise s7.ContractError(
+                        f"refusing to write to non-regular file path: {out_path}"
+                    )
+            os.replace(tmp_path, out_path)
+        except BaseException:
+            if not closed:
+                try:
+                    os.close(descriptor)
+                except OSError:
+                    pass
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+            raise
+        _fsync_directory(out_path.parent)
+    except (OSError, s7.ContractError) as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+    print(f"Wrote {out_path} ({len(payload)} bytes, sha256={s7.sha256_bytes(payload)})")
+    return 0
+
+
+def _read_regular_bytes(path: Path, *, max_bytes: int, label: str) -> bytes:
+    """Read a bounded regular file via strict_inputs while preserving symlink diagnostics."""
+    try:
+        return strict_inputs.read_regular_file(path, max_bytes=max_bytes, label=label)
+    except strict_inputs.StrictInputError as exc:
+        if exc.kind in (strict_inputs.KIND_SYMLINK, strict_inputs.KIND_SYMLINK_PARENT):
+            raise s7.ContractError(f"refusing to read through symlink path: {path}") from exc
+        raise s7.ContractError(str(exc)) from exc
+
+
+def _load_strict_json_file(
+    path: Path, *, max_bytes: int = strict_inputs.MAX_INPUT_BYTES, label: str
+) -> tuple[Any, bytes]:
+    raw = _read_regular_bytes(path, max_bytes=max_bytes, label=label)
+    try:
+        parsed = strict_inputs.parse_strict_json(raw, path, max_bytes=max_bytes)
+    except strict_inputs.StrictInputError as exc:
+        raise s7.ContractError(str(exc)) from exc
+    return parsed, raw
 
 
 def verify_vendored_contract_pin(path: Path = VENDORED_CONTRACT_PATH) -> str:
     """Verify byte length and SHA-256 digest of vendored ``settlement_007_contract.py``."""
-    _reject_symlink_path(path, action="read")
-    raw = path.read_bytes()
+    raw = _read_regular_bytes(
+        path, max_bytes=strict_inputs.MAX_PIN_BYTES, label="vendored contract"
+    )
     actual_sha = s7.sha256_bytes(raw)
     if len(raw) != PINNED_CONTRACT_BYTES:
         raise s7.ContractError(
@@ -289,12 +461,19 @@ def load_pinned_scenario(
     expected_sha256: str | None = PINNED_SCENARIO_SHA256,
 ) -> tuple[dict[str, Any], str]:
     """Load, validate, and optionally SHA-256-pin ``examples/settlement-007/scenario.json``."""
-    _reject_symlink_path(scenario_path, action="read")
-    raw = scenario_path.read_bytes()
+    raw = _read_regular_bytes(
+        scenario_path, max_bytes=strict_inputs.MAX_INPUT_BYTES, label="scenario"
+    )
     if expected_sha256 is not None and len(raw) != PINNED_SCENARIO_BYTES:
         raise s7.ContractError(
             f"scenario byte-length mismatch: expected {PINNED_SCENARIO_BYTES}, got {len(raw)}"
         )
+    try:
+        strict_inputs.parse_strict_json(
+            raw, scenario_path, max_bytes=strict_inputs.MAX_INPUT_BYTES
+        )
+    except strict_inputs.StrictInputError as exc:
+        raise s7.ContractError(str(exc)) from exc
     scenario, scenario_sha = s7.load_scenario(scenario_path)
     if expected_sha256 is not None and scenario_sha != expected_sha256:
         raise s7.ContractError(
@@ -420,8 +599,9 @@ def check_window_contained(
 
 def _verify_multisite_orbital_citation(multisite_path: Path) -> dict[str, Any]:
     """Verify ``settlement_multisite.py`` lines 645-679 contain the orbital-station block."""
-    _reject_symlink_path(multisite_path, action="read")
-    raw = multisite_path.read_bytes()
+    raw = _read_regular_bytes(
+        multisite_path, max_bytes=strict_inputs.MAX_PIN_BYTES, label="multisite script"
+    )
     lines = raw.decode("utf-8").splitlines()
     if len(lines) < ORBITAL_MULTISITE_LINE_END:
         raise s7.ContractError(
@@ -573,8 +753,7 @@ def _build_72h_multiday_handoffs_document(
 
 def _audit_3day_post_storm_recovery(handoffs_path: Path) -> dict[str, Any]:
     """Run 3-day consecutive post-storm recovery replay via unmodified ``audit.audit_document``."""
-    _reject_symlink_path(handoffs_path, action="read")
-    handoffs_obj, raw = s7.load_strict_json(handoffs_path)
+    handoffs_obj, raw = _load_strict_json_file(handoffs_path, label="handoffs fixture")
     handoffs_sha = s7.sha256_bytes(raw)
     if handoffs_sha != PINNED_HANDOFFS_SHA256:
         raise s7.ContractError(
@@ -868,11 +1047,9 @@ def _audit_16orbit_leo_schedule(
 ) -> dict[str, Any]:
     """Audit 16-orbit/day 90-min LEO (54 min sunlit / 36 min eclipse) free-flyer & S0
     telemetry downlink schedule bridged against the coarse 6h orbital fixture."""
-    _reject_symlink_path(orbital_fixture_path, action="read")
+    doc, _ = _load_strict_json_file(orbital_fixture_path, label="orbital fixture")
     orbital_summary = sm.load_orbital_fixture_summary(orbital_fixture_path)
     citation = _verify_multisite_orbital_citation(multisite_path)
-
-    doc, _ = s7.load_strict_json(orbital_fixture_path)
     entry = doc["scenarios"][0]
     step_hours = int(entry["step_hours"])
     step_minutes = step_hours * 60
@@ -1309,7 +1486,7 @@ def _cmd_emit(args: argparse.Namespace) -> int:
             expected_scenario_sha256=expected_sha,
         )
         if args.out is not None:
-            return s7._write_json_out(Path(args.out), doc)
+            return _write_json_out(Path(args.out), doc)
         sys.stdout.write(s7.canonical_json(doc))
     except (OSError, ValueError, s7.ContractError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
@@ -1329,8 +1506,9 @@ def _cmd_check(args: argparse.Namespace) -> int:
             Path(args.multisite_script),
         )
         rebuilt_bytes = s7.canonical_json_bytes(rebuilt)
-        _reject_symlink_path(audit_path, action="read")
-        committed_obj, committed_bytes = s7.load_strict_json(audit_path)
+        committed_obj, committed_bytes = _load_strict_json_file(
+            audit_path, label="dispatch audit"
+        )
     except (OSError, ValueError, s7.ContractError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2

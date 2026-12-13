@@ -328,6 +328,153 @@ class OCEEvidenceAdapterTests(unittest.TestCase):
             self.assertIn("unknown OCE work package", rejected.stderr)
             self.assertEqual(rejected.stdout, "")
 
+    def test_file_reader_strict_io_parity_parent_symlink_work_caps_and_big_int(self):
+        from oce_evidence import read_json_file
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+
+            # 1. Symlinked parent directory rejected with legacy "regular file" + parent context
+            real_dir = root / "real"
+            real_dir.mkdir()
+            (real_dir / "manifest.json").write_bytes(MANIFEST_PATH.read_bytes())
+            parent_link = root / "parent-link"
+            os.symlink(real_dir, parent_link)
+            with self.assertRaisesRegex(ValueError, r"regular file.*symlinked parent"):
+                read_json_file(parent_link / "manifest.json", "aerial OCE manifest")
+            with self.assertRaisesRegex(ValueError, "regular file"):
+                validate_files(parent_link / "manifest.json", OCE_RESULT_PATH)
+
+            # 2. Portable >4300-digit integer rejected identically on Python 3.9-3.13
+            big_int_path = root / "big-int.json"
+            big_int_path.write_text('{"value": ' + ("9" * 4301) + "}", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, r"malformed test doc JSON:.*4300"):
+                read_json_file(big_int_path, "test doc")
+
+            # 3. Structural work caps: nesting depth > 64 and > 20,000 container entries
+            deep_path = root / "deep.json"
+            deep_path.write_text(("[" * 70) + "0" + ("]" * 70), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, r"malformed deep doc JSON:.*depth"):
+                read_json_file(deep_path, "deep doc")
+
+            wide_path = root / "wide.json"
+            wide_path.write_text("[" + ",".join(["0"] * 20_005) + "]", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, r"malformed wide doc JSON:.*20000"):
+                read_json_file(wide_path, "wide doc")
+
+            # 4. Invalid UTF-8, dangling symlink, directory, missing file, non-dir parent, FIFO
+            bad_utf8 = root / "bad-utf8.json"
+            bad_utf8.write_bytes(b"\xff\xfe\xfd")
+            with self.assertRaisesRegex(ValueError, "malformed utf8 doc JSON"):
+                read_json_file(bad_utf8, "utf8 doc")
+
+            dangling = root / "dangling.json"
+            os.symlink(root / "missing-target.json", dangling)
+            with self.assertRaisesRegex(ValueError, "regular file"):
+                read_json_file(dangling, "dangling doc")
+
+            with self.assertRaisesRegex(ValueError, "regular file"):
+                read_json_file(real_dir, "dir doc")
+
+            with self.assertRaisesRegex(ValueError, "readable regular file"):
+                read_json_file(root / "absent.json", "missing doc")
+
+            regular_file = root / "plain.txt"
+            regular_file.write_text("x", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "readable regular file"):
+                read_json_file(regular_file / "child.json", "non-dir parent doc")
+
+            if hasattr(os, "mkfifo"):
+                fifo = root / "pipe.json"
+                os.mkfifo(fifo)
+                with self.assertRaisesRegex(ValueError, "regular file"):
+                    read_json_file(fifo, "fifo doc")
+
+            # 5. Duplicate key with embedded quote preserves exact legacy substring
+            dup_quote = root / "dup-quote.json"
+            dup_quote.write_text('{"a\'b": 1, "a\'b": 2}', encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "duplicate JSON key: a'b"):
+                read_json_file(dup_quote, "quote doc")
+
+            # 5b. Non-standard maximum values fail closed with ValueError
+            tiny = root / "tiny.json"
+            tiny.write_text("{}", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "0-byte input limit"):
+                read_json_file(tiny, "tiny doc", maximum=0)
+            for bad_max in (-1, True, False, None, "100"):
+                with self.subTest(maximum=bad_max):
+                    with self.assertRaisesRegex(ValueError, "input limit is invalid"):
+                        read_json_file(tiny, "tiny doc", maximum=bad_max)
+
+            # 6. All 5 pinned callers inherit parent-symlink & 4301-digit protection
+            queue_dir = root / "qreal"
+            queue_dir.mkdir()
+            (queue_dir / "big.json").write_text('{"n": ' + ("1" * 4301) + "}", encoding="utf-8")
+            qlink = root / "qlink"
+            os.symlink(queue_dir, qlink)
+
+            pinned_caller_specs = [
+                (
+                    "domain_survey_evidence",
+                    lambda p: [
+                        sys.executable, "-B", "domain_survey_evidence.py",
+                        "--manifest", str(p),
+                        "--target", str(ROOT / "examples" / "oce-humanoid-work-packages.json"),
+                        "--target-mode", "oce-humanoid-work-packages",
+                    ],
+                ),
+                (
+                    "batch_domain_rollup",
+                    lambda p: [
+                        sys.executable, "-B", "batch_domain_rollup.py",
+                        "--receipt", str(p),
+                        "--out", str(root / "bdr-out.json"),
+                    ],
+                ),
+                (
+                    "review_decision",
+                    lambda p: [
+                        sys.executable, "-B", "review_decision.py",
+                        "--queue", str(p),
+                        "--job-id", "j1",
+                        "--decision", "deferred",
+                        "--as-of", "25",
+                        "--out", str(root / "rd-out.json"),
+                    ],
+                ),
+                (
+                    "settlement_contribution",
+                    lambda p: [
+                        sys.executable, "-B", "settlement_contribution.py",
+                        "emit", "--scenario", str(p),
+                    ],
+                ),
+                (
+                    "settlement_multisite",
+                    lambda p: [
+                        sys.executable, "-B", "settlement_multisite.py",
+                        "emit", "--scenario", str(p),
+                    ],
+                ),
+            ]
+            for caller_name, build_cmd in pinned_caller_specs:
+                with self.subTest(caller=caller_name, case="symlink_parent"):
+                    res_parent = subprocess.run(
+                        build_cmd(qlink / "big.json"),
+                        cwd=ROOT, check=False, capture_output=True, text=True,
+                    )
+                    self.assertEqual(res_parent.returncode, 2)
+                    self.assertIn("regular file", res_parent.stderr)
+                    self.assertNotIn("Traceback", res_parent.stderr)
+                with self.subTest(caller=caller_name, case="big_int"):
+                    res_big = subprocess.run(
+                        build_cmd(queue_dir / "big.json"),
+                        cwd=ROOT, check=False, capture_output=True, text=True,
+                    )
+                    self.assertEqual(res_big.returncode, 2)
+                    self.assertIn("4300", res_big.stderr)
+                    self.assertNotIn("Traceback", res_big.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

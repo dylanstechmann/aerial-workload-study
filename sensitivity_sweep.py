@@ -642,12 +642,30 @@ def build_sensitivity_report(
     }
 
 
+def _validate_parent_dirs(path: Path, *, label: str) -> None:
+    """Reject missing, non-directory, or symlinked parent components via lstat."""
+    for parent in reversed(Path(path).parents):
+        try:
+            parent_stat = os.lstat(parent)
+        except FileNotFoundError as exc:
+            raise ValueError(f"{label} parent directory does not exist") from exc
+        except OSError as exc:
+            raise ValueError(f"{label} parent directory is not accessible") from exc
+        if stat.S_ISLNK(parent_stat.st_mode):
+            raise ValueError(
+                f"{label} must be a regular non-symlink file (symlinked parent component)"
+            )
+        if not stat.S_ISDIR(parent_stat.st_mode):
+            raise ValueError(f"{label} parent path is not a directory")
+
+
 def _write_new_json_file(path: Path, payload_obj: dict[str, Any], *, label: str, maximum: int) -> bytes:
     encoded = (
         json.dumps(payload_obj, indent=2, sort_keys=True, allow_nan=False) + "\n"
     ).encode("utf-8")
     if len(encoded) > maximum:
         raise ValueError(f"{label} exceeds the {maximum}-byte output limit")
+    _validate_parent_dirs(path, label=label)
     try:
         st = os.lstat(path)
     except FileNotFoundError:
@@ -736,7 +754,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         expected_sha = (
             PINNED_HANDOFFS_SHA256
-            if args.handoffs.resolve() == DEFAULT_HANDOFFS_PATH.resolve()
+            if os.path.abspath(args.handoffs) == os.path.abspath(DEFAULT_HANDOFFS_PATH)
             else None
         )
         report = build_sensitivity_report(

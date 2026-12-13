@@ -239,6 +239,78 @@ class SensitivitySweepTests(unittest.TestCase):
             self.assertEqual(bad_cli.returncode, 2)
             self.assertNotIn("Traceback", bad_cli.stderr)
 
+            # Refuses symlinked parent directory on --out without writing to target
+            out_real = tmp / "out-real"
+            out_real.mkdir()
+            out_parent_link = tmp / "out-parent-link"
+            os.symlink(out_real, out_parent_link)
+            sym_out_parent = subprocess.run(
+                [
+                    sys.executable, "-B", "sensitivity_sweep.py",
+                    "--out", str(out_parent_link / "sweep.json"),
+                ],
+                cwd=ROOT, check=False, capture_output=True, text=True,
+            )
+            self.assertEqual(sym_out_parent.returncode, 2)
+            self.assertIn("symlinked parent", sym_out_parent.stderr)
+            self.assertFalse((out_real / "sweep.json").exists())
+
+            # Refuses missing parent directory on --out
+            missing_parent = subprocess.run(
+                [
+                    sys.executable, "-B", "sensitivity_sweep.py",
+                    "--out", str(tmp / "no-such-dir" / "sweep.json"),
+                ],
+                cwd=ROOT, check=False, capture_output=True, text=True,
+            )
+            self.assertEqual(missing_parent.returncode, 2)
+            self.assertIn("parent directory does not exist", missing_parent.stderr)
+
+            # Refuses symlinked parent directory on --handoffs input
+            in_real = tmp / "in-real"
+            in_real.mkdir()
+            (in_real / "handoffs.json").write_bytes(HANDOFFS_PATH.read_bytes())
+            in_parent_link = tmp / "in-parent-link"
+            os.symlink(in_real, in_parent_link)
+            sym_in_parent = subprocess.run(
+                [
+                    sys.executable, "-B", "sensitivity_sweep.py",
+                    "--handoffs", str(in_parent_link / "handoffs.json"),
+                ],
+                cwd=ROOT, check=False, capture_output=True, text=True,
+            )
+            self.assertEqual(sym_in_parent.returncode, 2)
+            self.assertIn("regular file", sym_in_parent.stderr)
+
+            # Refuses >4300-digit integer in --handoffs input across Python 3.9-3.13
+            big_int_handoffs = tmp / "big-int-handoffs.json"
+            big_int_handoffs.write_text('{"n": ' + ("8" * 4301) + "}", encoding="utf-8")
+            big_int_run = subprocess.run(
+                [
+                    sys.executable, "-B", "sensitivity_sweep.py",
+                    "--handoffs", str(big_int_handoffs),
+                ],
+                cwd=ROOT, check=False, capture_output=True, text=True,
+            )
+            self.assertEqual(big_int_run.returncode, 2)
+            self.assertIn("4300", big_int_run.stderr)
+
+            # Refuses symlink loop on --handoffs cleanly (exit 2, no Traceback)
+            loop_a = tmp / "loop-a.json"
+            loop_b = tmp / "loop-b.json"
+            os.symlink(loop_b, loop_a)
+            os.symlink(loop_a, loop_b)
+            loop_run = subprocess.run(
+                [
+                    sys.executable, "-B", "sensitivity_sweep.py",
+                    "--handoffs", str(loop_a),
+                ],
+                cwd=ROOT, check=False, capture_output=True, text=True,
+            )
+            self.assertEqual(loop_run.returncode, 2)
+            self.assertNotIn("Traceback", loop_run.stderr)
+            self.assertIn("regular file", loop_run.stderr)
+
         self.assertEqual(hashlib.sha256(S007_AUDIT_PATH.read_bytes()).hexdigest(), s007_before)
         self.assertEqual(hashlib.sha256(HANDOFFS_PATH.read_bytes()).hexdigest(), handoffs_before)
 
