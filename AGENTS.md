@@ -23,15 +23,31 @@ This repository is an AI-assisted personal hobby and learning prototype for offl
 
 ## Pin-preservation invariants (hard)
 
-The following files are pinned by in-repo tests and/or cross-repo manifests and must stay byte-identical unless an explicit coordinated Integration Pulse authorizes updating pins:
+The following **43 directly SHA-256-pinned files** (pinned by in-repo code/tests and/or cross-repo manifests), **13 vendored settlement base pin fixtures**, and canonical preflight receipts must stay byte-identical unless an explicit coordinated Integration Pulse authorizes updating pins:
 
-- `batch_domain_rollup.py` (`0ef4aef4...`) — frozen v1 rollup; put v2 rollup enhancements in `domain_rollup_v2.py`
-- `review_decision.py` (`eb3f3165...`)
-- `domain_survey_evidence.py` (`5d866fb0...`)
-- `handoffs.json` (`f3989d73...`)
-- `examples/survey-evidence.json` (`e75cb33a...`)
-- `examples/settlement-001/dispatch-queue.json` (`4921d828...`)
-- All `examples/settlement-001..007/*` artifacts and vendored `settlement_*_contract.py` files
+- Pinned non-settlement modules (4):
+  - `audit.py` (`1215291d...`)
+  - `batch_domain_rollup.py` (`0ef4aef4...`) — frozen v1 rollup; put v2 rollup enhancements in `domain_rollup_v2.py`
+  - `domain_survey_evidence.py` (`5d866fb0...`)
+  - `review_decision.py` (`eb3f3165...`)
+- Pinned non-settlement fixtures (12):
+  - `handoffs.json` (`f3989d73...`)
+  - `examples/survey-evidence.json` (`e75cb33a...`)
+  - `examples/gap-cluster-survey-evidence.json` (`8e1a7d93...`), `examples/gap-cluster-survey-coverage.json` (`ae0b6596...`)
+  - `examples/gap-spread-survey-evidence.json` (`cd92b0be...`), `examples/gap-spread-survey-coverage.json` (`b7634960...`)
+  - `examples/oce-humanoid-work-packages.json` (`b4b8119c...`)
+  - `examples/habitat-orbital-resource-exploration.json` (`7001ff9f...`)
+  - `examples/farm-gap-survey-evidence.json` (`0134ab87...`), `examples/farm-gap-survey-coverage.json` (`3a174f6f...`)
+  - `examples/agriculture-yard-target.json` (`c3bff86b...`)
+  - `examples/multi-job-retrieval-handoffs.json` (`984340cd...`)
+- Pinned settlement contract and emitter modules (9):
+  - `settlement_contribution.py` (`09b098cc...`), `settlement_multisite.py` (`303ac60c...`), `settlement_operations.py` (`fb45a501...`)
+  - `settlement_004_contract.py` (`79caca0e...`), `settlement_004_contribution.py` (`30fc3b12...`)
+  - `settlement_005_contract.py` (`e7835fac...`), `settlement_005_contribution.py` (`66a15abd...`)
+  - `settlement_006_contract.py` (`334ecaba...`), `settlement_007_contract.py` (`90c3245a...`)
+- Pinned settlement artifacts (18):
+  - All `examples/settlement-001..007` scenarios, contributions, `examples/settlement-001/dispatch-queue.json` (`4921d828...`), `examples/settlement-002/site-feasibility.json`, and `006`/`007` dispatch audits
+- Plus the **13 vendored settlement base pin fixtures** documented in [examples/PROVENANCE.md](examples/PROVENANCE.md) (verified offline by `settlement_preflight.py`, `settlement_preflight_coverage.py`, and `evidence_preflight.py`), the existing additive preflights (`settlement_preflight.py`, `settlement_preflight_coverage.py`), and all canonical receipts under `examples/settlement-preflight/`, `examples/settlement-preflight-coverage/`, and `examples/evidence-preflight/`.
 
 ## Working & verification loop
 
@@ -51,6 +67,7 @@ python3 -B settlement_007_dispatch_audit.py check
 python3 -B build_explorer.py --check
 python3 -B settlement_preflight.py check
 python3 -B settlement_preflight_coverage.py check
+python3 -B evidence_preflight.py check
 ```
 
 - When changing fixtures or `build_explorer.py`, regenerate `docs/index.html` with `python3 -B build_explorer.py` and re-run `python3 -B build_explorer.py --check`.

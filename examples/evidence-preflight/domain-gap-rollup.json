@@ -1,0 +1,172 @@
+{
+  "authorizes": [],
+  "chain": "domain-gap-rollup",
+  "checks": {
+    "byte_cap": "pass",
+    "chain_validator": "pass",
+    "duplicate_keys": "pass",
+    "generator_hash": "pass",
+    "identity_pins": "pass",
+    "module_pins": "pass",
+    "no_symlink_parent": "pass",
+    "nonfinite_numbers": "pass",
+    "safety_invariants": "pass",
+    "schema": "pass",
+    "strict_regular_file": "pass",
+    "utf8": "pass",
+    "work_cap": "pass"
+  },
+  "construction_authorized": false,
+  "controls_flight": false,
+  "controls_robot": false,
+  "embedded_digest_count": 0,
+  "embedded_digest_failures": 0,
+  "error_count": 0,
+  "errors": [],
+  "errors_truncated": false,
+  "generator": {
+    "name": "evidence_preflight.py",
+    "sha256": "f233e9dbd3a8f461cd83f39e1f037d5f88a634fd994b5d98f90ba20fbbe95293",
+    "version": "1"
+  },
+  "human_review_still_required": true,
+  "identity_pin_count": 10,
+  "identity_pin_failures": 0,
+  "inputs": {
+    "agriculture_yard_target": {
+      "bytes": 642,
+      "path": "examples/agriculture-yard-target.json",
+      "pinned_bytes": 642,
+      "pinned_sha256": "c3bff86b683f883b976bb1c0162c052504aae85e3ce036b5e9ddc1384518cffc",
+      "sha256": "c3bff86b683f883b976bb1c0162c052504aae85e3ce036b5e9ddc1384518cffc"
+    },
+    "farm_gap_coverage": {
+      "bytes": 594,
+      "path": "examples/farm-gap-survey-coverage.json",
+      "pinned_bytes": 594,
+      "pinned_sha256": "3a174f6f03de6bc2136bc0c5303ddb0f687f6806afbe74a9af5f1df014228971",
+      "sha256": "3a174f6f03de6bc2136bc0c5303ddb0f687f6806afbe74a9af5f1df014228971"
+    },
+    "farm_gap_evidence": {
+      "bytes": 913,
+      "path": "examples/farm-gap-survey-evidence.json",
+      "pinned_bytes": 913,
+      "pinned_sha256": "0134ab87d1b94af3bc8bea17ec35553b22109ea71d2fba404b421cc04d6ef140",
+      "sha256": "0134ab87d1b94af3bc8bea17ec35553b22109ea71d2fba404b421cc04d6ef140"
+    },
+    "gap_cluster_coverage": {
+      "bytes": 599,
+      "path": "examples/gap-cluster-survey-coverage.json",
+      "pinned_bytes": 599,
+      "pinned_sha256": "ae0b659645cc84030d68ba22775e138fb060412c4b024171b0a2c0a7c6fba6bb",
+      "sha256": "ae0b659645cc84030d68ba22775e138fb060412c4b024171b0a2c0a7c6fba6bb"
+    },
+    "gap_cluster_evidence": {
+      "bytes": 899,
+      "path": "examples/gap-cluster-survey-evidence.json",
+      "pinned_bytes": 899,
+      "pinned_sha256": "8e1a7d93c2b33570716592b3aa51d5b6cccce7fc74b455b79cebf658b1e4e0d9",
+      "sha256": "8e1a7d93c2b33570716592b3aa51d5b6cccce7fc74b455b79cebf658b1e4e0d9"
+    },
+    "gap_spread_coverage": {
+      "bytes": 598,
+      "path": "examples/gap-spread-survey-coverage.json",
+      "pinned_bytes": 598,
+      "pinned_sha256": "b7634960e11e7c29a4115c3234378e21ca481f3a2551734032075a3b322494d2",
+      "sha256": "b7634960e11e7c29a4115c3234378e21ca481f3a2551734032075a3b322494d2"
+    },
+    "gap_spread_evidence": {
+      "bytes": 897,
+      "path": "examples/gap-spread-survey-evidence.json",
+      "pinned_bytes": 897,
+      "pinned_sha256": "cd92b0bed37caa34e2c9cd0034b44c1769cd50543ff6b0cc993d1f7dad9a9761",
+      "sha256": "cd92b0bed37caa34e2c9cd0034b44c1769cd50543ff6b0cc993d1f7dad9a9761"
+    },
+    "habitat_target": {
+      "bytes": 1127,
+      "path": "examples/habitat-orbital-resource-exploration.json",
+      "pinned_bytes": 1127,
+      "pinned_sha256": "7001ff9f27f4195609051be97bf1a4c47a552ed291078ccbe31480b85b832bdc",
+      "sha256": "7001ff9f27f4195609051be97bf1a4c47a552ed291078ccbe31480b85b832bdc"
+    },
+    "oce_humanoid_target": {
+      "bytes": 3332,
+      "path": "examples/oce-humanoid-work-packages.json",
+      "pinned_bytes": 3332,
+      "pinned_sha256": "b4b8119c8b09d721f995f27025eee2ca2bbf50a1204f0baa592670a067976c9c",
+      "sha256": "b4b8119c8b09d721f995f27025eee2ca2bbf50a1204f0baa592670a067976c9c"
+    },
+    "survey_evidence": {
+      "bytes": 856,
+      "path": "examples/survey-evidence.json",
+      "pinned_bytes": 856,
+      "pinned_sha256": "e75cb33acd935201ad55d92549a81b07e7c70f14111c198fe1cb1ad7e2efe973",
+      "sha256": "e75cb33acd935201ad55d92549a81b07e7c70f14111c198fe1cb1ad7e2efe973"
+    }
+  },
+  "max_container_entries": 20000,
+  "max_input_bytes": 1048576,
+  "max_json_depth": 64,
+  "max_json_nodes": 100000,
+  "max_pin_bytes": 8388608,
+  "module_pin_count": 4,
+  "module_pin_failures": 0,
+  "modules": {
+    "audit.py": {
+      "bytes": 12753,
+      "pinned_bytes": 12753,
+      "pinned_sha256": "1215291d59246ae0bd3174f878d97637408393121060479019415fe87e947225",
+      "sha256": "1215291d59246ae0bd3174f878d97637408393121060479019415fe87e947225"
+    },
+    "batch_domain_rollup.py": {
+      "bytes": 25733,
+      "pinned_bytes": 25733,
+      "pinned_sha256": "0ef4aef4a57f4595574a909572ae11377c13d2ca4a80c3b1197867c266806ae9",
+      "sha256": "0ef4aef4a57f4595574a909572ae11377c13d2ca4a80c3b1197867c266806ae9"
+    },
+    "domain_survey_evidence.py": {
+      "bytes": 42522,
+      "pinned_bytes": 42522,
+      "pinned_sha256": "5d866fb01f977e7d74f68f0c2342aebbe8e1366bdce44af534473a32381c42e6",
+      "sha256": "5d866fb01f977e7d74f68f0c2342aebbe8e1366bdce44af534473a32381c42e6"
+    },
+    "review_decision.py": {
+      "bytes": 6169,
+      "pinned_bytes": 6169,
+      "pinned_sha256": "eb3f316595886d786b7194241051a8cd7715a79fbc4ef2a0ac4d15abed6967a5",
+      "sha256": "eb3f316595886d786b7194241051a8cd7715a79fbc4ef2a0ac4d15abed6967a5"
+    }
+  },
+  "notes": [
+    "additive strict preflight for non-settlement evidence chains and examples/PROVENANCE.md",
+    "pinned modules, fixtures, settlement preflights, and existing canonical receipts are not replaced or modified",
+    "fronts pinned audit.py and downstream adapters with strict_inputs.py across Python 3.9-3.13",
+    "synthetic offline bookkeeping only; no physical, flight, robot, site, or gate authorization",
+    "a valid receipt still requires human review"
+  ],
+  "physical_operation_authorized": false,
+  "provenance_file_count": 0,
+  "provenance_file_failures": 0,
+  "python_version": "3.12.3",
+  "repo_root": {
+    "anchored": true,
+    "marker": "evidence_preflight.py"
+  },
+  "resolves_human_gate": false,
+  "schema": "synthetic-aerial-evidence-preflight/1",
+  "site_approved": false,
+  "software_auto_clears_unconfirmed_or_overdue": false,
+  "summary": {
+    "counts_by_target_mode": {
+      "agriculture-yard": 1,
+      "habitat-site": 1,
+      "humanoid-workspace": 0,
+      "oce-humanoid-work-packages": 2
+    },
+    "provenance_receipts": 4,
+    "review_decisions_checked": 6
+  },
+  "synthetic": true,
+  "unsafe_io": false,
+  "valid": true
+}

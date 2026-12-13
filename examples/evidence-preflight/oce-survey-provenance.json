@@ -1,0 +1,100 @@
+{
+  "authorizes": [],
+  "chain": "oce-survey-provenance",
+  "checks": {
+    "byte_cap": "pass",
+    "chain_validator": "pass",
+    "duplicate_keys": "pass",
+    "generator_hash": "pass",
+    "identity_pins": "pass",
+    "module_pins": "pass",
+    "no_symlink_parent": "pass",
+    "nonfinite_numbers": "pass",
+    "safety_invariants": "pass",
+    "schema": "pass",
+    "strict_regular_file": "pass",
+    "utf8": "pass",
+    "work_cap": "pass"
+  },
+  "construction_authorized": false,
+  "controls_flight": false,
+  "controls_robot": false,
+  "embedded_digest_count": 0,
+  "embedded_digest_failures": 0,
+  "error_count": 0,
+  "errors": [],
+  "errors_truncated": false,
+  "generator": {
+    "name": "evidence_preflight.py",
+    "sha256": "f233e9dbd3a8f461cd83f39e1f037d5f88a634fd994b5d98f90ba20fbbe95293",
+    "version": "1"
+  },
+  "human_review_still_required": true,
+  "identity_pin_count": 1,
+  "identity_pin_failures": 0,
+  "inputs": {
+    "oce_manifest": {
+      "bytes": 627,
+      "path": "aerial-oce-evidence.json",
+      "pinned_bytes": null,
+      "pinned_sha256": null,
+      "sha256": "8ea6bcf6110d4ee9418a167efd01ead1d01f31b27a3fb680433a690a8d09a534"
+    },
+    "oce_result": {
+      "bytes": 1636,
+      "path": "oce-result-fixture.json",
+      "pinned_bytes": null,
+      "pinned_sha256": null,
+      "sha256": "6f5bdfba23cf2d93a9848b24aa03fd9cffbfc9f5beb2ea30511f89ac1093b5f3"
+    },
+    "oce_survey_result": {
+      "bytes": 3033,
+      "path": "oce-result-survey-fixture.json",
+      "pinned_bytes": null,
+      "pinned_sha256": null,
+      "sha256": "1e48e23adb84a29d703658dade711d4d1b33b068f502cd69f26f22b1a74f0d4f"
+    },
+    "survey_manifest": {
+      "bytes": 856,
+      "path": "examples/survey-evidence.json",
+      "pinned_bytes": 856,
+      "pinned_sha256": "e75cb33acd935201ad55d92549a81b07e7c70f14111c198fe1cb1ad7e2efe973",
+      "sha256": "e75cb33acd935201ad55d92549a81b07e7c70f14111c198fe1cb1ad7e2efe973"
+    }
+  },
+  "max_container_entries": 20000,
+  "max_input_bytes": 1048576,
+  "max_json_depth": 64,
+  "max_json_nodes": 100000,
+  "max_pin_bytes": 8388608,
+  "module_pin_count": 0,
+  "module_pin_failures": 0,
+  "modules": {},
+  "notes": [
+    "additive strict preflight for non-settlement evidence chains and examples/PROVENANCE.md",
+    "pinned modules, fixtures, settlement preflights, and existing canonical receipts are not replaced or modified",
+    "fronts pinned audit.py and downstream adapters with strict_inputs.py across Python 3.9-3.13",
+    "synthetic offline bookkeeping only; no physical, flight, robot, site, or gate authorization",
+    "a valid receipt still requires human review"
+  ],
+  "physical_operation_authorized": false,
+  "provenance_file_count": 0,
+  "provenance_file_failures": 0,
+  "python_version": "3.12.3",
+  "repo_root": {
+    "anchored": true,
+    "marker": "evidence_preflight.py"
+  },
+  "resolves_human_gate": false,
+  "schema": "synthetic-aerial-evidence-preflight/1",
+  "site_approved": false,
+  "software_auto_clears_unconfirmed_or_overdue": false,
+  "summary": {
+    "oce_evidence_count": 3,
+    "survey_evidence_count": 2,
+    "survey_unresolved_gate_count": 15
+  },
+  "synthetic": true,
+  "unsafe_io": false,
+  "valid": true
+}
