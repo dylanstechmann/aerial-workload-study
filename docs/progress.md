@@ -1,5 +1,21 @@
 # Progress log
 
+## 2026-12-13 — event-driven queue-lifecycle, cascade & receipt-latency analyzer + strict `audit.py` wrapper (`agy/queue-lifecycle-analysis-001`)
+
+### Plan
+
+1. Create wave branch `agy/queue-lifecycle-analysis-001` stacked on `agy/repo-integrity-strict-io-001` (`6e8c55b`), keeping `origin/main` untouched and preserving all 82 immutable files, `strict_inputs.py` (83 frozen files, 65/65 JSONs), and `docs/index.html` byte-identically.
+2. Add pure-stdlib `queue_lifecycle.py` (Python 3.9–3.13 compatible) built strictly on unmodified frozen `audit.py`, `strict_inputs.py`, and `safe_outputs.py`, exposing `analyze` (exact critical-minute transition compression, overlap-aware 5-cause dwell attribution, DAG topology, root-cause edge attribution, recoverable vs irreversible violation classification, and shared-horizon receipt-latency sensitivity sweeps), `strict-audit` (direct strict-I/O CLI wrapper around frozen `audit.py` for arbitrary logs), and `check` (canonical 5-pin verification + 100% minute-by-minute brute-force parity oracle + determinism + fail-closed invariant gate).
+3. Wire `queue_lifecycle.py check` as the 12th CLI gate in `repo_integrity_audit.py` (strengthening `tests/test_repo_integrity_audit.py` from 11 to 12 gates) and in `.github/workflows/tests.yml`; document in `docs/queue-lifecycle.md`, `docs/repo-integrity-audit.md`, `AGENTS.md`, `README.md`, `docs/FRONTIER_VS_ESTABLISHED.md`, and `docs/progress.md`.
+4. Add unit, brute-force parity, adversarial DAG/boundary, strict-I/O, Python 3.9 `>4300`-digit integer, and isolated-repo tamper tests in `tests/test_queue_lifecycle.py`; verify across Python 3.9, 3.11, 3.12, and 3.13 plus Node `test_explorer` parity.
+
+### Result
+
+- Added `queue_lifecycle.py`, `docs/queue-lifecycle.md`, and `tests/test_queue_lifecycle.py`, wired `queue_lifecycle.py check` into `repo_integrity_audit.py` (12/12 CLI gates) and `.github/workflows/tests.yml`, and updated `AGENTS.md`, `README.md`, `docs/repo-integrity-audit.md`, and `docs/FRONTIER_VS_ESTABLISHED.md`.
+- Adversarial hardening fixes applied before commit: corrected `compute_scenario_steady_state_minute()` and `critical_minutes_for_scenario()` to compute the exact earliest steady-state minute (`58`/`55`/`42`/`31` across canonical fixtures, eliminating false `horizon_truncates_events` and phantom post-steady-state dwell); replaced the `O(T*(N+E))` repeated `audit.audit()` loop with an `O(N+E)` incremental event-driven engine cross-checked at `as_of=0` and `as_of=horizon` against unmodified `audit.audit()` (with ~85x faster large-graph behavior and early DAG/transition byte-limit guards); unified output byte-cap enforcement across both stdout and `--out` (`2 MiB` `analyze`, `4 MiB` `strict-audit`, `256 KiB` `check`); closed `--repo-root` symlinked-parent bypasses, host-path redaction gaps without trailing slashes (and CLI `stderr`), and `--no-latency-sweep` validation gaps; and expanded `verify_brute_force_parity()` to check every job, transition, cascade, steady-state, and document-summary field plus all 4 canonical `strict-audit` pairs and shifted receipt-latency snapshots.
+- Verified **457/457 unit tests** (`unittest discover`), `py_compile`, `queue_lifecycle.py check` (`pins=5/5 | fixtures=4/4 | parity=pass | sweep=pass`), and `repo_integrity_audit.py check` (82/82 immutable files, 83/83 frozen files, 65/65 JSONs, 57/57 Python files 3.9 AST clean, 0 hygiene violations, 12/12 CLI gates) across Python `3.9.18`, `3.11.18`, `3.12.16`, and `3.13.18`, plus Node `v24.18.1` `test_explorer` JS-vs-Python parity (5/5 tests). `docs/index.html` stayed byte-identical (`153,677` bytes, `sha256=8924fa5ee49cdb72e3816ba57fc88a07c73e42b991dce91ea15493ed6010a5ba`).
+- Agent-run; owner review pending. No authorization is claimed.
+
 ## 2026-12-13 — shared hardened output layer, contribution CLI strict I/O parity & unified repo integrity audit (`agy/repo-integrity-strict-io-001`)
 
 ### Plan

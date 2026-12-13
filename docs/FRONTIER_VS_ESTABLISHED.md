@@ -220,6 +220,70 @@ neither `safe_outputs.py` nor `repo_integrity_audit.py` authorizes flight,
 hardware, survey control, site approval, or closure of any `BG-001..015` gate,
 and owner review remains pending.
 
+## Update 2026-12-13 (Wave 4): additive event-driven queue-lifecycle, cascade & receipt-latency analyzer and strict `audit.py` CLI wrapper
+
+On wave branch `agy/queue-lifecycle-analysis-001` (stacked on
+`agy/repo-integrity-strict-io-001` `6e8c55b`; `origin/main` untouched),
+agent-run offline checks established only that event-driven queue-lifecycle
+analysis, prerequisite-cascade attribution, receipt-latency sweeps, and direct
+strict-I/O `audit.py` wrapping reproduce deterministically across Python
+3.9–3.13 without mutating any of the 83 frozen files or `docs/index.html`:
+
+- New pure-stdlib `queue_lifecycle.py` (`synthetic-aerial-queue-lifecycle/1`,
+  `synthetic-aerial-strict-audit/1`, `synthetic-aerial-queue-lifecycle-check/1`,
+  documented in `docs/queue-lifecycle.md` and tested in
+  `tests/test_queue_lifecycle.py`) fronts unmodified frozen `audit.py` through
+  `strict_inputs.py` and `safe_outputs.py`:
+  - `analyze` compresses `[0, horizon]` to the exact minimal set of reachable
+    critical transition minutes (`0`, `horizon`, reachable `ready_minute` and
+    `due_minute + 1` before completion, `completed_minute`, and delayed
+    `evidence_minute`), evaluates transitions incrementally in `O(N + E)` after
+    validating with unmodified `audit.audit()` and cross-checking `as_of=0` and
+    `as_of=horizon` directly against `audit.audit()`, defaults `horizon` to the
+    exact earliest `steady_state_minute` (`audit(S) == audit(10080)` and
+    `audit(S - 1) != audit(S)` for `S > 0`), enforces uniform output byte caps
+    on both stdout and `--out` with early DAG/transition memory guards, computes
+    overlap-aware per-job dwell times across all 5 review-queue causes
+    (`overdue`, `unconfirmed`, `missing_prerequisite_handoff`,
+    `handoff_before_prerequisite`, `unconfirmed_prerequisite`), attributes
+    downstream edge-minutes to root-cause prerequisites, and separates
+    recoverable prerequisite stalls from irreversible
+    `handoff_before_prerequisite` violations.
+  - Parameterized in-memory `receipt_latency_sweep` (`all_recorded` and
+    `delayed_only` scopes on a shared common horizon) certifies four fail-closed
+    theorems: monotonic queue workload, invariant completion/delay timing, zero
+    synthetic receipt fabrication for `evidence_recorded: false` handoffs, and
+    irreversibility of `handoff_before_prerequisite` (failing closed rather than
+    clamping if any shifted receipt exceeds `audit.MAX_MINUTE = 10080`).
+  - `strict-audit` gives direct strict-I/O CLI parity (`>4300`-digit integer
+    rejection on Python 3.9, parent-symlink/FIFO/trailing-slash rejection,
+    structural work caps, `--expect-sha256`, uniform output byte caps, host-path
+    redaction on error paths, and exclusive create-new `--out` writes via
+    `safe_outputs.py`) for arbitrary `synthetic-aerial-handoffs/1` logs without
+    modifying pinned `audit.py`.
+  - `check` enforces non-symlinked parent components on `--repo-root`, verifies
+    pinned `audit.py` and all 4 canonical handoff fixtures via
+    `strict_inputs.py`, proves 100% minute-by-minute brute-force parity against
+    unmodified `audit.audit_document()` across `[0, horizon]` (covering every
+    transition, per-job lifecycle field, cascade attribution, document summary,
+    exact steady-state minute, and shifted receipt-latency snapshots), verifies
+    `strict-audit` parity across all 4 canonical fixtures, and checks byte-exact
+    determinism and fail-closed safety invariants; wired as the 12th gate in
+    `repo_integrity_audit.py` and in `.github/workflows/tests.yml`.
+- Full verification across Python `3.9.18`, `3.11.18`, `3.12.16`, and `3.13.18`
+  passed **457/457 unit tests** (`unittest discover`), `py_compile`,
+  `queue_lifecycle.py check` (`pins=5/5 | fixtures=4/4 | parity=pass |
+  sweep=pass`), `repo_integrity_audit.py check` (82/82 immutable files, 83/83
+  frozen files, 65/65 JSONs, 57/57 Python files 3.9 AST clean, 0 hygiene
+  violations, 12/12 CLI gates), and Node `v24.18.1` `test_explorer` JS-vs-Python
+  parity (5/5 tests). `docs/index.html` stayed byte-identical (`153,677` bytes,
+  `sha256=8924fa5ee49cdb72e3816ba57fc88a07c73e42b991dce91ea15493ed6010a5ba`).
+
+This remains synthetic offline bookkeeping. The frontier below is unchanged:
+`queue_lifecycle.py` never flies hardware, never establishes survey control,
+never approves any site, never auto-clears unconfirmed or overdue jobs, and
+never resolves any `BG-001..015` gate; owner review remains pending.
+
 ## Frontier / not established
 
 - **Flight, hardware, and physical operations:** No aircraft, drone, free-flyer, battery pack, ground control station, or robot is controlled, built, flown, or physically validated (`controls_flight: false`, `controls_robot: false`, `physical_flight_ready: false`, `physical_operation_authorized: false`).

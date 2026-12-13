@@ -31,7 +31,7 @@ class RepoIntegrityStaticTests(unittest.TestCase):
         self.assertEqual(len(ria.FROZEN_FILES), 83)
         self.assertEqual(len(ria.IMMUTABLE_FILE_PATHS), 82)
         self.assertEqual(len(ria.REGISTERED_JSON_PATHS), 65)
-        self.assertEqual(len(ria.CLI_GATES), 11)
+        self.assertEqual(len(ria.CLI_GATES), 12)
 
         first = ria.evaluate(ROOT, run_cli_gates=False)
         second = ria.evaluate(ROOT, run_cli_gates=False)
@@ -118,10 +118,27 @@ class RepoIntegrityStaticTests(unittest.TestCase):
             self.assertEqual(proc_sym.returncode, 2)
             self.assertIn("REPORT_WRITE_FAILED", proc_sym.stderr)
 
-            # Invalid --repo-root (missing, empty, or symlinked) rejected with exit 2 and USAGE_ERROR
+            # Invalid --repo-root (missing, empty, symlinked, trailing slash/dot,
+            # symlinked parent, non-directory parent) rejected with exit 2 and USAGE_ERROR
             link_root = tmp / "link-root"
             os.symlink(ROOT, link_root)
-            for bad_root in (str(tmp / "does-not-exist"), "", str(link_root)):
+            real_parent = tmp / "real-parent"
+            real_parent.mkdir()
+            nested_repo = _copy_repo_for_isolation(real_parent)
+            sym_parent = tmp / "sym-parent"
+            os.symlink(real_parent, sym_parent)
+            not_a_dir = tmp / "not-a-dir"
+            not_a_dir.write_text("x\n", encoding="utf-8")
+            for bad_root in (
+                str(tmp / "does-not-exist"),
+                "",
+                str(link_root),
+                f"{link_root}/",
+                f"{link_root}/.",
+                str(sym_parent / nested_repo.name),
+                f"{sym_parent / nested_repo.name}/",
+                str(not_a_dir / "repo"),
+            ):
                 with self.subTest(bad_root=bad_root):
                     proc_bad_root = subprocess.run(
                         [
@@ -139,6 +156,70 @@ class RepoIntegrityStaticTests(unittest.TestCase):
                     )
                     self.assertEqual(proc_bad_root.returncode, 2)
                     self.assertIn("USAGE_ERROR", proc_bad_root.stderr)
+                    self.assertIsNone(
+                        ria._find_host_path_leak(proc_bad_root.stderr), proc_bad_root.stderr
+                    )
+
+            for bad_type in (123, b"/tmp/repo"):
+                with self.subTest(bad_type=bad_type):
+                    with self.assertRaises(ria.UsageError):
+                        ria.evaluate(bad_type, run_cli_gates=False)  # type: ignore[arg-type]
+
+            class _BadFspathReturn:
+                def __fspath__(self):
+                    return 123
+
+            class _BoomFspath:
+                def __fspath__(self):
+                    raise TypeError("boom")
+
+            for bad_pathlike in (_BadFspathReturn(), _BoomFspath()):
+                with self.subTest(bad_pathlike=type(bad_pathlike).__name__):
+                    with self.assertRaises(ria.UsageError):
+                        ria._resolve_repo_root(bad_pathlike)  # type: ignore[arg-type]
+
+            # Default value=None also enforces parent os.lstat when REPO_ROOT has a symlinked parent.
+            with mock.patch.object(ria, "REPO_ROOT", sym_parent / nested_repo.name):
+                with self.assertRaises(ria.UsageError):
+                    ria._resolve_repo_root(None)
+
+            # Relative '..' traversal across a symlinked parent from a subdirectory fails closed,
+            # while a real relative sibling path '../repo' succeeds.
+            sub_dir = real_parent / "sub"
+            sub_dir.mkdir()
+            for rel_bad in (f"../../{sym_parent.name}/{nested_repo.name}", f"../../{link_root.name}/."):
+                with self.subTest(rel_bad=rel_bad):
+                    proc_rel_bad = subprocess.run(
+                        [
+                            sys.executable,
+                            "-B",
+                            str(ROOT / "repo_integrity_audit.py"),
+                            "static-check",
+                            "--repo-root",
+                            rel_bad,
+                        ],
+                        cwd=sub_dir,
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                    self.assertEqual(proc_rel_bad.returncode, 2)
+                    self.assertIn("USAGE_ERROR", proc_rel_bad.stderr)
+            proc_rel_ok = subprocess.run(
+                [
+                    sys.executable,
+                    "-B",
+                    str(ROOT / "repo_integrity_audit.py"),
+                    "static-check",
+                    "--repo-root",
+                    f"../{nested_repo.name}",
+                ],
+                cwd=sub_dir,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc_rel_ok.returncode, 0, proc_rel_ok.stderr)
 
             # Trailing '/' and '/.' on --out rejected with exit 2 and REPORT_WRITE_FAILED
             for bad_out in (f"{tmp / 'dir_slash'}/", f"{tmp / 'dir_dot'}/."):
@@ -256,14 +337,94 @@ class RepoIntegrityStaticTests(unittest.TestCase):
         host_leaks = [
             ("workspace-slash", f"see {HOST_MARKER}repo/file.json"),
             ("workspace-bare", 'cwd="' + "/" + 'workspace"'),
-            ("home-user", "see " + "/" + "home/alice/project/file.json"),
-            ("macos-users", "see " + "/" + "Users/alice/project/file.json"),
-            ("win-users", "see C:\\" + "Users\\alice\\project\\file.json"),
+            ("workspace-end", "dir: " + "/" + "workspace"),
+            ("workspace-paren", "(" + "/" + "workspace)"),
+            ("workspace-backtick", "see `" + "/" + "workspace` in docs"),
+            ("workspace-html", "<code>" + "/" + "workspace</code>"),
+            ("workspace-bracket", "[" + "/" + "workspace]"),
+            ("workspace-period", "Located in " + "/" + "workspace."),
+            ("workspace-dbl-slash", "see //" + "workspace/foo"),
+            ("home-user-slash", "see " + "/" + "home/alice/project/file.json"),
+            ("home-user-bare", "symlinked parent: " + "/" + "home/alice"),
+            ("home-user-quoted", "invalid: '" + "/" + "home/alice'"),
+            ("home-user-backtick", "see `" + "/" + "home/alice` in docs"),
+            ("home-user-html", "<code>" + "/" + "home/alice</code>"),
+            ("home-user-bracket", "[" + "/" + "home/alice]"),
+            ("home-user-brace", "{" + "/" + "home/alice}"),
+            ("home-user-angle", "<" + "/" + "home/alice>"),
+            ("home-user-at", "see " + "/" + "home/alice@corp/project"),
+            ("home-user-unicode", "see " + "/" + "home/Jos\u00e9/project"),
+            ("home-user-dbl-slash", "see " + "/" + "home//alice/project"),
+            ("macos-users-slash", "see " + "/" + "Users/bob/project/file.json"),
+            ("macos-users-bare", "symlinked parent: " + "/" + "Users/bob"),
+            ("macos-users-backtick", "see `" + "/" + "Users/bob` in docs"),
+            ("macos-users-dbl-slash", "see " + "/" + "Users//bob/project"),
+            ("win-users-slash", "see C:\\" + "Users\\alice\\project\\file.json"),
+            ("win-users-bare", "symlinked parent: C:\\" + "Users\\alice"),
+            ("win-users-repr", "invalid: 'C:\\\\" + "Users\\\\alice'"),
+            ("win-users-root", "dir: C:\\" + "Users"),
+            ("win-users-fwd", "see C:/" + "Users/alice/project"),
+            ("win-users-dbl-fwd", "see C://" + "Users//alice/project"),
+            ("win-users-mixed", "see C:\\" + "Users/alice\\project"),
+            ("win-users-lower", "see c:\\" + "users\\alice"),
+            ("win-users-backtick", "see `C:\\" + "Users\\alice` in docs"),
+            ("win-users-html", "<code>C:\\" + "Users\\alice</code>"),
+            ("win-users-bracket", "[C:\\" + "Users\\alice]"),
+            ("win-users-at", "see C:\\" + "Users\\alice@corp\\project"),
+            ("win-users-plus", "see C:\\" + "Users\\alice+dev\\project"),
+            ("win-users-unicode", "see C:\\" + "Users\\Jos\u00e9\\project"),
+            ("win-users-space-bs", "see C:\\" + "Users\\First Last\\project"),
+            ("win-users-space-fwd", "see C:/" + "Users/First Last/project"),
+            ("win-users-space-repr", "invalid: 'C:\\\\" + "Users\\\\First Last\\\\project'"),
         ]
         for label, sample in host_leaks:
             with self.subTest(host_leak=label):
                 self.assertIsNotNone(ria._find_host_path_leak(sample))
-        self.assertIsNone(ria._find_host_path_leak("relative/examples/handoffs.json"))
+                redacted = ria._redact_host_paths(sample, Path("/" + "home/alice/other"))
+                self.assertIsNone(ria._find_host_path_leak(redacted), redacted)
+                for secret in ("alice", "bob", "Last", "Jos\u00e9"):
+                    self.assertNotIn(secret, redacted)
+        self.assertEqual(
+            ria._redact_host_paths('cwd="' + "/" + 'workspace"', None),
+            'cwd="<host>"',
+        )
+        self.assertEqual(
+            ria._redact_host_paths(
+                "boom at C:\\" + "Users\\alice and " + "/" + "home/bob", None
+            ),
+            "boom at <host> and <host>",
+        )
+        self.assertEqual(
+            ria._redact_host_paths(
+                "in C:\\" + "Users\\First Last\\a and C:\\" + "Users\\Second User\\b", None
+            ),
+            "in <host>\\a and <host>\\b",
+        )
+        # Filesystem root and relative Path repo_root values must not mangle text or defeat redaction.
+        for safe_root in (Path("/"), Path("a"), Path("w")):
+            with self.subTest(safe_root=str(safe_root)):
+                root_redacted = ria._redact_host_paths(
+                    "boom at " + "/" + "home/alice/secret and " + "/" + "workspace/file",
+                    safe_root,
+                )
+                self.assertEqual(root_redacted, "boom at <host>/secret and <host>/file")
+                self.assertIsNone(ria._find_host_path_leak(root_redacted))
+        # Sibling directory sharing REPO_ROOT as prefix must not collapse to '<repo>-other'.
+        sibling_redacted = ria._redact_host_paths(f"dir: {ROOT}-other/file", ROOT)
+        self.assertNotIn("<repo>-other", sibling_redacted)
+        self.assertIsNone(ria._find_host_path_leak(sibling_redacted))
+        # Trailing slash on repo_root preserves '<repo>/' rather than erasing the path.
+        self.assertEqual(ria._redact_host_paths(f"dir: {ROOT}/", ROOT), "dir: <repo>/")
+        for clean_sample in (
+            "relative/examples/handoffs.json",
+            "host /home path",
+            "host /Users path",
+            "see /workspaces/demo",
+            "see /workspace-guide",
+            "see C:\\Users2\\foo",
+        ):
+            with self.subTest(clean_sample=clean_sample):
+                self.assertIsNone(ria._find_host_path_leak(clean_sample))
 
 
 class RepoIntegrityAdversarialTests(unittest.TestCase):
@@ -412,7 +573,12 @@ class RepoIntegrityAdversarialTests(unittest.TestCase):
             args=["python"],
             returncode=1,
             stdout="",
-            stderr="boom at " + "/" + "home/alice/secret \ufffd\n",
+            stderr=(
+                "boom at "
+                + "/"
+                + "home/alice and C:\\"
+                + "Users\\bob\\secret \ufffd\n"
+            ),
         )
         errors = []
         with mock.patch("repo_integrity_audit.subprocess.run", return_value=fake_proc) as mocked:
@@ -424,9 +590,151 @@ class RepoIntegrityAdversarialTests(unittest.TestCase):
         self.assertEqual(mocked.call_args.kwargs.get("errors"), "replace")
         self.assertTrue(errors)
         for err in errors:
-            self.assertNotIn("/" + "home/alice/", err)
+            self.assertIsNone(ria._find_host_path_leak(err), err)
+            self.assertNotIn("alice", err)
+            self.assertNotIn("bob", err)
 
-    def test_full_check_passes_all_eleven_cli_gates_on_live_repo(self):
+        # Whitespace-only stderr falls back to redacted stdout instead of dropping diagnostics.
+        ws_proc = subprocess.CompletedProcess(
+            args=["python"],
+            returncode=1,
+            stdout="stdout failure at " + "/" + "home/alice/proj\n",
+            stderr="\n   \n",
+        )
+        ws_errors = []
+        with mock.patch("repo_integrity_audit.subprocess.run", return_value=ws_proc):
+            ria._run_cli_gates(ROOT, ws_errors)
+        self.assertTrue(ws_errors)
+        for err in ws_errors:
+            self.assertIn("stdout failure at <host>/proj", err)
+            self.assertNotIn("alice", err)
+
+    def test_cli_stderr_and_report_errors_redact_host_paths_without_leaking_usernames(self):
+        # 1. USAGE_ERROR stderr redacts host paths (including bare, Windows special/space, and NUL repr).
+        for bad_root in (
+            str(ROOT / "no-such-subdir"),
+            "/" + "home/alice",
+            "/" + "Users/bob/repo",
+            "C:\\" + "Users\\alice\\repo",
+            "C:\\" + "Users\\alice@corp\\repo",
+            "C:\\" + "Users\\First Last\\repo",
+        ):
+            with self.subTest(usage_root=bad_root):
+                proc = subprocess.run(
+                    [
+                        sys.executable,
+                        "-B",
+                        "repo_integrity_audit.py",
+                        "static-check",
+                        "--repo-root",
+                        bad_root,
+                    ],
+                    cwd=ROOT,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(proc.returncode, 2)
+                self.assertIn("USAGE_ERROR", proc.stderr)
+                self.assertIsNone(ria._find_host_path_leak(proc.stderr), proc.stderr)
+                self.assertNotIn(str(ROOT), proc.stderr)
+                self.assertNotIn("alice", proc.stderr)
+                self.assertNotIn("bob", proc.stderr)
+                self.assertNotIn("Last", proc.stderr)
+
+        # In-process main() with NUL-bearing --repo-root paths redacts repr()-escaped host paths.
+        for nul_root in (
+            "/" + "home/alice\x00/repo",
+            "/" + "workspace\x00",
+            "/" + "Users/bob\x00",
+            "C:\\" + "Users\\alice\x00",
+        ):
+            with self.subTest(nul_root=nul_root):
+                err_chunks = []
+                with mock.patch("sys.stderr.write", side_effect=err_chunks.append):
+                    rc = ria.main(["static-check", "--repo-root", nul_root])
+                stderr_out = "".join(err_chunks)
+                self.assertEqual(rc, 2)
+                self.assertIn("USAGE_ERROR", stderr_out)
+                self.assertIsNone(ria._find_host_path_leak(stderr_out), stderr_out)
+                self.assertNotIn("alice", stderr_out)
+                self.assertNotIn("bob", stderr_out)
+
+        # UsageError raised inside evaluate() (e.g. TOCTOU) is caught and redacted in _run_command.
+        toctou_buf = []
+        with mock.patch(
+            "repo_integrity_audit.evaluate",
+            side_effect=ria.UsageError(
+                "--repo-root has a symlinked parent component: " + "/" + "home/alice"
+            ),
+        ), mock.patch("sys.stderr.write", side_effect=toctou_buf.append):
+            rc = ria.main(["static-check"])
+        toctou_stderr = "".join(toctou_buf)
+        self.assertEqual(rc, 2)
+        self.assertIn("USAGE_ERROR", toctou_stderr)
+        self.assertIsNone(ria._find_host_path_leak(toctou_stderr), toctou_stderr)
+        self.assertNotIn("alice", toctou_stderr)
+
+        # 2. REPORT_WRITE_FAILED stderr redacts repo_root and host paths (both real CLI and mocked Windows error).
+        for bad_out in (
+            str(ROOT / "handoffs.json" / "out.json"),
+            "/" + "home/alice/missing-dir/../out.json",
+        ):
+            with self.subTest(bad_out=bad_out):
+                proc = subprocess.run(
+                    [
+                        sys.executable,
+                        "-B",
+                        "repo_integrity_audit.py",
+                        "static-check",
+                        "--out",
+                        bad_out,
+                    ],
+                    cwd=ROOT,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(proc.returncode, 2)
+                self.assertIn("REPORT_WRITE_FAILED", proc.stderr)
+                self.assertIsNone(ria._find_host_path_leak(proc.stderr), proc.stderr)
+                self.assertNotIn(str(ROOT), proc.stderr)
+                self.assertNotIn("alice", proc.stderr)
+
+        err_buf = []
+        with mock.patch(
+            "repo_integrity_audit.safe_outputs.write_atomic_bytes",
+            side_effect=ria.safe_outputs.SafeOutputError(
+                "out.json",
+                "repo integrity report has a symlinked parent component: C:\\"
+                + "Users\\bob\\out",
+            ),
+        ), mock.patch(
+            "sys.stderr.write", side_effect=err_buf.append
+        ):
+            rc = ria.main(["static-check", "--out", "out.json"])
+        stderr_text = "".join(err_buf)
+        self.assertEqual(rc, 2)
+        self.assertIn("REPORT_WRITE_FAILED", stderr_text)
+        self.assertIsNone(ria._find_host_path_leak(stderr_text), stderr_text)
+        self.assertNotIn("bob", stderr_text)
+
+        # 3. evaluate() redacts strict_inputs parent paths from report['errors'].
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            repo = _copy_repo_for_isolation(base)
+            outside_examples = base / "outside-examples"
+            shutil.move(str(repo / "examples"), str(outside_examples))
+            os.symlink(outside_examples, repo / "examples")
+            rep = ria.evaluate(repo, run_cli_gates=False)
+            self.assertIs(rep["valid"], False)
+            self.assertIs(rep["unsafe_io"], True)
+            self.assertEqual(rep["checks"]["no_symlink_parent"], ria.CHECK_FAIL)
+            serialized = ria.canonical_json_bytes(rep).decode("utf-8")
+            self.assertNotIn(str(repo), serialized)
+            self.assertIsNone(ria._find_host_path_leak(serialized), serialized)
+
+    def test_full_check_passes_all_twelve_cli_gates_on_live_repo(self):
         report = ria.evaluate(ROOT, run_cli_gates=True)
         self.assertIs(report["valid"], True, report["errors"])
         self.assertEqual(report["scope"], "full")
@@ -434,8 +742,8 @@ class RepoIntegrityAdversarialTests(unittest.TestCase):
             report["checks"],
             {key: ria.CHECK_PASS for key in ria.FULL_CHECK_KEYS},
         )
-        self.assertEqual(report["summary"]["cli_gate_count"], 11)
-        self.assertEqual(report["summary"]["cli_gates_passed"], 11)
+        self.assertEqual(report["summary"]["cli_gate_count"], 12)
+        self.assertEqual(report["summary"]["cli_gates_passed"], 12)
 
 
 if __name__ == "__main__":
