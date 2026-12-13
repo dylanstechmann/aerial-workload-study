@@ -1,0 +1,435 @@
+import os
+from pathlib import Path
+import stat
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+import safe_outputs
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+class SafeOutputsParentValidationTests(unittest.TestCase):
+    def test_validate_and_ensure_parent_dirs_happy_paths(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            target = root / "nested" / "deep" / "out.json"
+            self.assertFalse(
+                safe_outputs.validate_parent_dirs(target, label="out", allow_missing=True)
+            )
+            with self.assertRaises(safe_outputs.SafeOutputError) as ctx:
+                safe_outputs.validate_parent_dirs(target, label="out", allow_missing=False)
+            self.assertEqual(ctx.exception.kind, safe_outputs.KIND_PARENT_MISSING)
+
+            safe_outputs.ensure_parent_dirs(target, label="out")
+            self.assertTrue(target.parent.is_dir())
+            self.assertTrue(
+                safe_outputs.validate_parent_dirs(target, label="out", allow_missing=False)
+            )
+
+    def test_rejects_symlinked_parent_before_mkdir(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            real = root / "real"
+            real.mkdir()
+            link = root / "link"
+            os.symlink(real, link)
+
+            nested = link / "sub" / "out.json"
+            with self.assertRaises(safe_outputs.SafeOutputError) as ctx:
+                safe_outputs.ensure_parent_dirs(nested, label="out")
+            self.assertEqual(ctx.exception.kind, safe_outputs.KIND_SYMLINK_PARENT)
+            self.assertIn("symlink", str(ctx.exception).lower())
+            self.assertFalse((real / "sub").exists())
+
+    def test_rejects_dotdot_after_missing_directory_without_creating_anything(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            real = root / "real"
+            real.mkdir()
+            link = root / "link"
+            os.symlink(real, link)
+
+            sneaky = root / "missing" / ".." / "link" / "escaped" / "out.json"
+            with self.assertRaises(safe_outputs.SafeOutputError) as ctx:
+                safe_outputs.validate_parent_dirs(sneaky, label="out", allow_missing=True)
+            self.assertEqual(ctx.exception.kind, safe_outputs.KIND_DOTDOT_AFTER_MISSING)
+            self.assertIn("..", str(ctx.exception))
+
+            with self.assertRaises(safe_outputs.SafeOutputError) as ctx2:
+                safe_outputs.ensure_parent_dirs(sneaky, label="out")
+            self.assertEqual(ctx2.exception.kind, safe_outputs.KIND_DOTDOT_AFTER_MISSING)
+            self.assertFalse((root / "missing").exists())
+            self.assertFalse((real / "escaped").exists())
+
+    def test_rejects_non_directory_parent_and_invalid_path_names(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            plain = root / "plain.txt"
+            plain.write_text("x", encoding="utf-8")
+
+            with self.assertRaises(safe_outputs.SafeOutputError) as ctx:
+                safe_outputs.ensure_parent_dirs(plain / "sub" / "out.json", label="out")
+            self.assertEqual(ctx.exception.kind, safe_outputs.KIND_PARENT_NOT_DIR)
+
+            for bad in ("", ".", "..", "/", f"{root}/", f"{root}/.", f"{root}/..", f"{root}/a\x00b"):
+                with self.subTest(bad=bad):
+                    with self.assertRaises(safe_outputs.SafeOutputError) as bad_ctx:
+                        safe_outputs.write_atomic_bytes(
+                            bad, b"ok", max_bytes=16, label="out"
+                        )
+                    self.assertEqual(bad_ctx.exception.kind, safe_outputs.KIND_INVALID_PATH)
+
+
+class WriteAtomicBytesTests(unittest.TestCase):
+    def test_atomic_create_overwrite_umask_mode_preservation_and_zero_tmp(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            target = root / "a" / "b" / "report.json"
+
+            if hasattr(os, "umask"):
+                prev = os.umask(0o077)
+                try:
+                    written = safe_outputs.write_atomic_bytes(
+                        target, b'{"ok": true}\n', max_bytes=1024, label="report"
+                    )
+                finally:
+                    os.umask(prev)
+                self.assertEqual(written, b'{"ok": true}\n')
+                self.assertEqual(stat.S_IMODE(os.lstat(target).st_mode), 0o600)
+            else:
+                written = safe_outputs.write_atomic_bytes(
+                    target, b'{"ok": true}\n', max_bytes=1024, label="report"
+                )
+                self.assertEqual(written, b'{"ok": true}\n')
+
+            os.chmod(target, 0o640)
+            safe_outputs.write_atomic_bytes(
+                target, b'{"ok": 2}\n', max_bytes=1024, label="report"
+            )
+            self.assertEqual(target.read_bytes(), b'{"ok": 2}\n')
+            self.assertEqual(stat.S_IMODE(os.lstat(target).st_mode), 0o640)
+            self.assertEqual(list(target.parent.glob("*.tmp")), [])
+
+    def test_atomic_enforces_byte_cap_and_limit_types_before_mkdir(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            target = root / "uncreated" / "out.json"
+
+            # Exact cap passes; cap + 1 fails before creating parent dirs.
+            with self.assertRaises(safe_outputs.SafeOutputError) as ctx:
+                safe_outputs.write_atomic_bytes(target, b"12345", max_bytes=4, label="out")
+            self.assertEqual(ctx.exception.kind, safe_outputs.KIND_TOO_LARGE)
+            self.assertFalse((root / "uncreated").exists())
+
+            for bad_limit in (-1, True, False, "10", None):
+                with self.subTest(bad_limit=bad_limit):
+                    with self.assertRaises(safe_outputs.SafeOutputError) as l_ctx:
+                        safe_outputs.write_atomic_bytes(
+                            target, b"x", max_bytes=bad_limit, label="out"
+                        )
+                    self.assertEqual(l_ctx.exception.kind, safe_outputs.KIND_LIMIT)
+
+            safe_outputs.write_atomic_bytes(target, b"1234", max_bytes=4, label="out")
+            self.assertEqual(target.read_bytes(), b"1234")
+
+    def test_atomic_rejects_symlink_dangling_symlink_dir_fifo_and_toctou_swap(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            real = root / "real.json"
+            real.write_bytes(b"original")
+
+            sym = root / "sym.json"
+            os.symlink(real, sym)
+            with self.assertRaises(safe_outputs.SafeOutputError) as ctx:
+                safe_outputs.write_atomic_bytes(sym, b"new", max_bytes=64, label="out")
+            self.assertEqual(ctx.exception.kind, safe_outputs.KIND_SYMLINK)
+            self.assertEqual(real.read_bytes(), b"original")
+
+            dangling = root / "dangling.json"
+            os.symlink(root / "missing-target.json", dangling)
+            with self.assertRaises(safe_outputs.SafeOutputError) as d_ctx:
+                safe_outputs.write_atomic_bytes(dangling, b"new", max_bytes=64, label="out")
+            self.assertEqual(d_ctx.exception.kind, safe_outputs.KIND_SYMLINK)
+            self.assertFalse((root / "missing-target.json").exists())
+
+            subdir = root / "subdir"
+            subdir.mkdir()
+            with self.assertRaises(safe_outputs.SafeOutputError) as dir_ctx:
+                safe_outputs.write_atomic_bytes(subdir, b"new", max_bytes=64, label="out")
+            self.assertEqual(dir_ctx.exception.kind, safe_outputs.KIND_NOT_REGULAR)
+
+            if hasattr(os, "mkfifo"):
+                fifo = root / "pipe.json"
+                os.mkfifo(fifo)
+                with self.assertRaises(safe_outputs.SafeOutputError) as fifo_ctx:
+                    safe_outputs.write_atomic_bytes(fifo, b"new", max_bytes=64, label="out")
+                self.assertEqual(fifo_ctx.exception.kind, safe_outputs.KIND_NOT_REGULAR)
+
+            # Simulate TOCTOU symlink swap right before os.replace and confirm cleanup.
+            race_target = root / "race.json"
+            real_lstat = os.lstat
+            call_count = {"n": 0}
+
+            def swapped_lstat(p):
+                if Path(p) == race_target:
+                    call_count["n"] += 1
+                    if call_count["n"] >= 3:
+                        os.symlink(real, race_target)
+                return real_lstat(p)
+
+            with mock.patch("safe_outputs.os.lstat", side_effect=swapped_lstat):
+                with self.assertRaises(safe_outputs.SafeOutputError) as race_ctx:
+                    safe_outputs.write_atomic_bytes(
+                        race_target, b"swapped", max_bytes=64, label="out"
+                    )
+            self.assertEqual(race_ctx.exception.kind, safe_outputs.KIND_SYMLINK)
+            self.assertEqual(real.read_bytes(), b"original")
+            self.assertEqual(list(root.glob("*.tmp")), [])
+
+    def test_atomic_cleans_up_temp_file_on_write_failure(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            target = root / "fail.json"
+            with mock.patch("safe_outputs.os.write", side_effect=OSError("disk full")):
+                with self.assertRaises(safe_outputs.SafeOutputError) as ctx:
+                    safe_outputs.write_atomic_bytes(target, b"hello", max_bytes=64, label="out")
+            self.assertEqual(ctx.exception.kind, safe_outputs.KIND_WRITE_ERROR)
+            self.assertFalse(target.exists())
+            self.assertEqual(list(root.glob("*.tmp")), [])
+
+    def test_atomic_long_filename_bytes_pathlike_special_bits_and_umask_fallbacks(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+
+            # Valid 250-byte POSIX filename must not fail mkstemp with ENAMETOOLONG.
+            long_target = root / ("a" * 245 + ".json")
+            written = safe_outputs.write_atomic_bytes(
+                long_target, b'{"long": true}\n', max_bytes=64, label="long"
+            )
+            self.assertEqual(written, b'{"long": true}\n')
+            self.assertEqual(long_target.read_bytes(), b'{"long": true}\n')
+            self.assertEqual(list(root.glob("*.tmp")), [])
+
+            # SafeOutputError handles PathLike objects returning bytes without TypeError.
+            class _BytesPathLike:
+                def __fspath__(self):
+                    return b"/tmp/bytes-path"
+
+            err = safe_outputs.SafeOutputError(_BytesPathLike(), "bad path")
+            self.assertEqual(err.path, Path("."))
+
+            # Existing special mode bits (e.g. setgid 0o2640) are masked to 0o777.
+            mode_target = root / "mode.json"
+            mode_target.write_bytes(b"old")
+            real_lstat = os.lstat
+
+            class _FakeStat:
+                def __init__(self, orig, mode_val):
+                    self.st_mode = mode_val
+                    self._orig = orig
+
+            def fake_lstat(p):
+                st = real_lstat(p)
+                if Path(p) == mode_target:
+                    return _FakeStat(st, stat.S_IFREG | 0o2640)
+                return st
+
+            recorded_modes = []
+            real_fchmod = os.fchmod
+
+            def spy_fchmod(fd, mode):
+                recorded_modes.append(mode)
+                return real_fchmod(fd, mode)
+
+            with mock.patch("safe_outputs.os.lstat", side_effect=fake_lstat), mock.patch(
+                "safe_outputs.os.fchmod", side_effect=spy_fchmod
+            ):
+                safe_outputs.write_atomic_bytes(mode_target, b"new", max_bytes=64, label="mode")
+            self.assertEqual(recorded_modes, [0o640])
+
+            # default_file_mode() exercises os.umask fallback when /proc/self/status is unavailable.
+            with mock.patch("builtins.open", side_effect=FileNotFoundError):
+                prev = os.umask(0o027)
+                try:
+                    self.assertEqual(safe_outputs.default_file_mode(), 0o640)
+                finally:
+                    os.umask(prev)
+
+            # default_file_mode() returns 0o644 when both /proc/self/status and os.umask are absent.
+            with mock.patch("builtins.open", side_effect=FileNotFoundError), mock.patch(
+                "safe_outputs.hasattr", return_value=False, create=True
+            ):
+                self.assertEqual(safe_outputs.default_file_mode(), 0o644)
+
+    def test_atomic_rejects_parent_symlink_swap_right_before_replace(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            parent = root / "sub"
+            parent.mkdir()
+            target = parent / "race.json"
+            real_lstat = os.lstat
+            parent_calls = {"n": 0}
+
+            class _FakeSymlinkStat:
+                st_mode = stat.S_IFLNK | 0o777
+
+            def parent_swapped_lstat(p):
+                if Path(p) == parent:
+                    parent_calls["n"] += 1
+                    # Final pre-replace validate_parent_dirs call sees parent turned into symlink.
+                    if parent_calls["n"] >= 4:
+                        return _FakeSymlinkStat()
+                return real_lstat(p)
+
+            with mock.patch("safe_outputs.os.lstat", side_effect=parent_swapped_lstat):
+                with self.assertRaises(safe_outputs.SafeOutputError) as ctx:
+                    safe_outputs.write_atomic_bytes(target, b"data", max_bytes=64, label="out")
+            self.assertEqual(ctx.exception.kind, safe_outputs.KIND_SYMLINK_PARENT)
+            self.assertFalse(target.exists())
+            self.assertEqual(list(parent.glob("*.tmp")), [])
+
+    def test_unpinned_clis_reject_trailing_slash_and_dot_out_paths(self):
+        with tempfile.TemporaryDirectory() as directory:
+            tmp = Path(directory)
+            cli_commands = [
+                ("repo_integrity_audit", ["repo_integrity_audit.py", "static-check", "--out"]),
+                ("settlement_003", ["settlement_operations_contribution.py", "emit-settlement-003", "--out"]),
+                ("settlement_006", ["settlement_006_contribution.py", "emit-settlement-006", "--out"]),
+                ("settlement_007", ["settlement_007_contribution.py", "emit-settlement-007", "--out"]),
+                ("audit_006", ["settlement_006_dispatch_audit.py", "emit", "--out"]),
+                ("audit_007", ["settlement_007_dispatch_audit.py", "emit", "--out"]),
+                ("build_explorer", ["build_explorer.py", "--out"]),
+                ("build_explorer_check", ["build_explorer.py", "--check", "--out"]),
+                ("sensitivity_sweep", ["sensitivity_sweep.py", "--out"]),
+            ]
+            for name, prefix in cli_commands:
+                for tag, suffix in (("slash", "/"), ("dot", "/.")):
+                    target_raw = f"{tmp / f'{name}_{tag}'}{suffix}"
+                    with self.subTest(cli=name, suffix=suffix):
+                        proc = subprocess.run(
+                            [sys.executable, "-B", *prefix, target_raw],
+                            cwd=ROOT,
+                            capture_output=True,
+                            text=True,
+                            check=False,
+                        )
+                        self.assertEqual(proc.returncode, 2, proc.stderr)
+                        self.assertFalse(Path(target_raw.rstrip("/.")).exists())
+
+            # Also verify domain_rollup_v2.py rejects trailing '/' and '/.' on --out.
+            receipt_path = tmp / "ag-receipt.json"
+            proc_dse = subprocess.run(
+                [
+                    sys.executable,
+                    "-B",
+                    "domain_survey_evidence.py",
+                    "--manifest",
+                    "examples/farm-gap-survey-evidence.json",
+                    "--coverage",
+                    "examples/farm-gap-survey-coverage.json",
+                    "--target-mode",
+                    "agriculture-yard",
+                    "--target",
+                    "examples/agriculture-yard-target.json",
+                ],
+                cwd=ROOT,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            receipt_path.write_text(proc_dse.stdout, encoding="utf-8")
+            for tag, suffix in (("slash", "/"), ("dot", "/.")):
+                target_raw = f"{tmp / f'domain_rollup_{tag}'}{suffix}"
+                with self.subTest(cli="domain_rollup_v2", suffix=suffix):
+                    proc = subprocess.run(
+                        [
+                            sys.executable,
+                            "-B",
+                            "domain_rollup_v2.py",
+                            "--receipt",
+                            str(receipt_path),
+                            "--out",
+                            target_raw,
+                        ],
+                        cwd=ROOT,
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                    self.assertEqual(proc.returncode, 2, proc.stderr)
+                    self.assertFalse(Path(target_raw.rstrip("/.")).exists())
+
+
+class WriteExclusiveNewBytesTests(unittest.TestCase):
+    def test_exclusive_creates_new_refuses_existing_symlink_fifo_missing_parent(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            target = root / "fresh.json"
+
+            safe_outputs.write_exclusive_new_bytes(
+                target, b'{"a": 1}\n', max_bytes=64, label="new output"
+            )
+            self.assertEqual(target.read_bytes(), b'{"a": 1}\n')
+
+            with self.assertRaises(safe_outputs.SafeOutputError) as ex_ctx:
+                safe_outputs.write_exclusive_new_bytes(
+                    target, b'{"a": 2}\n', max_bytes=64, label="new output"
+                )
+            self.assertEqual(ex_ctx.exception.kind, safe_outputs.KIND_EXISTS)
+            self.assertEqual(target.read_bytes(), b'{"a": 1}\n')
+
+            link = root / "link.json"
+            os.symlink(target, link)
+            with self.assertRaises(safe_outputs.SafeOutputError) as sym_ctx:
+                safe_outputs.write_exclusive_new_bytes(
+                    link, b"{}\n", max_bytes=64, label="new output"
+                )
+            self.assertEqual(sym_ctx.exception.kind, safe_outputs.KIND_SYMLINK)
+
+            if hasattr(os, "mkfifo"):
+                fifo = root / "fifo.json"
+                os.mkfifo(fifo)
+                with self.assertRaises(safe_outputs.SafeOutputError) as fifo_ctx:
+                    safe_outputs.write_exclusive_new_bytes(
+                        fifo, b"{}\n", max_bytes=64, label="new output"
+                    )
+                self.assertEqual(fifo_ctx.exception.kind, safe_outputs.KIND_NOT_REGULAR)
+
+            with self.assertRaises(safe_outputs.SafeOutputError) as mp_ctx:
+                safe_outputs.write_exclusive_new_bytes(
+                    root / "absent" / "fresh.json", b"{}\n", max_bytes=64, label="new output"
+                )
+            self.assertEqual(mp_ctx.exception.kind, safe_outputs.KIND_PARENT_MISSING)
+
+    def test_exclusive_unlinks_partial_file_if_write_fails_mid_stream(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            target = root / "partial.json"
+
+            real_write = os.write
+            calls = {"count": 0}
+
+            def partial_then_fail(fd, data):
+                calls["count"] += 1
+                if calls["count"] == 1:
+                    return real_write(fd, bytes(data[:2]))
+                raise OSError("simulated I/O error mid-write")
+
+            with mock.patch("safe_outputs.os.write", side_effect=partial_then_fail):
+                with self.assertRaises(safe_outputs.SafeOutputError) as ctx:
+                    safe_outputs.write_exclusive_new_bytes(
+                        target, b"0123456789", max_bytes=64, label="new output"
+                    )
+            self.assertEqual(ctx.exception.kind, safe_outputs.KIND_WRITE_ERROR)
+            self.assertFalse(
+                target.exists(),
+                "exclusive create-new write must unlink newly created partial file on error",
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()

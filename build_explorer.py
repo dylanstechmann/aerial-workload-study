@@ -23,7 +23,6 @@ import os
 from pathlib import Path
 import stat
 import sys
-import tempfile
 from typing import Any, Sequence
 
 import audit
@@ -32,6 +31,7 @@ import domain_survey_evidence
 import evidence_preflight
 from oce_evidence import MAX_JSON_BYTES, read_json_file
 import review_decision
+import safe_outputs
 import sensitivity_sweep
 import strict_inputs
 
@@ -2197,186 +2197,27 @@ def render_explorer_html(payload: dict[str, Any] | None = None) -> str:
 """
 
 
-def _default_file_mode() -> int:
-    """Return default 0o644 file permissions respecting the current process umask."""
-    umask = os.umask(0o077)
-    os.umask(umask)
-    return 0o644 & ~umask
-
-
-def _validate_parent_dirs(path: Path, *, allow_missing: bool) -> bool:
-    """Walk parent components top-down via lstat, rejecting symlinks and non-directories.
-
-    Returns ``True`` when every parent exists as a real non-symlink directory, or
-    ``False`` when ``allow_missing`` is True and an uncreated tail directory was hit
-    after validating every existing ancestor above it. Rejects ``..`` traversal
-    after any uncreated directory component.
-    """
-    parents_top_down = list(reversed(Path(path).parents))
-    for idx, parent in enumerate(parents_top_down):
-        try:
-            parent_stat = os.lstat(parent)
-        except FileNotFoundError as exc:
-            if allow_missing:
-                if any(rem.name == ".." for rem in parents_top_down[idx:]):
-                    raise ValueError(
-                        "explorer output path must not traverse '..' after a missing directory"
-                    ) from exc
-                return False
-            raise ValueError("explorer output parent directory does not exist") from exc
-        except OSError as exc:
-            raise ValueError("explorer output parent directory is not accessible") from exc
-        if stat.S_ISLNK(parent_stat.st_mode):
-            raise ValueError(
-                "explorer output path must be a regular non-symlink file (symlinked parent component)"
-            )
-        if not stat.S_ISDIR(parent_stat.st_mode):
-            raise ValueError("explorer output parent path must be a directory")
-    return True
-
-
-def _ensure_parent_dirs(path: Path) -> None:
-    """Validate existing parent components and create missing tail directories one by one."""
-    parents_top_down = list(reversed(Path(path).parents))
-    for idx, parent in enumerate(parents_top_down):
-        try:
-            parent_stat = os.lstat(parent)
-        except FileNotFoundError as exc:
-            if any(rem.name == ".." for rem in parents_top_down[idx:]):
-                raise ValueError(
-                    "explorer output path must not traverse '..' after a missing directory"
-                ) from exc
-            for rem in parents_top_down[idx:]:
-                try:
-                    os.mkdir(rem)
-                except FileExistsError:
-                    rem_stat = os.lstat(rem)
-                    if stat.S_ISLNK(rem_stat.st_mode):
-                        raise ValueError(
-                            "explorer output path must be a regular non-symlink file "
-                            "(symlinked parent component)"
-                        ) from None
-                    if not stat.S_ISDIR(rem_stat.st_mode):
-                        raise ValueError("explorer output parent path must be a directory") from None
-                except OSError as mkdir_exc:
-                    raise ValueError(
-                        "explorer output parent directory could not be created safely"
-                    ) from mkdir_exc
-            break
-        except OSError as exc:
-            raise ValueError("explorer output parent directory is not accessible") from exc
-        if stat.S_ISLNK(parent_stat.st_mode):
-            raise ValueError(
-                "explorer output path must be a regular non-symlink file (symlinked parent component)"
-            )
-        if not stat.S_ISDIR(parent_stat.st_mode):
-            raise ValueError("explorer output parent path must be a directory")
-    _validate_parent_dirs(path, allow_missing=False)
-
-
-def _fsync_directory(parent: Path) -> None:
-    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
-    try:
-        descriptor = os.open(parent, flags)
-    except OSError:
-        return
-    try:
-        os.fsync(descriptor)
-    except OSError:
-        pass
-    finally:
-        try:
-            os.close(descriptor)
-        except OSError:
-            pass
-
-
-def _write_html_file(path: Path, html_text: str) -> bytes:
+def _write_html_file(path: Path | str, html_text: str) -> bytes:
     encoded = html_text.encode("utf-8")
-    if len(encoded) > MAX_HTML_BYTES:
-        raise ValueError(f"explorer HTML exceeds the {MAX_HTML_BYTES}-byte limit")
-    path = Path(path)
-    if path.name in ("", ".", ".."):
-        raise ValueError("explorer output path must be a regular non-symlink file")
-    parents_exist = _validate_parent_dirs(path, allow_missing=True)
-    if parents_exist:
-        try:
-            st = os.lstat(path)
-        except FileNotFoundError:
-            st = None
-        except OSError as exc:
-            raise ValueError("explorer output path is not accessible") from exc
-        if st is not None:
-            if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
-                raise ValueError("explorer output path must be a regular non-symlink file")
-    _ensure_parent_dirs(path)
-    try:
-        st = os.lstat(path)
-    except FileNotFoundError:
-        st = None
-    except OSError as exc:
-        raise ValueError("explorer output path is not accessible") from exc
-    if st is not None:
-        if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
-            raise ValueError("explorer output path must be a regular non-symlink file")
-    mode = stat.S_IMODE(st.st_mode) if st is not None else _default_file_mode()
-
-    try:
-        descriptor, tmp_name = tempfile.mkstemp(
-            dir=path.parent, prefix=f".{path.name}.", suffix=".tmp"
-        )
-    except OSError as exc:
-        raise ValueError("explorer output temporary file could not be created safely") from exc
-    tmp_path = Path(tmp_name)
-    closed = False
-    try:
-        view = memoryview(encoded)
-        while view:
-            written = os.write(descriptor, view)
-            if written <= 0:
-                raise ValueError("explorer HTML write made no progress")
-            view = view[written:]
-        fchmod = getattr(os, "fchmod", None)
-        if fchmod is not None:
-            fchmod(descriptor, mode)
-        else:
-            os.chmod(tmp_path, mode)
-        os.fsync(descriptor)
-        os.close(descriptor)
-        closed = True
-        try:
-            pre_replace = os.lstat(path)
-        except FileNotFoundError:
-            pre_replace = None
-        except OSError as exc:
-            raise ValueError("explorer output path is not accessible") from exc
-        if pre_replace is not None and (
-            stat.S_ISLNK(pre_replace.st_mode) or not stat.S_ISREG(pre_replace.st_mode)
-        ):
-            raise ValueError("explorer output path must be a regular non-symlink file")
-        os.replace(tmp_path, path)
-    except BaseException:
-        if not closed:
-            try:
-                os.close(descriptor)
-            except OSError:
-                pass
-        try:
-            os.unlink(tmp_path)
-        except OSError:
-            pass
-        raise
-    _fsync_directory(path.parent)
-    return encoded
+    return safe_outputs.write_atomic_bytes(
+        path,
+        encoded,
+        max_bytes=MAX_HTML_BYTES,
+        label="explorer output path",
+        create_parents=True,
+        fsync=True,
+    )
 
 
-def _read_existing_html_file(path: Path) -> bytes | None:
+def _read_existing_html_file(path: Path | str) -> bytes | None:
     """Safely read an existing regular non-symlink HTML file with strict non-blocking bounds."""
-    path = Path(path)
-    if not _validate_parent_dirs(path, allow_missing=True):
+    if not safe_outputs.validate_parent_dirs(
+        path, label="explorer output path", allow_missing=True
+    ):
         return None
+    target = Path(path)
     try:
-        st = os.lstat(path)
+        st = os.lstat(target)
     except FileNotFoundError:
         return None
     except OSError as exc:
@@ -2385,7 +2226,7 @@ def _read_existing_html_file(path: Path) -> bytes | None:
         raise ValueError("explorer output path must not be a symlink")
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     try:
-        descriptor = os.open(path, flags)
+        descriptor = os.open(target, flags)
     except FileNotFoundError:
         return None
     except OSError as exc:
@@ -2413,7 +2254,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--out",
-        type=Path,
         default=DEFAULT_OUT_PATH,
         help="Destination HTML file (default: docs/index.html)",
     )

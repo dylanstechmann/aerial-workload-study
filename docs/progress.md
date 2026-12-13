@@ -1,5 +1,22 @@
 # Progress log
 
+## 2026-12-13 — shared hardened output layer, contribution CLI strict I/O parity & unified repo integrity audit (`agy/repo-integrity-strict-io-001`)
+
+### Plan
+
+1. Create wave branch `agy/repo-integrity-strict-io-001` stacked on `agy/explorer-strict-io-001` (`c1a211a`), keeping `origin/main` untouched and preserving all 82 immutable files, `strict_inputs.py` (83 frozen files), and `docs/index.html` byte-identically.
+2. Add pure-stdlib `safe_outputs.py` companion to frozen `strict_inputs.py` unifying atomic (`write_atomic_bytes`) and create-new (`write_exclusive_new_bytes`) output writers; harden the last three unpinned settlement contribution CLIs (`settlement_operations_contribution.py`, `settlement_006_contribution.py`, `settlement_007_contribution.py`) with direct `strict_inputs.py` reads and `safe_outputs.py` writes, eliminate the double-read TOCTOU in 006/007 `load_pinned_scenario()`, enforce `settlement_operations.py` and `handoffs.json` pins in `settlement_operations_contribution.py`, and deduplicate writers across `settlement_006_dispatch_audit.py`, `settlement_007_dispatch_audit.py`, `build_explorer.py`, `domain_rollup_v2.py`, and `sensitivity_sweep.py`.
+3. Add unified pure-stdlib `repo_integrity_audit.py` (`synthetic-aerial-repo-integrity/1`) enforcing all 83 frozen file pins (82 immutable + `strict_inputs.py`), exact 65/65 JSON inventory completeness, 2-pass Python 3.9 AST & stdlib/typing portability across all `.py` files, fail-closed hygiene & privacy checks, and all 11 CLI check gates; wire `static-check` into `.github/workflows/tests.yml` and document in `docs/repo-integrity-audit.md`, `AGENTS.md`, `README.md`, `docs/FRONTIER_VS_ESTABLISHED.md`, and `docs/progress.md`.
+4. Add exhaustive unit and adversarial tests in `tests/test_safe_outputs.py`, `tests/test_repo_integrity_audit.py`, `test_settlement_operations.py`, `test_settlement_006.py`, and `test_settlement_007.py`; verify across Python 3.9, 3.11, 3.12, and 3.13 plus Node `test_explorer` parity.
+
+### Result
+
+- Added `safe_outputs.py` and migrated all 8 unpinned file-writing runtime modules onto it (removing ~500 lines of duplicated writer boilerplate while adding `fsync`, partial-file unlink on exclusive write failure, and non-mutating `/proc/self/status` umask lookup with `os.umask` fallback).
+- Closed direct-CLI strict I/O bypasses on `settlement_operations_contribution.py`, `settlement_006_contribution.py`, and `settlement_007_contribution.py`, and eliminated double-read scenario TOCTOU in `settlement_006_dispatch_audit.py` and `settlement_007_dispatch_audit.py`.
+- Added `repo_integrity_audit.py`, `docs/repo-integrity-audit.md`, `tests/test_safe_outputs.py`, and `tests/test_repo_integrity_audit.py`, wired `python -B repo_integrity_audit.py static-check` into `.github/workflows/tests.yml`, and updated `AGENTS.md`, `README.md`, and `docs/FRONTIER_VS_ESTABLISHED.md`.
+- Verified **448/448 unit tests**, `py_compile`, and `repo_integrity_audit.py check` (82/82 immutable files, 83/83 frozen files, 65/65 JSONs, 55/55 Python files 3.9 AST clean, 0 hygiene violations, 11/11 CLI gates) across Python `3.9.18`, `3.11.18`, `3.12.16`, and `3.13.18`, plus Node `v24.18.1` `test_explorer` parity. `docs/index.html` remained byte-identical (`153,677` bytes, `sha256=8924fa5ee49cdb72e3816ba57fc88a07c73e42b991dce91ea15493ed6010a5ba`).
+- Agent-run; owner review pending. No authorization is claimed.
+
 ## 2026-12-13 — direct-CLI strict I/O parity & offline Explorer v2 (`agy/explorer-strict-io-001`)
 
 ### Plan

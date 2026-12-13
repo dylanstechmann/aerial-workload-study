@@ -422,6 +422,119 @@ class SettlementOperationsTests(unittest.TestCase):
             self.assertEqual(sym_in.returncode, 2)
             self.assertIn("symlink", sym_in.stderr)
 
+    def test_contribution_cli_strict_io_and_atomic_out_parity(self):
+        script = ROOT / "settlement_operations_contribution.py"
+        self.assertEqual(soc.verify_vendored_validator_pin(VALIDATOR_PATH), PINNED_VALIDATOR_SHA256)
+
+        with tempfile.TemporaryDirectory() as directory:
+            tmp = Path(directory)
+
+            # Tampered vendored validator pin fails closed
+            bad_val = tmp / "settlement_operations.py"
+            bad_val.write_bytes(VALIDATOR_PATH.read_bytes() + b"\n")
+            with self.assertRaisesRegex(so.OperationsError, "byte-length mismatch"):
+                soc.verify_vendored_validator_pin(bad_val)
+
+            # Tampered handoffs.json fails SHA-256 pin
+            bad_handoffs = tmp / "bad-handoffs.json"
+            bad_handoffs.write_bytes(HANDOFFS_PATH.read_bytes() + b"\n")
+            proc_bad_ho = subprocess.run(
+                [sys.executable, "-B", str(script), "emit-settlement-003", "--handoffs", str(bad_handoffs)],
+                cwd=ROOT, capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(proc_bad_ho.returncode, 2)
+            self.assertIn("handoffs.json SHA-256 mismatch", proc_bad_ho.stderr)
+
+            # Symlinked parent directory on input rejected
+            real_sub = tmp / "real-sub"
+            real_sub.mkdir()
+            (real_sub / "contrib.json").write_bytes(CONTRIBUTION_PATH.read_bytes())
+            parent_link = tmp / "parent-link"
+            os.symlink(real_sub, parent_link)
+            proc_parent = subprocess.run(
+                [sys.executable, "-B", str(script), "validate", "--contribution", str(parent_link / "contrib.json")],
+                cwd=ROOT, capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(proc_parent.returncode, 2)
+            self.assertIn("symlink", proc_parent.stderr.lower())
+            self.assertNotIn("Traceback", proc_parent.stderr)
+
+            # Directory & FIFO input rejected without blocking
+            proc_dir = subprocess.run(
+                [sys.executable, "-B", str(script), "validate", "--contribution", str(real_sub)],
+                cwd=ROOT, capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(proc_dir.returncode, 2)
+            self.assertIn("regular file", proc_dir.stderr.lower())
+
+            if hasattr(os, "mkfifo"):
+                fifo_in = tmp / "pipe-in.json"
+                os.mkfifo(fifo_in)
+                proc_fifo_in = subprocess.run(
+                    [sys.executable, "-B", str(script), "validate", "--contribution", str(fifo_in)],
+                    cwd=ROOT, capture_output=True, text=True, check=False, timeout=5,
+                )
+                self.assertEqual(proc_fifo_in.returncode, 2)
+                self.assertIn("regular file", proc_fifo_in.stderr.lower())
+
+            # Portable >4300-digit integer & overflowing float rejected on Python 3.9-3.13
+            big_int = tmp / "big-int.json"
+            big_int.write_text('{"n": ' + ("9" * 4301) + "}", encoding="utf-8")
+            proc_big = subprocess.run(
+                [sys.executable, "-B", str(script), "validate", "--contribution", str(big_int)],
+                cwd=ROOT, capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(proc_big.returncode, 2)
+            self.assertIn("4300", proc_big.stderr)
+            self.assertNotIn("Traceback", proc_big.stderr)
+
+            over_float = tmp / "over-float.json"
+            over_float.write_text('{"x": 1e309}', encoding="utf-8")
+            proc_over = subprocess.run(
+                [sys.executable, "-B", str(script), "validate", "--contribution", str(over_float)],
+                cwd=ROOT, capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(proc_over.returncode, 2)
+            self.assertIn("nonfinite", proc_over.stderr.lower())
+
+            # emit --out rejects symlinked parent, missing-dir-then-'..' traversal, FIFO
+            sneaky_out = tmp / "missing-before-dotdot" / ".." / "parent-link" / "escaped" / "out.json"
+            proc_sneaky = subprocess.run(
+                [sys.executable, "-B", str(script), "emit-settlement-003", "--out", str(sneaky_out)],
+                cwd=ROOT, capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(proc_sneaky.returncode, 2)
+            self.assertFalse((tmp / "missing-before-dotdot").exists())
+            self.assertFalse((real_sub / "escaped").exists())
+
+            proc_sym_parent_out = subprocess.run(
+                [sys.executable, "-B", str(script), "emit-settlement-003", "--out", str(parent_link / "sub" / "out.json")],
+                cwd=ROOT, capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(proc_sym_parent_out.returncode, 2)
+            self.assertIn("symlink", proc_sym_parent_out.stderr.lower())
+            self.assertFalse((real_sub / "sub").exists())
+
+            if hasattr(os, "mkfifo"):
+                fifo_out = tmp / "pipe-out.json"
+                os.mkfifo(fifo_out)
+                proc_fifo_out = subprocess.run(
+                    [sys.executable, "-B", str(script), "emit-settlement-003", "--out", str(fifo_out)],
+                    cwd=ROOT, capture_output=True, text=True, check=False, timeout=5,
+                )
+                self.assertEqual(proc_fifo_out.returncode, 2)
+                self.assertIn("non-regular", proc_fifo_out.stderr.lower())
+
+            # Atomic nested write leaves zero .tmp files
+            nested_out = tmp / "fresh" / "nested" / "operations-contribution.json"
+            proc_nested = subprocess.run(
+                [sys.executable, "-B", str(script), "emit-settlement-003", "--out", str(nested_out)],
+                cwd=ROOT, capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(proc_nested.returncode, 0, proc_nested.stderr)
+            self.assertEqual(nested_out.read_bytes(), CONTRIBUTION_PATH.read_bytes())
+            self.assertEqual(list(nested_out.parent.glob("*.tmp")), [])
+
 
 if __name__ == "__main__":
     unittest.main()

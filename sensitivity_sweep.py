@@ -32,11 +32,11 @@ import json
 import math
 import os
 from pathlib import Path
-import stat
 from typing import Any, Sequence
 
 import audit
 from oce_evidence import MAX_JSON_BYTES, read_json_file
+import safe_outputs
 
 
 SWEEP_SCHEMA = "synthetic-aerial-sensitivity-sweep/1"
@@ -642,65 +642,15 @@ def build_sensitivity_report(
     }
 
 
-def _validate_parent_dirs(path: Path, *, label: str) -> None:
-    """Reject missing, non-directory, or symlinked parent components via lstat."""
-    for parent in reversed(Path(path).parents):
-        try:
-            parent_stat = os.lstat(parent)
-        except FileNotFoundError as exc:
-            raise ValueError(f"{label} parent directory does not exist") from exc
-        except OSError as exc:
-            raise ValueError(f"{label} parent directory is not accessible") from exc
-        if stat.S_ISLNK(parent_stat.st_mode):
-            raise ValueError(
-                f"{label} must be a regular non-symlink file (symlinked parent component)"
-            )
-        if not stat.S_ISDIR(parent_stat.st_mode):
-            raise ValueError(f"{label} parent path is not a directory")
-
-
-def _write_new_json_file(path: Path, payload_obj: dict[str, Any], *, label: str, maximum: int) -> bytes:
+def _write_new_json_file(
+    path: Path | str, payload_obj: dict[str, Any], *, label: str, maximum: int
+) -> bytes:
     encoded = (
         json.dumps(payload_obj, indent=2, sort_keys=True, allow_nan=False) + "\n"
     ).encode("utf-8")
-    if len(encoded) > maximum:
-        raise ValueError(f"{label} exceeds the {maximum}-byte output limit")
-    _validate_parent_dirs(path, label=label)
-    try:
-        st = os.lstat(path)
-    except FileNotFoundError:
-        st = None
-    except OSError as exc:
-        raise ValueError(f"{label} path is not accessible") from exc
-    if st is not None:
-        if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
-            raise ValueError(f"{label} must be a regular non-symlink file")
-        raise ValueError(f"{label} already exists")
-    flags = (
-        os.O_WRONLY
-        | os.O_CREAT
-        | os.O_EXCL
-        | getattr(os, "O_NOFOLLOW", 0)
-        | getattr(os, "O_NONBLOCK", 0)
+    return safe_outputs.write_exclusive_new_bytes(
+        path, encoded, max_bytes=maximum, label=label, fsync=True
     )
-    try:
-        descriptor = os.open(path, flags, 0o644)
-    except FileExistsError as exc:
-        raise ValueError(f"{label} already exists") from exc
-    except OSError as exc:
-        raise ValueError(f"{label} could not be created safely") from exc
-    try:
-        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
-            raise ValueError(f"{label} must be a regular file")
-        view = memoryview(encoded)
-        while view:
-            written = os.write(descriptor, view)
-            if written <= 0:
-                raise ValueError(f"{label} write made no progress")
-            view = view[written:]
-    finally:
-        os.close(descriptor)
-    return encoded
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -747,7 +697,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     parser.add_argument(
         "--out",
-        type=Path,
         help="Optional path to write canonical JSON output (refuses existing files/symlinks)",
     )
     args = parser.parse_args(argv)

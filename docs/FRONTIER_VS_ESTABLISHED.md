@@ -163,6 +163,63 @@ neither direct-CLI strict I/O hardening nor Explorer v2 authorizes flight,
 hardware, survey control, site approval, or closure of any `BG-001..015` gate,
 and owner review remains pending.
 
+## Update 2026-12-13 (Wave 3): shared hardened output layer, settlement-003/006/007 contribution strict I/O parity & unified repo integrity auditor
+
+On wave branch `agy/repo-integrity-strict-io-001` (stacked on
+`agy/explorer-strict-io-001` `c1a211a`; `origin/main` untouched), agent-run
+offline checks established only that full direct-CLI strict I/O parity across
+every unpinned runtime module and unified repository-wide integrity auditing
+reproduce deterministically without mutating any of the 82 immutable files,
+`strict_inputs.py`, or `docs/index.html`:
+
+- New pure-stdlib `safe_outputs.py` companion to frozen `strict_inputs.py`
+  centralizes hardened atomic (`write_atomic_bytes`: pre-`mkdir` `os.lstat`
+  parent validation, missing-dir-then-`..` rejection, raw trailing-`/` and
+  `/.` rejection preserved across all 9 unpinned CLIs, UTF-8-bounded temp
+  prefixes preventing `ENAMETOOLONG`, `mkstemp` + `fchmod` with `& 0o777`
+  mode preservation + `fsync` + pre-replace parent & target `lstat` +
+  `os.replace`, umask-respecting permissions via `/proc/self/status` with
+  `os.umask` fallback, and parent-dir `fsync`) and exclusive create-new
+  (`write_exclusive_new_bytes`: `O_CREAT | O_EXCL | O_NOFOLLOW`, `fsync`, and
+  partial-file unlink on write error) output writers across
+  `settlement_operations_contribution.py`, `settlement_006_contribution.py`,
+  `settlement_007_contribution.py`, `settlement_006_dispatch_audit.py`,
+  `settlement_007_dispatch_audit.py`, `build_explorer.py`,
+  `domain_rollup_v2.py`, `sensitivity_sweep.py`, and `repo_integrity_audit.py`.
+- All three remaining unpinned settlement contribution CLIs
+  (`settlement_operations_contribution.py`, `settlement_006_contribution.py`,
+  `settlement_007_contribution.py`) now route every input read through
+  `strict_inputs.py` and every `--out` write through `safe_outputs.py`, and
+  `load_pinned_scenario()` in 003/006/007 validates the parsed JSON object in
+  memory (eliminating the double-read TOCTOU window in 006/007 while preserving
+  byte-identical emitted artifacts). `settlement_operations_contribution.py` also
+  enforces its vendored `settlement_operations.py` and `handoffs.json` SHA-256
+  pins.
+- New additive `repo_integrity_audit.py` (`synthetic-aerial-repo-integrity/1`,
+  wired into `.github/workflows/tests.yml` via `static-check` and documented in
+  `docs/repo-integrity-audit.md`) verifies all **82 immutable files plus
+  `strict_inputs.py` (83 frozen files)** via `strict_inputs.read_regular_file()`,
+  exact **65/65 regular JSON** inventory completeness case-insensitively
+  (auditing nested `.git`, symlinked `.git`, non-`.pyc` files inside
+  `__pycache__`, and `.json`-named directories), 2-pass Python 3.9 AST & runtime
+  stdlib/typing portability across all **55 `.py` files**, fail-closed hygiene &
+  privacy boundaries (zero host workspace or user-home path leaks, HTML-parsed
+  `docs/index.html` real `<meta>` CSP/URL/badge audit, zero forbidden
+  coordinate/GPS/PII keys across all 65 JSONs), and all **11 CLI check gates**
+  (`check` mode, with UTF-8 replacement decoding and host-path redaction).
+- Full verification across Python `3.9.18`, `3.11.18`, `3.12.16`, and `3.13.18`
+  passed **448/448 unit tests** (`unittest discover`), `py_compile`,
+  `repo_integrity_audit.py check` (all 11 CLI gates + 82/82 immutable + 83/83
+  frozen + 65/65 JSONs + 55-file Python 3.9 AST + 0 hygiene violations), and
+  Node `v24.18.1` `test_explorer` JS-vs-Python parity; `docs/index.html` stayed
+  byte-identical (`153,677` bytes,
+  `sha256=8924fa5ee49cdb72e3816ba57fc88a07c73e42b991dce91ea15493ed6010a5ba`).
+
+This remains synthetic offline bookkeeping. The frontier below is unchanged:
+neither `safe_outputs.py` nor `repo_integrity_audit.py` authorizes flight,
+hardware, survey control, site approval, or closure of any `BG-001..015` gate,
+and owner review remains pending.
+
 ## Frontier / not established
 
 - **Flight, hardware, and physical operations:** No aircraft, drone, free-flyer, battery pack, ground control station, or robot is controlled, built, flown, or physically validated (`controls_flight: false`, `controls_robot: false`, `physical_flight_ready: false`, `physical_operation_authorized: false`).

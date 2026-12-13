@@ -1,0 +1,442 @@
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+import repo_integrity_audit as ria
+
+
+ROOT = Path(__file__).resolve().parent.parent
+HOST_MARKER = "/" + "workspace/"
+
+
+def _copy_repo_for_isolation(dest: Path) -> Path:
+    """Copy the repository without .git or __pycache__ into an isolated temp directory."""
+    target = dest / "repo"
+
+    def ignore_dirs(_src, names):
+        return [n for n in names if n in (".git", "__pycache__")]
+
+    shutil.copytree(ROOT, target, symlinks=False, ignore=ignore_dirs)
+    return target
+
+
+class RepoIntegrityStaticTests(unittest.TestCase):
+    def test_registry_counts_and_static_check_passes_deterministically(self):
+        self.assertEqual(len(ria.FROZEN_FILES), 83)
+        self.assertEqual(len(ria.IMMUTABLE_FILE_PATHS), 82)
+        self.assertEqual(len(ria.REGISTERED_JSON_PATHS), 65)
+        self.assertEqual(len(ria.CLI_GATES), 11)
+
+        first = ria.evaluate(ROOT, run_cli_gates=False)
+        second = ria.evaluate(ROOT, run_cli_gates=False)
+        self.assertEqual(ria.canonical_json_bytes(first), ria.canonical_json_bytes(second))
+
+        self.assertEqual(first["schema"], ria.SCHEMA)
+        self.assertEqual(first["scope"], "static")
+        self.assertIs(first["valid"], True)
+        self.assertIs(first["unsafe_io"], False)
+        self.assertEqual(first["error_count"], 0)
+        self.assertEqual(first["errors"], [])
+        self.assertEqual(first["authorizes"], [])
+        self.assertEqual(first["bg_gates_status"], "BG-001..015 UNRESOLVED")
+        self.assertIs(first["repo_root"]["anchored"], True)
+        self.assertIsNotNone(first["generator"]["sha256"])
+
+        for flag, expected in ria.FAIL_CLOSED_FLAGS.items():
+            self.assertIs(first[flag], expected, f"fail-closed flag mismatch for {flag}")
+
+        self.assertEqual(
+            first["checks"],
+            {key: ria.CHECK_PASS for key in ria.STATIC_CHECK_KEYS},
+        )
+        summary = first["summary"]
+        self.assertEqual(summary["immutable_file_count"], 82)
+        self.assertEqual(summary["immutable_verified_count"], 82)
+        self.assertEqual(summary["frozen_file_count"], 83)
+        self.assertEqual(summary["frozen_verified_count"], 83)
+        self.assertEqual(summary["frozen_failure_count"], 0)
+        self.assertEqual(summary["registered_json_count"], 65)
+        self.assertEqual(summary["discovered_json_count"], 65)
+        self.assertEqual(summary["privacy_scanned_json_count"], 65)
+        self.assertEqual(summary["python39_ast_violation_count"], 0)
+        self.assertEqual(summary["hygiene_violation_count"], 0)
+        self.assertIs(summary["offline_explorer_verified"], True)
+
+        serialized = ria.canonical_json_bytes(first).decode("utf-8")
+        self.assertNotIn(HOST_MARKER, serialized)
+        self.assertNotIn(str(ROOT), serialized)
+
+    def test_cli_static_check_and_atomic_out_roundtrip_and_safety(self):
+        with tempfile.TemporaryDirectory() as directory:
+            tmp = Path(directory)
+            out = tmp / "nested" / "integrity.json"
+
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    "-B",
+                    "repo_integrity_audit.py",
+                    "static-check",
+                    "--json",
+                    "--out",
+                    str(out),
+                ],
+                cwd=ROOT,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual(out.read_text(encoding="utf-8"), proc.stdout)
+            parsed = json.loads(proc.stdout)
+            self.assertIs(parsed["valid"], True)
+            self.assertEqual(list(out.parent.glob("*.tmp")), [])
+
+            # Symlink --out rejected with exit 2 and REPORT_WRITE_FAILED
+            sym_out = tmp / "link.json"
+            os.symlink(out, sym_out)
+            proc_sym = subprocess.run(
+                [
+                    sys.executable,
+                    "-B",
+                    "repo_integrity_audit.py",
+                    "static-check",
+                    "--out",
+                    str(sym_out),
+                ],
+                cwd=ROOT,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc_sym.returncode, 2)
+            self.assertIn("REPORT_WRITE_FAILED", proc_sym.stderr)
+
+            # Invalid --repo-root (missing, empty, or symlinked) rejected with exit 2 and USAGE_ERROR
+            link_root = tmp / "link-root"
+            os.symlink(ROOT, link_root)
+            for bad_root in (str(tmp / "does-not-exist"), "", str(link_root)):
+                with self.subTest(bad_root=bad_root):
+                    proc_bad_root = subprocess.run(
+                        [
+                            sys.executable,
+                            "-B",
+                            "repo_integrity_audit.py",
+                            "static-check",
+                            "--repo-root",
+                            bad_root,
+                        ],
+                        cwd=ROOT,
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                    self.assertEqual(proc_bad_root.returncode, 2)
+                    self.assertIn("USAGE_ERROR", proc_bad_root.stderr)
+
+            # Trailing '/' and '/.' on --out rejected with exit 2 and REPORT_WRITE_FAILED
+            for bad_out in (f"{tmp / 'dir_slash'}/", f"{tmp / 'dir_dot'}/."):
+                with self.subTest(bad_out=bad_out):
+                    proc_bad_out = subprocess.run(
+                        [
+                            sys.executable,
+                            "-B",
+                            "repo_integrity_audit.py",
+                            "static-check",
+                            "--out",
+                            bad_out,
+                        ],
+                        cwd=ROOT,
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                    self.assertEqual(proc_bad_out.returncode, 2)
+                    self.assertIn("REPORT_WRITE_FAILED", proc_bad_out.stderr)
+                    self.assertFalse(Path(bad_out.rstrip("/.")).exists())
+
+    def test_python39_ast_detector_catches_310_plus_hazards_and_allows_valid_39(self):
+        valid_39 = (
+            "from __future__ import annotations\n"
+            "import os\n"
+            "def f(x: int | str) -> dict[str, int]:\n"
+            "    flags = os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0)\n"
+            "    return {'f': flags}\n"
+        )
+        self.assertEqual(ria.audit_python39_ast_source(valid_39, "ok.py"), [])
+
+        bad_cases = [
+            ("match-case", "match x:\n    case 1:\n        pass\n", "syntax error"),
+            ("except-star", "try:\n    pass\nexcept* ValueError:\n    pass\n", "syntax error"),
+            ("type-stmt", "type Alias = int\n", "syntax error"),
+            ("unannotated-union-arg", "def f(x: int | str):\n    return x\n", "PEP 604"),
+            ("unannotated-union-ret", "def f() -> int | None:\n    return None\n", "PEP 604"),
+            ("unannotated-union-var", "x: int | str = 1\n", "PEP 604"),
+            (
+                "runtime-isinstance-union",
+                "from __future__ import annotations\ndef f(x):\n    return isinstance(x, int | str)\n",
+                "isinstance",
+            ),
+            (
+                "runtime-issubclass-union",
+                "from __future__ import annotations\ndef f(c):\n    return issubclass(c, int | str)\n",
+                "issubclass",
+            ),
+            ("zip-strict", "list(zip([1], [2], strict=True))\n", "zip"),
+            ("tomllib-import", "import tomllib\n", "tomllib"),
+            ("datetime-utc-from", "from datetime import UTC\n", "datetime.UTC"),
+            ("datetime-utc-attr", "import datetime as dt\nx = dt.UTC\n", "datetime.UTC"),
+            ("itertools-pairwise", "import itertools\nx = itertools.pairwise([1, 2])\n", "pairwise"),
+            ("typing-self", "from typing import Self\n", "Self"),
+            ("typing-attr-never", "import typing as t\nx = t.Never\n", "Never"),
+            ("os-process-cpu-count", "import os\nx = os.process_cpu_count()\n", "process_cpu_count"),
+            ("os-path-then-cpu-count", "import os.path\nx = os.process_cpu_count()\n", "process_cpu_count"),
+            ("os-then-os-path-cpu-count", "import os\nimport os.path\nx = os.process_cpu_count()\n", "process_cpu_count"),
+            ("runtime-type-alias-union", "from __future__ import annotations\nT = int | str\n", "PEP 604"),
+            ("runtime-path-none-union", "from __future__ import annotations\nOpt = Path | None\n", "PEP 604"),
+            ("dataclass-slots", "from dataclasses import dataclass\n@dataclass(slots=True)\nclass C:\n    x: int\n", "dataclass"),
+            ("dataclass-kw-only", "import dataclasses\n@dataclasses.dataclass(kw_only=True)\nclass C:\n    x: int\n", "dataclass"),
+            ("builtin-exception-group", "try:\n    pass\nexcept ExceptionGroup:\n    pass\n", "ExceptionGroup"),
+            ("builtin-anext", "async def f(it):\n    return await anext(it)\n", "anext"),
+            ("contextlib-chdir", "import contextlib\nwith contextlib.chdir('.'):\n    pass\n", "contextlib.chdir"),
+            ("inspect-get-annotations", "from inspect import get_annotations\n", "get_annotations"),
+            ("sys-stdlib-module-names", "import sys\nx = sys.stdlib_module_names\n", "stdlib_module_names"),
+            ("method-bit-count", "x = (7).bit_count()\n", "bit_count"),
+            ("method-is-junction", "from pathlib import Path\nPath('.').is_junction()\n", "is_junction"),
+            ("bisect-key-from", "from bisect import bisect_left\nbisect_left([], 1, key=lambda x: x)\n", "bisect"),
+            ("bisect-key-attr", "import bisect as b\nb.insort([], 1, key=lambda x: x)\n", "bisect"),
+        ]
+        for label, src, expected in bad_cases:
+            with self.subTest(case=label):
+                findings = ria.audit_python39_ast_source(src, f"{label}.py")
+                self.assertTrue(findings, f"expected Python 3.9 violation for {label}")
+                self.assertTrue(
+                    any(expected in item for item in findings),
+                    f"expected {expected!r} in {findings!r}",
+                )
+
+    def test_offline_html_auditor_and_host_path_scanner_reject_evasions(self):
+        real_html = (ROOT / "docs" / "index.html").read_text(encoding="utf-8")
+        self.assertEqual(ria._audit_offline_html(real_html, "docs/index.html"), [])
+
+        html_evasions = [
+            ("uppercase-script-src", real_html + '<SCRIPT SRC="/x.js"></SCRIPT>'),
+            ("defer-script-src", real_html + '<script defer src="/x.js"></script>'),
+            ("proto-rel-img", real_html + '<img src="//cdn.evil.invalid/p.png">'),
+            ("reordered-link", real_html + '<link href="evil.css" rel="stylesheet">'),
+            ("single-quote-link", real_html + "<link rel='stylesheet' href='evil.css'>"),
+            ("eventsource", real_html + '<script>new EventSource("/sse")</script>'),
+            ("sendbeacon", real_html + '<script>navigator.sendBeacon("/b")</script>'),
+            ("css-proto-rel", real_html + "<style>body{background:url(//evil.invalid/a.png)}</style>"),
+            ("iframe", real_html + '<iframe src="x.html"></iframe>'),
+            (
+                "comment-only-csp",
+                "<!-- Content-Security-Policy default-src 'none' -->\n"
+                + "\n".join(ria.REQUIRED_HTML_BADGES),
+            ),
+            (
+                "permissive-csp",
+                '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src https:">\n'
+                + "\n".join(ria.REQUIRED_HTML_BADGES),
+            ),
+        ]
+        for label, html_doc in html_evasions:
+            with self.subTest(html_evasion=label):
+                self.assertTrue(
+                    ria._audit_offline_html(html_doc, "docs/index.html"),
+                    f"expected HTML audit failure for {label}",
+                )
+
+        host_leaks = [
+            ("workspace-slash", f"see {HOST_MARKER}repo/file.json"),
+            ("workspace-bare", 'cwd="' + "/" + 'workspace"'),
+            ("home-user", "see " + "/" + "home/alice/project/file.json"),
+            ("macos-users", "see " + "/" + "Users/alice/project/file.json"),
+            ("win-users", "see C:\\" + "Users\\alice\\project\\file.json"),
+        ]
+        for label, sample in host_leaks:
+            with self.subTest(host_leak=label):
+                self.assertIsNotNone(ria._find_host_path_leak(sample))
+        self.assertIsNone(ria._find_host_path_leak("relative/examples/handoffs.json"))
+
+
+class RepoIntegrityAdversarialTests(unittest.TestCase):
+    def test_isolated_repo_negative_cases_fail_closed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            repo = _copy_repo_for_isolation(base)
+
+            # Baseline isolated copy passes with anchored=False
+            clean = ria.evaluate(repo, run_cli_gates=False)
+            self.assertIs(clean["valid"], True, clean["errors"])
+            self.assertIs(clean["repo_root"]["anchored"], False)
+
+            # 1. Tampered immutable file fails immutable_pins
+            handoffs = repo / "handoffs.json"
+            orig_handoffs = handoffs.read_bytes()
+            handoffs.write_bytes(orig_handoffs + b"\n")
+            rep = ria.evaluate(repo, run_cli_gates=False)
+            self.assertIs(rep["valid"], False)
+            self.assertEqual(rep["checks"]["immutable_pins"], ria.CHECK_FAIL)
+            self.assertEqual(rep["summary"]["immutable_verified_count"], 81)
+            handoffs.write_bytes(orig_handoffs)
+
+            # 2. Stray uncatalogued JSON (including uppercase .JSON & directory *.json) fails closed
+            stray = repo / "STRAY-EXTRA.JSON"
+            stray.write_text('{"lat": 28.5, "lon": -81.3}\n', encoding="utf-8")
+            dir_json = repo / "dir-shadow.json"
+            dir_json.mkdir()
+            rep_stray = ria.evaluate(repo, run_cli_gates=False)
+            self.assertIs(rep_stray["valid"], False)
+            self.assertEqual(rep_stray["checks"]["json_inventory_complete"], ria.CHECK_FAIL)
+            self.assertEqual(rep_stray["checks"]["hygiene_and_privacy"], ria.CHECK_FAIL)
+            self.assertTrue(any("STRAY-EXTRA.JSON" in e for e in rep_stray["errors"]))
+            self.assertTrue(any("dir-shadow.json" in e for e in rep_stray["errors"]))
+            self.assertTrue(any("privacy/coordinate key" in e for e in rep_stray["errors"]))
+            stray.unlink()
+            dir_json.rmdir()
+
+            # 3. Nested .git, symlinked .git, and non-.pyc inside __pycache__ fail closed (real .pyc OK)
+            nested_git = repo / "examples" / ".git"
+            nested_git.mkdir()
+            (nested_git / "hidden.json").write_text('{"lat": 1}\n', encoding="utf-8")
+            os.symlink(base, repo / ".git")
+            pc_dir = repo / "__pycache__"
+            pc_dir.mkdir()
+            (pc_dir / "hidden-in-pycache.json").write_text('{"synthetic": true}\n', encoding="utf-8")
+            (pc_dir / "ok.cpython-312.pyc").write_bytes(b"\x00\x00")
+            rep_evade = ria.evaluate(repo, run_cli_gates=False)
+            self.assertIs(rep_evade["valid"], False)
+            self.assertIs(rep_evade["unsafe_io"], True)
+            self.assertEqual(rep_evade["checks"]["no_symlink_parent"], ria.CHECK_FAIL)
+            self.assertEqual(rep_evade["checks"]["json_inventory_complete"], ria.CHECK_FAIL)
+            self.assertTrue(any("examples/.git/hidden.json" in e for e in rep_evade["errors"]))
+            self.assertTrue(any("__pycache__/hidden-in-pycache.json" in e for e in rep_evade["errors"]))
+            shutil.rmtree(nested_git)
+            (repo / ".git").unlink()
+            (pc_dir / "hidden-in-pycache.json").unlink()
+            # Real __pycache__ holding only a regular .pyc must pass.
+            rep_pyc_ok = ria.evaluate(repo, run_cli_gates=False)
+            self.assertIs(rep_pyc_ok["valid"], True, rep_pyc_ok["errors"])
+            shutil.rmtree(pc_dir)
+
+            # 4. Python 3.10+ construct in a .py file fails python39_ast_portability
+            bad_py = repo / "bad_py310_sample.py"
+            bad_py.write_text("from datetime import UTC\nX = UTC\n", encoding="utf-8")
+            rep_py = ria.evaluate(repo, run_cli_gates=False)
+            self.assertIs(rep_py["valid"], False)
+            self.assertEqual(rep_py["checks"]["python39_ast_portability"], ria.CHECK_FAIL)
+            bad_py.unlink()
+
+            # 5. Host workspace path leak in Markdown fails hygiene_and_privacy
+            leak_md = repo / "docs" / "leak-test.md"
+            leak_md.write_text(f"leaked {HOST_MARKER}secret\n", encoding="utf-8")
+            rep_leak = ria.evaluate(repo, run_cli_gates=False)
+            self.assertIs(rep_leak["valid"], False)
+            self.assertEqual(rep_leak["checks"]["hygiene_and_privacy"], ria.CHECK_FAIL)
+            self.assertTrue(any("host workspace path leaked" in e for e in rep_leak["errors"]))
+            leak_md.unlink()
+
+            # 6. External URL injected into docs/index.html fails hygiene_and_privacy
+            html_path = repo / "docs" / "index.html"
+            orig_html = html_path.read_bytes()
+            html_path.write_text(
+                orig_html.decode("utf-8") + "<!-- https://cdn.example.invalid/x.js -->\n",
+                encoding="utf-8",
+            )
+            rep_html = ria.evaluate(repo, run_cli_gates=False)
+            self.assertIs(rep_html["valid"], False)
+            self.assertEqual(rep_html["checks"]["hygiene_and_privacy"], ria.CHECK_FAIL)
+            self.assertTrue(any("unexpected external URLs" in e for e in rep_html["errors"]))
+            html_path.write_bytes(orig_html)
+
+            # 7. Symlinked directory inside repo fails no_symlink_parent & unsafe_io
+            outside = base / "outside-dir"
+            outside.mkdir()
+            sym_dir = repo / "evil-link-dir"
+            os.symlink(outside, sym_dir)
+            rep_sym = ria.evaluate(repo, run_cli_gates=False)
+            self.assertIs(rep_sym["valid"], False)
+            self.assertIs(rep_sym["unsafe_io"], True)
+            self.assertEqual(rep_sym["checks"]["no_symlink_parent"], ria.CHECK_FAIL)
+            sym_dir.unlink()
+
+            # 8. Symlinked pinned file fails strict_regular_file, immutable_pins, json_inventory_complete, unsafe_io (exit 2)
+            outside_file = base / "outside-handoffs.json"
+            outside_file.write_bytes(orig_handoffs)
+            handoffs.unlink()
+            os.symlink(outside_file, handoffs)
+            rep_sym_pin = ria.evaluate(repo, run_cli_gates=False)
+            self.assertIs(rep_sym_pin["valid"], False)
+            self.assertIs(rep_sym_pin["unsafe_io"], True)
+            self.assertEqual(rep_sym_pin["checks"]["immutable_pins"], ria.CHECK_FAIL)
+            self.assertEqual(rep_sym_pin["checks"]["json_inventory_complete"], ria.CHECK_FAIL)
+            self.assertEqual(rep_sym_pin["checks"]["strict_regular_file"], ria.CHECK_FAIL)
+            proc_unsafe = subprocess.run(
+                [
+                    sys.executable,
+                    "-B",
+                    str(ROOT / "repo_integrity_audit.py"),
+                    "static-check",
+                    "--repo-root",
+                    str(repo),
+                ],
+                cwd=ROOT,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc_unsafe.returncode, 2)
+            self.assertIn("UNSAFE_IO", proc_unsafe.stderr)
+            handoffs.unlink()
+            handoffs.write_bytes(orig_handoffs)
+
+            # 9. Full check detects a failing CLI gate (exit 1) without leaking host paths
+            html_path.write_bytes(orig_html + b"<!-- stale -->\n")
+            rep_full_bad = ria.evaluate(repo, run_cli_gates=True)
+            self.assertIs(rep_full_bad["valid"], False)
+            self.assertEqual(rep_full_bad["checks"]["cli_gates"], ria.CHECK_FAIL)
+            explorer_gate = [g for g in rep_full_bad["cli_gates"] if g["gate"] == "offline-explorer"][0]
+            self.assertIs(explorer_gate["passed"], False)
+            serialized = ria.canonical_json_bytes(rep_full_bad).decode("utf-8")
+            self.assertNotIn(HOST_MARKER, serialized)
+
+    def test_cli_gate_handles_non_utf8_and_redacts_host_paths(self):
+        fake_proc = subprocess.CompletedProcess(
+            args=["python"],
+            returncode=1,
+            stdout="",
+            stderr="boom at " + "/" + "home/alice/secret \ufffd\n",
+        )
+        errors = []
+        with mock.patch("repo_integrity_audit.subprocess.run", return_value=fake_proc) as mocked:
+            results, all_passed, unsafe_io = ria._run_cli_gates(ROOT, errors)
+        self.assertIs(all_passed, False)
+        self.assertIs(unsafe_io, False)
+        self.assertEqual(len(results), len(ria.CLI_GATES))
+        self.assertEqual(mocked.call_args.kwargs.get("encoding"), "utf-8")
+        self.assertEqual(mocked.call_args.kwargs.get("errors"), "replace")
+        self.assertTrue(errors)
+        for err in errors:
+            self.assertNotIn("/" + "home/alice/", err)
+
+    def test_full_check_passes_all_eleven_cli_gates_on_live_repo(self):
+        report = ria.evaluate(ROOT, run_cli_gates=True)
+        self.assertIs(report["valid"], True, report["errors"])
+        self.assertEqual(report["scope"], "full")
+        self.assertEqual(
+            report["checks"],
+            {key: ria.CHECK_PASS for key in ria.FULL_CHECK_KEYS},
+        )
+        self.assertEqual(report["summary"]["cli_gate_count"], 11)
+        self.assertEqual(report["summary"]["cli_gates_passed"], 11)
+
+
+if __name__ == "__main__":
+    unittest.main()

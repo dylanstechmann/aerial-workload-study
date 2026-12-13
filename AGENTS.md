@@ -68,7 +68,9 @@ python3 -B build_explorer.py --check
 python3 -B settlement_preflight.py check
 python3 -B settlement_preflight_coverage.py check
 python3 -B evidence_preflight.py check
+python3 -B repo_integrity_audit.py static-check
 ```
 
+- For a single-command offline audit that verifies all 82 immutable files plus `strict_inputs.py` (83 frozen files, 65/65 JSONs), Python 3.9 AST portability, fail-closed hygiene/privacy, and all 11 CLI check gates together, run `python3 -B repo_integrity_audit.py check`.
 - When changing fixtures or `build_explorer.py`, regenerate `docs/index.html` with `python3 -B build_explorer.py` and re-run `python3 -B build_explorer.py --check`.
 - Keep `origin/main` untouched as a revert baseline unless the owner explicitly asks to update it.
