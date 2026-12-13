@@ -1,0 +1,80 @@
+{
+  "authorizes": [],
+  "chain": "provenance-manifest",
+  "checks": {
+    "byte_cap": "pass",
+    "chain_validator": "pass",
+    "duplicate_keys": "pass",
+    "generator_hash": "pass",
+    "identity_pins": "pass",
+    "module_pins": "pass",
+    "no_symlink_parent": "pass",
+    "nonfinite_numbers": "pass",
+    "safety_invariants": "pass",
+    "schema": "pass",
+    "strict_regular_file": "pass",
+    "utf8": "pass",
+    "work_cap": "pass"
+  },
+  "construction_authorized": false,
+  "controls_flight": false,
+  "controls_robot": false,
+  "embedded_digest_count": 14,
+  "embedded_digest_failures": 0,
+  "error_count": 0,
+  "errors": [],
+  "errors_truncated": false,
+  "generator": {
+    "name": "evidence_preflight.py",
+    "sha256": "3af24d205bf037761dc5e8a9f6896eb5328af9607eefaf2930ac3016b6289038",
+    "version": "1"
+  },
+  "human_review_still_required": true,
+  "identity_pin_count": 24,
+  "identity_pin_failures": 0,
+  "inputs": {
+    "provenance_doc": {
+      "bytes": 13162,
+      "path": "examples/PROVENANCE.md",
+      "pinned_bytes": null,
+      "pinned_sha256": null,
+      "sha256": "774d1723db37bb5259f1533c0a968c08b453e62084d551c187cdb50210868179"
+    }
+  },
+  "max_container_entries": 20000,
+  "max_input_bytes": 1048576,
+  "max_json_depth": 64,
+  "max_json_nodes": 100000,
+  "max_pin_bytes": 8388608,
+  "module_pin_count": 0,
+  "module_pin_failures": 0,
+  "modules": {},
+  "notes": [
+    "additive strict preflight for non-settlement evidence chains and examples/PROVENANCE.md",
+    "pinned modules, fixtures, settlement preflights, and existing canonical receipts are not replaced or modified",
+    "fronts pinned audit.py and downstream adapters with strict_inputs.py across Python 3.9-3.13",
+    "synthetic offline bookkeeping only; no physical, flight, robot, site, or gate authorization",
+    "a valid receipt still requires human review"
+  ],
+  "physical_operation_authorized": false,
+  "provenance_file_count": 24,
+  "provenance_file_failures": 0,
+  "python_version": "3.12.3",
+  "repo_root": {
+    "anchored": true,
+    "marker": "evidence_preflight.py"
+  },
+  "resolves_human_gate": false,
+  "schema": "synthetic-aerial-evidence-preflight/1",
+  "site_approved": false,
+  "software_auto_clears_unconfirmed_or_overdue": false,
+  "summary": {
+    "documented_embedded_digests": 14,
+    "documented_files": 24,
+    "non_settlement_json_parsed": 11,
+    "settlement_base_pins_verified": 13
+  },
+  "synthetic": true,
+  "unsafe_io": false,
+  "valid": true
+}

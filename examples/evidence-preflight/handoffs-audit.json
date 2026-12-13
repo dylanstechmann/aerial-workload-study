@@ -1,0 +1,119 @@
+{
+  "authorizes": [],
+  "chain": "handoffs-audit",
+  "checks": {
+    "byte_cap": "pass",
+    "chain_validator": "pass",
+    "duplicate_keys": "pass",
+    "generator_hash": "pass",
+    "identity_pins": "pass",
+    "module_pins": "pass",
+    "no_symlink_parent": "pass",
+    "nonfinite_numbers": "pass",
+    "safety_invariants": "pass",
+    "schema": "pass",
+    "strict_regular_file": "pass",
+    "utf8": "pass",
+    "work_cap": "pass"
+  },
+  "construction_authorized": false,
+  "controls_flight": false,
+  "controls_robot": false,
+  "embedded_digest_count": 0,
+  "embedded_digest_failures": 0,
+  "error_count": 0,
+  "errors": [],
+  "errors_truncated": false,
+  "generator": {
+    "name": "evidence_preflight.py",
+    "sha256": "3af24d205bf037761dc5e8a9f6896eb5328af9607eefaf2930ac3016b6289038",
+    "version": "1"
+  },
+  "human_review_still_required": true,
+  "identity_pin_count": 2,
+  "identity_pin_failures": 0,
+  "inputs": {
+    "handoffs": {
+      "bytes": 1171,
+      "path": "handoffs.json",
+      "pinned_bytes": 1171,
+      "pinned_sha256": "f3989d733fee95ce56bdea8fb51b67bf4c2ef7095d7db54fc7ff986312323f4d",
+      "sha256": "f3989d733fee95ce56bdea8fb51b67bf4c2ef7095d7db54fc7ff986312323f4d"
+    },
+    "handoffs_delayed": {
+      "bytes": 548,
+      "path": "handoffs-with-delayed-evidence.json",
+      "pinned_bytes": null,
+      "pinned_sha256": null,
+      "sha256": "dc8e505d005725c7ddb6a4aedea5fdfdb04650a876580dd3e8a79dc81a58cc1f"
+    },
+    "handoffs_dependencies": {
+      "bytes": 1396,
+      "path": "handoffs-with-dependencies.json",
+      "pinned_bytes": null,
+      "pinned_sha256": null,
+      "sha256": "50ed314379b1ce787c0c10567b3db11e644680f010f51c0ee3f446d7c7203184"
+    },
+    "handoffs_schema": {
+      "bytes": 2774,
+      "path": "handoffs.schema.json",
+      "pinned_bytes": null,
+      "pinned_sha256": null,
+      "sha256": "c2d867c9344348008c110e79883ad7be61998034d6103f306420b2902183196f"
+    },
+    "multi_job_retrieval": {
+      "bytes": 1313,
+      "path": "examples/multi-job-retrieval-handoffs.json",
+      "pinned_bytes": 1313,
+      "pinned_sha256": "984340cd386754326bc0af14088ee6b63c0e3182a5402a29ec9f19735d24c017",
+      "sha256": "984340cd386754326bc0af14088ee6b63c0e3182a5402a29ec9f19735d24c017"
+    }
+  },
+  "max_container_entries": 20000,
+  "max_input_bytes": 1048576,
+  "max_json_depth": 64,
+  "max_json_nodes": 100000,
+  "max_pin_bytes": 8388608,
+  "module_pin_count": 1,
+  "module_pin_failures": 0,
+  "modules": {
+    "audit.py": {
+      "bytes": 12753,
+      "pinned_bytes": 12753,
+      "pinned_sha256": "1215291d59246ae0bd3174f878d97637408393121060479019415fe87e947225",
+      "sha256": "1215291d59246ae0bd3174f878d97637408393121060479019415fe87e947225"
+    }
+  },
+  "notes": [
+    "additive strict preflight for non-settlement evidence chains and examples/PROVENANCE.md",
+    "pinned modules, fixtures, settlement preflights, and existing canonical receipts are not replaced or modified",
+    "fronts pinned audit.py and downstream adapters with strict_inputs.py across Python 3.9-3.13",
+    "synthetic offline bookkeeping only; no physical, flight, robot, site, or gate authorization",
+    "a valid receipt still requires human review"
+  ],
+  "physical_operation_authorized": false,
+  "provenance_file_count": 0,
+  "provenance_file_failures": 0,
+  "python_version": "3.12.3",
+  "repo_root": {
+    "anchored": true,
+    "marker": "evidence_preflight.py"
+  },
+  "resolves_human_gate": false,
+  "schema": "synthetic-aerial-evidence-preflight/1",
+  "site_approved": false,
+  "software_auto_clears_unconfirmed_or_overdue": false,
+  "summary": {
+    "audited_documents": 4,
+    "jobs_by_document": {
+      "handoffs": 6,
+      "handoffs_delayed": 2,
+      "handoffs_dependencies": 6,
+      "multi_job_retrieval": 4
+    },
+    "schema_aligned_with_audit": true
+  },
+  "synthetic": true,
+  "unsafe_io": false,
+  "valid": true
+}

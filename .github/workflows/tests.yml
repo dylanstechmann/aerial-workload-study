@@ -27,6 +27,8 @@ jobs:
         run: python -B settlement_preflight.py check
       - name: Check settlement preflight coverage receipts
         run: python -B settlement_preflight_coverage.py check
+      - name: Check non-settlement evidence and PROVENANCE.md preflight receipts
+        run: python -B evidence_preflight.py check
       - name: Check settlement-003 contribution
         run: python -B settlement_operations_contribution.py check
       - name: Check settlement-004 contribution

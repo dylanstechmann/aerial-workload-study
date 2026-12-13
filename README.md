@@ -35,7 +35,7 @@ Add `--compare-from MINUTE` to an `--as-of` snapshot to see which jobs entered, 
 
 The schema cannot by itself express all relational rules, so the built-in validator additionally enforces ready/completion/evidence ordering, unique scenario and job IDs, known handoffs, unique known prerequisites, and acyclic dependencies. Unexpected or missing fields and malformed top-level values are errors rather than partial reports.
 
-Run `python3 -B -m unittest -v` in this directory to check snapshot boundaries, historical visibility, queue comparisons, queue determinism, delayed evidence, dependency validation, malformed documents, minute limits, the offline OCE adapter, the synthetic survey-evidence provenance adapter, the simulation-only review-decision and batch-rollup modules, the additive strict settlement preflight and coverage layers, and the synthetic `settlement-001`, `settlement-002`, `settlement-003`, `settlement-004`, `settlement-005`, `settlement-006`, and `settlement-007` emitters.
+Run `python3 -B -m unittest -v` in this directory to check snapshot boundaries, historical visibility, queue comparisons, queue determinism, delayed evidence, dependency validation, malformed documents, minute limits, the offline OCE adapter, the synthetic survey-evidence provenance adapter, the simulation-only review-decision and batch-rollup modules, the additive strict settlement preflight, coverage, and non-settlement evidence/`PROVENANCE.md` preflight layers, and the synthetic `settlement-001`, `settlement-002`, `settlement-003`, `settlement-004`, `settlement-005`, `settlement-006`, and `settlement-007` emitters.
 
 ## Offline OCE evidence-handoff adapter
 
@@ -202,6 +202,7 @@ python3 -B sensitivity_sweep.py
 python3 -B build_explorer.py --check
 python3 -B settlement_preflight.py check
 python3 -B settlement_preflight_coverage.py check
+python3 -B evidence_preflight.py check
 ```
 
 ## Additive strict settlement preflight
@@ -233,6 +234,26 @@ python3 -B settlement_preflight_coverage.py check
 ```
 
 See `docs/settlement-preflight-coverage.md` for kinds, pins, checks, digests, and non-claims.
+
+### Additive non-settlement evidence and `PROVENANCE.md` strict preflight
+
+`evidence_preflight.py` extends the same `strict_inputs.py` layer to all remaining non-settlement fixtures, offline evidence chains, sensitivity-sweep baseline parity, and `examples/PROVENANCE.md` doc-vs-disk enforcement without modifying any pinned module, pinned fixture, or existing canonical preflight receipt (agent-run; owner review pending). It emits five versioned `synthetic-aerial-evidence-preflight/1` receipts under `examples/evidence-preflight/`:
+
+- `handoffs-audit`: fronts pinned `audit.py` through `strict_inputs.py` across `handoffs.json`, `handoffs-with-dependencies.json`, `handoffs-with-delayed-evidence.json`, `examples/multi-job-retrieval-handoffs.json`, and `handoffs.schema.json`, closing the Python 3.9 `>4300`-digit integer, symlinked-parent, and structural work-cap gaps without editing `audit.py`.
+- `oce-survey-provenance`: strict-reads and validates `aerial-oce-evidence.json` + `oce-result-fixture.json` (`oce_evidence.py`) and `examples/survey-evidence.json` + `oce-result-survey-fixture.json` (`survey_evidence.py`).
+- `domain-gap-rollup`: strict-reads and validates the `gap-cluster`, `gap-spread`, `farm-gap`, and `habitat-orbital-resource-exploration` chains through `domain_survey_evidence.py`, `domain_rollup_v2.py`, `audit.py`, and `review_decision.py` (keeping `BG-001..015` `UNRESOLVED` and `skipped > 0` `unconfirmed` and queued).
+- `sensitivity-sweep-parity`: strict-reads `handoffs.json` and `examples/settlement-007/multiday-recovery-and-16orbit-leo-audit.json` and verifies deterministic `sensitivity_sweep.py` output invariants and baseline parity without mutating either input.
+- `provenance-manifest`: strictly parses `examples/PROVENANCE.md` (with zero-orphan 64-hex audit) and enforces non-symlink regular-file existence, exact byte count, and SHA-256 for all 24 listed files plus exact JSON field matching for all 14 documented embedded digests (`receipt_sha256`, `trace_sha256`, `gpx_sha256`, `evidence_sha256`).
+
+```bash
+python3 -B evidence_preflight.py preflight --chain handoffs-audit \
+  --out /tmp/handoffs-audit.json
+python3 -B evidence_preflight.py preflight --chain provenance-manifest \
+  --repo-root . --out /tmp/provenance-manifest.json
+python3 -B evidence_preflight.py check
+```
+
+See `docs/evidence-preflight.md` for chains, checks, exit codes, canonical receipt digests, and non-claims.
 
 ## Synthetic and safety boundary
 

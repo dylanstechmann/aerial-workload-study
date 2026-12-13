@@ -1,5 +1,24 @@
 # Progress log
 
+## 2026-12-13 — non-settlement evidence & `PROVENANCE.md` strict preflight (`agy/evidence-preflight-001`)
+
+### Plan
+
+1. Create wave branch `agy/evidence-preflight-001` stacked on `agy/preflight-coverage-001` (`a0e072d`), keeping `origin/main` untouched.
+2. Add pure-stdlib, Python 3.9–3.13 compatible `evidence_preflight.py` reusing `strict_inputs.py` and `settlement_preflight.py` helpers without modifying any pinned file or existing preflight/coverage script.
+3. Cover all five non-settlement chains (`handoffs-audit`, `oce-survey-provenance`, `domain-gap-rollup`, `sensitivity-sweep-parity`, and `provenance-manifest` doc-vs-disk enforcement over all 24 files and 14 embedded digests in `examples/PROVENANCE.md`).
+4. Emit versioned `synthetic-aerial-evidence-preflight/1` canonical receipts under `examples/evidence-preflight/`, wire `evidence_preflight.py check` into CI (`.github/workflows/tests.yml`) and `AGENTS.md`, document the layer in `docs/evidence-preflight.md` and `README.md`, correct the Python 3.9 `audit.py` integer-digit note in `docs/FRONTIER_VS_ESTABLISHED.md`, and sync the 43-file pin inventory in `AGENTS.md`.
+5. Add exhaustive positive/negative/unsafe-I/O/portability tests in `tests/test_evidence_preflight.py` and run all verification gates across Python 3.9, 3.11, 3.12, and 3.13 plus Node explorer parity and pin-immutability checks.
+
+### Result
+
+- Added `evidence_preflight.py`, five canonical receipts under `examples/evidence-preflight/`, `docs/evidence-preflight.md`, and `tests/test_evidence_preflight.py`.
+- Fronted pinned `audit.py` and downstream non-settlement adapters through `strict_inputs.py`, closing the Python 3.9 `>4300`-digit integer, symlinked-parent, and structural work-cap gaps without modifying any pinned module.
+- Enforced all 24 files and all 14 embedded JSON digests (`receipt_sha256`, `trace_sha256`, `gpx_sha256`, `evidence_sha256`) documented in `examples/PROVENANCE.md` with a zero-orphan 64-hex audit.
+- Wired `python -B evidence_preflight.py check` into `.github/workflows/tests.yml` (Python 3.9, 3.11, 3.12, 3.13) and synced `AGENTS.md`, `README.md`, and `docs/FRONTIER_VS_ESTABLISHED.md`.
+- Verified all 43 directly pinned files, 13 vendored base pins, `settlement_preflight.py`, `settlement_preflight_coverage.py`, and all 11 existing canonical receipts remain byte-identical.
+- Agent-run; owner review pending. No authorization is claimed.
+
 ## 2026-12-11 — preflight coverage parity (Wave 2B)
 
 - Added additive `settlement_preflight_coverage.py` for settlement `001`-`003`

@@ -9,7 +9,7 @@ This boundary records what agent-run offline software checks actually reproduced
 On wave branch `agy/audit-hardening-001` branched from `agy/settlement-007` (`501a008`; `origin/main` untouched), offline pure-stdlib checks reproduced:
 
 - `python3 -B -m unittest discover -v`: **165 tests passed** (0 failures, 0 errors), covering:
-  - `audit.py` snapshot boundaries (`--as-of`), review-queue deltas (`--compare-from`), prerequisite DAG validation, delayed evidence receipts, and hardened CLI JSON input handling (`O_NOFOLLOW`, `O_NONBLOCK` FIFO/non-regular/dangling-symlink rejection, 1 MB byte cap, duplicate JSON key rejection, `NaN`/`Infinity`/overflowing-float rejection, >4300-digit integer rejection, `RecursionError` handling, and `allow_nan=False` serialization).
+  - `audit.py` snapshot boundaries (`--as-of`), review-queue deltas (`--compare-from`), prerequisite DAG validation, delayed evidence receipts, and hardened CLI JSON input handling (`O_NOFOLLOW`, `O_NONBLOCK` FIFO/non-regular/dangling-symlink rejection, 1 MB byte cap, duplicate JSON key rejection, `NaN`/`Infinity`/overflowing-float rejection, `RecursionError` handling, and `allow_nan=False` serialization). *(Correction recorded 2026-12-13: pinned `audit.py._read_json_file()` does not pass a custom `parse_int` hook, so `>4300`-digit integer rejection in direct `audit.py` runs relied on Python 3.10.7+ `sys.set_int_max_str_digits` and did not apply on Python 3.9, nor did `audit.py` check symlinked parent components or structural work caps. Rather than mutating pinned `audit.py`, the additive `evidence_preflight.py` wrapper now fronts `audit.py` through `strict_inputs.py` so those bounds are enforced identically on Python 3.9–3.13.)*
   - `oce_evidence.py`, `survey_evidence.py`, `domain_survey_evidence.py`, `review_decision.py`, and frozen v1 `batch_domain_rollup.py` (all pinned digests preserved byte-identically).
   - Additive `domain_rollup_v2.py` (`synthetic-aerial-domain-rollup/2`) across all four target modes (`oce-humanoid-work-packages`, `agriculture-yard`, `humanoid-workspace`, `habitat-site`), split required/optional target metadata, ordered `band_m` and `degraded_s == seconds_in_mode["degraded"]` enforcement on both `survey` and OCE `evidence` rows, exact `BW-015`/`BW-019`/`BW-020` OCE evidence coverage, full `dependency_scope.register_comparison` and `canonical_schedule_completeness` cross-validation, all-or-nothing producer coverage and inter-fix gap consistency checks, `-0.0` canonicalization, `farmReportSha256` digest validation, and `target`/`source` metadata agreement.
   - Standalone offline chains for vendored `examples/farm-gap-survey-evidence.json`, `examples/farm-gap-survey-coverage.json`, `examples/agriculture-yard-target.json`, and `examples/multi-job-retrieval-handoffs.json`.
@@ -74,6 +74,42 @@ dispatch-audit artifacts:
 This remains synthetic offline bookkeeping. Coverage receipts do not fly
 hardware, establish survey control, resolve a gate, or substitute for the
 contracts or human review.
+
+## Update 2026-12-13: additive non-settlement evidence and `PROVENANCE.md` strict preflight
+
+On branch `agy/evidence-preflight-001` (stacked on `agy/preflight-coverage-001`
+`a0e072d`; `origin/main` untouched), agent-run offline checks established only
+that the same `strict_inputs.py` layer can front every remaining non-settlement
+fixture, evidence chain, sensitivity-sweep parity check, and the
+`examples/PROVENANCE.md` inventory without mutating any pinned file:
+
+- New `evidence_preflight.py`, five versioned
+  `synthetic-aerial-evidence-preflight/1` canonical receipts under
+  `examples/evidence-preflight/`, `docs/evidence-preflight.md`, and
+  `tests/test_evidence_preflight.py` cover `handoffs-audit`,
+  `oce-survey-provenance`, `domain-gap-rollup`, `sensitivity-sweep-parity`, and
+  `provenance-manifest`.
+- `handoffs-audit` fronts pinned `audit.py` through `strict_inputs.py` across
+  all four `synthetic-aerial-handoffs/1` fixtures plus `handoffs.schema.json`,
+  closing the verified Python 3.9 `>4300`-digit integer, symlinked-parent, and
+  structural work-cap gaps without modifying pinned `audit.py`.
+- `provenance-manifest` parses `examples/PROVENANCE.md` strictly (with a
+  zero-orphan 64-hex digest audit and minimum coverage check), verifies
+  non-symlink regular-file existence, exact byte count, and SHA-256 for all 24
+  documented files (11 non-settlement fixtures plus 13 settlement base pin
+  fixtures), and verifies all 14 documented embedded JSON digests
+  (`receipt_sha256`, `trace_sha256`, `gpx_sha256`, `evidence_sha256`) against
+  the parsed host fixtures.
+- `python3 -B evidence_preflight.py check`, all existing settlement/explorer/
+  preflight/coverage gates, full `unittest discover`, and Node explorer parity
+  pass across Python 3.9, 3.11, 3.12, and 3.13.
+- All 43 directly SHA-256-pinned files, 13 vendored settlement base pins,
+  `settlement_preflight.py`, `settlement_preflight_coverage.py`, and all 11
+  existing canonical receipts remain byte-identical.
+
+This remains synthetic offline bookkeeping. The frontier below is unchanged:
+evidence-preflight receipts do not fly hardware, establish survey control,
+resolve any `BG-001..015` gate, or substitute for human review.
 
 ## Frontier / not established
 
