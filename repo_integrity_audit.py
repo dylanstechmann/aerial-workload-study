@@ -47,6 +47,7 @@ from __future__ import annotations
 import argparse
 import ast
 import hashlib
+from html.parser import HTMLParser
 import json
 import os
 from pathlib import Path
@@ -108,14 +109,26 @@ NOTES: tuple[str, ...] = (
 )
 
 HOST_WORKSPACE_MARKER = "/" + "workspace/"
-ALLOWED_HTML_URLS = frozenset({"http://www.w3.org/2000/svg"})
-FORBIDDEN_HTML_MARKERS: tuple[str, ...] = (
-    "<script src=",
-    '<link rel="stylesheet"',
-    "fetch(",
-    "XMLHttpRequest",
-    "WebSocket",
+_HOST_PATH_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("host workspace path", re.compile("/" + r"workspace(?:/|['\"\s]|$)")),
+    ("host /home path", re.compile("/" + r"home/[A-Za-z0-9._-]+/")),
+    ("host /Users path", re.compile("/" + r"Users/[A-Za-z0-9._-]+/")),
+    ("host Windows user path", re.compile(r"[A-Za-z]:\\+" + "Users" + r"\\+")),
 )
+ALLOWED_HTML_URLS = frozenset({"http://www.w3.org/2000/svg"})
+FORBIDDEN_HTML_SCRIPT_RE = re.compile(
+    r"\b(?:fetch\s*\(|XMLHttpRequest|WebSocket|EventSource|sendBeacon)\b|@import\b",
+    re.IGNORECASE,
+)
+_CSS_PROTO_REL_URL_RE = re.compile(r"url\s*\(\s*['\"]?\s*//", re.IGNORECASE)
+_EXTERNAL_ATTR_NAMES = frozenset(
+    {"src", "href", "action", "poster", "srcset", "data", "xlink:href", "background"}
+)
+_EXTERNAL_LINK_RELS = frozenset(
+    {"stylesheet", "preload", "prefetch", "modulepreload", "preconnect", "dns-prefetch"}
+)
+_FORBIDDEN_EMBED_TAGS = frozenset({"iframe", "object", "embed", "base"})
+_EXTERNAL_SCHEME_PREFIXES = ("http://", "https://", "//", "ws://", "wss://", "ftp://")
 REQUIRED_HTML_BADGES: tuple[str, ...] = (
     "synthetic: true",
     "controls_flight: false",
@@ -186,7 +199,36 @@ PY310_PLUS_TYPING_NAMES = frozenset(
 PY310_PLUS_ITERTOOLS_NAMES = frozenset({"pairwise", "batched"})
 PY310_PLUS_DATETIME_NAMES = frozenset({"UTC"})
 PY310_PLUS_OS_NAMES = frozenset({"process_cpu_count"})
-PY310_PLUS_SYS_NAMES = frozenset({"monitoring"})
+PY310_PLUS_SYS_NAMES = frozenset({"monitoring", "stdlib_module_names", "exception"})
+PY310_PLUS_CONTEXTLIB_NAMES = frozenset({"aclosing", "chdir"})
+PY310_PLUS_INSPECT_NAMES = frozenset({"get_annotations"})
+PY310_PLUS_BUILTINS = frozenset({"ExceptionGroup", "BaseExceptionGroup", "aiter", "anext"})
+PY310_PLUS_METHOD_NAMES = frozenset({"bit_count", "is_junction"})
+DATACLASS_310_KWARGS = frozenset({"slots", "kw_only", "match_args"})
+_PEP604_TYPE_NAMES = frozenset(
+    {
+        "Any",
+        "Callable",
+        "Iterable",
+        "Iterator",
+        "Mapping",
+        "Path",
+        "Sequence",
+        "bool",
+        "bytearray",
+        "bytes",
+        "dict",
+        "float",
+        "frozenset",
+        "int",
+        "list",
+        "object",
+        "set",
+        "str",
+        "tuple",
+        "type",
+    }
+)
 BISECT_FUNCS = frozenset(
     {"bisect", "bisect_left", "bisect_right", "insort", "insort_left", "insort_right"}
 )
@@ -643,16 +685,147 @@ IMMUTABLE_FILE_PATHS: frozenset[str] = frozenset(
     path for path, (_, _, category) in FROZEN_FILES.items() if category != "strict_inputs_module"
 )
 
-_URL_RE = re.compile(r"https?://[^\s\"'<>]+")
+_URL_RE = re.compile(r"(?:https?|wss?|ftp)://[^\s\"'<>)]+", re.IGNORECASE)
 
 
 class UsageError(ValueError):
     """Raised when CLI arguments or ``--repo-root`` are invalid."""
 
 
+def _find_host_path_leak(text: str) -> str | None:
+    for label, pattern in _HOST_PATH_PATTERNS:
+        if pattern.search(text):
+            return label
+    return None
+
+
+def _redact_host_paths(text: str, repo_root: Path) -> str:
+    redacted = (
+        text.replace(str(repo_root) + "/", "")
+        .replace(str(repo_root), "<repo>")
+        .replace(str(REPO_ROOT) + "/", "")
+        .replace(str(REPO_ROOT), "<repo>")
+        .replace(HOST_WORKSPACE_MARKER, "<host>/")
+    )
+    for _, pattern in _HOST_PATH_PATTERNS:
+        redacted = pattern.sub("<host>/", redacted)
+    return redacted
+
+
+class _OfflineHtmlAuditor(HTMLParser):
+    """HTML parser enforcing strict offline CSP and zero external resources."""
+
+    def __init__(self, rel_path: str) -> None:
+        super().__init__(convert_charrefs=True)
+        self.rel_path = rel_path
+        self.csp_contents: list[str] = []
+        self.findings: list[str] = []
+
+    def _inspect_tag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        tag_l = tag.lower()
+        attr_map: dict[str, str] = {}
+        for raw_name, raw_val in attrs:
+            name_l = raw_name.lower()
+            val = raw_val or ""
+            attr_map[name_l] = val
+            if name_l in _EXTERNAL_ATTR_NAMES:
+                tokens = val.split() if name_l == "srcset" else [val.strip()]
+                for tok in tokens:
+                    tok_l = tok.strip().lower()
+                    if not tok_l:
+                        continue
+                    if tok_l in ALLOWED_HTML_URLS:
+                        continue
+                    if tok_l.startswith(_EXTERNAL_SCHEME_PREFIXES):
+                        self.findings.append(
+                            f"{self.rel_path}: forbidden external URL in <{tag_l} {name_l}>"
+                        )
+                        break
+
+        if tag_l == "meta" and attr_map.get("http-equiv", "").strip().lower() == "content-security-policy":
+            self.csp_contents.append(attr_map.get("content", ""))
+        elif tag_l == "script" and "src" in attr_map:
+            self.findings.append(f"{self.rel_path}: forbidden external <script src=...> tag")
+        elif tag_l == "link":
+            rel_tokens = set(attr_map.get("rel", "").lower().split())
+            if "href" in attr_map or rel_tokens & _EXTERNAL_LINK_RELS:
+                self.findings.append(f"{self.rel_path}: forbidden external <link> resource tag")
+        elif tag_l in _FORBIDDEN_EMBED_TAGS:
+            self.findings.append(f"{self.rel_path}: forbidden embedded/base HTML tag <{tag_l}>")
+        elif tag_l == "form" and attr_map.get("action", "").strip():
+            self.findings.append(f"{self.rel_path}: forbidden <form action=...> attribute")
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self._inspect_tag(tag, attrs)
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self._inspect_tag(tag, attrs)
+
+
+def _audit_offline_html(html_text: str, rel_path: str) -> list[str]:
+    """Audit offline HTML explorer for real strict CSP, zero external URLs/APIs, and badges."""
+    auditor = _OfflineHtmlAuditor(rel_path)
+    auditor.feed(html_text)
+    auditor.close()
+    findings = list(auditor.findings)
+
+    if not auditor.csp_contents:
+        findings.append(f"{rel_path}: missing <meta http-equiv=\"Content-Security-Policy\"> tag")
+    else:
+        has_strict_default_none = False
+        for csp in auditor.csp_contents:
+            directives = [part.strip() for part in csp.split(";") if part.strip()]
+            for directive in directives:
+                tokens = directive.split()
+                if not tokens:
+                    continue
+                name = tokens[0].lower()
+                sources = [tok.lower() for tok in tokens[1:]]
+                if name == "default-src" and sources == ["'none'"]:
+                    has_strict_default_none = True
+                for src in sources:
+                    if (
+                        src == "*"
+                        or src.startswith(("http:", "https:", "ws:", "wss:", "ftp:", "//"))
+                    ):
+                        findings.append(
+                            f"{rel_path}: permissive CSP source {src!r} in directive {name!r}"
+                        )
+        if not has_strict_default_none:
+            findings.append(f"{rel_path}: CSP missing strict default-src 'none' directive")
+
+    script_match = FORBIDDEN_HTML_SCRIPT_RE.search(html_text)
+    if script_match:
+        findings.append(f"{rel_path}: forbidden network marker {script_match.group(0)!r}")
+    if _CSS_PROTO_REL_URL_RE.search(html_text):
+        findings.append(f"{rel_path}: forbidden protocol-relative CSS url(//...)")
+
+    urls = {u for u in _URL_RE.findall(html_text) if u.lower() not in ALLOWED_HTML_URLS}
+    if urls:
+        findings.append(
+            f"{rel_path}: unexpected external URLs: {', '.join(sorted(urls)[:5])}"
+        )
+    for badge in REQUIRED_HTML_BADGES:
+        if badge not in html_text:
+            findings.append(f"{rel_path}: missing fail-closed badge {badge!r}")
+    return findings
+
+
 def _resolve_repo_root(value: str | None) -> Path:
-    root = Path(value) if value else REPO_ROOT
-    if not root.is_dir():
+    if value is None:
+        root = REPO_ROOT
+    else:
+        if not isinstance(value, str) or value == "" or "\x00" in value:
+            raise UsageError(f"--repo-root is invalid: {value!r}")
+        root = Path(value)
+    try:
+        st = os.lstat(root)
+    except (OSError, ValueError) as exc:
+        detail = getattr(exc, "strerror", None) or str(exc)
+        raise UsageError(f"--repo-root is not accessible: {root} ({detail})") from exc
+    if stat.S_ISLNK(st.st_mode):
+        raise UsageError(f"--repo-root must not be a symlink: {root}")
+    if not stat.S_ISDIR(st.st_mode):
         raise UsageError(f"--repo-root is not a directory: {root}")
     return root.resolve()
 
@@ -679,30 +852,33 @@ def _dedupe_and_bound_errors(errors: list[str]) -> tuple[list[str], bool]:
     return bounded, truncated
 
 
-def _walk_repo(repo_root: Path) -> tuple[list[str], list[str], list[str], list[str]]:
+def _walk_repo(
+    repo_root: Path,
+) -> tuple[list[str], list[str], list[str], list[str], list[str]]:
     """Walk ``repo_root`` without following symlinks, collecting relative POSIX paths.
 
-    Returns ``(regular_files, symlink_files, symlink_dirs, non_regular_files)``.
+    Returns ``(regular_files, symlink_files, symlink_dirs, non_regular_files, suspicious_dirs)``.
+    Only skips a real non-symlink top-level ``.git`` entry and regular ``.pyc`` files
+    inside a real non-symlink ``__pycache__`` directory.
     """
     regular_files: list[str] = []
     symlink_files: list[str] = []
     symlink_dirs: list[str] = []
     non_regular_files: list[str] = []
+    suspicious_dirs: list[str] = []
 
-    stack: list[tuple[Path, str]] = [(repo_root, "")]
+    stack: list[tuple[Path, str, bool]] = [(repo_root, "", False)]
     while stack:
-        current_dir, prefix = stack.pop()
+        current_dir, prefix, in_pycache = stack.pop()
         try:
             entries = sorted(os.scandir(current_dir), key=lambda e: e.name)
         except OSError as exc:
             non_regular_files.append(f"{prefix or '.'}: unreadable directory ({exc.strerror or exc})")
             continue
-        subdirs: list[tuple[Path, str]] = []
+        subdirs: list[tuple[Path, str, bool]] = []
         for entry in entries:
             name = entry.name
             rel = f"{prefix}/{name}" if prefix else name
-            if name in SKIP_DIR_NAMES:
-                continue
             try:
                 st = os.lstat(entry.path)
             except OSError as exc:
@@ -719,10 +895,16 @@ def _walk_repo(repo_root: Path) -> tuple[list[str], list[str], list[str], list[s
                 else:
                     symlink_files.append(rel)
             elif stat.S_ISDIR(mode):
-                if name == "__pycache__":
+                if prefix == "" and name in SKIP_DIR_NAMES:
                     continue
-                subdirs.append((Path(entry.path), rel))
+                if name.lower().endswith((".json", ".py")):
+                    suspicious_dirs.append(rel)
+                subdirs.append((Path(entry.path), rel, name == "__pycache__"))
             elif stat.S_ISREG(mode):
+                if prefix == "" and name in SKIP_DIR_NAMES:
+                    continue
+                if in_pycache and name.endswith(".pyc"):
+                    continue
                 regular_files.append(rel)
             else:
                 non_regular_files.append(rel)
@@ -732,7 +914,8 @@ def _walk_repo(repo_root: Path) -> tuple[list[str], list[str], list[str], list[s
     symlink_files.sort()
     symlink_dirs.sort()
     non_regular_files.sort()
-    return regular_files, symlink_files, symlink_dirs, non_regular_files
+    suspicious_dirs.sort()
+    return regular_files, symlink_files, symlink_dirs, non_regular_files, suspicious_dirs
 
 
 def _is_test_py(rel_path: str) -> bool:
@@ -768,6 +951,19 @@ def _has_future_annotations(tree: ast.Module) -> bool:
     return False
 
 
+def _is_pep604_type_operand(node: ast.AST) -> bool:
+    if isinstance(node, ast.Constant) and node.value is None:
+        return True
+    if isinstance(node, ast.Name) and node.id in _PEP604_TYPE_NAMES:
+        return True
+    if isinstance(node, ast.Subscript):
+        if isinstance(node.value, ast.Name) and node.value.id in _PEP604_TYPE_NAMES:
+            return True
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr):
+        return _is_pep604_type_operand(node.left) or _is_pep604_type_operand(node.right)
+    return False
+
+
 def audit_python39_ast_source(source: str, rel_path: str) -> list[str]:
     """Audit one Python source string for Python 3.9 syntax and runtime stdlib/typing safety."""
     findings: list[str] = []
@@ -781,7 +977,13 @@ def audit_python39_ast_source(source: str, rel_path: str) -> list[str]:
     future_ann = _has_future_annotations(tree)
     imported_aliases: dict[str, str] = {}
     bisect_imported_names: set[str] = set()
+    dataclass_imported_names: set[str] = set()
     all_nodes = list(ast.walk(tree))
+
+    # Collect annotation subtrees (deferred when from __future__ import annotations is active)
+    # and isinstance/issubclass type-arg subtrees (reported with a dedicated diagnostic).
+    deferred_ann_ids: set[int] = set()
+    typecheck_arg_ids: set[int] = set()
 
     # Pass 1: collect all imports/aliases and reject Python 3.10+ stdlib modules/symbols.
     for node in all_nodes:
@@ -789,7 +991,7 @@ def audit_python39_ast_source(source: str, rel_path: str) -> list[str]:
             for alias in node.names:
                 root_mod = alias.name.split(".", 1)[0]
                 local = alias.asname or root_mod
-                imported_aliases[local] = alias.name
+                imported_aliases[local] = alias.name if alias.asname else root_mod
                 if root_mod in PY310_PLUS_MODULES:
                     findings.append(
                         f"{rel_path}:{node.lineno}: Python 3.10+ stdlib module import {alias.name!r}"
@@ -821,12 +1023,48 @@ def audit_python39_ast_source(source: str, rel_path: str) -> list[str]:
                     )
                 elif node.module == "sys" and sym in PY310_PLUS_SYS_NAMES:
                     findings.append(
-                        f"{rel_path}:{node.lineno}: Python 3.12+ sys.{sym} import"
+                        f"{rel_path}:{node.lineno}: Python 3.10+ sys.{sym} import"
+                    )
+                elif node.module == "contextlib" and sym in PY310_PLUS_CONTEXTLIB_NAMES:
+                    findings.append(
+                        f"{rel_path}:{node.lineno}: Python 3.10+ contextlib.{sym} import"
+                    )
+                elif node.module == "inspect" and sym in PY310_PLUS_INSPECT_NAMES:
+                    findings.append(
+                        f"{rel_path}:{node.lineno}: Python 3.10+ inspect.{sym} import"
                     )
                 elif node.module == "bisect" and sym in BISECT_FUNCS:
                     bisect_imported_names.add(local)
+                elif node.module == "dataclasses" and sym == "dataclass":
+                    dataclass_imported_names.add(local)
 
-    # Pass 2: audit annotations, runtime calls, and stdlib attribute accesses.
+        if future_ann:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                all_args = (
+                    list(node.args.posonlyargs)
+                    + list(node.args.args)
+                    + list(node.args.kwonlyargs)
+                )
+                if node.args.vararg is not None:
+                    all_args.append(node.args.vararg)
+                if node.args.kwarg is not None:
+                    all_args.append(node.args.kwarg)
+                for arg in all_args:
+                    if arg.annotation is not None:
+                        deferred_ann_ids.update(id(sub) for sub in ast.walk(arg.annotation))
+                if node.returns is not None:
+                    deferred_ann_ids.update(id(sub) for sub in ast.walk(node.returns))
+            elif isinstance(node, ast.AnnAssign) and node.annotation is not None:
+                deferred_ann_ids.update(id(sub) for sub in ast.walk(node.annotation))
+        if isinstance(node, ast.Call):
+            if (
+                isinstance(node.func, ast.Name)
+                and node.func.id in ("isinstance", "issubclass")
+                and len(node.args) >= 2
+            ):
+                typecheck_arg_ids.update(id(sub) for sub in ast.walk(node.args[1]))
+
+    # Pass 2: audit annotations, runtime calls, builtins, and stdlib attribute accesses.
     for node in all_nodes:
         if not future_ann:
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -857,6 +1095,26 @@ def audit_python39_ast_source(source: str, rel_path: str) -> list[str]:
                         f"'from __future__ import annotations'"
                     )
 
+        if (
+            isinstance(node, ast.BinOp)
+            and isinstance(node.op, ast.BitOr)
+            and id(node) not in deferred_ann_ids
+            and id(node) not in typecheck_arg_ids
+            and (_is_pep604_type_operand(node.left) or _is_pep604_type_operand(node.right))
+        ):
+            findings.append(
+                f"{rel_path}:{node.lineno}: Python 3.10+ runtime PEP 604 '|' type union"
+            )
+
+        if (
+            isinstance(node, ast.Name)
+            and isinstance(node.ctx, ast.Load)
+            and node.id in PY310_PLUS_BUILTINS
+        ):
+            findings.append(
+                f"{rel_path}:{node.lineno}: Python 3.10+ builtin {node.id!r}"
+            )
+
         if isinstance(node, ast.Call):
             func = node.func
             if isinstance(func, ast.Name) and func.id in ("isinstance", "issubclass"):
@@ -884,6 +1142,24 @@ def audit_python39_ast_source(source: str, rel_path: str) -> list[str]:
                 findings.append(
                     f"{rel_path}:{node.lineno}: Python 3.10+ bisect.{func.attr}(..., key=...) keyword"
                 )
+            is_dataclass_call = (
+                isinstance(func, ast.Name) and func.id in dataclass_imported_names
+            ) or (
+                isinstance(func, ast.Attribute)
+                and isinstance(func.value, ast.Name)
+                and imported_aliases.get(func.value.id) == "dataclasses"
+                and func.attr == "dataclass"
+            )
+            if is_dataclass_call:
+                for kw in node.keywords:
+                    if kw.arg in DATACLASS_310_KWARGS:
+                        findings.append(
+                            f"{rel_path}:{node.lineno}: Python 3.10+ dataclass(..., {kw.arg}=...) keyword"
+                        )
+            if isinstance(func, ast.Attribute) and func.attr in PY310_PLUS_METHOD_NAMES:
+                findings.append(
+                    f"{rel_path}:{node.lineno}: Python 3.10+ method .{func.attr}()"
+                )
 
         if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
             mod = imported_aliases.get(node.value.id)
@@ -905,7 +1181,15 @@ def audit_python39_ast_source(source: str, rel_path: str) -> list[str]:
                 )
             elif mod == "sys" and node.attr in PY310_PLUS_SYS_NAMES:
                 findings.append(
-                    f"{rel_path}:{node.lineno}: Python 3.12+ sys.{node.attr} attribute"
+                    f"{rel_path}:{node.lineno}: Python 3.10+ sys.{node.attr} attribute"
+                )
+            elif mod == "contextlib" and node.attr in PY310_PLUS_CONTEXTLIB_NAMES:
+                findings.append(
+                    f"{rel_path}:{node.lineno}: Python 3.10+ contextlib.{node.attr} attribute"
+                )
+            elif mod == "inspect" and node.attr in PY310_PLUS_INSPECT_NAMES:
+                findings.append(
+                    f"{rel_path}:{node.lineno}: Python 3.10+ inspect.{node.attr} attribute"
                 )
 
     return findings
@@ -961,7 +1245,8 @@ def _run_cli_gates(repo_root: Path, errors: list[str]) -> tuple[list[dict[str, A
                 cmd,
                 cwd=repo_root,
                 capture_output=True,
-                text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=CLI_GATE_TIMEOUT_SECONDS,
                 check=False,
             )
@@ -991,13 +1276,7 @@ def _run_cli_gates(repo_root: Path, errors: list[str]) -> tuple[list[dict[str, A
             all_passed = False
             snippet = (proc.stderr or proc.stdout or "").strip().splitlines()
             first_line = snippet[0] if snippet else f"exit code {proc.returncode}"
-            first_line = (
-                first_line.replace(str(repo_root) + "/", "")
-                .replace(str(repo_root), "<repo>")
-                .replace(str(REPO_ROOT) + "/", "")
-                .replace(str(REPO_ROOT), "<repo>")
-                .replace(HOST_WORKSPACE_MARKER, "<host>/")
-            )
+            first_line = _redact_host_paths(first_line, repo_root)
             errors.append(f"cli gate {gate_name} failed (rc={proc.returncode}): {first_line}")
 
     return results, all_passed, unsafe_io
@@ -1024,7 +1303,9 @@ def evaluate(repo_root: Path | str | None = None, *, run_cli_gates: bool = False
         errors.append(f"generator {GENERATOR_NAME}: unable to strictly read and hash self")
 
     # 1. Walk repository without following symlinks.
-    regular_files, symlink_files, symlink_dirs, non_regular_files = _walk_repo(resolved_root)
+    regular_files, symlink_files, symlink_dirs, non_regular_files, suspicious_dirs = _walk_repo(
+        resolved_root
+    )
     if symlink_dirs:
         saw_symlink_parent = True
         unsafe_io = True
@@ -1086,14 +1367,21 @@ def evaluate(repo_root: Path | str | None = None, *, run_cli_gates: bool = False
 
     checks["immutable_pins"] = CHECK_PASS if frozen_failures == 0 else CHECK_FAIL
 
-    # 3. Verify 65/65 JSON inventory completeness (no missing, no extra uncatalogued JSONs).
-    discovered_jsons = {p for p in regular_files if p.endswith(".json")} | {
-        p for p in symlink_files if p.endswith(".json")
-    }
-    missing_jsons = sorted(REGISTERED_JSON_PATHS - discovered_jsons)
+    # 3. Verify 65/65 JSON inventory completeness (case-insensitive, regular files only).
+    regular_jsons = {p for p in regular_files if p.lower().endswith(".json")}
+    bad_jsons = (
+        {p for p in symlink_files if p.lower().endswith(".json")}
+        | {p for p in non_regular_files if p.lower().endswith(".json")}
+        | {p for p in suspicious_dirs if p.lower().endswith(".json")}
+    )
+    discovered_jsons = regular_jsons | bad_jsons
+    missing_jsons = sorted(REGISTERED_JSON_PATHS - regular_jsons)
     extra_jsons = sorted(discovered_jsons - REGISTERED_JSON_PATHS)
     for rel in missing_jsons:
-        errors.append(f"missing registered JSON fixture: {rel}")
+        if rel in bad_jsons:
+            errors.append(f"registered JSON fixture is not a regular file: {rel}")
+        else:
+            errors.append(f"missing registered JSON fixture: {rel}")
     for rel in extra_jsons:
         errors.append(f"uncatalogued JSON file in repository: {rel}")
     checks["json_inventory_complete"] = (
@@ -1101,8 +1389,12 @@ def evaluate(repo_root: Path | str | None = None, *, run_cli_gates: bool = False
     )
 
     # 4. Python 3.9 AST & API portability audit across all .py files.
-    py_files = [p for p in regular_files if p.endswith(".py")]
+    py_files = [p for p in regular_files if p.lower().endswith(".py")]
     ast_failures = 0
+    for rel_dir in suspicious_dirs:
+        if rel_dir.lower().endswith(".py"):
+            ast_failures += 1
+            errors.append(f"python source {rel_dir}: directory has .py suffix")
     py_text_cache: dict[str, str] = {}
     for rel_path in py_files:
         evaluated_any_read = True
@@ -1176,9 +1468,10 @@ def evaluate(repo_root: Path | str | None = None, *, run_cli_gates: bool = False
                 hygiene_failures += 1
                 errors.append(f"hygiene scan {rel_path}: invalid UTF-8 ({exc})")
                 continue
-        if HOST_WORKSPACE_MARKER in text:
+        leak_label = _find_host_path_leak(text)
+        if leak_label is not None:
             hygiene_failures += 1
-            errors.append(f"host workspace path leaked into {rel_path}")
+            errors.append(f"{leak_label} leaked into {rel_path}")
 
     # 5b. Offline HTML explorer (docs/index.html) CSP, URLs, and fail-closed badges.
     explorer_rel = "docs/index.html"
@@ -1203,29 +1496,13 @@ def evaluate(repo_root: Path | str | None = None, *, run_cli_gates: bool = False
             hygiene_failures += 1
             errors.append(f"{explorer_rel}: invalid UTF-8 ({exc})")
         else:
-            html_ok = True
-            if "Content-Security-Policy" not in html_text or "default-src 'none'" not in html_text:
-                hygiene_failures += 1
-                html_ok = False
-                errors.append(f"{explorer_rel}: missing strict default-src 'none' CSP")
-            for marker in FORBIDDEN_HTML_MARKERS:
-                if marker in html_text:
-                    hygiene_failures += 1
-                    html_ok = False
-                    errors.append(f"{explorer_rel}: forbidden network marker {marker!r}")
-            urls = set(_URL_RE.findall(html_text)) - ALLOWED_HTML_URLS
-            if urls:
-                hygiene_failures += 1
-                html_ok = False
-                errors.append(
-                    f"{explorer_rel}: unexpected external URLs: {', '.join(sorted(urls)[:5])}"
-                )
-            for badge in REQUIRED_HTML_BADGES:
-                if badge not in html_text:
-                    hygiene_failures += 1
-                    html_ok = False
-                    errors.append(f"{explorer_rel}: missing fail-closed badge {badge!r}")
-            explorer_verified = html_ok
+            html_findings = _audit_offline_html(html_text, explorer_rel)
+            if html_findings:
+                hygiene_failures += len(html_findings)
+                errors.extend(html_findings)
+                explorer_verified = False
+            else:
+                explorer_verified = True
 
     # 5c. Privacy-key scan across all 65 JSON files.
     privacy_scanned_jsons = 0
@@ -1380,7 +1657,7 @@ def _run_command(args: argparse.Namespace, *, run_cli_gates: bool) -> int:
     if args.out is not None:
         try:
             safe_outputs.write_atomic_bytes(
-                Path(args.out),
+                args.out,
                 payload,
                 max_bytes=MAX_REPORT_BYTES,
                 label="repo integrity report",

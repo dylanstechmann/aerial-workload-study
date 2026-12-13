@@ -49,7 +49,15 @@ class SafeOutputError(ValueError):
     """A strict output-path or write failure carrying path, reason, and stable kind."""
 
     def __init__(self, path: Path | str, reason: str, kind: str = KIND_WRITE_ERROR) -> None:
-        self.path = Path(path) if isinstance(path, (str, os.PathLike)) else Path(".")
+        coerced = Path(".")
+        if isinstance(path, (str, os.PathLike)):
+            try:
+                raw = os.fspath(path)
+            except TypeError:
+                raw = None
+            if isinstance(raw, str) and raw and "\x00" not in raw:
+                coerced = Path(raw)
+        self.path = coerced
         self.reason = reason
         self.kind = kind
         super().__init__(reason)
@@ -110,6 +118,18 @@ def _check_payload(path: Path, payload: Any, *, max_bytes: int, label: str) -> b
     return payload
 
 
+def _temp_prefix(name: str, *, max_stem_bytes: int = 128) -> str:
+    """Build a hidden mkstemp prefix bounded in UTF-8 bytes to avoid ENAMETOOLONG."""
+    encoded = name.encode("utf-8", errors="ignore")
+    if len(encoded) > max_stem_bytes:
+        stem = encoded[:max_stem_bytes].decode("utf-8", errors="ignore")
+    else:
+        stem = name
+    if not stem or stem in (".", ".."):
+        stem = "tmp"
+    return f".{stem}."
+
+
 def default_file_mode() -> int:
     """Return default 0o644 file permissions respecting the current process umask."""
     try:
@@ -117,7 +137,8 @@ def default_file_mode() -> int:
             for line in handle:
                 if line.startswith("Umask:"):
                     umask = int(line.split(":", 1)[1].strip(), 8)
-                    return 0o644 & ~umask
+                    if 0 <= umask <= 0o777:
+                        return 0o644 & ~umask
     except (OSError, ValueError):
         pass
     if hasattr(os, "umask"):
@@ -337,13 +358,13 @@ def write_atomic_bytes(
             raise SafeOutputError(
                 coerced, f"{label} must be a regular non-symlink file", KIND_NOT_REGULAR
             )
-        mode = stat.S_IMODE(existing.st_mode)
+        mode = stat.S_IMODE(existing.st_mode) & 0o777
     else:
         mode = default_file_mode()
 
     try:
         descriptor, tmp_name = tempfile.mkstemp(
-            dir=coerced.parent, prefix=f".{coerced.name}.", suffix=".tmp"
+            dir=coerced.parent, prefix=_temp_prefix(coerced.name), suffix=".tmp"
         )
     except OSError as exc:
         raise SafeOutputError(
@@ -380,6 +401,7 @@ def write_atomic_bytes(
                 KIND_WRITE_ERROR,
             ) from exc
 
+        validate_parent_dirs(coerced, label=label, allow_missing=False)
         pre_replace = _lstat_target(coerced, label=label)
         if pre_replace is not None:
             if stat.S_ISLNK(pre_replace.st_mode):

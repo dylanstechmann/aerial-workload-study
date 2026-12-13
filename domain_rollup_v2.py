@@ -1158,7 +1158,6 @@ def main(argv=None):
     )
     parser.add_argument(
         "--out",
-        type=Path,
         required=True,
         help="write the v2 aggregate rollup document to a new file",
     )

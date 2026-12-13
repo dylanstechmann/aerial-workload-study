@@ -1,11 +1,15 @@
 import os
 from pathlib import Path
 import stat
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
 
 import safe_outputs
+
+ROOT = Path(__file__).resolve().parent.parent
 
 
 class SafeOutputsParentValidationTests(unittest.TestCase):
@@ -196,6 +200,168 @@ class WriteAtomicBytesTests(unittest.TestCase):
             self.assertEqual(ctx.exception.kind, safe_outputs.KIND_WRITE_ERROR)
             self.assertFalse(target.exists())
             self.assertEqual(list(root.glob("*.tmp")), [])
+
+    def test_atomic_long_filename_bytes_pathlike_special_bits_and_umask_fallbacks(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+
+            # Valid 250-byte POSIX filename must not fail mkstemp with ENAMETOOLONG.
+            long_target = root / ("a" * 245 + ".json")
+            written = safe_outputs.write_atomic_bytes(
+                long_target, b'{"long": true}\n', max_bytes=64, label="long"
+            )
+            self.assertEqual(written, b'{"long": true}\n')
+            self.assertEqual(long_target.read_bytes(), b'{"long": true}\n')
+            self.assertEqual(list(root.glob("*.tmp")), [])
+
+            # SafeOutputError handles PathLike objects returning bytes without TypeError.
+            class _BytesPathLike:
+                def __fspath__(self):
+                    return b"/tmp/bytes-path"
+
+            err = safe_outputs.SafeOutputError(_BytesPathLike(), "bad path")
+            self.assertEqual(err.path, Path("."))
+
+            # Existing special mode bits (e.g. setgid 0o2640) are masked to 0o777.
+            mode_target = root / "mode.json"
+            mode_target.write_bytes(b"old")
+            real_lstat = os.lstat
+
+            class _FakeStat:
+                def __init__(self, orig, mode_val):
+                    self.st_mode = mode_val
+                    self._orig = orig
+
+            def fake_lstat(p):
+                st = real_lstat(p)
+                if Path(p) == mode_target:
+                    return _FakeStat(st, stat.S_IFREG | 0o2640)
+                return st
+
+            recorded_modes = []
+            real_fchmod = os.fchmod
+
+            def spy_fchmod(fd, mode):
+                recorded_modes.append(mode)
+                return real_fchmod(fd, mode)
+
+            with mock.patch("safe_outputs.os.lstat", side_effect=fake_lstat), mock.patch(
+                "safe_outputs.os.fchmod", side_effect=spy_fchmod
+            ):
+                safe_outputs.write_atomic_bytes(mode_target, b"new", max_bytes=64, label="mode")
+            self.assertEqual(recorded_modes, [0o640])
+
+            # default_file_mode() exercises os.umask fallback when /proc/self/status is unavailable.
+            with mock.patch("builtins.open", side_effect=FileNotFoundError):
+                prev = os.umask(0o027)
+                try:
+                    self.assertEqual(safe_outputs.default_file_mode(), 0o640)
+                finally:
+                    os.umask(prev)
+
+            # default_file_mode() returns 0o644 when both /proc/self/status and os.umask are absent.
+            with mock.patch("builtins.open", side_effect=FileNotFoundError), mock.patch(
+                "safe_outputs.hasattr", return_value=False, create=True
+            ):
+                self.assertEqual(safe_outputs.default_file_mode(), 0o644)
+
+    def test_atomic_rejects_parent_symlink_swap_right_before_replace(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            parent = root / "sub"
+            parent.mkdir()
+            target = parent / "race.json"
+            real_lstat = os.lstat
+            parent_calls = {"n": 0}
+
+            class _FakeSymlinkStat:
+                st_mode = stat.S_IFLNK | 0o777
+
+            def parent_swapped_lstat(p):
+                if Path(p) == parent:
+                    parent_calls["n"] += 1
+                    # Final pre-replace validate_parent_dirs call sees parent turned into symlink.
+                    if parent_calls["n"] >= 4:
+                        return _FakeSymlinkStat()
+                return real_lstat(p)
+
+            with mock.patch("safe_outputs.os.lstat", side_effect=parent_swapped_lstat):
+                with self.assertRaises(safe_outputs.SafeOutputError) as ctx:
+                    safe_outputs.write_atomic_bytes(target, b"data", max_bytes=64, label="out")
+            self.assertEqual(ctx.exception.kind, safe_outputs.KIND_SYMLINK_PARENT)
+            self.assertFalse(target.exists())
+            self.assertEqual(list(parent.glob("*.tmp")), [])
+
+    def test_unpinned_clis_reject_trailing_slash_and_dot_out_paths(self):
+        with tempfile.TemporaryDirectory() as directory:
+            tmp = Path(directory)
+            cli_commands = [
+                ("repo_integrity_audit", ["repo_integrity_audit.py", "static-check", "--out"]),
+                ("settlement_003", ["settlement_operations_contribution.py", "emit-settlement-003", "--out"]),
+                ("settlement_006", ["settlement_006_contribution.py", "emit-settlement-006", "--out"]),
+                ("settlement_007", ["settlement_007_contribution.py", "emit-settlement-007", "--out"]),
+                ("audit_006", ["settlement_006_dispatch_audit.py", "emit", "--out"]),
+                ("audit_007", ["settlement_007_dispatch_audit.py", "emit", "--out"]),
+                ("build_explorer", ["build_explorer.py", "--out"]),
+                ("build_explorer_check", ["build_explorer.py", "--check", "--out"]),
+                ("sensitivity_sweep", ["sensitivity_sweep.py", "--out"]),
+            ]
+            for name, prefix in cli_commands:
+                for tag, suffix in (("slash", "/"), ("dot", "/.")):
+                    target_raw = f"{tmp / f'{name}_{tag}'}{suffix}"
+                    with self.subTest(cli=name, suffix=suffix):
+                        proc = subprocess.run(
+                            [sys.executable, "-B", *prefix, target_raw],
+                            cwd=ROOT,
+                            capture_output=True,
+                            text=True,
+                            check=False,
+                        )
+                        self.assertEqual(proc.returncode, 2, proc.stderr)
+                        self.assertFalse(Path(target_raw.rstrip("/.")).exists())
+
+            # Also verify domain_rollup_v2.py rejects trailing '/' and '/.' on --out.
+            receipt_path = tmp / "ag-receipt.json"
+            proc_dse = subprocess.run(
+                [
+                    sys.executable,
+                    "-B",
+                    "domain_survey_evidence.py",
+                    "--manifest",
+                    "examples/farm-gap-survey-evidence.json",
+                    "--coverage",
+                    "examples/farm-gap-survey-coverage.json",
+                    "--target-mode",
+                    "agriculture-yard",
+                    "--target",
+                    "examples/agriculture-yard-target.json",
+                ],
+                cwd=ROOT,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            receipt_path.write_text(proc_dse.stdout, encoding="utf-8")
+            for tag, suffix in (("slash", "/"), ("dot", "/.")):
+                target_raw = f"{tmp / f'domain_rollup_{tag}'}{suffix}"
+                with self.subTest(cli="domain_rollup_v2", suffix=suffix):
+                    proc = subprocess.run(
+                        [
+                            sys.executable,
+                            "-B",
+                            "domain_rollup_v2.py",
+                            "--receipt",
+                            str(receipt_path),
+                            "--out",
+                            target_raw,
+                        ],
+                        cwd=ROOT,
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                    self.assertEqual(proc.returncode, 2, proc.stderr)
+                    self.assertFalse(Path(target_raw.rstrip("/.")).exists())
 
 
 class WriteExclusiveNewBytesTests(unittest.TestCase):

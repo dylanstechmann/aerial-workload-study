@@ -2197,7 +2197,7 @@ def render_explorer_html(payload: dict[str, Any] | None = None) -> str:
 """
 
 
-def _write_html_file(path: Path, html_text: str) -> bytes:
+def _write_html_file(path: Path | str, html_text: str) -> bytes:
     encoded = html_text.encode("utf-8")
     return safe_outputs.write_atomic_bytes(
         path,
@@ -2209,15 +2209,15 @@ def _write_html_file(path: Path, html_text: str) -> bytes:
     )
 
 
-def _read_existing_html_file(path: Path) -> bytes | None:
+def _read_existing_html_file(path: Path | str) -> bytes | None:
     """Safely read an existing regular non-symlink HTML file with strict non-blocking bounds."""
-    path = Path(path)
     if not safe_outputs.validate_parent_dirs(
         path, label="explorer output path", allow_missing=True
     ):
         return None
+    target = Path(path)
     try:
-        st = os.lstat(path)
+        st = os.lstat(target)
     except FileNotFoundError:
         return None
     except OSError as exc:
@@ -2226,7 +2226,7 @@ def _read_existing_html_file(path: Path) -> bytes | None:
         raise ValueError("explorer output path must not be a symlink")
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     try:
-        descriptor = os.open(path, flags)
+        descriptor = os.open(target, flags)
     except FileNotFoundError:
         return None
     except OSError as exc:
@@ -2254,7 +2254,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--out",
-        type=Path,
         default=DEFAULT_OUT_PATH,
         help="Destination HTML file (default: docs/index.html)",
     )

@@ -642,7 +642,9 @@ def build_sensitivity_report(
     }
 
 
-def _write_new_json_file(path: Path, payload_obj: dict[str, Any], *, label: str, maximum: int) -> bytes:
+def _write_new_json_file(
+    path: Path | str, payload_obj: dict[str, Any], *, label: str, maximum: int
+) -> bytes:
     encoded = (
         json.dumps(payload_obj, indent=2, sort_keys=True, allow_nan=False) + "\n"
     ).encode("utf-8")
@@ -695,7 +697,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     parser.add_argument(
         "--out",
-        type=Path,
         help="Optional path to write canonical JSON output (refuses existing files/symlinks)",
     )
     args = parser.parse_args(argv)

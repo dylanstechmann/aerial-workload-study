@@ -262,9 +262,8 @@ def _fmt_pct_4dp(ratio: Fraction) -> str:
     return s7.fmt_decimal(pct)
 
 
-def _write_json_out(out_path: Path, obj: Any) -> int:
+def _write_json_out(out_path: Path | str, obj: Any) -> int:
     """Atomically write canonical JSON to a regular non-symlink output path."""
-    out_path = Path(out_path)
     try:
         payload = s7.canonical_json_bytes(obj)
         safe_outputs.write_atomic_bytes(
@@ -1367,7 +1366,7 @@ def _cmd_emit(args: argparse.Namespace) -> int:
             expected_scenario_sha256=expected_sha,
         )
         if args.out is not None:
-            return _write_json_out(Path(args.out), doc)
+            return _write_json_out(args.out, doc)
         sys.stdout.write(s7.canonical_json(doc))
     except (OSError, ValueError, s7.ContractError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)

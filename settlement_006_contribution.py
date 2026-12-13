@@ -397,7 +397,7 @@ def _cmd_emit_settlement_006(args: argparse.Namespace) -> int:
             repo_root=REPO_ROOT,
         )
         if args.out is not None:
-            return da._write_json_out(Path(args.out), contribution)
+            return da._write_json_out(args.out, contribution)
         sys.stdout.write(s6.canonical_json(contribution))
     except (OSError, ValueError, s6.ContractError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)

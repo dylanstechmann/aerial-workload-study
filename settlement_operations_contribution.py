@@ -109,9 +109,8 @@ def _load_strict_json_file(
     return parsed, raw
 
 
-def _write_json_out(out_path: Path, obj: Any) -> int:
+def _write_json_out(out_path: Path | str, obj: Any) -> int:
     """Atomically write canonical JSON to a regular non-symlink output path."""
-    out_path = Path(out_path)
     try:
         payload = so.canonical_json_bytes(obj)
         safe_outputs.write_atomic_bytes(
@@ -328,7 +327,7 @@ def _cmd_emit_settlement_003(args: argparse.Namespace) -> int:
             repo_root=REPO_ROOT,
         )
         if args.out is not None:
-            return _write_json_out(Path(args.out), contribution)
+            return _write_json_out(args.out, contribution)
         sys.stdout.write(so.canonical_json(contribution))
     except (OSError, ValueError, so.OperationsError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)

@@ -174,16 +174,18 @@ reproduce deterministically without mutating any of the 82 immutable files,
 
 - New pure-stdlib `safe_outputs.py` companion to frozen `strict_inputs.py`
   centralizes hardened atomic (`write_atomic_bytes`: pre-`mkdir` `os.lstat`
-  parent validation, missing-dir-then-`..` rejection, `mkstemp` + `fchmod` +
-  `fsync` + pre-replace `lstat` + `os.replace`, umask-respecting/mode-preserving
-  permissions via `/proc/self/status` with `os.umask` fallback, and parent-dir
-  `fsync`) and exclusive create-new (`write_exclusive_new_bytes`: `O_CREAT |
-  O_EXCL | O_NOFOLLOW`, `fsync`, and partial-file unlink on write error) output
-  writers across `settlement_operations_contribution.py`,
-  `settlement_006_contribution.py`, `settlement_007_contribution.py`,
-  `settlement_006_dispatch_audit.py`, `settlement_007_dispatch_audit.py`,
-  `build_explorer.py`, `domain_rollup_v2.py`, `sensitivity_sweep.py`, and
-  `repo_integrity_audit.py`.
+  parent validation, missing-dir-then-`..` rejection, raw trailing-`/` and
+  `/.` rejection preserved across all 9 unpinned CLIs, UTF-8-bounded temp
+  prefixes preventing `ENAMETOOLONG`, `mkstemp` + `fchmod` with `& 0o777`
+  mode preservation + `fsync` + pre-replace parent & target `lstat` +
+  `os.replace`, umask-respecting permissions via `/proc/self/status` with
+  `os.umask` fallback, and parent-dir `fsync`) and exclusive create-new
+  (`write_exclusive_new_bytes`: `O_CREAT | O_EXCL | O_NOFOLLOW`, `fsync`, and
+  partial-file unlink on write error) output writers across
+  `settlement_operations_contribution.py`, `settlement_006_contribution.py`,
+  `settlement_007_contribution.py`, `settlement_006_dispatch_audit.py`,
+  `settlement_007_dispatch_audit.py`, `build_explorer.py`,
+  `domain_rollup_v2.py`, `sensitivity_sweep.py`, and `repo_integrity_audit.py`.
 - All three remaining unpinned settlement contribution CLIs
   (`settlement_operations_contribution.py`, `settlement_006_contribution.py`,
   `settlement_007_contribution.py`) now route every input read through
@@ -197,13 +199,16 @@ reproduce deterministically without mutating any of the 82 immutable files,
   wired into `.github/workflows/tests.yml` via `static-check` and documented in
   `docs/repo-integrity-audit.md`) verifies all **82 immutable files plus
   `strict_inputs.py` (83 frozen files)** via `strict_inputs.read_regular_file()`,
-  exact **65/65 JSON** inventory completeness, 2-pass Python 3.9 AST & runtime
+  exact **65/65 regular JSON** inventory completeness case-insensitively
+  (auditing nested `.git`, symlinked `.git`, non-`.pyc` files inside
+  `__pycache__`, and `.json`-named directories), 2-pass Python 3.9 AST & runtime
   stdlib/typing portability across all **55 `.py` files**, fail-closed hygiene &
-  privacy boundaries (zero host-path leaks, offline `docs/index.html` CSP/URL/
-  badge audit, zero forbidden coordinate/GPS/PII keys across all 65 JSONs), and
-  all **11 CLI check gates** (`check` mode).
+  privacy boundaries (zero host workspace or user-home path leaks, HTML-parsed
+  `docs/index.html` real `<meta>` CSP/URL/badge audit, zero forbidden
+  coordinate/GPS/PII keys across all 65 JSONs), and all **11 CLI check gates**
+  (`check` mode, with UTF-8 replacement decoding and host-path redaction).
 - Full verification across Python `3.9.18`, `3.11.18`, `3.12.16`, and `3.13.18`
-  passed **443/443 unit tests** (`unittest discover`), `py_compile`,
+  passed **448/448 unit tests** (`unittest discover`), `py_compile`,
   `repo_integrity_audit.py check` (all 11 CLI gates + 82/82 immutable + 83/83
   frozen + 65/65 JSONs + 55-file Python 3.9 AST + 0 hygiene violations), and
   Node `v24.18.1` `test_explorer` JS-vs-Python parity; `docs/index.html` stayed
