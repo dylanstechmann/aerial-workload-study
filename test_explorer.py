@@ -178,8 +178,13 @@ class ExplorerTests(unittest.TestCase):
         self.assertEqual(prov["non_settlement_count"], 11)
         self.assertEqual(prov["settlement_base_pin_count"], 13)
         self.assertEqual(prov["embedded_digest_count"], 14)
+        self.assertEqual(prov["verified_embedded_digest_count"], 14)
         self.assertEqual(len(prov["files"]), 24)
         self.assertTrue(all(f["disk_match"] is True for f in prov["files"]))
+        self.assertTrue(all(f["embedded_match"] is True for f in prov["files"]))
+        self.assertTrue(
+            all(e["verified"] is True for f in prov["files"] for e in f["embedded_digests"])
+        )
 
         # Section 7: settlement-001..007 cross-generation ledger
         sl = data["settlement_ledger"]
@@ -353,6 +358,59 @@ class ExplorerTests(unittest.TestCase):
             )
             self.assertEqual(missing_parent_check.returncode, 1)
             self.assertIn("missing", missing_parent_check.stderr)
+
+            # Missing directory followed by '..' into a symlinked parent must NOT create any dir
+            sneaky_dotdot = tmp / "missing-before-dotdot" / ".." / "parent-link" / "escaped" / "index.html"
+            sneaky_write = subprocess.run(
+                [sys.executable, "-B", "build_explorer.py", "--out", str(sneaky_dotdot)],
+                cwd=ROOT, check=False, capture_output=True, text=True,
+            )
+            self.assertEqual(sneaky_write.returncode, 2)
+            self.assertIn("..", sneaky_write.stderr)
+            self.assertFalse((tmp / "missing-before-dotdot").exists())
+            self.assertFalse((real_target / "escaped").exists())
+
+            # Non-directory parent component rejected cleanly on --out and --check
+            plain_parent = tmp / "not-a-dir.txt"
+            plain_parent.write_text("x", encoding="utf-8")
+            nondir_write = subprocess.run(
+                [sys.executable, "-B", "build_explorer.py", "--out", str(plain_parent / "sub" / "index.html")],
+                cwd=ROOT, check=False, capture_output=True, text=True,
+            )
+            self.assertEqual(nondir_write.returncode, 2)
+            self.assertIn("directory", nondir_write.stderr.lower())
+
+            # Relative filename in CWD works for both write and --check
+            rel_write = subprocess.run(
+                [sys.executable, "-B", str(ROOT / "build_explorer.py"), "--out", "rel-index.html"],
+                cwd=tmp, check=False, capture_output=True, text=True,
+            )
+            self.assertEqual(rel_write.returncode, 0, rel_write.stderr)
+            rel_check = subprocess.run(
+                [sys.executable, "-B", str(ROOT / "build_explorer.py"), "--check", "--out", "rel-index.html"],
+                cwd=tmp, check=False, capture_output=True, text=True,
+            )
+            self.assertEqual(rel_check.returncode, 0, rel_check.stderr)
+
+            # Atomic write respects process umask for new files and preserves existing file mode
+            import stat as stat_mod
+
+            if hasattr(os, "umask"):
+                umask_target = tmp / "umask-fresh.html"
+                prev_umask = os.umask(0o077)
+                try:
+                    be._write_html_file(umask_target, INDEX_HTML.read_text(encoding="utf-8"))
+                finally:
+                    os.umask(prev_umask)
+                self.assertEqual(stat_mod.S_IMODE(os.lstat(umask_target).st_mode), 0o600)
+
+                os.chmod(umask_target, 0o640)
+                overwrite_mode = subprocess.run(
+                    [sys.executable, "-B", "build_explorer.py", "--out", str(umask_target)],
+                    cwd=ROOT, check=False, capture_output=True, text=True,
+                )
+                self.assertEqual(overwrite_mode.returncode, 0, overwrite_mode.stderr)
+                self.assertEqual(stat_mod.S_IMODE(os.lstat(umask_target).st_mode), 0o640)
 
             # Atomic write into nested real directory + atomic overwrite leave zero .tmp files
             nested_out = tmp / "fresh" / "nested" / "index.html"

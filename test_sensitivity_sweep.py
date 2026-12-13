@@ -295,6 +295,22 @@ class SensitivitySweepTests(unittest.TestCase):
             self.assertEqual(big_int_run.returncode, 2)
             self.assertIn("4300", big_int_run.stderr)
 
+            # Refuses symlink loop on --handoffs cleanly (exit 2, no Traceback)
+            loop_a = tmp / "loop-a.json"
+            loop_b = tmp / "loop-b.json"
+            os.symlink(loop_b, loop_a)
+            os.symlink(loop_a, loop_b)
+            loop_run = subprocess.run(
+                [
+                    sys.executable, "-B", "sensitivity_sweep.py",
+                    "--handoffs", str(loop_a),
+                ],
+                cwd=ROOT, check=False, capture_output=True, text=True,
+            )
+            self.assertEqual(loop_run.returncode, 2)
+            self.assertNotIn("Traceback", loop_run.stderr)
+            self.assertIn("regular file", loop_run.stderr)
+
         self.assertEqual(hashlib.sha256(S007_AUDIT_PATH.read_bytes()).hexdigest(), s007_before)
         self.assertEqual(hashlib.sha256(HANDOFFS_PATH.read_bytes()).hexdigest(), handoffs_before)
 

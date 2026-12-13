@@ -125,19 +125,24 @@ immutable files:
   parent-symlink rejection, structural work caps, and portable Python 3.9
   `>4300`-digit integer rejection to all 5 pinned callers and 5 unpinned callers.
 - `settlement_006_dispatch_audit.py` and `settlement_007_dispatch_audit.py` route
-  all direct file reads through `strict_inputs.py` while preserving symlink
-  diagnostics and byte-identical emitted audit JSONs; `domain_rollup_v2.py`,
-  `sensitivity_sweep.py`, and `build_explorer.py` enforce pre-write/pre-`mkdir`
-  `os.lstat` parent-symlink validation, and `build_explorer.py` uses atomic
-  `mkstemp` + `fsync` + `os.replace` writes.
-- Regenerated `docs/index.html` (`152,541` bytes,
-  `sha256=ce5afd9901022144582e0838bfa138f2f9e340221baa26633375db876f6bfa4c`,
+  all direct file reads through `strict_inputs.py` and use hardened atomic
+  `mkstemp` + `fsync` + `os.replace` output writes (with pre-`mkdir` `os.lstat`
+  parent validation, rejection of `..` traversal after missing directories,
+  FIFO/non-regular target rejection, and umask-respecting/mode-preserving
+  permissions) while preserving symlink diagnostics and byte-identical emitted
+  audit JSONs; `domain_rollup_v2.py`, `sensitivity_sweep.py`, and
+  `build_explorer.py` enforce pre-write/pre-`mkdir` `os.lstat` parent-symlink
+  validation (with non-symlink-following default path resolution in
+  `sensitivity_sweep.py`), and `build_explorer.py` uses atomic `mkstemp` +
+  `fsync` + `os.replace` writes.
+- Regenerated `docs/index.html` (`153,677` bytes,
+  `sha256=8924fa5ee49cdb72e3816ba57fc88a07c73e42b991dce91ea15493ed6010a5ba`,
   strict `default-src 'none'` CSP, zero external URLs/CDNs) adds the `gap-cluster`
   (`11.0 s`) vs `gap-spread` (`12.0 s`) contrast to Section 5 (`receipt_count: 5`),
   Section 6 (read-only filterable ledger of all 16 canonical preflight receipts
   and the 24-file / 14-embedded-digest `examples/PROVENANCE.md` inventory with
-  per-check tri-state inspector), and Section 7 (read-only `settlement-001..007`
-  cross-generation ledger).
+  live disk+embedded-digest verification and per-check tri-state inspector), and
+  Section 7 (read-only `settlement-001..007` cross-generation ledger).
 - Offline headless Chromium check (Chromium 1247) against
   `file://.../docs/index.html` at `1280x900` and `390x844` in light and dark modes
   verified `0` console errors, `0` page errors, `0` non-`file://` requests, `0` SVG

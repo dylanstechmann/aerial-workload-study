@@ -429,6 +429,57 @@ class Settlement006Tests(unittest.TestCase):
             self.assertIn("4300", proc_big.stderr)
             self.assertNotIn("Traceback", proc_big.stderr)
 
+            # emit --out rejects symlink, symlinked parent, missing-dir-then-'..' symlink bypass,
+            # directory, and FIFO without hanging or creating directories in symlink target
+            sneaky_out = tmp_dir / "missing-before-dotdot" / ".." / "parent-link" / "escaped" / "out.json"
+            proc_sneaky = subprocess.run(
+                [sys.executable, "-B", str(script), "emit", "--out", str(sneaky_out)],
+                cwd=ROOT, capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(proc_sneaky.returncode, 2)
+            self.assertNotIn("Traceback", proc_sneaky.stderr)
+            self.assertFalse((tmp_dir / "missing-before-dotdot").exists())
+            self.assertFalse((real_sub / "escaped").exists())
+
+            proc_sym_out = subprocess.run(
+                [sys.executable, "-B", str(script), "emit", "--out", str(parent_link / "sub" / "out.json")],
+                cwd=ROOT, capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(proc_sym_out.returncode, 2)
+            self.assertIn("symlink", proc_sym_out.stderr.lower())
+            self.assertFalse((real_sub / "sub").exists())
+
+            if hasattr(os, "mkfifo"):
+                out_fifo = tmp_dir / "out-pipe.json"
+                os.mkfifo(out_fifo)
+                proc_out_fifo = subprocess.run(
+                    [sys.executable, "-B", str(script), "emit", "--out", str(out_fifo)],
+                    cwd=ROOT, capture_output=True, text=True, check=False, timeout=5,
+                )
+                self.assertEqual(proc_out_fifo.returncode, 2)
+                self.assertIn("non-regular", proc_out_fifo.stderr.lower())
+
+            # emit --allow-unpinned-scenario rejects >4300-digit scenario & non-UTF-8 multisite
+            bad_utf8 = tmp_dir / "bad-utf8.py"
+            bad_utf8.write_bytes(b"\xff\xfe\xfd" * 200)
+            proc_unpinned_big = subprocess.run(
+                [
+                    sys.executable, "-B", str(script), "emit",
+                    "--allow-unpinned-scenario", "--scenario", str(big_int),
+                ],
+                cwd=ROOT, capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(proc_unpinned_big.returncode, 2)
+            self.assertIn("4300", proc_unpinned_big.stderr)
+            self.assertNotIn("Traceback", proc_unpinned_big.stderr)
+
+            proc_bad_utf8 = subprocess.run(
+                [sys.executable, "-B", str(script), "emit", "--multisite-script", str(bad_utf8)],
+                cwd=ROOT, capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(proc_bad_utf8.returncode, 2)
+            self.assertNotIn("Traceback", proc_bad_utf8.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

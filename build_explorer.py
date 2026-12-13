@@ -309,17 +309,29 @@ def _collect_preflight_and_provenance_ledger() -> dict[str, Any]:
 
     for family, rel_dir in PREFLIGHT_RECEIPT_DIRS:
         dir_path = REPO_ROOT / rel_dir
+        try:
+            dir_stat = os.lstat(dir_path)
+        except OSError as exc:
+            raise ValueError(f"canonical receipt directory {rel_dir} is not accessible") from exc
+        if stat.S_ISLNK(dir_stat.st_mode) or not stat.S_ISDIR(dir_stat.st_mode):
+            raise ValueError(f"canonical receipt directory {rel_dir} must be a real directory")
         paths = sorted(p for p in dir_path.iterdir() if p.name.endswith(".json"))
+        if not paths:
+            raise ValueError(f"canonical receipt directory {rel_dir} contains no receipts")
         counts_by_family[family] = len(paths)
         for path in paths:
             rel_path = f"{rel_dir}/{path.name}"
             doc, raw = read_json_file(path, f"canonical receipt {rel_path}", MAX_JSON_BYTES)
             checks = dict(sorted(doc["checks"].items()))
             check_counts = {"fail": 0, "not_evaluated": 0, "pass": 0}
-            for state in checks.values():
-                if state in check_counts:
-                    check_counts[state] += 1
-                    tri_state_totals[state] += 1
+            for check_name, state in checks.items():
+                if state not in check_counts:
+                    raise ValueError(
+                        f"canonical receipt {rel_path} check {check_name!r} "
+                        f"has unsupported state {state!r}"
+                    )
+                check_counts[state] += 1
+                tri_state_totals[state] += 1
             if doc.get("valid") is True:
                 valid_count += 1
             if "chain" in doc:
@@ -393,9 +405,22 @@ def _collect_preflight_and_provenance_ledger() -> dict[str, Any]:
 
     prov_files_list: list[dict[str, Any]] = []
     embedded_total = 0
+    verified_embedded_count = 0
     non_settlement_count = 0
     settlement_base_pin_count = 0
     verified_file_count = 0
+
+    disk_raw_by_path: dict[str, bytes] = {}
+    disk_sha_by_path: dict[str, str] = {}
+    for entry in prov_entries:
+        rel_path = str(entry["path"])
+        disk_raw = strict_inputs.read_regular_file(
+            REPO_ROOT / rel_path,
+            max_bytes=strict_inputs.MAX_PIN_BYTES,
+            label=rel_path,
+        )
+        disk_raw_by_path[rel_path] = disk_raw
+        disk_sha_by_path[rel_path] = hashlib.sha256(disk_raw).hexdigest()
 
     for entry in prov_entries:
         rel_path = str(entry["path"])
@@ -408,25 +433,40 @@ def _collect_preflight_and_provenance_ledger() -> dict[str, Any]:
             settlement_base_pin_count += 1
         else:
             non_settlement_count += 1
-        disk_raw = strict_inputs.read_regular_file(
-            REPO_ROOT / rel_path,
-            max_bytes=strict_inputs.MAX_PIN_BYTES,
-            label=rel_path,
-        )
-        disk_sha = hashlib.sha256(disk_raw).hexdigest()
+        disk_raw = disk_raw_by_path[rel_path]
+        disk_sha = disk_sha_by_path[rel_path]
         disk_match = len(disk_raw) == int(entry["bytes"]) and disk_sha == str(entry["sha256"])
         if disk_match:
             verified_file_count += 1
-        embedded_items = [
-            {"field": k, "sha256_short": str(v)[:12]}
-            for k, v in sorted(entry["embedded"].items())
-        ]
+
+        embedded_items: list[dict[str, Any]] = []
+        if entry["embedded"]:
+            parsed_doc = strict_inputs.parse_strict_json(
+                disk_raw, rel_path, max_bytes=strict_inputs.MAX_INPUT_BYTES
+            )
+            parsed_obj = parsed_doc if isinstance(parsed_doc, dict) else {}
+            for k, expected_digest in sorted(entry["embedded"].items()):
+                expected_str = str(expected_digest)
+                actual_val = parsed_obj.get(k)
+                field_match = isinstance(actual_val, str) and actual_val == expected_str
+                if k == "evidence_sha256" and rel_path.endswith("-coverage.json"):
+                    sibling_rel = rel_path[: -len("-coverage.json")] + "-evidence.json"
+                    field_match = field_match and disk_sha_by_path.get(sibling_rel) == expected_str
+                if field_match:
+                    verified_embedded_count += 1
+                embedded_items.append({
+                    "field": k,
+                    "sha256_short": expected_str[:12],
+                    "verified": field_match,
+                })
         embedded_total += len(embedded_items)
+        embedded_match = all(item["verified"] for item in embedded_items)
         prov_files_list.append({
             "bytes": int(entry["bytes"]),
             "category": category,
             "disk_match": disk_match,
             "embedded_digests": embedded_items,
+            "embedded_match": embedded_match,
             "path": rel_path,
             "sha256_short": str(entry["sha256"])[:12],
         })
@@ -444,6 +484,7 @@ def _collect_preflight_and_provenance_ledger() -> dict[str, Any]:
             "files": prov_files_list,
             "non_settlement_count": non_settlement_count,
             "settlement_base_pin_count": settlement_base_pin_count,
+            "verified_embedded_digest_count": verified_embedded_count,
             "verified_file_count": verified_file_count,
         },
         "receipt_count": len(receipts),
@@ -451,6 +492,14 @@ def _collect_preflight_and_provenance_ledger() -> dict[str, Any]:
         "tri_state_totals": tri_state_totals,
         "valid_count": valid_count,
     }
+
+
+def _dedupe_consecutive(values: list[str]) -> list[str]:
+    result: list[str] = []
+    for item in values:
+        if not result or result[-1] != item:
+            result.append(item)
+    return result
 
 
 def _collect_settlement_ledger() -> dict[str, Any]:
@@ -562,6 +611,14 @@ def _collect_settlement_ledger() -> dict[str, Any]:
             "tasked_sites": tasked_sites,
         })
 
+    site_steps = _dedupe_consecutive([str(g["modeled_sites"]) for g in generations])
+    s0_steps = _dedupe_consecutive(
+        [f"{g['s0_hours_per_week']:.1f}" for g in generations if g["s0_hours_per_week"] is not None]
+    )
+    s3_steps = _dedupe_consecutive(
+        [f"{g['s3_hours_per_week']:.1f}" for g in generations if g["s3_hours_per_week"] is not None]
+    )
+
     return {
         "all_bg_gates_unresolved": all(g["bg_gates_unresolved"] for g in generations),
         "all_fail_closed_non_authorizing": all(
@@ -569,9 +626,9 @@ def _collect_settlement_ledger() -> dict[str, Any]:
         ),
         "generation_count": len(generations),
         "generations": generations,
-        "s0_progression_h_per_week": "3.5 -> 4.5 -> 7.0 h/wk",
-        "s3_progression_h_per_week": "1.0 -> 1.5 -> 2.0 h/wk",
-        "site_scope_progression": "1 -> 7 -> 9 sites",
+        "s0_progression_h_per_week": " -> ".join(s0_steps) + " h/wk",
+        "s3_progression_h_per_week": " -> ".join(s3_steps) + " h/wk",
+        "site_scope_progression": " -> ".join(site_steps) + " sites",
     }
 
 
@@ -822,14 +879,14 @@ def render_explorer_html(payload: dict[str, Any] | None = None) -> str:
     .controls {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: 12px; padding: 12px; background: var(--surface-alt); border: 1px solid var(--border); border-radius: 8px; margin-bottom: 12px; }}
     .controls > *, .kpi-grid > *, .delta-grid > *, .matrix-stack > * {{ min-width: 0; }}
     .control {{ display: flex; flex-direction: column; gap: 4px; min-width: 0; }}
-    .control label {{ font-size: 0.82rem; font-weight: 600; color: var(--muted); display: block; }}
+    .control label, .control .control-label {{ font-size: 0.82rem; font-weight: 600; color: var(--muted); display: block; }}
     .control label.range-label {{ display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }}
     .control select, .control input[type="range"] {{ width: 100%; max-width: 100%; accent-color: var(--accent); }}
     .control select {{ padding: 6px 8px; border-radius: 6px; border: 1px solid var(--border); background: var(--surface); color: var(--text); font-size: 0.88rem; text-overflow: ellipsis; }}
     #carryoverInfo {{ overflow-wrap: anywhere; }}
     .preset-row {{ display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 14px; }}
-    .preset-btn {{ border: 1px solid var(--border); background: var(--surface-alt); color: var(--text); border-radius: 6px; padding: 5px 10px; font-size: 0.8rem; cursor: pointer; }}
-    .preset-btn:hover, .preset-btn[aria-pressed="true"] {{ border-color: var(--accent); background: var(--accent-soft); color: var(--accent); font-weight: 600; }}
+    .preset-btn {{ border: 1px solid var(--border); background: var(--surface-alt); color: var(--text); border-radius: 6px; padding: 5px 10px; font-size: 0.8rem; font-weight: 600; cursor: pointer; }}
+    .preset-btn:hover, .preset-btn[aria-pressed="true"] {{ border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }}
     .kpi-grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(165px, 1fr)); gap: 10px; margin-bottom: 14px; }}
     .kpi {{ background: var(--surface-alt); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; }}
     .kpi.kpi-wide {{ grid-column: span 2; }}
@@ -992,8 +1049,8 @@ def render_explorer_html(payload: dict[str, Any] | None = None) -> str:
             <select id="checkpointSelect"></select>
           </div>
           <div class="control">
-            <label for="carryoverInfo">Checkpoint Snapshot (raw <code>audit.py</code> queue)</label>
-            <div id="carryoverInfo" class="mono" style="font-size:0.84rem; padding-top:4px;"></div>
+            <div class="control-label" id="carryoverInfoLabel">Checkpoint Snapshot (raw <code>audit.py</code> queue)</div>
+            <div id="carryoverInfo" class="mono" role="region" aria-labelledby="carryoverInfoLabel" style="font-size:0.84rem; padding-top:4px;"></div>
           </div>
         </div>
 
@@ -1148,8 +1205,8 @@ def render_explorer_html(payload: dict[str, Any] | None = None) -> str:
             <select id="preflightReceiptSelect"></select>
           </div>
           <div class="control">
-            <label for="preflightChecksDetail">Receipt Checks (<code>pass</code> / <code>fail</code> / <code>not_evaluated</code>)</label>
-            <div class="chip-list" id="preflightChecksDetail" aria-live="polite"></div>
+            <div class="control-label" id="preflightChecksLabel">Receipt Checks (<code>pass</code> / <code>fail</code> / <code>not_evaluated</code>)</div>
+            <div class="chip-list" id="preflightChecksDetail" role="region" aria-labelledby="preflightChecksLabel" aria-live="polite"></div>
           </div>
         </div>
 
@@ -1887,8 +1944,8 @@ def render_explorer_html(payload: dict[str, Any] | None = None) -> str:
         const contrastRows = [
           ["Fixture ID", gc.fixture_id, gs.fixture_id, "distinct fixture IDs", "info"],
           ["Fixes / Skipped", gc.fixes + " fixes / " + gc.skipped + " skipped", gs.fixes + " fixes / " + gs.skipped + " skipped", "identical aggregate counts", "warn"],
-          ["Gap Threshold / Over / Max Gap", gc.gap_threshold_s.toFixed(1) + " s / " + gc.gap_count_over_threshold + " / " + gc.max_inter_fix_gap_s.toFixed(1) + " s", gs.gap_threshold_s.toFixed(1) + " s / " + gs.gap_count_over_threshold + " / " + gs.max_inter_fix_gap_s.toFixed(1) + " s", "identical max_inter_fix_gap_s=3.0 s", "warn"],
-          ["Duration (s)", gc.duration_s.toFixed(1) + " s", gs.duration_s.toFixed(1) + " s", "distinct duration (11.0 s vs 12.0 s)", "info"],
+          ["Gap Threshold / Over / Max Gap", gc.gap_threshold_s.toFixed(1) + " s / " + gc.gap_count_over_threshold + " / " + gc.max_inter_fix_gap_s.toFixed(1) + " s", gs.gap_threshold_s.toFixed(1) + " s / " + gs.gap_count_over_threshold + " / " + gs.max_inter_fix_gap_s.toFixed(1) + " s", "identical max_inter_fix_gap_s=" + gc.max_inter_fix_gap_s.toFixed(1) + " s", "warn"],
+          ["Duration (s)", gc.duration_s.toFixed(1) + " s", gs.duration_s.toFixed(1) + " s", "distinct duration (" + gc.duration_s.toFixed(1) + " s vs " + gs.duration_s.toFixed(1) + " s)", "info"],
           ["Evidence / Coverage / GPX SHA-256", gc.evidence_sha256_short + " / " + gc.coverage_sha256_short + " / " + gc.gpx_sha256_short, gs.evidence_sha256_short + " / " + gs.coverage_sha256_short + " / " + gs.gpx_sha256_short, "distinct provenance digests", "info"],
           ["has_unlocated_skips", String(gc.has_unlocated_skips), String(gs.has_unlocated_skips), "fail-closed: gaps remain unlocated", "danger"],
           ["Audit & Review Decision", gc.audit_status + " (queued=" + gc.in_review_queue + ", gate=" + gc.resolves_human_gate + ")", gs.audit_status + " (queued=" + gs.in_review_queue + ", gate=" + gs.resolves_human_gate + ")", "fail-closed: stays unconfirmed & queued", "danger"]
@@ -1916,7 +1973,7 @@ def render_explorer_html(payload: dict[str, Any] | None = None) -> str:
           ["Tri-State Checks", tri.pass + " pass / " + tri.fail + " fail / " + tri.not_evaluated + " n/e"],
           ["Preflight Families", "3 (" + pf.counts_by_family["settlement-preflight"] + " / " + pf.counts_by_family["settlement-preflight-coverage"] + " / " + pf.counts_by_family["evidence-preflight"] + ")"],
           ["PROVENANCE.md Files", prov.verified_file_count + " / " + prov.file_count + " verified"],
-          ["Embedded Digests", String(prov.embedded_digest_count) + " verified"],
+          ["Embedded Digests", prov.verified_embedded_digest_count + " / " + prov.embedded_digest_count + " verified"],
           ["Authorization", "none (authorizes: [])"]
         ];
         for (const pair of kpis) {{
@@ -2029,7 +2086,8 @@ def render_explorer_html(payload: dict[str, Any] | None = None) -> str:
               : "none";
             tr.appendChild(el("td", {{ class: "mono wrap-compact" }}, embText));
             const tdSt = el("td");
-            tdSt.appendChild(el("span", {{ class: "badge " + (f.disk_match ? "ok" : "danger") }}, f.disk_match ? "verified" : "mismatch"));
+            const fileOk = f.disk_match && f.embedded_match;
+            tdSt.appendChild(el("span", {{ class: "badge " + (fileOk ? "ok" : "danger") }}, fileOk ? "verified" : "mismatch"));
             tr.appendChild(tdSt);
             provBody.appendChild(tr);
           }}
@@ -2139,18 +2197,31 @@ def render_explorer_html(payload: dict[str, Any] | None = None) -> str:
 """
 
 
+def _default_file_mode() -> int:
+    """Return default 0o644 file permissions respecting the current process umask."""
+    umask = os.umask(0o077)
+    os.umask(umask)
+    return 0o644 & ~umask
+
+
 def _validate_parent_dirs(path: Path, *, allow_missing: bool) -> bool:
     """Walk parent components top-down via lstat, rejecting symlinks and non-directories.
 
     Returns ``True`` when every parent exists as a real non-symlink directory, or
     ``False`` when ``allow_missing`` is True and an uncreated tail directory was hit
-    after validating every existing ancestor above it.
+    after validating every existing ancestor above it. Rejects ``..`` traversal
+    after any uncreated directory component.
     """
-    for parent in reversed(Path(path).parents):
+    parents_top_down = list(reversed(Path(path).parents))
+    for idx, parent in enumerate(parents_top_down):
         try:
             parent_stat = os.lstat(parent)
         except FileNotFoundError as exc:
             if allow_missing:
+                if any(rem.name == ".." for rem in parents_top_down[idx:]):
+                    raise ValueError(
+                        "explorer output path must not traverse '..' after a missing directory"
+                    ) from exc
                 return False
             raise ValueError("explorer output parent directory does not exist") from exc
         except OSError as exc:
@@ -2162,6 +2233,45 @@ def _validate_parent_dirs(path: Path, *, allow_missing: bool) -> bool:
         if not stat.S_ISDIR(parent_stat.st_mode):
             raise ValueError("explorer output parent path must be a directory")
     return True
+
+
+def _ensure_parent_dirs(path: Path) -> None:
+    """Validate existing parent components and create missing tail directories one by one."""
+    parents_top_down = list(reversed(Path(path).parents))
+    for idx, parent in enumerate(parents_top_down):
+        try:
+            parent_stat = os.lstat(parent)
+        except FileNotFoundError as exc:
+            if any(rem.name == ".." for rem in parents_top_down[idx:]):
+                raise ValueError(
+                    "explorer output path must not traverse '..' after a missing directory"
+                ) from exc
+            for rem in parents_top_down[idx:]:
+                try:
+                    os.mkdir(rem)
+                except FileExistsError:
+                    rem_stat = os.lstat(rem)
+                    if stat.S_ISLNK(rem_stat.st_mode):
+                        raise ValueError(
+                            "explorer output path must be a regular non-symlink file "
+                            "(symlinked parent component)"
+                        ) from None
+                    if not stat.S_ISDIR(rem_stat.st_mode):
+                        raise ValueError("explorer output parent path must be a directory") from None
+                except OSError as mkdir_exc:
+                    raise ValueError(
+                        "explorer output parent directory could not be created safely"
+                    ) from mkdir_exc
+            break
+        except OSError as exc:
+            raise ValueError("explorer output parent directory is not accessible") from exc
+        if stat.S_ISLNK(parent_stat.st_mode):
+            raise ValueError(
+                "explorer output path must be a regular non-symlink file (symlinked parent component)"
+            )
+        if not stat.S_ISDIR(parent_stat.st_mode):
+            raise ValueError("explorer output parent path must be a directory")
+    _validate_parent_dirs(path, allow_missing=False)
 
 
 def _fsync_directory(parent: Path) -> None:
@@ -2186,6 +2296,8 @@ def _write_html_file(path: Path, html_text: str) -> bytes:
     if len(encoded) > MAX_HTML_BYTES:
         raise ValueError(f"explorer HTML exceeds the {MAX_HTML_BYTES}-byte limit")
     path = Path(path)
+    if path.name in ("", ".", ".."):
+        raise ValueError("explorer output path must be a regular non-symlink file")
     parents_exist = _validate_parent_dirs(path, allow_missing=True)
     if parents_exist:
         try:
@@ -2197,8 +2309,7 @@ def _write_html_file(path: Path, html_text: str) -> bytes:
         if st is not None:
             if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
                 raise ValueError("explorer output path must be a regular non-symlink file")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    _validate_parent_dirs(path, allow_missing=False)
+    _ensure_parent_dirs(path)
     try:
         st = os.lstat(path)
     except FileNotFoundError:
@@ -2208,7 +2319,7 @@ def _write_html_file(path: Path, html_text: str) -> bytes:
     if st is not None:
         if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
             raise ValueError("explorer output path must be a regular non-symlink file")
-    mode = stat.S_IMODE(st.st_mode) if st is not None else 0o644
+    mode = stat.S_IMODE(st.st_mode) if st is not None else _default_file_mode()
 
     try:
         descriptor, tmp_name = tempfile.mkstemp(
@@ -2219,17 +2330,17 @@ def _write_html_file(path: Path, html_text: str) -> bytes:
     tmp_path = Path(tmp_name)
     closed = False
     try:
-        fchmod = getattr(os, "fchmod", None)
-        if fchmod is not None:
-            fchmod(descriptor, mode)
-        else:
-            os.chmod(tmp_path, mode)
         view = memoryview(encoded)
         while view:
             written = os.write(descriptor, view)
             if written <= 0:
                 raise ValueError("explorer HTML write made no progress")
             view = view[written:]
+        fchmod = getattr(os, "fchmod", None)
+        if fchmod is not None:
+            fchmod(descriptor, mode)
+        else:
+            os.chmod(tmp_path, mode)
         os.fsync(descriptor)
         os.close(descriptor)
         closed = True
@@ -2237,6 +2348,8 @@ def _write_html_file(path: Path, html_text: str) -> bytes:
             pre_replace = os.lstat(path)
         except FileNotFoundError:
             pre_replace = None
+        except OSError as exc:
+            raise ValueError("explorer output path is not accessible") from exc
         if pre_replace is not None and (
             stat.S_ISLNK(pre_replace.st_mode) or not stat.S_ISREG(pre_replace.st_mode)
         ):

@@ -754,7 +754,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         expected_sha = (
             PINNED_HANDOFFS_SHA256
-            if args.handoffs.resolve() == DEFAULT_HANDOFFS_PATH.resolve()
+            if os.path.abspath(args.handoffs) == os.path.abspath(DEFAULT_HANDOFFS_PATH)
             else None
         )
         report = build_sensitivity_report(

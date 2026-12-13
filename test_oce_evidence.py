@@ -396,39 +396,84 @@ class OCEEvidenceAdapterTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "duplicate JSON key: a'b"):
                 read_json_file(dup_quote, "quote doc")
 
-            # 6. Pinned caller (review_decision.py) inherits parent-symlink & 4301-digit protection
+            # 5b. Non-standard maximum values fail closed with ValueError
+            tiny = root / "tiny.json"
+            tiny.write_text("{}", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "0-byte input limit"):
+                read_json_file(tiny, "tiny doc", maximum=0)
+            for bad_max in (-1, True, False, None, "100"):
+                with self.subTest(maximum=bad_max):
+                    with self.assertRaisesRegex(ValueError, "input limit is invalid"):
+                        read_json_file(tiny, "tiny doc", maximum=bad_max)
+
+            # 6. All 5 pinned callers inherit parent-symlink & 4301-digit protection
             queue_dir = root / "qreal"
             queue_dir.mkdir()
             (queue_dir / "big.json").write_text('{"n": ' + ("1" * 4301) + "}", encoding="utf-8")
             qlink = root / "qlink"
             os.symlink(queue_dir, qlink)
-            pinned_parent = subprocess.run(
-                [
-                    sys.executable, "-B", "review_decision.py",
-                    "--queue", str(qlink / "big.json"),
-                    "--job-id", "j1",
-                    "--decision", "deferred",
-                    "--as-of", "25",
-                    "--out", str(root / "out1.json"),
-                ],
-                cwd=ROOT, check=False, capture_output=True, text=True,
-            )
-            self.assertEqual(pinned_parent.returncode, 2)
-            self.assertIn("regular file", pinned_parent.stderr)
 
-            pinned_bigint = subprocess.run(
-                [
-                    sys.executable, "-B", "review_decision.py",
-                    "--queue", str(queue_dir / "big.json"),
-                    "--job-id", "j1",
-                    "--decision", "deferred",
-                    "--as-of", "25",
-                    "--out", str(root / "out2.json"),
-                ],
-                cwd=ROOT, check=False, capture_output=True, text=True,
-            )
-            self.assertEqual(pinned_bigint.returncode, 2)
-            self.assertIn("4300", pinned_bigint.stderr)
+            pinned_caller_specs = [
+                (
+                    "domain_survey_evidence",
+                    lambda p: [
+                        sys.executable, "-B", "domain_survey_evidence.py",
+                        "--manifest", str(p),
+                        "--target", str(ROOT / "examples" / "oce-humanoid-work-packages.json"),
+                        "--target-mode", "oce-humanoid-work-packages",
+                    ],
+                ),
+                (
+                    "batch_domain_rollup",
+                    lambda p: [
+                        sys.executable, "-B", "batch_domain_rollup.py",
+                        "--receipt", str(p),
+                        "--out", str(root / "bdr-out.json"),
+                    ],
+                ),
+                (
+                    "review_decision",
+                    lambda p: [
+                        sys.executable, "-B", "review_decision.py",
+                        "--queue", str(p),
+                        "--job-id", "j1",
+                        "--decision", "deferred",
+                        "--as-of", "25",
+                        "--out", str(root / "rd-out.json"),
+                    ],
+                ),
+                (
+                    "settlement_contribution",
+                    lambda p: [
+                        sys.executable, "-B", "settlement_contribution.py",
+                        "emit", "--scenario", str(p),
+                    ],
+                ),
+                (
+                    "settlement_multisite",
+                    lambda p: [
+                        sys.executable, "-B", "settlement_multisite.py",
+                        "emit", "--scenario", str(p),
+                    ],
+                ),
+            ]
+            for caller_name, build_cmd in pinned_caller_specs:
+                with self.subTest(caller=caller_name, case="symlink_parent"):
+                    res_parent = subprocess.run(
+                        build_cmd(qlink / "big.json"),
+                        cwd=ROOT, check=False, capture_output=True, text=True,
+                    )
+                    self.assertEqual(res_parent.returncode, 2)
+                    self.assertIn("regular file", res_parent.stderr)
+                    self.assertNotIn("Traceback", res_parent.stderr)
+                with self.subTest(caller=caller_name, case="big_int"):
+                    res_big = subprocess.run(
+                        build_cmd(queue_dir / "big.json"),
+                        cwd=ROOT, check=False, capture_output=True, text=True,
+                    )
+                    self.assertEqual(res_big.returncode, 2)
+                    self.assertIn("4300", res_big.stderr)
+                    self.assertNotIn("Traceback", res_big.stderr)
 
 
 if __name__ == "__main__":
