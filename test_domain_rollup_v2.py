@@ -658,6 +658,66 @@ class DomainRollupV2Tests(unittest.TestCase):
             self.assertEqual(refused_big.returncode, 2)
             self.assertIn("byte input limit", refused_big.stderr)
 
+            # Reject symlinked parent on --out (must not write into symlink target)
+            out_real = root / "out-real"
+            out_real.mkdir()
+            out_parent_link = root / "out-parent-link"
+            os.symlink(out_real, out_parent_link)
+            refused_out_parent = subprocess.run(
+                [
+                    sys.executable, "-B", "domain_rollup_v2.py",
+                    "--receipt", str(receipt_paths[0]),
+                    "--out", str(out_parent_link / "rollup.json"),
+                ],
+                cwd=ROOT, check=False, capture_output=True, text=True,
+            )
+            self.assertEqual(refused_out_parent.returncode, 2)
+            self.assertIn("symlinked parent", refused_out_parent.stderr)
+            self.assertFalse((out_real / "rollup.json").exists())
+
+            # Reject symlinked parent on --receipt input
+            in_real = root / "in-real"
+            in_real.mkdir()
+            (in_real / "r0.json").write_bytes(receipt_paths[0].read_bytes())
+            in_parent_link = root / "in-parent-link"
+            os.symlink(in_real, in_parent_link)
+            refused_in_parent = subprocess.run(
+                [
+                    sys.executable, "-B", "domain_rollup_v2.py",
+                    "--receipt", str(in_parent_link / "r0.json"),
+                    "--out", str(root / "in-parent-out.json"),
+                ],
+                cwd=ROOT, check=False, capture_output=True, text=True,
+            )
+            self.assertEqual(refused_in_parent.returncode, 2)
+            self.assertIn("regular file", refused_in_parent.stderr)
+
+            # Reject >4300-digit integer in --receipt input across Python 3.9-3.13
+            big_int_receipt = root / "big-int-receipt.json"
+            big_int_receipt.write_text('{"n": ' + ("7" * 4301) + "}", encoding="utf-8")
+            refused_big_int = subprocess.run(
+                [
+                    sys.executable, "-B", "domain_rollup_v2.py",
+                    "--receipt", str(big_int_receipt),
+                    "--out", str(root / "big-int-out.json"),
+                ],
+                cwd=ROOT, check=False, capture_output=True, text=True,
+            )
+            self.assertEqual(refused_big_int.returncode, 2)
+            self.assertIn("4300", refused_big_int.stderr)
+
+            # Reject missing parent directory on --out
+            refused_missing_parent = subprocess.run(
+                [
+                    sys.executable, "-B", "domain_rollup_v2.py",
+                    "--receipt", str(receipt_paths[0]),
+                    "--out", str(root / "does-not-exist" / "rollup.json"),
+                ],
+                cwd=ROOT, check=False, capture_output=True, text=True,
+            )
+            self.assertEqual(refused_missing_parent.returncode, 2)
+            self.assertIn("parent directory does not exist", refused_missing_parent.stderr)
+
     def test_pinned_v1_artifacts_remain_byte_identical(self):
         for rel_path, expected_sha in PINNED_DIGESTS.items():
             with self.subTest(path=rel_path):

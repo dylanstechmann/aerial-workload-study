@@ -23,7 +23,7 @@ This repository is an AI-assisted personal hobby and learning prototype for offl
 
 ## Pin-preservation invariants (hard)
 
-The following **43 directly SHA-256-pinned files** (pinned by in-repo code/tests and/or cross-repo manifests), **13 vendored settlement base pin fixtures**, and canonical preflight receipts must stay byte-identical unless an explicit coordinated Integration Pulse authorizes updating pins:
+The following **82 immutable files** (**43 directly SHA-256-pinned files** pinned by in-repo code/tests and/or cross-repo manifests, **13 vendored settlement base pin fixtures**, **6 receipt-pinned non-settlement JSON fixtures**, `examples/PROVENANCE.md`, **3 self-hashed additive preflight generators**, and **16 canonical preflight receipts** — covering all 65/65 JSON files in the repository) must stay byte-identical unless an explicit coordinated Integration Pulse authorizes updating pins:
 
 - Pinned non-settlement modules (4):
   - `audit.py` (`1215291d...`)
@@ -47,7 +47,7 @@ The following **43 directly SHA-256-pinned files** (pinned by in-repo code/tests
   - `settlement_006_contract.py` (`334ecaba...`), `settlement_007_contract.py` (`90c3245a...`)
 - Pinned settlement artifacts (18):
   - All `examples/settlement-001..007` scenarios, contributions, `examples/settlement-001/dispatch-queue.json` (`4921d828...`), `examples/settlement-002/site-feasibility.json`, and `006`/`007` dispatch audits
-- Plus the **13 vendored settlement base pin fixtures** documented in [examples/PROVENANCE.md](examples/PROVENANCE.md) (verified offline by `settlement_preflight.py`, `settlement_preflight_coverage.py`, and `evidence_preflight.py`), the existing additive preflights (`settlement_preflight.py`, `settlement_preflight_coverage.py`), and all canonical receipts under `examples/settlement-preflight/`, `examples/settlement-preflight-coverage/`, and `examples/evidence-preflight/`.
+- Plus the **13 vendored settlement base pin fixtures** documented in [examples/PROVENANCE.md](examples/PROVENANCE.md) (verified offline by `settlement_preflight.py`, `settlement_preflight_coverage.py`, and `evidence_preflight.py`), the **6 receipt-pinned non-settlement JSON fixtures** (`aerial-oce-evidence.json`, `handoffs-with-delayed-evidence.json`, `handoffs-with-dependencies.json`, `handoffs.schema.json`, `oce-result-fixture.json`, `oce-result-survey-fixture.json`), `examples/PROVENANCE.md`, the **3 self-hashed additive preflight generators** (`settlement_preflight.py`, `settlement_preflight_coverage.py`, `evidence_preflight.py`), and all **16 canonical receipts** under `examples/settlement-preflight/` (4), `examples/settlement-preflight-coverage/` (7), and `examples/evidence-preflight/` (5).
 
 ## Working & verification loop
 

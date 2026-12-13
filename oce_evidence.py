@@ -5,14 +5,14 @@ a quality gate, survey, construction work, or specialist review.
 """
 
 import argparse
+import ast
 from graphlib import CycleError, TopologicalSorter
 import hashlib
 import json
-import math
-import os
 from pathlib import Path
 import re
-import stat
+
+import strict_inputs
 
 
 MANIFEST_SCHEMA = "synthetic-aerial-oce-evidence/1"
@@ -409,64 +409,72 @@ def validate_manifest(manifest, oce_result, *, source_sha256, comparison=None):
     }
 
 
-def _no_duplicate_keys(pairs):
-    result = {}
-    for key, value in pairs:
-        if key in result:
-            raise ValueError(f"duplicate JSON key: {key}")
-        result[key] = value
-    return result
+_DUPLICATE_KEY_PREFIX = "duplicate JSON object key: "
 
 
-def _reject_constant(value):
-    raise ValueError(f"nonstandard JSON number: {value}")
-
-
-def _finite_float(text):
-    value = float(text)
-    if not math.isfinite(value):
-        raise ValueError(f"nonfinite JSON number: {text}")
-    return value
+def _translate_strict_input_error(exc, *, label, maximum, parsing=False):
+    """Map StrictInputError.kind onto legacy ValueError diagnostics for callers."""
+    kind = exc.kind
+    if kind == strict_inputs.KIND_SYMLINK:
+        return ValueError(f"{label} must be a regular file")
+    if kind == strict_inputs.KIND_SYMLINK_PARENT:
+        return ValueError(f"{label} must be a regular file (symlinked parent component)")
+    if kind == strict_inputs.KIND_NOT_REGULAR:
+        return ValueError(f"{label} must be a regular file")
+    if kind in (
+        strict_inputs.KIND_MISSING,
+        strict_inputs.KIND_PARENT_MISSING,
+        strict_inputs.KIND_PARENT_NOT_DIR,
+        strict_inputs.KIND_READ_ERROR,
+        strict_inputs.KIND_PATH,
+    ):
+        return ValueError(f"{label} must be a readable regular file")
+    if kind == strict_inputs.KIND_TOO_LARGE:
+        return ValueError(f"{label} exceeds the {maximum}-byte input limit")
+    if kind == strict_inputs.KIND_LIMIT:
+        return ValueError(f"{label} input limit is invalid: {exc.reason}")
+    if kind == strict_inputs.KIND_DUPLICATE_KEY:
+        reason = exc.reason
+        if reason.startswith(_DUPLICATE_KEY_PREFIX):
+            raw_key = reason[len(_DUPLICATE_KEY_PREFIX):]
+            try:
+                key = ast.literal_eval(raw_key)
+                if isinstance(key, str):
+                    return ValueError(f"duplicate JSON key: {key}")
+            except (SyntaxError, ValueError):
+                pass
+            return ValueError(f"duplicate JSON key: {raw_key}")
+        return ValueError(f"duplicate JSON key: {reason}")
+    if kind == strict_inputs.KIND_NONFINITE:
+        return ValueError(exc.reason)
+    if kind == strict_inputs.KIND_MEMORY and not parsing:
+        return ValueError(f"{label} must be a readable regular file: {exc.reason}")
+    if kind in (
+        strict_inputs.KIND_UTF8,
+        strict_inputs.KIND_MALFORMED,
+        strict_inputs.KIND_INT_DIGITS,
+        strict_inputs.KIND_TOO_DEEP,
+        strict_inputs.KIND_WORK_CAP,
+        strict_inputs.KIND_MEMORY,
+    ):
+        return ValueError(f"malformed {label} JSON: {exc.reason}")
+    return ValueError(f"{label} could not be read strictly: {exc.reason}")
 
 
 def read_json_file(path, label, maximum=MAX_JSON_BYTES):
-    """Read one bounded regular non-symlink JSON file without nonfinite numbers."""
+    """Read one bounded regular non-symlink JSON file strictly via strict_inputs."""
     try:
-        if stat.S_ISLNK(os.lstat(path).st_mode):
-            raise ValueError(f"{label} must be a regular file")
-    except OSError as exc:
-        raise ValueError(f"{label} must be a readable regular file") from exc
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        payload = strict_inputs.read_regular_file(path, max_bytes=maximum, label=label)
+    except strict_inputs.StrictInputError as exc:
+        raise _translate_strict_input_error(
+            exc, label=label, maximum=maximum, parsing=False
+        ) from exc
     try:
-        descriptor = os.open(path, flags)
-    except OSError as exc:
-        raise ValueError(f"{label} must be a readable regular file") from exc
-    try:
-        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
-            raise ValueError(f"{label} must be a regular file")
-        chunks = []
-        remaining = maximum + 1
-        while remaining:
-            chunk = os.read(descriptor, remaining)
-            if not chunk:
-                break
-            chunks.append(chunk)
-            remaining -= len(chunk)
-        payload = b"".join(chunks)
-    finally:
-        os.close(descriptor)
-    if len(payload) > maximum:
-        raise ValueError(f"{label} exceeds the {maximum}-byte input limit")
-    try:
-        text = payload.decode("utf-8")
-        data = json.loads(
-            text,
-            object_pairs_hook=_no_duplicate_keys,
-            parse_constant=_reject_constant,
-            parse_float=_finite_float,
-        )
-    except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as exc:
-        raise ValueError(f"malformed {label} JSON: {exc}") from exc
+        data = strict_inputs.parse_strict_json(payload, path, max_bytes=maximum)
+    except strict_inputs.StrictInputError as exc:
+        raise _translate_strict_input_error(
+            exc, label=label, maximum=maximum, parsing=True
+        ) from exc
     return data, payload
 
 

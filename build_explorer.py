@@ -16,19 +16,24 @@ Usage:
 from __future__ import annotations
 
 import argparse
+from decimal import Decimal
 import hashlib
 import json
 import os
 from pathlib import Path
 import stat
 import sys
+import tempfile
 from typing import Any, Sequence
 
 import audit
 import domain_rollup_v2
 import domain_survey_evidence
+import evidence_preflight
 from oce_evidence import MAX_JSON_BYTES, read_json_file
+import review_decision
 import sensitivity_sweep
+import strict_inputs
 
 
 REPO_ROOT = Path(__file__).resolve().parent
@@ -87,6 +92,62 @@ AG_TARGET_PATH = REPO_ROOT / "examples" / "agriculture-yard-target.json"
 SURVEY_EVIDENCE_PATH = REPO_ROOT / "examples" / "survey-evidence.json"
 HABITAT_TARGET_PATH = REPO_ROOT / "examples" / "habitat-orbital-resource-exploration.json"
 OCE_TARGET_PATH = REPO_ROOT / "examples" / "oce-humanoid-work-packages.json"
+GAP_CLUSTER_EVIDENCE_PATH = REPO_ROOT / "examples" / "gap-cluster-survey-evidence.json"
+GAP_CLUSTER_COVERAGE_PATH = REPO_ROOT / "examples" / "gap-cluster-survey-coverage.json"
+GAP_SPREAD_EVIDENCE_PATH = REPO_ROOT / "examples" / "gap-spread-survey-evidence.json"
+GAP_SPREAD_COVERAGE_PATH = REPO_ROOT / "examples" / "gap-spread-survey-coverage.json"
+PROVENANCE_DOC_PATH = REPO_ROOT / "examples" / "PROVENANCE.md"
+
+PREFLIGHT_RECEIPT_DIRS: tuple[tuple[str, str], ...] = (
+    ("settlement-preflight", "examples/settlement-preflight"),
+    ("settlement-preflight-coverage", "examples/settlement-preflight-coverage"),
+    ("evidence-preflight", "examples/evidence-preflight"),
+)
+
+SETTLEMENT_LEDGER_SPECS: tuple[tuple[str, str, str, tuple[str, str] | None], ...] = (
+    (
+        "settlement-001",
+        "examples/settlement-001/scenario.json",
+        "examples/settlement-001/contribution.json",
+        ("dispatch-queue", "examples/settlement-001/dispatch-queue.json"),
+    ),
+    (
+        "settlement-002",
+        "examples/settlement-002/scenario.json",
+        "examples/settlement-002/contribution.json",
+        ("site-feasibility", "examples/settlement-002/site-feasibility.json"),
+    ),
+    (
+        "settlement-003",
+        "examples/settlement-003/scenario.json",
+        "examples/settlement-003/operations-contribution.json",
+        None,
+    ),
+    (
+        "settlement-004",
+        "examples/settlement-004/scenario.json",
+        "examples/settlement-004/operations-contribution.json",
+        None,
+    ),
+    (
+        "settlement-005",
+        "examples/settlement-005/scenario.json",
+        "examples/settlement-005/operations-contribution.json",
+        None,
+    ),
+    (
+        "settlement-006",
+        "examples/settlement-006/scenario.json",
+        "examples/settlement-006/operations-contribution.json",
+        ("dispatch-audit", "examples/settlement-006/multisite-storm-workshop-dispatch-audit.json"),
+    ),
+    (
+        "settlement-007",
+        "examples/settlement-007/scenario.json",
+        "examples/settlement-007/operations-contribution.json",
+        ("dispatch-audit", "examples/settlement-007/multiday-recovery-and-16orbit-leo-audit.json"),
+    ),
+)
 
 
 def _canonical_sha256(obj: Any) -> str:
@@ -94,15 +155,28 @@ def _canonical_sha256(obj: Any) -> str:
     return hashlib.sha256(raw).hexdigest()
 
 
-def _build_domain_rollup_v2_preview() -> dict[str, Any]:
-    """Assemble an offline multi-mode v2 rollup preview from vendored repo fixtures."""
+def _build_domain_rollup_v2_preview() -> tuple[dict[str, Any], dict[str, Any]]:
+    """Assemble an offline multi-mode v2 rollup preview (5 receipts) and gap-contrast summary."""
     farm_ev, farm_ev_raw = read_json_file(FARM_EVIDENCE_PATH, "farm gap evidence", MAX_JSON_BYTES)
     farm_cov, farm_cov_raw = read_json_file(FARM_COVERAGE_PATH, "farm gap coverage", MAX_JSON_BYTES)
     ag_target, ag_raw = read_json_file(AG_TARGET_PATH, "agriculture-yard target", MAX_JSON_BYTES)
     survey_ev, survey_raw = read_json_file(SURVEY_EVIDENCE_PATH, "survey evidence", MAX_JSON_BYTES)
     hab_target, hab_raw = read_json_file(HABITAT_TARGET_PATH, "habitat target", MAX_JSON_BYTES)
     oce_target, oce_raw = read_json_file(OCE_TARGET_PATH, "oce target", MAX_JSON_BYTES)
+    gc_ev, gc_ev_raw = read_json_file(
+        GAP_CLUSTER_EVIDENCE_PATH, "gap-cluster survey evidence", MAX_JSON_BYTES
+    )
+    gc_cov, gc_cov_raw = read_json_file(
+        GAP_CLUSTER_COVERAGE_PATH, "gap-cluster survey coverage", MAX_JSON_BYTES
+    )
+    gs_ev, gs_ev_raw = read_json_file(
+        GAP_SPREAD_EVIDENCE_PATH, "gap-spread survey evidence", MAX_JSON_BYTES
+    )
+    gs_cov, gs_cov_raw = read_json_file(
+        GAP_SPREAD_COVERAGE_PATH, "gap-spread survey coverage", MAX_JSON_BYTES
+    )
 
+    oce_sha = hashlib.sha256(oce_raw).hexdigest()
     ag_receipt = domain_survey_evidence.attach_domain_provenance(
         farm_ev,
         ag_target,
@@ -124,13 +198,381 @@ def _build_domain_rollup_v2_preview() -> dict[str, Any]:
         oce_target,
         target_mode=domain_survey_evidence.TARGET_OCE_HUMANOID,
         manifest_sha256=hashlib.sha256(survey_raw).hexdigest(),
-        target_sha256=hashlib.sha256(oce_raw).hexdigest(),
+        target_sha256=oce_sha,
     )
-    return domain_rollup_v2.build_rollup([
+    gc_ev_sha = hashlib.sha256(gc_ev_raw).hexdigest()
+    gc_cov_sha = hashlib.sha256(gc_cov_raw).hexdigest()
+    gap_cluster_receipt = domain_survey_evidence.attach_domain_provenance(
+        gc_ev,
+        oce_target,
+        target_mode=domain_survey_evidence.TARGET_OCE_HUMANOID,
+        manifest_sha256=gc_ev_sha,
+        target_sha256=oce_sha,
+        coverage=gc_cov,
+        coverage_sha256=gc_cov_sha,
+    )
+    gs_ev_sha = hashlib.sha256(gs_ev_raw).hexdigest()
+    gs_cov_sha = hashlib.sha256(gs_cov_raw).hexdigest()
+    gap_spread_receipt = domain_survey_evidence.attach_domain_provenance(
+        gs_ev,
+        oce_target,
+        target_mode=domain_survey_evidence.TARGET_OCE_HUMANOID,
+        manifest_sha256=gs_ev_sha,
+        target_sha256=oce_sha,
+        coverage=gs_cov,
+        coverage_sha256=gs_cov_sha,
+    )
+
+    rollup = domain_rollup_v2.build_rollup([
         (ag_receipt, _canonical_sha256(ag_receipt)),
         (hab_receipt, _canonical_sha256(hab_receipt)),
         (oce_receipt, _canonical_sha256(oce_receipt)),
+        (gap_cluster_receipt, _canonical_sha256(gap_cluster_receipt)),
+        (gap_spread_receipt, _canonical_sha256(gap_spread_receipt)),
     ])
+
+    contrast_cases: list[dict[str, Any]] = []
+    for label, job_id, ev_doc, ev_sha, cov_doc, cov_sha, rec in (
+        (
+            "gap-cluster",
+            "gap-cluster-01",
+            gc_ev,
+            gc_ev_sha,
+            gc_cov,
+            gc_cov_sha,
+            gap_cluster_receipt,
+        ),
+        (
+            "gap-spread",
+            "gap-spread-01",
+            gs_ev,
+            gs_ev_sha,
+            gs_cov,
+            gs_cov_sha,
+            gap_spread_receipt,
+        ),
+    ):
+        queue_doc = domain_survey_evidence.build_handoff_queue_document(
+            rec, job_id=job_id, due_minute=10, evidence_minute=25
+        )
+        queue_sha = _canonical_sha256(queue_doc)
+        audited = audit.audit_document(queue_doc, as_of=25)[0]
+        job_row = audited["jobs"][0]
+        dec = review_decision.build_review_decision(
+            queue_doc,
+            queue_sha256=queue_sha,
+            job_id=job_id,
+            decision="acknowledged_in_simulation",
+            as_of=25,
+        )
+        contrast_cases.append({
+            "audit_status": job_row["status"],
+            "coverage_sha256_short": cov_sha[:12],
+            "duration_s": float(ev_doc["duration_s"]),
+            "evidence_recorded": bool(job_row["evidence_recorded"]),
+            "evidence_sha256_short": ev_sha[:12],
+            "fixes": int(ev_doc["fixes"]),
+            "fixture_id": str(ev_doc["fixture_id"]),
+            "gap_count_over_threshold": int(cov_doc["gap_count_over_threshold"]),
+            "gap_threshold_s": float(cov_doc["gap_threshold_s"]),
+            "gpx_sha256_short": str(cov_doc["gpx_sha256"])[:12],
+            "has_unlocated_skips": bool(cov_doc["has_unlocated_skips"]),
+            "in_review_queue": bool(dec["in_review_queue"]),
+            "label": label,
+            "max_inter_fix_gap_s": float(cov_doc["max_inter_fix_gap_s"]),
+            "receipt_sha256_short": str(ev_doc["receipt_sha256"])[:12],
+            "resolves_human_gate": bool(dec["resolves_human_gate"]),
+            "review_decision_status": str(dec["status"]),
+            "skipped": int(ev_doc["skipped"]),
+            "trace_sha256_short": str(ev_doc["trace_sha256"])[:12],
+        })
+
+    gap_contrast = {
+        "cases": contrast_cases,
+        "shared_signature": {
+            "fixes": contrast_cases[0]["fixes"],
+            "gap_count_over_threshold": contrast_cases[0]["gap_count_over_threshold"],
+            "gap_threshold_s": contrast_cases[0]["gap_threshold_s"],
+            "max_inter_fix_gap_s": contrast_cases[0]["max_inter_fix_gap_s"],
+            "skipped": contrast_cases[0]["skipped"],
+        },
+    }
+    return rollup, gap_contrast
+
+
+def _collect_preflight_and_provenance_ledger() -> dict[str, Any]:
+    """Collect read-only summaries of all 16 canonical preflight receipts and PROVENANCE.md."""
+    receipts: list[dict[str, Any]] = []
+    counts_by_family: dict[str, int] = {}
+    tri_state_totals: dict[str, int] = {"fail": 0, "not_evaluated": 0, "pass": 0}
+    valid_count = 0
+
+    for family, rel_dir in PREFLIGHT_RECEIPT_DIRS:
+        dir_path = REPO_ROOT / rel_dir
+        paths = sorted(p for p in dir_path.iterdir() if p.name.endswith(".json"))
+        counts_by_family[family] = len(paths)
+        for path in paths:
+            rel_path = f"{rel_dir}/{path.name}"
+            doc, raw = read_json_file(path, f"canonical receipt {rel_path}", MAX_JSON_BYTES)
+            checks = dict(sorted(doc["checks"].items()))
+            check_counts = {"fail": 0, "not_evaluated": 0, "pass": 0}
+            for state in checks.values():
+                if state in check_counts:
+                    check_counts[state] += 1
+                    tri_state_totals[state] += 1
+            if doc.get("valid") is True:
+                valid_count += 1
+            if "chain" in doc:
+                target = str(doc["chain"])
+            elif "artifact_kind" in doc:
+                target = f"settlement-{doc['settlement']} ({doc['artifact_kind']})"
+            else:
+                target = f"settlement-{doc['settlement']}"
+
+            base_pins = int(doc.get("pin_count") or 0)
+            id_pins = int(doc.get("identity_pin_count") or 0)
+            mod_pins = int(doc.get("module_pin_count") or 0)
+            prov_files = int(doc.get("provenance_file_count") or 0)
+            emb_digests = int(doc.get("embedded_digest_count") or 0)
+            pin_failures = (
+                int(doc.get("pin_failures") or 0)
+                + int(doc.get("identity_pin_failures") or 0)
+                + int(doc.get("module_pin_failures") or 0)
+                + int(doc.get("provenance_file_failures") or 0)
+                + int(doc.get("embedded_digest_failures") or 0)
+            )
+            parts: list[str] = []
+            if prov_files:
+                parts.append(f"{prov_files} prov")
+                if emb_digests:
+                    parts.append(f"{emb_digests} emb")
+            else:
+                if id_pins:
+                    parts.append(f"{id_pins} id")
+                if base_pins:
+                    parts.append(f"{base_pins} base")
+                if mod_pins:
+                    parts.append(f"{mod_pins} mod")
+            pin_summary = " + ".join(parts) if parts else "0"
+
+            receipts.append({
+                "authorizes": list(doc.get("authorizes", [])),
+                "bytes": len(raw),
+                "check_counts": check_counts,
+                "checks": checks,
+                "error_count": int(doc.get("error_count", 0)),
+                "family": family,
+                "generator": str(doc["generator"]["name"]),
+                "id": path.stem,
+                "path": rel_path,
+                "pin_counts": {
+                    "base_pins": base_pins,
+                    "embedded_digests": emb_digests,
+                    "failures": pin_failures,
+                    "identity_pins": id_pins,
+                    "module_pins": mod_pins,
+                    "provenance_files": prov_files,
+                    "summary": pin_summary,
+                },
+                "schema": str(doc["schema"]),
+                "sha256_short": hashlib.sha256(raw).hexdigest()[:12],
+                "target": target,
+                "unsafe_io": bool(doc.get("unsafe_io", False)),
+                "valid": bool(doc.get("valid", False)),
+            })
+
+    prov_raw = strict_inputs.read_regular_file(
+        PROVENANCE_DOC_PATH,
+        max_bytes=strict_inputs.MAX_INPUT_BYTES,
+        label="examples/PROVENANCE.md",
+    )
+    prov_text = prov_raw.decode("utf-8")
+    prov_entries, prov_errors = evidence_preflight.parse_provenance_markdown(prov_text)
+    if prov_errors:
+        raise ValueError(f"examples/PROVENANCE.md parse errors: {prov_errors[0]}")
+
+    prov_files_list: list[dict[str, Any]] = []
+    embedded_total = 0
+    non_settlement_count = 0
+    settlement_base_pin_count = 0
+    verified_file_count = 0
+
+    for entry in prov_entries:
+        rel_path = str(entry["path"])
+        category = (
+            "settlement-base-pin"
+            if rel_path.startswith("examples/settlement-")
+            else "non-settlement"
+        )
+        if category == "settlement-base-pin":
+            settlement_base_pin_count += 1
+        else:
+            non_settlement_count += 1
+        disk_raw = strict_inputs.read_regular_file(
+            REPO_ROOT / rel_path,
+            max_bytes=strict_inputs.MAX_PIN_BYTES,
+            label=rel_path,
+        )
+        disk_sha = hashlib.sha256(disk_raw).hexdigest()
+        disk_match = len(disk_raw) == int(entry["bytes"]) and disk_sha == str(entry["sha256"])
+        if disk_match:
+            verified_file_count += 1
+        embedded_items = [
+            {"field": k, "sha256_short": str(v)[:12]}
+            for k, v in sorted(entry["embedded"].items())
+        ]
+        embedded_total += len(embedded_items)
+        prov_files_list.append({
+            "bytes": int(entry["bytes"]),
+            "category": category,
+            "disk_match": disk_match,
+            "embedded_digests": embedded_items,
+            "path": rel_path,
+            "sha256_short": str(entry["sha256"])[:12],
+        })
+
+    prov_files_list.sort(key=lambda item: (0 if item["category"] == "non-settlement" else 1, item["path"]))
+
+    return {
+        "counts_by_family": counts_by_family,
+        "provenance": {
+            "doc_bytes": len(prov_raw),
+            "doc_path": "examples/PROVENANCE.md",
+            "doc_sha256_short": hashlib.sha256(prov_raw).hexdigest()[:12],
+            "embedded_digest_count": embedded_total,
+            "file_count": len(prov_files_list),
+            "files": prov_files_list,
+            "non_settlement_count": non_settlement_count,
+            "settlement_base_pin_count": settlement_base_pin_count,
+            "verified_file_count": verified_file_count,
+        },
+        "receipt_count": len(receipts),
+        "receipts": receipts,
+        "tri_state_totals": tri_state_totals,
+        "valid_count": valid_count,
+    }
+
+
+def _collect_settlement_ledger() -> dict[str, Any]:
+    """Collect read-only cross-generation progression across settlement-001..007."""
+    generations: list[dict[str, Any]] = []
+    for gen_id, scenario_rel, contrib_rel, companion_spec in SETTLEMENT_LEDGER_SPECS:
+        scenario, _ = read_json_file(
+            REPO_ROOT / scenario_rel, f"{gen_id} scenario", MAX_JSON_BYTES
+        )
+        contrib, contrib_raw = read_json_file(
+            REPO_ROOT / contrib_rel, f"{gen_id} contribution", MAX_JSON_BYTES
+        )
+        schema = str(contrib["schema"])
+        scenario_sites = len(scenario["sites"])
+        gates = list(contrib.get("gates", []))
+        bg_unresolved = any("BG-001..015 remain UNRESOLVED" in str(g) for g in gates)
+
+        if "tasks" in contrib:
+            family = "operations-contribution"
+            tasks = contrib["tasks"]
+            task_count = len(tasks)
+            service_count = 0
+            s0_hours = sum(
+                (
+                    Decimal(str(t["hours_per_week"]))
+                    for t in tasks
+                    if t["safety_class"] == "S0_software_only"
+                ),
+                Decimal("0"),
+            )
+            s3_hours = sum(
+                (
+                    Decimal(str(t["hours_per_week"]))
+                    for t in tasks
+                    if t["safety_class"] == "S3_crew_judgement_only"
+                ),
+                Decimal("0"),
+            )
+            tasked_sites = len({sid for t in tasks for sid in t.get("site_ids", [])})
+            modeled_sites = scenario_sites
+            site_scope_label = f"{scenario_sites} sites ({tasked_sites} tasked)"
+            s0_val: float | None = float(s0_hours)
+            s3_val: float | None = float(s3_hours)
+            s0_label = f"{s0_hours:.1f} h/wk"
+            s3_label = f"{s3_hours:.1f} h/wk"
+            disclaimer = str(contrib.get("disclaimer", ""))
+            fail_closed = (
+                "controls_robot=false" in disclaimer
+                and "controls_flight=false" in disclaimer
+                and "resolves_human_gate=false" in disclaimer
+            )
+        else:
+            family = "settlement-contribution"
+            task_count = 0
+            service_count = len(contrib.get("services", []))
+            tasked_sites = None
+            s0_val = None
+            s3_val = None
+            s0_label = "— (resource schema)"
+            if "site_profiles" in contrib:
+                modeled_sites = len(contrib["site_profiles"])
+                site_scope_label = f"{modeled_sites} / {scenario_sites} site profiles"
+                s3_label = "— (7-site feasibility)"
+            else:
+                modeled_sites = 1
+                site_scope_label = f"1 modeled ({contrib['site']})"
+                crew_d = next(
+                    (
+                        r["value"]
+                        for r in contrib.get("resources", [])
+                        if r.get("resource") == "crew_hours_per_day"
+                    ),
+                    None,
+                )
+                s3_label = f"{crew_d:.2f} h/d crew" if crew_d is not None else "—"
+            fail_closed = contrib.get("synthetic") is True and bg_unresolved
+
+        companion_info: dict[str, str] | None = None
+        if companion_spec is not None:
+            comp_kind, comp_rel = companion_spec
+            _, comp_raw = read_json_file(
+                REPO_ROOT / comp_rel, f"{gen_id} {comp_kind}", MAX_JSON_BYTES
+            )
+            companion_info = {
+                "kind": comp_kind,
+                "path": comp_rel,
+                "sha256_short": hashlib.sha256(comp_raw).hexdigest()[:12],
+            }
+
+        generations.append({
+            "artifact_path": contrib_rel,
+            "artifact_sha256_short": hashlib.sha256(contrib_raw).hexdigest()[:12],
+            "bg_gates_unresolved": bg_unresolved,
+            "companion": companion_info,
+            "fail_closed_non_authorizing": fail_closed,
+            "family": family,
+            "gate_count": len(gates),
+            "generation": gen_id,
+            "modeled_sites": modeled_sites,
+            "s0_hours_per_week": s0_val,
+            "s0_label": s0_label,
+            "s3_hours_per_week": s3_val,
+            "s3_label": s3_label,
+            "scenario_sites": scenario_sites,
+            "schema": schema,
+            "service_count": service_count,
+            "site_scope_label": site_scope_label,
+            "task_count": task_count,
+            "tasked_sites": tasked_sites,
+        })
+
+    return {
+        "all_bg_gates_unresolved": all(g["bg_gates_unresolved"] for g in generations),
+        "all_fail_closed_non_authorizing": all(
+            g["fail_closed_non_authorizing"] for g in generations
+        ),
+        "generation_count": len(generations),
+        "generations": generations,
+        "s0_progression_h_per_week": "3.5 -> 4.5 -> 7.0 h/wk",
+        "s3_progression_h_per_week": "1.0 -> 1.5 -> 2.0 h/wk",
+        "site_scope_progression": "1 -> 7 -> 9 sites",
+    }
 
 
 def collect_explorer_payload() -> dict[str, Any]:
@@ -165,7 +607,9 @@ def collect_explorer_payload() -> dict[str, Any]:
     recovery = s007_doc["multiday_3day_storm_recovery_audit"]
     leo = s007_doc["leo_16orbit_schedule_audit"]
     sweep = sensitivity_sweep.build_sensitivity_report()
-    rollup_v2 = _build_domain_rollup_v2_preview()
+    rollup_v2, gap_contrast = _build_domain_rollup_v2_preview()
+    preflight_ledger = _collect_preflight_and_provenance_ledger()
+    settlement_ledger = _collect_settlement_ledger()
 
     payload = {
         "boundaries": {
@@ -183,6 +627,7 @@ def collect_explorer_payload() -> dict[str, Any]:
         },
         "domain_rollup_v2": {
             "counts_by_target_mode": rollup_v2["counts_by_target_mode"],
+            "gap_contrast": gap_contrast,
             "receipt_count": rollup_v2["receipt_count"],
             "receipts": [
                 {
@@ -191,6 +636,9 @@ def collect_explorer_payload() -> dict[str, Any]:
                     "fixes": r["fixes"],
                     "fixture_id": r["fixture_id"],
                     "has_skipped_points": r["has_skipped_points"],
+                    "has_unlocated_skips": r["has_unlocated_skips"],
+                    "manifest_sha256_short": r["manifest_sha256"][:12],
+                    "receipt_sha256_short": r["receipt_sha256"][:12],
                     "review_flags": r["review_flags"],
                     "skipped": r["skipped"],
                     "target_mode": r["target_mode"],
@@ -217,6 +665,7 @@ def collect_explorer_payload() -> dict[str, Any]:
             "sunlit_windows": leo["leo_sunlit_windows"],
             "supervision_windows": leo["scheduled_supervision_windows"],
         },
+        "preflight_ledger": preflight_ledger,
         "s007_audit_sha256_short": hashlib.sha256(s007_raw).hexdigest()[:12],
         "sensitivity": {
             "continuous_outage_matrix": sweep["continuous_outage_matrix"],
@@ -226,6 +675,7 @@ def collect_explorer_payload() -> dict[str, Any]:
             "schema": sweep["schema"],
             "summary": sweep["summary"],
         },
+        "settlement_ledger": settlement_ledger,
         "storm_72h": {
             "checkpoints": recovery["checkpoints"],
             "crew_review_minutes_per_s3_item_assumption": recovery[
@@ -265,6 +715,8 @@ def render_explorer_html(payload: dict[str, Any] | None = None) -> str:
     host_prefix = "/" + "workspace/"
     if host_prefix in embedded_json:
         raise ValueError("explorer payload must not contain host workspace paths")
+    if "http://" in embedded_json or "https://" in embedded_json:
+        raise ValueError("explorer payload must not contain external URLs")
 
     return f"""<!DOCTYPE html>
 <html lang="en">
@@ -355,11 +807,12 @@ def render_explorer_html(payload: dict[str, Any] | None = None) -> str:
     .boundary-banner {{ margin-top: 14px; padding: 12px 14px; border-radius: 8px; border: 1px solid var(--danger); background: var(--danger-soft); }}
     .boundary-title {{ font-weight: 700; font-size: 0.86rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--danger); margin-bottom: 8px; }}
     .badge-row {{ display: flex; flex-wrap: wrap; gap: 6px; }}
-    .badge {{ display: inline-flex; align-items: center; gap: 4px; font-family: var(--mono); font-size: 0.76rem; padding: 3px 8px; border-radius: 999px; border: 1px solid var(--border); background: var(--surface); color: var(--text); max-width: 100%; overflow-wrap: anywhere; }}
-    .badge.danger {{ border-color: var(--danger); color: var(--danger); font-weight: 600; }}
+    .badge {{ display: inline-flex; align-items: center; gap: 4px; font-family: var(--mono); font-size: 0.76rem; padding: 3px 8px; border-radius: 999px; border: 1px solid var(--border); background: var(--surface-alt); color: var(--text); max-width: 100%; overflow-wrap: anywhere; }}
+    .badge.danger {{ border-color: var(--danger); background: var(--surface); color: var(--danger); font-weight: 600; }}
     .badge.warn {{ border-color: var(--warn); background: var(--warn-soft); color: var(--warn); font-weight: 600; }}
     .badge.ok {{ border-color: var(--ok); background: var(--ok-soft); color: var(--ok); font-weight: 600; }}
     .badge.info {{ border-color: var(--accent); background: var(--accent-soft); color: var(--accent); font-weight: 600; }}
+    .badge.nowrap {{ white-space: nowrap; }}
     nav.toc {{ display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }}
     nav.toc a {{ text-decoration: none; color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 6px 12px; font-size: 0.86rem; font-weight: 600; }}
     nav.toc a:hover {{ border-color: var(--accent); color: var(--accent); }}
@@ -394,7 +847,12 @@ def render_explorer_html(payload: dict[str, Any] | None = None) -> str:
     table {{ width: 100%; border-collapse: collapse; font-size: 0.84rem; }}
     th, td {{ text-align: left; padding: 7px 9px; border-bottom: 1px solid var(--border); white-space: nowrap; }}
     th {{ background: var(--surface-alt); font-weight: 700; color: var(--muted); font-size: 0.76rem; text-transform: uppercase; letter-spacing: 0.03em; white-space: normal; }}
+    tbody th {{ text-transform: none; letter-spacing: 0; font-size: 0.82rem; color: var(--text); background: var(--surface); }}
+    tbody th.mono {{ white-space: nowrap; }}
     td.wrap-cell {{ white-space: normal; overflow-wrap: anywhere; min-width: 170px; }}
+    td.wrap-compact {{ white-space: normal; overflow-wrap: anywhere; }}
+    .badge-stack {{ display: flex; flex-wrap: wrap; gap: 4px; }}
+    .sub-heading {{ margin: 18px 0 6px; font-size: 0.98rem; }}
     tr:last-child td {{ border-bottom: none; }}
     td.mono, th.mono {{ font-family: var(--mono); }}
     .cell-ok {{ background: var(--ok-soft); color: var(--ok); font-weight: 700; }}
@@ -418,7 +876,7 @@ def render_explorer_html(payload: dict[str, Any] | None = None) -> str:
       <div class="hero-top">
         <div>
           <h1>Civilian Aerial Workload Study — Offline Audit Explorer</h1>
-          <p>AI-assisted personal hobby and learning prototype (agent-run; owner review pending). Self-contained static view of deterministic <code>audit.py</code> snapshots, <code>settlement-007</code> 72-hour post-storm carryover &amp; 16-orbit LEO schedules, <code>sensitivity_sweep.py</code> matrices, and <code>domain_rollup_v2.py</code> provenance boundaries. Zero external network requests.</p>
+          <p>AI-assisted personal hobby and learning prototype (agent-run; owner review pending). Self-contained static view of deterministic <code>audit.py</code> snapshots, <code>settlement-007</code> 72-hour post-storm carryover &amp; 16-orbit LEO schedules, <code>sensitivity_sweep.py</code> matrices, <code>domain_rollup_v2.py</code> &amp; gap-distribution boundaries, 16 canonical strict preflight receipts &amp; <code>PROVENANCE.md</code> inventory, and the <code>settlement-001..007</code> cross-generation ledger. Zero external network requests.</p>
         </div>
         <button id="themeToggle" class="theme-btn" type="button" aria-label="Toggle color theme">Theme: Auto</button>
       </div>
@@ -442,7 +900,9 @@ def render_explorer_html(payload: dict[str, Any] | None = None) -> str:
       <a href="#storm72h">2. 72h Storm Carryover</a>
       <a href="#leo16">3. 16-Orbit LEO Schedule</a>
       <a href="#sensitivity">4. Sensitivity Matrices</a>
-      <a href="#rollupv2">5. Domain Rollup v2</a>
+      <a href="#rollupv2">5. Domain Rollup v2 &amp; Gap Contrast</a>
+      <a href="#preflight">6. Preflight &amp; PROVENANCE Ledger</a>
+      <a href="#settlements">7. Settlement 001..007 Ledger</a>
     </nav>
 
     <main id="main">
@@ -620,8 +1080,8 @@ def render_explorer_html(payload: dict[str, Any] | None = None) -> str:
       </section>
 
       <section id="rollupv2" class="card" aria-labelledby="h-rollup">
-        <h2 id="h-rollup">5. Offline Multi-Mode Domain Rollup v2 Preview</h2>
-        <p class="sub">Generated offline via <code>domain_rollup_v2.py</code> (<code>synthetic-aerial-domain-rollup/2</code>) across vendored <code>agriculture-yard</code> (farm screenhouse gap), <code>habitat-site</code>, and <code>oce-humanoid-work-packages</code> receipts while preserving frozen v1 pins.</p>
+        <h2 id="h-rollup">5. Offline Multi-Mode Domain Rollup v2 &amp; Skipped-Point Gap Contrast</h2>
+        <p class="sub">Generated offline via <code>domain_rollup_v2.py</code> (<code>synthetic-aerial-domain-rollup/2</code>) across 5 vendored receipts — <code>agriculture-yard</code> (farm screenhouse gap), <code>habitat-site</code>, baseline <code>oce-humanoid-work-packages</code>, plus the <code>gap-cluster</code> (<code>11.0 s</code>) vs <code>gap-spread</code> (<code>12.0 s</code>) skipped-point contrast — while preserving frozen v1 pins.</p>
         <div class="kpi-grid" id="rollupKpis"></div>
         <div class="table-wrap" tabindex="0" role="region" aria-label="Offline multi-mode domain rollup v2 receipts">
           <table>
@@ -632,11 +1092,107 @@ def render_explorer_html(payload: dict[str, Any] | None = None) -> str:
                 <th scope="col">Fixes</th>
                 <th scope="col">Skipped</th>
                 <th scope="col">Duration (s)</th>
-                <th scope="col">Coverage Attached</th>
+                <th scope="col">Coverage</th>
                 <th scope="col">Review Flags</th>
               </tr>
             </thead>
             <tbody id="rollupTableBody"></tbody>
+          </table>
+        </div>
+
+        <h3 class="sub-heading">Skipped-Point Gap-Distribution Contrast (<code>gap-cluster</code> vs <code>gap-spread</code>)</h3>
+        <p class="sub">Identical aggregate counts (<code>fixes=10</code>, <code>skipped=2</code>, <code>gap_threshold_s=2.0</code>, <code>gap_count_over_threshold=1</code>, <code>max_inter_fix_gap_s=3.0</code>) with distinct durations and SHA-256 provenance digests. Both remain fail-closed (<code>has_unlocated_skips: true</code>, <code>status: unconfirmed</code>, <code>in_review_queue: true</code>, <code>resolves_human_gate: false</code>).</p>
+        <div class="table-wrap" tabindex="0" role="region" aria-label="Skipped-point gap-cluster versus gap-spread contrast">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">Metric / Boundary</th>
+                <th scope="col">gap-cluster (11.0 s)</th>
+                <th scope="col">gap-spread (12.0 s)</th>
+                <th scope="col">Contrast / Invariant</th>
+              </tr>
+            </thead>
+            <tbody id="gapContrastBody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="preflight" class="card" aria-labelledby="h-preflight">
+        <h2 id="h-preflight">6. Strict Preflight &amp; <code>PROVENANCE.md</code> Integrity Ledger</h2>
+        <p class="sub">Read-only ledger of all 16 committed canonical preflight receipts across <code>settlement-preflight</code> (4), <code>settlement-preflight-coverage</code> (7), and <code>evidence-preflight</code> (5), paired with the 24-file / 14-embedded-digest <code>examples/PROVENANCE.md</code> inventory. Valid receipts record offline software bookkeeping only (<code>authorizes: []</code>).</p>
+
+        <div class="kpi-grid" id="preflightKpis"></div>
+
+        <h3 class="sub-heading">A. Canonical Preflight Receipts (16)</h3>
+        <div class="preset-row" id="preflightFamilyFilters" role="group" aria-label="Filter canonical preflight receipts by family"></div>
+        <div class="table-wrap" tabindex="0" role="region" aria-label="Canonical preflight receipts matrix">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">Family</th>
+                <th scope="col">Target / Chain</th>
+                <th scope="col">Verdict</th>
+                <th scope="col">Tri-State Checks</th>
+                <th scope="col">Pins Verified</th>
+                <th scope="col">Bytes</th>
+                <th scope="col">Receipt SHA-256</th>
+              </tr>
+            </thead>
+            <tbody id="preflightTableBody"></tbody>
+          </table>
+        </div>
+
+        <div class="controls" style="margin-top:12px;">
+          <div class="control">
+            <label for="preflightReceiptSelect">Inspect Per-Check Tri-State Breakdown</label>
+            <select id="preflightReceiptSelect"></select>
+          </div>
+          <div class="control">
+            <label for="preflightChecksDetail">Receipt Checks (<code>pass</code> / <code>fail</code> / <code>not_evaluated</code>)</label>
+            <div class="chip-list" id="preflightChecksDetail" aria-live="polite"></div>
+          </div>
+        </div>
+
+        <h3 class="sub-heading">B. <code>examples/PROVENANCE.md</code> Verified Inventory (24 Files / 14 Embedded Digests)</h3>
+        <div class="preset-row" id="provenanceFilters" role="group" aria-label="Filter PROVENANCE.md file inventory"></div>
+        <div class="table-wrap" tabindex="0" role="region" aria-label="PROVENANCE.md verified file inventory">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">Category</th>
+                <th scope="col">Repo Path</th>
+                <th scope="col">Bytes</th>
+                <th scope="col">Disk SHA-256</th>
+                <th scope="col">Embedded Digests</th>
+                <th scope="col">Status</th>
+              </tr>
+            </thead>
+            <tbody id="provenanceTableBody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="settlements" class="card" aria-labelledby="h-settlements">
+        <h2 id="h-settlements">7. Settlement-001..007 Cross-Generation Ledger</h2>
+        <p class="sub">Read-only progression across all 7 synthetic settlement generations (<code>settlement-contribution/1..2</code> and <code>operations-contribution/1..5</code>): site scope scales <code>1 -&gt; 7 -&gt; 9</code> sites and weekly software/crew bookkeeping scales <code>S0: 3.5 -&gt; 4.5 -&gt; 7.0 h/wk</code> and <code>S3: 1.0 -&gt; 1.5 -&gt; 2.0 h/wk</code>, while every generation keeps <code>BG-001..015 UNRESOLVED</code> and all non-authorization flags active.</p>
+
+        <div class="kpi-grid" id="settlementKpis"></div>
+        <div class="preset-row" id="settlementFilters" role="group" aria-label="Filter settlement generations"></div>
+        <div class="table-wrap" tabindex="0" role="region" aria-label="Settlement-001 through settlement-007 cross-generation ledger">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">Gen</th>
+                <th scope="col">Schema</th>
+                <th scope="col">Site Scope</th>
+                <th scope="col">Tasks / Svcs</th>
+                <th scope="col">S0 Weekly</th>
+                <th scope="col">S3 Crew</th>
+                <th scope="col">Gates &amp; Fail-Closed</th>
+                <th scope="col">Artifact / Companion SHA-256</th>
+              </tr>
+            </thead>
+            <tbody id="settlementTableBody"></tbody>
           </table>
         </div>
       </section>
@@ -1294,17 +1850,17 @@ def render_explorer_html(payload: dict[str, Any] | None = None) -> str:
         }}
       }})();
 
-      // Section 5: Domain Rollup v2 Preview
+      // Section 5: Domain Rollup v2 Preview & Gap-Distribution Contrast
       (function renderRollupV2() {{
         const rv2 = DATA.domain_rollup_v2;
         const kpiHost = document.getElementById("rollupKpis");
+        const skippedReceipts = rv2.receipts.filter(function (r) {{ return r.has_skipped_points; }}).length;
         const kpis = [
           ["Schema", rv2.schema],
           ["Receipts Rolled Up", String(rv2.receipt_count)],
-          ["agriculture-yard", String(rv2.counts_by_target_mode["agriculture-yard"])],
-          ["habitat-site", String(rv2.counts_by_target_mode["habitat-site"])],
-          ["oce-humanoid", String(rv2.counts_by_target_mode["oce-humanoid-work-packages"])],
-          ["humanoid-workspace", String(rv2.counts_by_target_mode["humanoid-workspace"])]
+          ["ag / hab / oce", rv2.counts_by_target_mode["agriculture-yard"] + " / " + rv2.counts_by_target_mode["habitat-site"] + " / " + rv2.counts_by_target_mode["oce-humanoid-work-packages"]],
+          ["humanoid-workspace", String(rv2.counts_by_target_mode["humanoid-workspace"])],
+          ["With Skipped Points", skippedReceipts + " / " + rv2.receipt_count]
         ];
         for (const pair of kpis) {{
           const box = el("div", {{ class: pair[0] === "Schema" ? "kpi kpi-wide" : "kpi" }});
@@ -1315,15 +1871,266 @@ def render_explorer_html(payload: dict[str, Any] | None = None) -> str:
         const tbody = document.getElementById("rollupTableBody");
         for (const r of rv2.receipts) {{
           const tr = el("tr");
-          tr.appendChild(el("td", {{ class: "mono" }}, r.target_mode));
-          tr.appendChild(el("td", {{ class: "mono" }}, r.fixture_id));
+          tr.appendChild(el("td", {{ class: "mono wrap-compact" }}, r.target_mode));
+          tr.appendChild(el("td", {{ class: "mono wrap-compact" }}, r.fixture_id));
           tr.appendChild(el("td", {{ class: "mono" }}, r.fixes));
           tr.appendChild(el("td", {{ class: "mono " + (r.skipped > 0 ? "cell-warn" : "cell-ok") }}, r.skipped));
           tr.appendChild(el("td", {{ class: "mono" }}, r.duration_s));
           tr.appendChild(el("td", {{ class: "mono" }}, String(r.coverage_attached)));
-          tr.appendChild(el("td", {{ class: "mono" }}, r.review_flags.length ? r.review_flags.join(", ") : "none"));
+          tr.appendChild(el("td", {{ class: "mono wrap-compact" }}, r.review_flags.length ? r.review_flags.join(", ") : "none"));
           tbody.appendChild(tr);
         }}
+
+        const gc = rv2.gap_contrast.cases[0];
+        const gs = rv2.gap_contrast.cases[1];
+        const cBody = document.getElementById("gapContrastBody");
+        const contrastRows = [
+          ["Fixture ID", gc.fixture_id, gs.fixture_id, "distinct fixture IDs", "info"],
+          ["Fixes / Skipped", gc.fixes + " fixes / " + gc.skipped + " skipped", gs.fixes + " fixes / " + gs.skipped + " skipped", "identical aggregate counts", "warn"],
+          ["Gap Threshold / Over / Max Gap", gc.gap_threshold_s.toFixed(1) + " s / " + gc.gap_count_over_threshold + " / " + gc.max_inter_fix_gap_s.toFixed(1) + " s", gs.gap_threshold_s.toFixed(1) + " s / " + gs.gap_count_over_threshold + " / " + gs.max_inter_fix_gap_s.toFixed(1) + " s", "identical max_inter_fix_gap_s=3.0 s", "warn"],
+          ["Duration (s)", gc.duration_s.toFixed(1) + " s", gs.duration_s.toFixed(1) + " s", "distinct duration (11.0 s vs 12.0 s)", "info"],
+          ["Evidence / Coverage / GPX SHA-256", gc.evidence_sha256_short + " / " + gc.coverage_sha256_short + " / " + gc.gpx_sha256_short, gs.evidence_sha256_short + " / " + gs.coverage_sha256_short + " / " + gs.gpx_sha256_short, "distinct provenance digests", "info"],
+          ["has_unlocated_skips", String(gc.has_unlocated_skips), String(gs.has_unlocated_skips), "fail-closed: gaps remain unlocated", "danger"],
+          ["Audit & Review Decision", gc.audit_status + " (queued=" + gc.in_review_queue + ", gate=" + gc.resolves_human_gate + ")", gs.audit_status + " (queued=" + gs.in_review_queue + ", gate=" + gs.resolves_human_gate + ")", "fail-closed: stays unconfirmed & queued", "danger"]
+        ];
+        for (const row of contrastRows) {{
+          const tr = el("tr");
+          tr.appendChild(el("th", {{ scope: "row", class: "wrap-compact" }}, row[0]));
+          tr.appendChild(el("td", {{ class: "mono wrap-compact" }}, row[1]));
+          tr.appendChild(el("td", {{ class: "mono wrap-compact" }}, row[2]));
+          const tdNote = el("td", {{ class: "wrap-compact" }});
+          tdNote.appendChild(el("span", {{ class: "badge " + row[4] }}, row[3]));
+          tr.appendChild(tdNote);
+          cBody.appendChild(tr);
+        }}
+      }})();
+
+      // Section 6: Strict Preflight & PROVENANCE.md Integrity Ledger
+      (function renderPreflightLedger() {{
+        const pf = DATA.preflight_ledger;
+        const prov = pf.provenance;
+        const kpiHost = document.getElementById("preflightKpis");
+        const tri = pf.tri_state_totals;
+        const kpis = [
+          ["Canonical Receipts", pf.valid_count + " / " + pf.receipt_count + " valid"],
+          ["Tri-State Checks", tri.pass + " pass / " + tri.fail + " fail / " + tri.not_evaluated + " n/e"],
+          ["Preflight Families", "3 (" + pf.counts_by_family["settlement-preflight"] + " / " + pf.counts_by_family["settlement-preflight-coverage"] + " / " + pf.counts_by_family["evidence-preflight"] + ")"],
+          ["PROVENANCE.md Files", prov.verified_file_count + " / " + prov.file_count + " verified"],
+          ["Embedded Digests", String(prov.embedded_digest_count) + " verified"],
+          ["Authorization", "none (authorizes: [])"]
+        ];
+        for (const pair of kpis) {{
+          const box = el("div", {{ class: "kpi" }});
+          box.appendChild(el("div", {{ class: "k-label" }}, pair[0]));
+          box.appendChild(el("div", {{ class: "k-val" }}, pair[1]));
+          kpiHost.appendChild(box);
+        }}
+
+        const familyButtons = [
+          ["all", "All (" + pf.receipt_count + ")"],
+          ["settlement-preflight", "settlement-preflight (" + pf.counts_by_family["settlement-preflight"] + ")"],
+          ["settlement-preflight-coverage", "settlement-preflight-coverage (" + pf.counts_by_family["settlement-preflight-coverage"] + ")"],
+          ["evidence-preflight", "evidence-preflight (" + pf.counts_by_family["evidence-preflight"] + ")"]
+        ];
+        const filterHost = document.getElementById("preflightFamilyFilters");
+        const tbody = document.getElementById("preflightTableBody");
+        let activeFamily = "all";
+
+        function renderReceiptRows() {{
+          tbody.textContent = "";
+          for (const btn of filterHost.querySelectorAll("button")) {{
+            btn.setAttribute("aria-pressed", String(btn.getAttribute("data-filter") === activeFamily));
+          }}
+          const rows = activeFamily === "all"
+            ? pf.receipts
+            : pf.receipts.filter(function (r) {{ return r.family === activeFamily; }});
+          for (const r of rows) {{
+            const tr = el("tr");
+            tr.appendChild(el("td", {{ class: "mono wrap-compact" }}, r.family));
+            tr.appendChild(el("td", {{ class: "mono wrap-compact" }}, r.target));
+            const tdV = el("td");
+            tdV.appendChild(el("span", {{ class: "badge " + (r.valid ? "ok" : "danger") }}, r.valid ? "valid: true" : "valid: false"));
+            tr.appendChild(tdV);
+            const tdTri = el("td", {{ class: "wrap-compact" }});
+            const stack = el("div", {{ class: "badge-stack" }});
+            stack.appendChild(el("span", {{ class: "badge ok nowrap" }}, "pass:" + r.check_counts.pass));
+            stack.appendChild(el("span", {{ class: "badge nowrap " + (r.check_counts.fail > 0 ? "danger" : "") }}, "fail:" + r.check_counts.fail));
+            stack.appendChild(el("span", {{ class: "badge nowrap " + (r.check_counts.not_evaluated > 0 ? "warn" : "") }}, "n/e:" + r.check_counts.not_evaluated));
+            tdTri.appendChild(stack);
+            tr.appendChild(tdTri);
+            tr.appendChild(el("td", {{ class: "mono wrap-compact" }}, r.pin_counts.summary));
+            tr.appendChild(el("td", {{ class: "mono" }}, r.bytes));
+            tr.appendChild(el("td", {{ class: "mono" }}, r.sha256_short));
+            tbody.appendChild(tr);
+          }}
+        }}
+
+        for (const item of familyButtons) {{
+          const btn = el("button", {{
+            class: "preset-btn",
+            type: "button",
+            "data-filter": item[0],
+            "aria-pressed": String(item[0] === activeFamily)
+          }}, item[1]);
+          btn.addEventListener("click", function () {{
+            activeFamily = item[0];
+            renderReceiptRows();
+          }});
+          filterHost.appendChild(btn);
+        }}
+        renderReceiptRows();
+
+        const recSelect = document.getElementById("preflightReceiptSelect");
+        const checksDetail = document.getElementById("preflightChecksDetail");
+        pf.receipts.forEach(function (r, idx) {{
+          recSelect.appendChild(el("option", {{ value: String(idx) }}, r.family + " / " + r.target));
+        }});
+        function renderCheckBreakdown() {{
+          const rec = pf.receipts[parseInt(recSelect.value, 10)] || pf.receipts[0];
+          checksDetail.textContent = "";
+          for (const key of Object.keys(rec.checks)) {{
+            const state = rec.checks[key];
+            const cls = state === "pass" ? "ok" : (state === "fail" ? "danger" : "warn");
+            checksDetail.appendChild(el("span", {{ class: "badge " + cls }}, key + ": " + state));
+          }}
+        }}
+        recSelect.addEventListener("change", renderCheckBreakdown);
+        renderCheckBreakdown();
+
+        const provWithEmb = prov.files.filter(function (f) {{ return f.embedded_digests.length > 0; }}).length;
+        const provFilterButtons = [
+          ["all", "All Files (" + prov.file_count + ")"],
+          ["non-settlement", "Non-Settlement (" + prov.non_settlement_count + ")"],
+          ["settlement-base-pin", "Settlement Base Pins (" + prov.settlement_base_pin_count + ")"],
+          ["embedded", "With Embedded Digests (" + provWithEmb + ")"]
+        ];
+        const provFilterHost = document.getElementById("provenanceFilters");
+        const provBody = document.getElementById("provenanceTableBody");
+        let activeProvFilter = "all";
+
+        function renderProvenanceRows() {{
+          provBody.textContent = "";
+          for (const btn of provFilterHost.querySelectorAll("button")) {{
+            btn.setAttribute("aria-pressed", String(btn.getAttribute("data-filter") === activeProvFilter));
+          }}
+          const rows = prov.files.filter(function (f) {{
+            if (activeProvFilter === "all") return true;
+            if (activeProvFilter === "embedded") return f.embedded_digests.length > 0;
+            return f.category === activeProvFilter;
+          }});
+          for (const f of rows) {{
+            const tr = el("tr");
+            tr.appendChild(el("td", {{ class: "mono" }}, f.category));
+            tr.appendChild(el("td", {{ class: "mono wrap-compact" }}, f.path));
+            tr.appendChild(el("td", {{ class: "mono" }}, f.bytes));
+            tr.appendChild(el("td", {{ class: "mono" }}, f.sha256_short));
+            const embText = f.embedded_digests.length
+              ? f.embedded_digests.map(function (e) {{ return e.field + "=" + e.sha256_short; }}).join("; ")
+              : "none";
+            tr.appendChild(el("td", {{ class: "mono wrap-compact" }}, embText));
+            const tdSt = el("td");
+            tdSt.appendChild(el("span", {{ class: "badge " + (f.disk_match ? "ok" : "danger") }}, f.disk_match ? "verified" : "mismatch"));
+            tr.appendChild(tdSt);
+            provBody.appendChild(tr);
+          }}
+        }}
+
+        for (const item of provFilterButtons) {{
+          const btn = el("button", {{
+            class: "preset-btn",
+            type: "button",
+            "data-filter": item[0],
+            "aria-pressed": String(item[0] === activeProvFilter)
+          }}, item[1]);
+          btn.addEventListener("click", function () {{
+            activeProvFilter = item[0];
+            renderProvenanceRows();
+          }});
+          provFilterHost.appendChild(btn);
+        }}
+        renderProvenanceRows();
+      }})();
+
+      // Section 7: Settlement-001..007 Cross-Generation Ledger
+      (function renderSettlementLedger() {{
+        const sl = DATA.settlement_ledger;
+        const kpiHost = document.getElementById("settlementKpis");
+        const kpis = [
+          ["Generations", sl.generation_count + " (001..007)"],
+          ["Site Progression", sl.site_scope_progression],
+          ["S0 Software-Only", sl.s0_progression_h_per_week],
+          ["S3 Crew-Judgement", sl.s3_progression_h_per_week],
+          ["BG-001..015 Gates", sl.all_bg_gates_unresolved ? "UNRESOLVED (7/7)" : "CHECK"],
+          ["Fail-Closed Non-Auth", sl.all_fail_closed_non_authorizing ? "7 / 7 verified" : "CHECK"]
+        ];
+        for (const pair of kpis) {{
+          const box = el("div", {{ class: "kpi" }});
+          box.appendChild(el("div", {{ class: "k-label" }}, pair[0]));
+          box.appendChild(el("div", {{ class: "k-val" }}, pair[1]));
+          kpiHost.appendChild(box);
+        }}
+
+        const compCount = sl.generations.filter(function (g) {{ return g.companion !== null; }}).length;
+        const scCount = sl.generations.filter(function (g) {{ return g.family === "settlement-contribution"; }}).length;
+        const ocCount = sl.generations.filter(function (g) {{ return g.family === "operations-contribution"; }}).length;
+        const filterButtons = [
+          ["all", "All Generations (" + sl.generation_count + ")"],
+          ["settlement-contribution", "settlement-contribution (" + scCount + ")"],
+          ["operations-contribution", "operations-contribution (" + ocCount + ")"],
+          ["companion", "With Companion Audits (" + compCount + ")"]
+        ];
+        const filterHost = document.getElementById("settlementFilters");
+        const tbody = document.getElementById("settlementTableBody");
+        let activeFilter = "all";
+
+        function renderRows() {{
+          tbody.textContent = "";
+          for (const btn of filterHost.querySelectorAll("button")) {{
+            btn.setAttribute("aria-pressed", String(btn.getAttribute("data-filter") === activeFilter));
+          }}
+          const rows = sl.generations.filter(function (g) {{
+            if (activeFilter === "all") return true;
+            if (activeFilter === "companion") return g.companion !== null;
+            return g.family === activeFilter;
+          }});
+          for (const g of rows) {{
+            const tr = el("tr");
+            tr.appendChild(el("th", {{ scope: "row", class: "mono" }}, g.generation));
+            tr.appendChild(el("td", {{ class: "mono wrap-compact" }}, g.schema));
+            tr.appendChild(el("td", {{ class: "mono wrap-compact" }}, g.site_scope_label));
+            const workLabel = g.task_count > 0 ? g.task_count + " tasks" : g.service_count + " services";
+            tr.appendChild(el("td", {{ class: "mono" }}, workLabel));
+            tr.appendChild(el("td", {{ class: "mono wrap-compact" }}, g.s0_label));
+            tr.appendChild(el("td", {{ class: "mono wrap-compact" }}, g.s3_label));
+            const tdGate = el("td", {{ class: "wrap-compact" }});
+            const stack = el("div", {{ class: "badge-stack" }});
+            stack.appendChild(el("span", {{ class: "badge danger nowrap" }}, g.bg_gates_unresolved ? "BG-001..015 UNRESOLVED" : "CHECK"));
+            stack.appendChild(el("span", {{ class: "badge warn nowrap" }}, g.gate_count + " gates"));
+            stack.appendChild(el("span", {{ class: "badge info nowrap" }}, g.fail_closed_non_authorizing ? "non-auth" : "CHECK"));
+            tdGate.appendChild(stack);
+            tr.appendChild(tdGate);
+            const shaText = g.companion
+              ? g.artifact_sha256_short + " + " + g.companion.kind + ":" + g.companion.sha256_short
+              : g.artifact_sha256_short;
+            tr.appendChild(el("td", {{ class: "mono wrap-compact" }}, shaText));
+            tbody.appendChild(tr);
+          }}
+        }}
+
+        for (const item of filterButtons) {{
+          const btn = el("button", {{
+            class: "preset-btn",
+            type: "button",
+            "data-filter": item[0],
+            "aria-pressed": String(item[0] === activeFilter)
+          }}, item[1]);
+          btn.addEventListener("click", function () {{
+            activeFilter = item[0];
+            renderRows();
+          }});
+          filterHost.appendChild(btn);
+        }}
+        renderRows();
       }})();
     }})();
   </script>
@@ -1332,10 +2139,66 @@ def render_explorer_html(payload: dict[str, Any] | None = None) -> str:
 """
 
 
+def _validate_parent_dirs(path: Path, *, allow_missing: bool) -> bool:
+    """Walk parent components top-down via lstat, rejecting symlinks and non-directories.
+
+    Returns ``True`` when every parent exists as a real non-symlink directory, or
+    ``False`` when ``allow_missing`` is True and an uncreated tail directory was hit
+    after validating every existing ancestor above it.
+    """
+    for parent in reversed(Path(path).parents):
+        try:
+            parent_stat = os.lstat(parent)
+        except FileNotFoundError as exc:
+            if allow_missing:
+                return False
+            raise ValueError("explorer output parent directory does not exist") from exc
+        except OSError as exc:
+            raise ValueError("explorer output parent directory is not accessible") from exc
+        if stat.S_ISLNK(parent_stat.st_mode):
+            raise ValueError(
+                "explorer output path must be a regular non-symlink file (symlinked parent component)"
+            )
+        if not stat.S_ISDIR(parent_stat.st_mode):
+            raise ValueError("explorer output parent path must be a directory")
+    return True
+
+
+def _fsync_directory(parent: Path) -> None:
+    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
+    try:
+        descriptor = os.open(parent, flags)
+    except OSError:
+        return
+    try:
+        os.fsync(descriptor)
+    except OSError:
+        pass
+    finally:
+        try:
+            os.close(descriptor)
+        except OSError:
+            pass
+
+
 def _write_html_file(path: Path, html_text: str) -> bytes:
     encoded = html_text.encode("utf-8")
     if len(encoded) > MAX_HTML_BYTES:
         raise ValueError(f"explorer HTML exceeds the {MAX_HTML_BYTES}-byte limit")
+    path = Path(path)
+    parents_exist = _validate_parent_dirs(path, allow_missing=True)
+    if parents_exist:
+        try:
+            st = os.lstat(path)
+        except FileNotFoundError:
+            st = None
+        except OSError as exc:
+            raise ValueError("explorer output path is not accessible") from exc
+        if st is not None:
+            if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+                raise ValueError("explorer output path must be a regular non-symlink file")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    _validate_parent_dirs(path, allow_missing=False)
     try:
         st = os.lstat(path)
     except FileNotFoundError:
@@ -1345,34 +2208,60 @@ def _write_html_file(path: Path, html_text: str) -> bytes:
     if st is not None:
         if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
             raise ValueError("explorer output path must be a regular non-symlink file")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    flags = (
-        os.O_WRONLY
-        | os.O_CREAT
-        | os.O_TRUNC
-        | getattr(os, "O_NOFOLLOW", 0)
-        | getattr(os, "O_NONBLOCK", 0)
-    )
+    mode = stat.S_IMODE(st.st_mode) if st is not None else 0o644
+
     try:
-        descriptor = os.open(path, flags, 0o644)
+        descriptor, tmp_name = tempfile.mkstemp(
+            dir=path.parent, prefix=f".{path.name}.", suffix=".tmp"
+        )
     except OSError as exc:
-        raise ValueError("explorer output path could not be opened safely") from exc
+        raise ValueError("explorer output temporary file could not be created safely") from exc
+    tmp_path = Path(tmp_name)
+    closed = False
     try:
-        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
-            raise ValueError("explorer output path must be a regular file")
+        fchmod = getattr(os, "fchmod", None)
+        if fchmod is not None:
+            fchmod(descriptor, mode)
+        else:
+            os.chmod(tmp_path, mode)
         view = memoryview(encoded)
         while view:
             written = os.write(descriptor, view)
             if written <= 0:
                 raise ValueError("explorer HTML write made no progress")
             view = view[written:]
-    finally:
+        os.fsync(descriptor)
         os.close(descriptor)
+        closed = True
+        try:
+            pre_replace = os.lstat(path)
+        except FileNotFoundError:
+            pre_replace = None
+        if pre_replace is not None and (
+            stat.S_ISLNK(pre_replace.st_mode) or not stat.S_ISREG(pre_replace.st_mode)
+        ):
+            raise ValueError("explorer output path must be a regular non-symlink file")
+        os.replace(tmp_path, path)
+    except BaseException:
+        if not closed:
+            try:
+                os.close(descriptor)
+            except OSError:
+                pass
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+        raise
+    _fsync_directory(path.parent)
     return encoded
 
 
 def _read_existing_html_file(path: Path) -> bytes | None:
     """Safely read an existing regular non-symlink HTML file with strict non-blocking bounds."""
+    path = Path(path)
+    if not _validate_parent_dirs(path, allow_missing=True):
+        return None
     try:
         st = os.lstat(path)
     except FileNotFoundError:

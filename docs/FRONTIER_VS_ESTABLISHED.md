@@ -111,6 +111,53 @@ This remains synthetic offline bookkeeping. The frontier below is unchanged:
 evidence-preflight receipts do not fly hardware, establish survey control,
 resolve any `BG-001..015` gate, or substitute for human review.
 
+## Update 2026-12-13 (Wave 2): direct-CLI strict I/O parity and offline Explorer v2
+
+On wave branch `agy/explorer-strict-io-001` (stacked on `agy/evidence-preflight-001`
+`4da4189`; `origin/main` untouched), agent-run offline checks established only
+that direct-CLI strict I/O parity across unpinned modules and the expanded 7-section
+offline HTML explorer reproduce deterministically without mutating any of the 82
+immutable files:
+
+- `oce_evidence.read_json_file()` now routes through `strict_inputs.read_regular_file()`
+  and `strict_inputs.parse_strict_json()` with an explicit `StrictInputError.kind`
+  translator preserving all legacy `ValueError` diagnostics while extending
+  parent-symlink rejection, structural work caps, and portable Python 3.9
+  `>4300`-digit integer rejection to all 5 pinned callers and 5 unpinned callers.
+- `settlement_006_dispatch_audit.py` and `settlement_007_dispatch_audit.py` route
+  all direct file reads through `strict_inputs.py` while preserving symlink
+  diagnostics and byte-identical emitted audit JSONs; `domain_rollup_v2.py`,
+  `sensitivity_sweep.py`, and `build_explorer.py` enforce pre-write/pre-`mkdir`
+  `os.lstat` parent-symlink validation, and `build_explorer.py` uses atomic
+  `mkstemp` + `fsync` + `os.replace` writes.
+- Regenerated `docs/index.html` (`152,541` bytes,
+  `sha256=ce5afd9901022144582e0838bfa138f2f9e340221baa26633375db876f6bfa4c`,
+  strict `default-src 'none'` CSP, zero external URLs/CDNs) adds the `gap-cluster`
+  (`11.0 s`) vs `gap-spread` (`12.0 s`) contrast to Section 5 (`receipt_count: 5`),
+  Section 6 (read-only filterable ledger of all 16 canonical preflight receipts
+  and the 24-file / 14-embedded-digest `examples/PROVENANCE.md` inventory with
+  per-check tri-state inspector), and Section 7 (read-only `settlement-001..007`
+  cross-generation ledger).
+- Offline headless Chromium check (Chromium 1247) against
+  `file://.../docs/index.html` at `1280x900` and `390x844` in light and dark modes
+  verified `0` console errors, `0` page errors, `0` non-`file://` requests, `0` SVG
+  text overlaps or viewBox clips across all fixtures/presets/16 storm checkpoints,
+  `0 px` viewport horizontal overflow at both viewports, `0 px` horizontal overflow
+  across all 10 data tables at `1280x900` desktop, and working interactive filters,
+  inspector dropdowns, and `<meta name="color-scheme">` theme sync across all 7
+  sections.
+- Full verification across Python `3.9.18`, `3.11.18`, `3.12.16`, and `3.13.18`
+  passed **425/425 tests** (`unittest discover -v`), Node `v24.18.1` `test_explorer`
+  JS-vs-Python parity, all 12 CLI gates (`py_compile`, 3 preflight checks, 5
+  settlement contribution checks, 2 dispatch-audit checks, `build_explorer.py --check`),
+  Python 3.9 AST audit across all 51 `.py` files, and **82/82 immutable files**
+  (plus `strict_inputs.py`) verified byte-identical via SHA-256.
+
+This remains synthetic offline bookkeeping. The frontier below is unchanged:
+neither direct-CLI strict I/O hardening nor Explorer v2 authorizes flight,
+hardware, survey control, site approval, or closure of any `BG-001..015` gate,
+and owner review remains pending.
+
 ## Frontier / not established
 
 - **Flight, hardware, and physical operations:** No aircraft, drone, free-flyer, battery pack, ground control station, or robot is controlled, built, flown, or physically validated (`controls_flight: false`, `controls_robot: false`, `physical_flight_ready: false`, `physical_operation_authorized: false`).

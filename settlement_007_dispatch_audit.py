@@ -53,6 +53,7 @@ from typing import Any
 import audit
 import settlement_007_contract as s7
 import settlement_multisite as sm
+import strict_inputs
 
 REPO_ROOT = Path(__file__).resolve().parent
 REPO_NAME = "aerial-workload-study"
@@ -265,10 +266,32 @@ def _reject_symlink_path(path: Path, *, action: str) -> None:
         raise s7.ContractError(f"refusing to {action} through symlink path: {path}")
 
 
+def _read_regular_bytes(path: Path, *, max_bytes: int, label: str) -> bytes:
+    """Read a bounded regular file via strict_inputs while preserving symlink diagnostics."""
+    try:
+        return strict_inputs.read_regular_file(path, max_bytes=max_bytes, label=label)
+    except strict_inputs.StrictInputError as exc:
+        if exc.kind in (strict_inputs.KIND_SYMLINK, strict_inputs.KIND_SYMLINK_PARENT):
+            raise s7.ContractError(f"refusing to read through symlink path: {path}") from exc
+        raise s7.ContractError(str(exc)) from exc
+
+
+def _load_strict_json_file(
+    path: Path, *, max_bytes: int = strict_inputs.MAX_INPUT_BYTES, label: str
+) -> tuple[Any, bytes]:
+    raw = _read_regular_bytes(path, max_bytes=max_bytes, label=label)
+    try:
+        parsed = strict_inputs.parse_strict_json(raw, path, max_bytes=max_bytes)
+    except strict_inputs.StrictInputError as exc:
+        raise s7.ContractError(str(exc)) from exc
+    return parsed, raw
+
+
 def verify_vendored_contract_pin(path: Path = VENDORED_CONTRACT_PATH) -> str:
     """Verify byte length and SHA-256 digest of vendored ``settlement_007_contract.py``."""
-    _reject_symlink_path(path, action="read")
-    raw = path.read_bytes()
+    raw = _read_regular_bytes(
+        path, max_bytes=strict_inputs.MAX_PIN_BYTES, label="vendored contract"
+    )
     actual_sha = s7.sha256_bytes(raw)
     if len(raw) != PINNED_CONTRACT_BYTES:
         raise s7.ContractError(
@@ -289,12 +312,19 @@ def load_pinned_scenario(
     expected_sha256: str | None = PINNED_SCENARIO_SHA256,
 ) -> tuple[dict[str, Any], str]:
     """Load, validate, and optionally SHA-256-pin ``examples/settlement-007/scenario.json``."""
-    _reject_symlink_path(scenario_path, action="read")
-    raw = scenario_path.read_bytes()
+    raw = _read_regular_bytes(
+        scenario_path, max_bytes=strict_inputs.MAX_INPUT_BYTES, label="scenario"
+    )
     if expected_sha256 is not None and len(raw) != PINNED_SCENARIO_BYTES:
         raise s7.ContractError(
             f"scenario byte-length mismatch: expected {PINNED_SCENARIO_BYTES}, got {len(raw)}"
         )
+    try:
+        strict_inputs.parse_strict_json(
+            raw, scenario_path, max_bytes=strict_inputs.MAX_INPUT_BYTES
+        )
+    except strict_inputs.StrictInputError as exc:
+        raise s7.ContractError(str(exc)) from exc
     scenario, scenario_sha = s7.load_scenario(scenario_path)
     if expected_sha256 is not None and scenario_sha != expected_sha256:
         raise s7.ContractError(
@@ -420,8 +450,9 @@ def check_window_contained(
 
 def _verify_multisite_orbital_citation(multisite_path: Path) -> dict[str, Any]:
     """Verify ``settlement_multisite.py`` lines 645-679 contain the orbital-station block."""
-    _reject_symlink_path(multisite_path, action="read")
-    raw = multisite_path.read_bytes()
+    raw = _read_regular_bytes(
+        multisite_path, max_bytes=strict_inputs.MAX_PIN_BYTES, label="multisite script"
+    )
     lines = raw.decode("utf-8").splitlines()
     if len(lines) < ORBITAL_MULTISITE_LINE_END:
         raise s7.ContractError(
@@ -573,8 +604,7 @@ def _build_72h_multiday_handoffs_document(
 
 def _audit_3day_post_storm_recovery(handoffs_path: Path) -> dict[str, Any]:
     """Run 3-day consecutive post-storm recovery replay via unmodified ``audit.audit_document``."""
-    _reject_symlink_path(handoffs_path, action="read")
-    handoffs_obj, raw = s7.load_strict_json(handoffs_path)
+    handoffs_obj, raw = _load_strict_json_file(handoffs_path, label="handoffs fixture")
     handoffs_sha = s7.sha256_bytes(raw)
     if handoffs_sha != PINNED_HANDOFFS_SHA256:
         raise s7.ContractError(
@@ -868,11 +898,9 @@ def _audit_16orbit_leo_schedule(
 ) -> dict[str, Any]:
     """Audit 16-orbit/day 90-min LEO (54 min sunlit / 36 min eclipse) free-flyer & S0
     telemetry downlink schedule bridged against the coarse 6h orbital fixture."""
-    _reject_symlink_path(orbital_fixture_path, action="read")
+    doc, _ = _load_strict_json_file(orbital_fixture_path, label="orbital fixture")
     orbital_summary = sm.load_orbital_fixture_summary(orbital_fixture_path)
     citation = _verify_multisite_orbital_citation(multisite_path)
-
-    doc, _ = s7.load_strict_json(orbital_fixture_path)
     entry = doc["scenarios"][0]
     step_hours = int(entry["step_hours"])
     step_minutes = step_hours * 60
@@ -1329,8 +1357,9 @@ def _cmd_check(args: argparse.Namespace) -> int:
             Path(args.multisite_script),
         )
         rebuilt_bytes = s7.canonical_json_bytes(rebuilt)
-        _reject_symlink_path(audit_path, action="read")
-        committed_obj, committed_bytes = s7.load_strict_json(audit_path)
+        committed_obj, committed_bytes = _load_strict_json_file(
+            audit_path, label="dispatch audit"
+        )
     except (OSError, ValueError, s7.ContractError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2

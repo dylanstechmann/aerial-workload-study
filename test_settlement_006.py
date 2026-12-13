@@ -366,6 +366,69 @@ class Settlement006Tests(unittest.TestCase):
             self.assertIn("symlink", proc.stderr.lower())
             self.assertNotIn("Traceback", proc.stderr)
 
+    def test_dispatch_audit_strict_io_rejects_symlinks_fifo_dir_and_big_int(self):
+        import os
+
+        script = ROOT / "settlement_006_dispatch_audit.py"
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+
+            # Symlinked audit file & symlinked parent rejected with legacy symlink diagnostic
+            audit_link = tmp_dir / "audit-link.json"
+            os.symlink(DISPATCH_AUDIT_PATH, audit_link)
+            proc_link = subprocess.run(
+                [sys.executable, "-B", str(script), "check", "--file", str(audit_link)],
+                cwd=ROOT, capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(proc_link.returncode, 2)
+            self.assertIn("symlink", proc_link.stderr.lower())
+            self.assertNotIn("Traceback", proc_link.stderr)
+
+            real_sub = tmp_dir / "real-sub"
+            real_sub.mkdir()
+            (real_sub / "scenario.json").write_bytes(SCENARIO_PATH.read_bytes())
+            parent_link = tmp_dir / "parent-link"
+            os.symlink(real_sub, parent_link)
+            proc_parent = subprocess.run(
+                [
+                    sys.executable, "-B", str(script), "check",
+                    "--scenario", str(parent_link / "scenario.json"),
+                ],
+                cwd=ROOT, capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(proc_parent.returncode, 2)
+            self.assertIn("symlink", proc_parent.stderr.lower())
+            self.assertNotIn("Traceback", proc_parent.stderr)
+
+            # Directory & FIFO rejected without blocking
+            proc_dir = subprocess.run(
+                [sys.executable, "-B", str(script), "check", "--file", str(real_sub)],
+                cwd=ROOT, capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(proc_dir.returncode, 2)
+            self.assertIn("regular file", proc_dir.stderr.lower())
+
+            if hasattr(os, "mkfifo"):
+                fifo = tmp_dir / "pipe.json"
+                os.mkfifo(fifo)
+                proc_fifo = subprocess.run(
+                    [sys.executable, "-B", str(script), "check", "--file", str(fifo)],
+                    cwd=ROOT, capture_output=True, text=True, check=False, timeout=5,
+                )
+                self.assertEqual(proc_fifo.returncode, 2)
+                self.assertIn("regular file", proc_fifo.stderr.lower())
+
+            # Portable >4300-digit integer rejected on Python 3.9-3.13
+            big_int = tmp_dir / "big-int.json"
+            big_int.write_text('{"n": ' + ("9" * 4301) + "}", encoding="utf-8")
+            proc_big = subprocess.run(
+                [sys.executable, "-B", str(script), "check", "--file", str(big_int)],
+                cwd=ROOT, capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(proc_big.returncode, 2)
+            self.assertIn("4300", proc_big.stderr)
+            self.assertNotIn("Traceback", proc_big.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
