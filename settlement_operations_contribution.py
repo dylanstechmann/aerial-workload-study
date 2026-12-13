@@ -27,7 +27,9 @@ import sys
 from typing import Any
 
 import audit
+import safe_outputs
 import settlement_operations as so
+import strict_inputs
 
 
 REPO_ROOT = Path(__file__).resolve().parent
@@ -39,6 +41,7 @@ DEFAULT_HANDOFFS_PATH = REPO_ROOT / "handoffs.json"
 DEFAULT_CONTRIBUTION_OUT_PATH = (
     REPO_ROOT / "examples" / "settlement-003" / "operations-contribution.json"
 )
+VENDORED_VALIDATOR_PATH = REPO_ROOT / "settlement_operations.py"
 
 PINNED_SCENARIO_BYTES = 11221
 PINNED_SCENARIO_SHA256 = (
@@ -85,9 +88,73 @@ HUMAN_REVIEW_HOURS_PER_WEEK = Decimal("1")
 BASELINE_AUDIT_AS_OF_MINUTE = 60
 
 
-def _reject_symlink_path(path: Path, *, action: str) -> None:
-    if path.is_symlink() or any(parent.is_symlink() for parent in path.parents):
-        raise so.OperationsError(f"refusing to {action} through symlink path: {path}")
+def _read_regular_bytes(path: Path, *, max_bytes: int, label: str) -> bytes:
+    """Read a bounded regular file via strict_inputs while preserving symlink diagnostics."""
+    try:
+        return strict_inputs.read_regular_file(path, max_bytes=max_bytes, label=label)
+    except strict_inputs.StrictInputError as exc:
+        if exc.kind in (strict_inputs.KIND_SYMLINK, strict_inputs.KIND_SYMLINK_PARENT):
+            raise so.OperationsError(f"refusing to read through symlink path: {path}") from exc
+        raise so.OperationsError(str(exc)) from exc
+
+
+def _load_strict_json_file(
+    path: Path, *, max_bytes: int = strict_inputs.MAX_INPUT_BYTES, label: str
+) -> tuple[Any, bytes]:
+    raw = _read_regular_bytes(path, max_bytes=max_bytes, label=label)
+    try:
+        parsed = strict_inputs.parse_strict_json(raw, path, max_bytes=max_bytes)
+    except strict_inputs.StrictInputError as exc:
+        raise so.OperationsError(str(exc)) from exc
+    return parsed, raw
+
+
+def _write_json_out(out_path: Path, obj: Any) -> int:
+    """Atomically write canonical JSON to a regular non-symlink output path."""
+    out_path = Path(out_path)
+    try:
+        payload = so.canonical_json_bytes(obj)
+        safe_outputs.write_atomic_bytes(
+            out_path,
+            payload,
+            max_bytes=strict_inputs.MAX_INPUT_BYTES,
+            label="settlement-003 contribution output",
+            create_parents=True,
+            fsync=True,
+        )
+    except safe_outputs.SafeOutputError as exc:
+        if exc.kind in (safe_outputs.KIND_SYMLINK, safe_outputs.KIND_SYMLINK_PARENT):
+            msg = f"refusing to write through symlink path: {out_path}"
+        elif exc.kind in (safe_outputs.KIND_NOT_REGULAR, safe_outputs.KIND_INVALID_PATH):
+            msg = f"refusing to write to non-regular file path: {out_path}"
+        else:
+            msg = str(exc)
+        print(f"ERROR: {msg}", file=sys.stderr)
+        return 2
+    except (OSError, so.OperationsError) as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+    print(f"Wrote {out_path} ({len(payload)} bytes, sha256={so.sha256_bytes(payload)})")
+    return 0
+
+
+def verify_vendored_validator_pin(path: Path = VENDORED_VALIDATOR_PATH) -> str:
+    """Verify byte length and SHA-256 digest of vendored ``settlement_operations.py``."""
+    raw = _read_regular_bytes(
+        path, max_bytes=strict_inputs.MAX_PIN_BYTES, label="vendored settlement_operations.py"
+    )
+    actual_sha = so.sha256_bytes(raw)
+    if len(raw) != PINNED_VALIDATOR_BYTES:
+        raise so.OperationsError(
+            f"{path}: vendored validator byte-length mismatch "
+            f"(expected {PINNED_VALIDATOR_BYTES}, got {len(raw)})"
+        )
+    if actual_sha != PINNED_VALIDATOR_SHA256:
+        raise so.OperationsError(
+            f"{path}: vendored validator SHA-256 mismatch "
+            f"(expected {PINNED_VALIDATOR_SHA256}, got {actual_sha})"
+        )
+    return actual_sha
 
 
 def load_pinned_scenario(
@@ -96,8 +163,11 @@ def load_pinned_scenario(
     expected_sha256: str | None = PINNED_SCENARIO_SHA256,
 ) -> tuple[dict[str, Any], str]:
     """Load, validate, and optionally SHA-256-pin settlement-003 scenario.json."""
-    _reject_symlink_path(scenario_path, action="read")
-    scenario, scenario_sha = so.load_scenario(scenario_path)
+    scenario, raw = _load_strict_json_file(scenario_path, label="settlement-003 scenario")
+    errors = so.validate_scenario(scenario)
+    if errors:
+        raise so.OperationsError(f"invalid scenario {scenario_path}: " + "; ".join(errors))
+    scenario_sha = so.sha256_bytes(raw)
     if expected_sha256 is not None and scenario_sha != expected_sha256:
         raise so.OperationsError(
             f"scenario SHA-256 mismatch: expected {expected_sha256}, got {scenario_sha}"
@@ -107,8 +177,11 @@ def load_pinned_scenario(
 
 def _audit_baseline_handoffs(handoffs_path: Path) -> tuple[int, int]:
     """Validate and audit handoffs.json at minute 60, returning (job_count, queued_count)."""
-    _reject_symlink_path(handoffs_path, action="read")
-    handoffs_obj, _ = so.load_strict_json(handoffs_path)
+    handoffs_obj, raw = _load_strict_json_file(handoffs_path, label="handoffs fixture")
+    if so.sha256_bytes(raw) != PINNED_HANDOFFS_SHA256:
+        raise so.OperationsError(
+            f"{handoffs_path}: handoffs.json SHA-256 mismatch (must remain untouched)"
+        )
     reports = audit.audit_document(handoffs_obj, as_of=BASELINE_AUDIT_AS_OF_MINUTE)
     job_count = sum(int(entry["job_count"]) for entry in reports)
     queued_count = sum(len(entry["review_queue"]) for entry in reports)
@@ -255,7 +328,7 @@ def _cmd_emit_settlement_003(args: argparse.Namespace) -> int:
             repo_root=REPO_ROOT,
         )
         if args.out is not None:
-            return so._write_json_out(Path(args.out), contribution)
+            return _write_json_out(Path(args.out), contribution)
         sys.stdout.write(so.canonical_json(contribution))
     except (OSError, ValueError, so.OperationsError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
@@ -270,8 +343,9 @@ def _cmd_validate(args: argparse.Namespace) -> int:
             Path(args.scenario), expected_sha256=expected_sha
         )
         contrib_path = Path(args.contribution)
-        _reject_symlink_path(contrib_path, action="read")
-        obj, _ = so.load_strict_json(contrib_path)
+        obj, _ = _load_strict_json_file(
+            contrib_path, label="settlement-003 contribution"
+        )
     except (OSError, ValueError, so.OperationsError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
@@ -295,13 +369,15 @@ def _cmd_check(args: argparse.Namespace) -> int:
     contrib_path = Path(args.contribution)
     repo_root = Path(args.repo_root)
     try:
+        verify_vendored_validator_pin()
         scenario, scenario_sha = load_pinned_scenario(scenario_path)
         rebuilt = build_operations_contribution(
             scenario_path, handoffs_path, repo_root=repo_root
         )
         rebuilt_bytes = so.canonical_json_bytes(rebuilt)
-        _reject_symlink_path(contrib_path, action="read")
-        committed_obj, committed_bytes = so.load_strict_json(contrib_path)
+        committed_obj, committed_bytes = _load_strict_json_file(
+            contrib_path, label="settlement-003 contribution"
+        )
     except (OSError, ValueError, so.OperationsError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2

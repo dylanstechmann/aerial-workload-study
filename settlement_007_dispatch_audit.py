@@ -46,14 +46,12 @@ import argparse
 from datetime import datetime, timezone
 from decimal import Decimal, ROUND_HALF_EVEN
 from fractions import Fraction
-import os
 from pathlib import Path
-import stat
 import sys
-import tempfile
 from typing import Any
 
 import audit
+import safe_outputs
 import settlement_007_contract as s7
 import settlement_multisite as sm
 import strict_inputs
@@ -264,150 +262,28 @@ def _fmt_pct_4dp(ratio: Fraction) -> str:
     return s7.fmt_decimal(pct)
 
 
-def _default_file_mode() -> int:
-    umask = os.umask(0o077)
-    os.umask(umask)
-    return 0o644 & ~umask
-
-
-def _fsync_directory(parent: Path) -> None:
-    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
-    try:
-        descriptor = os.open(parent, flags)
-    except OSError:
-        return
-    try:
-        os.fsync(descriptor)
-    except OSError:
-        pass
-    finally:
-        try:
-            os.close(descriptor)
-        except OSError:
-            pass
-
-
-def _ensure_safe_output_parent_dirs(out_path: Path) -> None:
-    """Validate existing parent components via lstat and create missing tail dirs safely."""
-    parents_top_down = list(reversed(out_path.parents))
-    for idx, parent in enumerate(parents_top_down):
-        try:
-            parent_stat = os.lstat(parent)
-        except FileNotFoundError as exc:
-            if any(rem.name == ".." for rem in parents_top_down[idx:]):
-                raise s7.ContractError(
-                    f"refusing to traverse '..' after a missing directory in output path: {out_path}"
-                ) from exc
-            for rem in parents_top_down[idx:]:
-                try:
-                    os.mkdir(rem)
-                except FileExistsError:
-                    rem_stat = os.lstat(rem)
-                    if stat.S_ISLNK(rem_stat.st_mode):
-                        raise s7.ContractError(
-                            f"refusing to write through symlink path: {out_path}"
-                        ) from None
-                    if not stat.S_ISDIR(rem_stat.st_mode):
-                        raise s7.ContractError(
-                            f"refusing to write under non-directory parent: {rem}"
-                        ) from None
-                except OSError as mkdir_exc:
-                    raise s7.ContractError(
-                        f"could not create output parent directory safely: {rem}"
-                    ) from mkdir_exc
-            break
-        except OSError as exc:
-            raise s7.ContractError(f"output parent directory is not accessible: {parent}") from exc
-        if stat.S_ISLNK(parent_stat.st_mode):
-            raise s7.ContractError(f"refusing to write through symlink path: {out_path}")
-        if not stat.S_ISDIR(parent_stat.st_mode):
-            raise s7.ContractError(f"refusing to write under non-directory parent: {parent}")
-
-    for parent in parents_top_down:
-        try:
-            parent_stat = os.lstat(parent)
-        except OSError as exc:
-            raise s7.ContractError(f"output parent directory is not accessible: {parent}") from exc
-        if stat.S_ISLNK(parent_stat.st_mode):
-            raise s7.ContractError(f"refusing to write through symlink path: {out_path}")
-        if not stat.S_ISDIR(parent_stat.st_mode):
-            raise s7.ContractError(f"refusing to write under non-directory parent: {parent}")
-
-
 def _write_json_out(out_path: Path, obj: Any) -> int:
     """Atomically write canonical JSON to a regular non-symlink output path."""
     out_path = Path(out_path)
     try:
-        if out_path.name in ("", ".", ".."):
-            raise s7.ContractError(f"refusing to write to non-regular file path: {out_path}")
-        _ensure_safe_output_parent_dirs(out_path)
-        try:
-            existing = os.lstat(out_path)
-        except FileNotFoundError:
-            existing = None
-        except OSError as exc:
-            raise s7.ContractError(f"output path is not accessible: {out_path}") from exc
-        if existing is not None:
-            if stat.S_ISLNK(existing.st_mode):
-                raise s7.ContractError(f"refusing to write through symlink path: {out_path}")
-            if not stat.S_ISREG(existing.st_mode):
-                raise s7.ContractError(
-                    f"refusing to write to non-regular file path: {out_path}"
-                )
-            mode = stat.S_IMODE(existing.st_mode)
-        else:
-            mode = _default_file_mode()
-
         payload = s7.canonical_json_bytes(obj)
-        if len(payload) > strict_inputs.MAX_INPUT_BYTES:
-            raise s7.ContractError(
-                f"output exceeds {strict_inputs.MAX_INPUT_BYTES}-byte limit: {len(payload)}"
-            )
-
-        descriptor, tmp_name = tempfile.mkstemp(
-            dir=out_path.parent, prefix=f".{out_path.name}.", suffix=".tmp"
+        safe_outputs.write_atomic_bytes(
+            out_path,
+            payload,
+            max_bytes=strict_inputs.MAX_INPUT_BYTES,
+            label="settlement-007 JSON output",
+            create_parents=True,
+            fsync=True,
         )
-        tmp_path = Path(tmp_name)
-        closed = False
-        try:
-            view = memoryview(payload)
-            while view:
-                written = os.write(descriptor, view)
-                if written <= 0:
-                    raise s7.ContractError(f"output write made no progress: {out_path}")
-                view = view[written:]
-            fchmod = getattr(os, "fchmod", None)
-            if fchmod is not None:
-                fchmod(descriptor, mode)
-            else:
-                os.chmod(tmp_path, mode)
-            os.fsync(descriptor)
-            os.close(descriptor)
-            closed = True
-            try:
-                pre_replace = os.lstat(out_path)
-            except FileNotFoundError:
-                pre_replace = None
-            if pre_replace is not None:
-                if stat.S_ISLNK(pre_replace.st_mode):
-                    raise s7.ContractError(f"refusing to write through symlink path: {out_path}")
-                if not stat.S_ISREG(pre_replace.st_mode):
-                    raise s7.ContractError(
-                        f"refusing to write to non-regular file path: {out_path}"
-                    )
-            os.replace(tmp_path, out_path)
-        except BaseException:
-            if not closed:
-                try:
-                    os.close(descriptor)
-                except OSError:
-                    pass
-            try:
-                os.unlink(tmp_path)
-            except OSError:
-                pass
-            raise
-        _fsync_directory(out_path.parent)
+    except safe_outputs.SafeOutputError as exc:
+        if exc.kind in (safe_outputs.KIND_SYMLINK, safe_outputs.KIND_SYMLINK_PARENT):
+            msg = f"refusing to write through symlink path: {out_path}"
+        elif exc.kind in (safe_outputs.KIND_NOT_REGULAR, safe_outputs.KIND_INVALID_PATH):
+            msg = f"refusing to write to non-regular file path: {out_path}"
+        else:
+            msg = str(exc)
+        print(f"ERROR: {msg}", file=sys.stderr)
+        return 2
     except (OSError, s7.ContractError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
@@ -469,12 +345,17 @@ def load_pinned_scenario(
             f"scenario byte-length mismatch: expected {PINNED_SCENARIO_BYTES}, got {len(raw)}"
         )
     try:
-        strict_inputs.parse_strict_json(
+        scenario = strict_inputs.parse_strict_json(
             raw, scenario_path, max_bytes=strict_inputs.MAX_INPUT_BYTES
         )
     except strict_inputs.StrictInputError as exc:
         raise s7.ContractError(str(exc)) from exc
-    scenario, scenario_sha = s7.load_scenario(scenario_path)
+    errors = s7.validate_scenario(scenario, raise_on_error=False)
+    if errors:
+        raise s7.ContractError(
+            f"invalid scenario {scenario_path}: " + "; ".join(errors), errors=errors
+        )
+    scenario_sha = s7.sha256_bytes(raw)
     if expected_sha256 is not None and scenario_sha != expected_sha256:
         raise s7.ContractError(
             f"scenario SHA-256 mismatch: expected {expected_sha256}, got {scenario_sha}"

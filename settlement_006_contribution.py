@@ -104,11 +104,6 @@ MULTISITE_DISPATCH_CHARGING_SPARES_HOURS_PER_WEEK = Decimal("1")
 BASELINE_AUDIT_AS_OF_MINUTE = 60
 
 
-def _reject_symlink_path(path: Path, *, action: str) -> None:
-    if path.is_symlink() or any(parent.is_symlink() for parent in path.parents):
-        raise s6.ContractError(f"refusing to {action} through symlink path: {path}")
-
-
 def load_pinned_scenario(
     scenario_path: Path = DEFAULT_SCENARIO_PATH,
     *,
@@ -120,8 +115,7 @@ def load_pinned_scenario(
 
 def _audit_baseline_handoffs(handoffs_path: Path) -> tuple[int, int]:
     """Validate and audit handoffs.json at minute 60, returning (job_count, queued_count)."""
-    _reject_symlink_path(handoffs_path, action="read")
-    handoffs_obj, raw = s6.load_strict_json(handoffs_path)
+    handoffs_obj, raw = da._load_strict_json_file(handoffs_path, label="handoffs fixture")
     if s6.sha256_bytes(raw) != PINNED_HANDOFFS_SHA256:
         raise s6.ContractError(
             f"{handoffs_path}: handoffs.json SHA-256 mismatch (must remain untouched)"
@@ -403,7 +397,7 @@ def _cmd_emit_settlement_006(args: argparse.Namespace) -> int:
             repo_root=REPO_ROOT,
         )
         if args.out is not None:
-            return s6._write_json_out(Path(args.out), contribution)
+            return da._write_json_out(Path(args.out), contribution)
         sys.stdout.write(s6.canonical_json(contribution))
     except (OSError, ValueError, s6.ContractError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
@@ -418,8 +412,9 @@ def _cmd_validate(args: argparse.Namespace) -> int:
             Path(args.scenario), expected_sha256=expected_sha
         )
         contrib_path = Path(args.contribution)
-        _reject_symlink_path(contrib_path, action="read")
-        obj, _ = s6.load_strict_json(contrib_path)
+        obj, _ = da._load_strict_json_file(
+            contrib_path, label="settlement-006 contribution"
+        )
     except (OSError, ValueError, s6.ContractError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
@@ -452,8 +447,9 @@ def _cmd_check(args: argparse.Namespace) -> int:
             scenario_path, handoffs_path, repo_root=repo_root
         )
         rebuilt_bytes = s6.canonical_json_bytes(rebuilt)
-        _reject_symlink_path(contrib_path, action="read")
-        committed_obj, committed_bytes = s6.load_strict_json(contrib_path)
+        committed_obj, committed_bytes = da._load_strict_json_file(
+            contrib_path, label="settlement-006 contribution"
+        )
     except (OSError, ValueError, s6.ContractError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
