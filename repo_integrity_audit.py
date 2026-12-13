@@ -110,18 +110,35 @@ NOTES: tuple[str, ...] = (
 )
 
 HOST_WORKSPACE_MARKER = "/" + "workspace/"
+_HOST_USER_TOKEN = r'[^\s/\\"' + "'" + r"`,;:()\[\]{}<>?!]+"
 _HOST_PATH_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
-    ("host workspace path", re.compile("/" + r"workspace(?=(?:/|['\"\s,;:\)]|$))")),
-    ("host /home path", re.compile("/" + r"home/[A-Za-z0-9._-]+(?=(?:/|['\"\s,;:\)]|$))")),
+    ("host workspace path", re.compile("/" + r"+workspace(?![A-Za-z0-9_-])")),
+    ("host /home path", re.compile("/" + r"+home/+" + _HOST_USER_TOKEN)),
     (
         "host Windows user path",
         re.compile(
-            r"[A-Za-z]:(?:\\+|/)"
+            r"[A-Za-z]:(?:\\+|/+)"
             + "[Uu][Ss][Ee][Rr][Ss]"
-            + r"(?:(?:\\+|/)[A-Za-z0-9._-]+)?(?=(?:\\|/|['\"\s,;:\)]|$))"
+            + r"(?:"
+            + r"\\+(?:"
+            + _HOST_USER_TOKEN
+            + r"(?: +"
+            + _HOST_USER_TOKEN
+            + r")*(?=\\)|"
+            + _HOST_USER_TOKEN
+            + r")"
+            + r"|/+(?:"
+            + _HOST_USER_TOKEN
+            + r"(?: +"
+            + _HOST_USER_TOKEN
+            + r")*(?=/)|"
+            + _HOST_USER_TOKEN
+            + r")"
+            + r"|(?![A-Za-z0-9_-])"
+            + r")"
         ),
     ),
-    ("host /Users path", re.compile("/" + r"Users/[A-Za-z0-9._-]+(?=(?:/|['\"\s,;:\)]|$))")),
+    ("host /Users path", re.compile("/" + r"+Users/+" + _HOST_USER_TOKEN)),
 )
 ALLOWED_HTML_URLS = frozenset({"http://www.w3.org/2000/svg"})
 FORBIDDEN_HTML_SCRIPT_RE = re.compile(
@@ -710,17 +727,26 @@ def _find_host_path_leak(text: str) -> str | None:
 
 def _redact_host_paths(text: str, repo_root: Path | None = None) -> str:
     redacted = text
-    candidate_roots = [r for r in (repo_root, REPO_ROOT) if r is not None and r.parent != r]
+    candidate_roots = [
+        r for r in (repo_root, REPO_ROOT) if r is not None and r.is_absolute() and r.parent != r
+    ]
     candidate_roots.sort(key=lambda r: len(str(r)), reverse=True)
+    seen_roots: set[str] = set()
     for root in candidate_roots:
         root_str = str(root).rstrip("/\\")
-        if not root_str:
+        if not root_str or root_str in seen_roots:
             continue
-        redacted = (
-            redacted.replace(root_str + "/", "")
-            .replace(root_str + "\\", "")
-            .replace(root_str, "<repo>")
-        )
+        seen_roots.add(root_str)
+        forms = [root_str.replace("\\", "\\\\"), root_str] if "\\" in root_str else [root_str]
+        for form in forms:
+            escaped = re.escape(form)
+            sep_re = r"(?:/+|\\+)" if "\\" in form else r"/+"
+            redacted = re.sub(
+                escaped + sep_re + r'(?=[^\s\'"`,;:()\[\]{}<>\\/])',
+                "",
+                redacted,
+            )
+            redacted = re.sub(escaped + r"(?![A-Za-z0-9._-])", "<repo>", redacted)
     for _, pattern in _HOST_PATH_PATTERNS:
         redacted = pattern.sub("<host>", redacted)
     return redacted
@@ -831,22 +857,25 @@ def _resolve_repo_root(value: Path | str | None) -> Path:
     else:
         if not isinstance(value, (str, os.PathLike)):
             raise UsageError(f"--repo-root is invalid: {value!r}")
-        raw = os.fspath(value)
+        try:
+            raw = os.fspath(value)
+        except TypeError as exc:
+            raise UsageError(f"--repo-root is invalid: {value!r}") from exc
         if not isinstance(raw, str) or raw == "" or "\x00" in raw:
             raise UsageError(f"--repo-root is invalid: {value!r}")
         root = Path(raw)
-        for parent in reversed(root.parents):
-            try:
-                p_st = os.lstat(parent)
-            except (OSError, ValueError) as exc:
-                detail = getattr(exc, "strerror", None) or str(exc)
-                raise UsageError(
-                    f"--repo-root parent directory is not accessible: {parent} ({detail})"
-                ) from exc
-            if stat.S_ISLNK(p_st.st_mode):
-                raise UsageError(f"--repo-root has a symlinked parent component: {parent}")
-            if not stat.S_ISDIR(p_st.st_mode):
-                raise UsageError(f"--repo-root has a non-directory parent component: {parent}")
+    for parent in reversed(root.parents):
+        try:
+            p_st = os.lstat(parent)
+        except (OSError, ValueError) as exc:
+            detail = getattr(exc, "strerror", None) or str(exc)
+            raise UsageError(
+                f"--repo-root parent directory is not accessible: {parent} ({detail})"
+            ) from exc
+        if stat.S_ISLNK(p_st.st_mode):
+            raise UsageError(f"--repo-root has a symlinked parent component: {parent}")
+        if not stat.S_ISDIR(p_st.st_mode):
+            raise UsageError(f"--repo-root has a non-directory parent component: {parent}")
     try:
         st = os.lstat(root)
     except (OSError, ValueError) as exc:
@@ -1308,7 +1337,8 @@ def _run_cli_gates(repo_root: Path, errors: list[str]) -> tuple[list[dict[str, A
         )
         if not passed:
             all_passed = False
-            snippet = (proc.stderr or proc.stdout or "").strip().splitlines()
+            combined_output = (proc.stderr or "").strip() or (proc.stdout or "").strip()
+            snippet = combined_output.splitlines()
             first_line = snippet[0] if snippet else f"exit code {proc.returncode}"
             first_line = _redact_host_paths(first_line, repo_root)
             errors.append(f"cli gate {gate_name} failed (rc={proc.returncode}): {first_line}")
@@ -1682,11 +1712,11 @@ def _emit_human_summary(report: dict[str, Any]) -> None:
 def _run_command(args: argparse.Namespace, *, run_cli_gates: bool) -> int:
     try:
         repo_root = _resolve_repo_root(args.repo_root)
+        report = evaluate(repo_root, run_cli_gates=run_cli_gates)
     except UsageError as exc:
         print(f"USAGE_ERROR: {_redact_host_paths(str(exc), REPO_ROOT)}", file=sys.stderr)
         return 2
 
-    report = evaluate(repo_root, run_cli_gates=run_cli_gates)
     payload = canonical_json_bytes(report)
 
     if args.out is not None:
