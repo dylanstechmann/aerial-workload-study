@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import random
 import shutil
 import subprocess
 import sys
@@ -45,10 +46,10 @@ def _run_cli(*args: str, cwd: Path = ROOT, timeout: int = 30) -> subprocess.Comp
 class QueueLifecycleMathAndFixtureTests(unittest.TestCase):
     def test_canonical_fixtures_exact_metrics_and_brute_force_parity(self):
         expected_totals = {
-            "handoffs.json": (61, 39, 0, 2, 3),
-            "handoffs-with-dependencies.json": (61, 42, 23, 2, 3),
+            "handoffs.json": (58, 30, 0, 2, 3),
+            "handoffs-with-dependencies.json": (55, 24, 11, 2, 3),
             "handoffs-with-delayed-evidence.json": (42, 21, 7, 2, 0),
-            "examples/multi-job-retrieval-handoffs.json": (46, 124, 0, 4, 4),
+            "examples/multi-job-retrieval-handoffs.json": (31, 64, 0, 4, 4),
         }
 
         for rel_path, expected_bytes, expected_sha in ql.CANONICAL_FIXTURE_PINS:
@@ -174,8 +175,8 @@ class QueueLifecycleMathAndFixtureTests(unittest.TestCase):
         bw16 = ci_jobs["bw-016-restoration-photos"]
         self.assertIs(bw16["has_irreversible_order_violation"], True)
         self.assertEqual(bw16["dwell_by_reason"]["missing_prerequisite_handoff"], 3)
-        self.assertEqual(bw16["dwell_by_reason"]["handoff_before_prerequisite"], 13)
-        self.assertEqual(bw16["cascade_only_queued_minutes"], 16)
+        self.assertEqual(bw16["dwell_by_reason"]["handoff_before_prerequisite"], 7)
+        self.assertEqual(bw16["cascade_only_queued_minutes"], 10)
         self.assertEqual(bw16["own_cause_queued_minutes"], 0)
         self.assertIs(bw16["remains_queued_at_horizon"], True)
 
@@ -307,10 +308,55 @@ class QueueLifecycleMathAndFixtureTests(unittest.TestCase):
             input_bytes=50,
             include_latency_sweep=False,
         )
-        self.assertEqual(rep_max["horizon_minute"], audit.MAX_MINUTE)
+        # Exact earliest steady-state minute is 10075 (not_ready -> pending; never overdue <= 10080).
+        self.assertEqual(rep_max["horizon_minute"], 10075)
+        self.assertEqual(
+            audit.audit_document(max_doc, as_of=10075),
+            audit.audit_document(max_doc, as_of=audit.MAX_MINUTE),
+        )
+        self.assertNotEqual(
+            audit.audit_document(max_doc, as_of=10074),
+            audit.audit_document(max_doc, as_of=10075),
+        )
         j_max = rep_max["scenarios"][0]["job_lifecycles"][0]
         self.assertEqual(j_max["queued_minutes"], 0)
         self.assertEqual(j_max["status_at_horizon"], "pending")
+
+        # Explicit horizon == MAX_MINUTE (10080) also succeeds cleanly without calling 10081.
+        rep_max_explicit = ql.analyze_document(
+            max_doc,
+            input_name="max.json",
+            input_sha256=sha_zero,
+            input_bytes=50,
+            horizon=audit.MAX_MINUTE,
+            include_latency_sweep=False,
+        )
+        self.assertEqual(rep_max_explicit["horizon_minute"], audit.MAX_MINUTE)
+        self.assertIs(rep_max_explicit["horizon_truncates_events"], False)
+        self.assertEqual(rep_max_explicit["scenarios"][0]["job_lifecycles"][0]["queued_minutes"], 0)
+
+        # Early completion with distant due_minute reaches steady state at completion, not due_minute + 1.
+        early_doc = {
+            "schema": audit.SCHEMA_ID,
+            "scenarios": [
+                {
+                    "id": "early-complete",
+                    "jobs": [{"id": "j1", "ready_minute": 0, "due_minute": 10000}],
+                    "handoffs": [{"job_id": "j1", "completed_minute": 10, "evidence_recorded": False}],
+                }
+            ],
+        }
+        rep_early = ql.analyze_document(
+            early_doc,
+            input_name="early.json",
+            input_sha256=sha_zero,
+            input_bytes=80,
+            horizon=100,
+            include_latency_sweep=False,
+        )
+        self.assertEqual(rep_early["document_steady_state_minute"], 10)
+        self.assertIs(rep_early["horizon_truncates_events"], False)
+        self.assertEqual(ql.verify_brute_force_parity(early_doc, rep_early), [])
 
         # 5. Simultaneous dual-cause overlap (unconfirmed + unconfirmed_prerequisite).
         doc_ret, raw_ret, sha_ret = ql.read_handoffs_file(
@@ -324,11 +370,11 @@ class QueueLifecycleMathAndFixtureTests(unittest.TestCase):
         )
         ret_jobs = {j["job_id"]: j for j in rep_ret["scenarios"][0]["job_lifecycles"]}
         r2 = ret_jobs["retrieval-02"]
-        self.assertEqual(r2["queued_minutes"], 36)
-        self.assertEqual(r2["own_cause_queued_minutes"], 36)
+        self.assertEqual(r2["queued_minutes"], 21)
+        self.assertEqual(r2["own_cause_queued_minutes"], 21)
         self.assertEqual(r2["cascade_only_queued_minutes"], 0)
-        self.assertEqual(r2["dwell_by_reason"]["unconfirmed"], 36)
-        self.assertEqual(r2["dwell_by_reason"]["unconfirmed_prerequisite"], 36)
+        self.assertEqual(r2["dwell_by_reason"]["unconfirmed"], 21)
+        self.assertEqual(r2["dwell_by_reason"]["unconfirmed_prerequisite"], 21)
 
         # 6. Explicit evidence_minute == completed_minute (zero lag, in delayed_only scope).
         zero_lag_doc = {
@@ -365,7 +411,7 @@ class QueueLifecycleMathAndFixtureTests(unittest.TestCase):
             rep_zl["receipt_latency_sweep"]["rows"][1]["extra_queue_job_minutes_vs_baseline"], 5
         )
 
-        # 7. verify_brute_force_parity catches tampered or empty transitions without crashing.
+        # 7. verify_brute_force_parity catches tampered or empty transitions AND metadata/job tampers.
         tampered_empty = copy.deepcopy(rep_zl)
         tampered_empty["scenarios"][0]["transitions"] = []
         self.assertTrue(ql.verify_brute_force_parity(zero_lag_doc, tampered_empty))
@@ -373,6 +419,140 @@ class QueueLifecycleMathAndFixtureTests(unittest.TestCase):
         tampered_bad_q = copy.deepcopy(rep_zl)
         tampered_bad_q["scenarios"][0]["summary"]["total_queue_job_minutes"] = 999
         self.assertTrue(ql.verify_brute_force_parity(zero_lag_doc, tampered_bad_q))
+
+        doc_de_t, raw_de_t, sha_de_t = ql.read_handoffs_file(ROOT / "handoffs-with-delayed-evidence.json")
+        rep_de_t = ql.analyze_document(
+            doc_de_t,
+            input_name="handoffs-with-delayed-evidence.json",
+            input_sha256=sha_de_t,
+            input_bytes=len(raw_de_t),
+        )
+        for desc, mutator in (
+            ("first_queued_minute", lambda r: r["scenarios"][0]["job_lifecycles"][0].__setitem__("first_queued_minute", 999)),
+            ("final_cleared_minute", lambda r: r["scenarios"][0]["job_lifecycles"][0].__setitem__("final_cleared_minute", 999)),
+            ("queue_entry_count", lambda r: r["scenarios"][0]["job_lifecycles"][0].__setitem__("queue_entry_count", 99)),
+            ("remains_queued_at_horizon", lambda r: r["scenarios"][0]["job_lifecycles"][0].__setitem__("remains_queued_at_horizon", True)),
+            ("status_at_horizon", lambda r: r["scenarios"][0]["job_lifecycles"][0].__setitem__("status_at_horizon", "overdue")),
+            ("document_summary", lambda r: r["document_summary"].__setitem__("total_queue_job_minutes", 9999)),
+            ("root_cause_prerequisites", lambda r: r["scenarios"][0]["cascade_analysis"].__setitem__("root_cause_prerequisites", [])),
+        ):
+            with self.subTest(tamper=desc):
+                tampered = copy.deepcopy(rep_de_t)
+                mutator(tampered)
+                self.assertTrue(ql.verify_brute_force_parity(doc_de_t, tampered))
+
+    def test_multi_cause_overlap_and_randomized_dag_differential_parity(self):
+        # Single job simultaneously experiencing all 4 causes across 3 prerequisites + multi-scenario doc.
+        multi_cause_doc = {
+            "schema": audit.SCHEMA_ID,
+            "scenarios": [
+                {
+                    "id": "sc-all-causes",
+                    "jobs": [
+                        {"id": "p-missing", "ready_minute": 0, "due_minute": 10},
+                        {"id": "p-unconf", "ready_minute": 0, "due_minute": 10},
+                        {"id": "p-late-order", "ready_minute": 0, "due_minute": 30},
+                        {
+                            "id": "target-j",
+                            "ready_minute": 5,
+                            "due_minute": 12,
+                            "depends_on": ["p-missing", "p-unconf", "p-late-order"],
+                        },
+                    ],
+                    "handoffs": [
+                        {"job_id": "p-unconf", "completed_minute": 5, "evidence_recorded": False},
+                        {"job_id": "p-late-order", "completed_minute": 25, "evidence_recorded": True, "evidence_minute": 30},
+                        {"job_id": "target-j", "completed_minute": 15, "evidence_recorded": False},
+                    ],
+                },
+                {
+                    "id": "sc-delayed-clear",
+                    "jobs": [
+                        {"id": "d1", "ready_minute": 0, "due_minute": 20},
+                        {"id": "d2", "ready_minute": 5, "due_minute": 25, "depends_on": ["d1"]},
+                    ],
+                    "handoffs": [
+                        {"job_id": "d1", "completed_minute": 10, "evidence_recorded": True, "evidence_minute": 22},
+                        {"job_id": "d2", "completed_minute": 12, "evidence_recorded": True},
+                    ],
+                },
+            ],
+        }
+        rep_mc = ql.analyze_document(
+            multi_cause_doc, input_name="mc.json", input_sha256="0" * 64, input_bytes=200
+        )
+        self.assertEqual(ql.verify_brute_force_parity(multi_cause_doc, rep_mc), [])
+        tj = {j["job_id"]: j for j in rep_mc["scenarios"][0]["job_lifecycles"]}["target-j"]
+        self.assertEqual(tj["dwell_by_reason"]["overdue"], 2)  # m=13..14
+        self.assertEqual(tj["dwell_by_reason"]["unconfirmed"], 16)  # m=15..30
+        self.assertEqual(tj["dwell_by_reason"]["missing_prerequisite_handoff"], 16)  # m=15..30
+        self.assertEqual(tj["dwell_by_reason"]["unconfirmed_prerequisite"], 16)  # m=15..30
+        self.assertEqual(tj["dwell_by_reason"]["handoff_before_prerequisite"], 6)  # m=25..30
+        self.assertEqual(tj["queued_minutes"], 18)  # m=13..30
+        self.assertEqual(tj["own_cause_queued_minutes"], 18)
+        self.assertEqual(tj["cascade_only_queued_minutes"], 0)
+
+        # Minute-0 dependency completion boundary.
+        m0_dep = {
+            "schema": audit.SCHEMA_ID,
+            "scenarios": [
+                {
+                    "id": "m0-dep",
+                    "jobs": [
+                        {"id": "p0", "ready_minute": 0, "due_minute": 0},
+                        {"id": "c0", "ready_minute": 0, "due_minute": 0, "depends_on": ["p0"]},
+                    ],
+                    "handoffs": [
+                        {"job_id": "p0", "completed_minute": 0, "evidence_recorded": True, "evidence_minute": 5},
+                        {"job_id": "c0", "completed_minute": 0, "evidence_recorded": True, "evidence_minute": 0},
+                    ],
+                }
+            ],
+        }
+        for h in (0, 4, 5, None):
+            rep_m0 = ql.analyze_document(
+                m0_dep,
+                input_name="m0.json",
+                input_sha256="0" * 64,
+                input_bytes=100,
+                horizon=h,
+                include_latency_sweep=(h is None),
+            )
+            self.assertEqual(ql.verify_brute_force_parity(m0_dep, rep_m0), [])
+
+        # Deterministic randomized differential fuzzing against unmodified audit.audit().
+        rng = random.Random(20261213)
+        for trial in range(40):
+            n_jobs = rng.randint(1, 10)
+            jobs = []
+            handoffs = []
+            for j_idx in range(n_jobs):
+                jid = f"j{j_idx}"
+                ready = rng.choice([0, 0, rng.randint(0, 25)])
+                due = rng.choice([ready, min(45, ready + rng.randint(0, 20))])
+                job = {"id": jid, "ready_minute": ready, "due_minute": due}
+                if j_idx > 0:
+                    prereqs = [f"j{k}" for k in range(j_idx) if rng.random() < 0.35]
+                    if prereqs:
+                        job["depends_on"] = prereqs
+                jobs.append(job)
+                if rng.random() < 0.8:
+                    comp = rng.choice([ready, due, min(60, ready + rng.randint(0, 25))])
+                    ev_rec = rng.random() < 0.7
+                    h_row = {"job_id": jid, "completed_minute": comp, "evidence_recorded": ev_rec}
+                    if ev_rec and rng.random() < 0.55:
+                        h_row["evidence_minute"] = rng.choice([comp, min(75, comp + rng.randint(0, 15))])
+                    handoffs.append(h_row)
+            doc = {"schema": audit.SCHEMA_ID, "scenarios": [{"id": f"fuzz-{trial}", "jobs": jobs, "handoffs": handoffs}]}
+            rep_f = ql.analyze_document(
+                doc,
+                input_name="fuzz.json",
+                input_sha256="0" * 64,
+                input_bytes=100,
+                latency_deltas=(0, 5, 15),
+                latency_scope=rng.choice(ql.LATENCY_SCOPES),
+            )
+            self.assertEqual(ql.verify_brute_force_parity(doc, rep_f), [])
 
     def test_receipt_latency_sweep_bounds_and_validation(self):
         # Near MAX_MINUTE boundary: 10070 + 10 == 10080 succeeds; 10070 + 11 == 10081 fails closed.
@@ -591,6 +771,99 @@ class QueueLifecycleStrictAuditAndCLITests(unittest.TestCase):
             self.assertEqual(
                 _run_cli("analyze", str(real_log), "--horizon", "-1").returncode, 2
             )
+            # --no-latency-sweep still rejects invalid --latency-deltas (exit 2)
+            p_bad_delta = _run_cli(
+                "analyze", str(real_log), "--no-latency-sweep", "--latency-deltas", "-5"
+            )
+            self.assertEqual(p_bad_delta.returncode, 2)
+            self.assertIn("USAGE_ERROR", p_bad_delta.stderr)
+            p_dup_delta = _run_cli(
+                "analyze", str(real_log), "--no-latency-sweep", "--latency-deltas", "5", "5"
+            )
+            self.assertEqual(p_dup_delta.returncode, 2)
+            self.assertIn("USAGE_ERROR", p_dup_delta.stderr)
+
+            # Non-ASCII, spaces, and relative ../ paths work cleanly; host-path filename fails closed.
+            space_dir = tmp / "sub dir"
+            space_dir.mkdir()
+            for fname in ("my file.json", "über-log.json"):
+                target_f = space_dir / fname
+                shutil.copy2(ROOT / "handoffs.json", target_f)
+                p_ok_name = _run_cli("strict-audit", str(target_f))
+                self.assertEqual(p_ok_name.returncode, 0, p_ok_name.stderr)
+            p_rel = _run_cli(
+                "analyze", "../sub dir/my file.json", "--no-latency-sweep", cwd=space_dir
+            )
+            self.assertEqual(p_rel.returncode, 0, p_rel.stderr)
+            win_name = space_dir / ("C:\\" + "Users" + "\\alice.json")
+            shutil.copy2(ROOT / "handoffs.json", win_name)
+            p_win = _run_cli("strict-audit", str(win_name))
+            self.assertEqual(p_win.returncode, 2)
+            self.assertIn("USAGE_ERROR", p_win.stderr)
+
+            # CLI stderr redacts host home / workspace paths.
+            home_probe = "/" + "home/alice/nonexistent/handoffs.json"
+            p_home = _run_cli("analyze", home_probe)
+            self.assertEqual(p_home.returncode, 2)
+            self.assertNotIn("/" + "home/alice", p_home.stderr)
+            self.assertIn("<host>", p_home.stderr)
+
+    def test_large_graph_scaling_and_uniform_output_byte_cap(self):
+        with tempfile.TemporaryDirectory() as directory:
+            tmp = Path(directory)
+
+            def _make_chain(n_jobs: int) -> Path:
+                jobs = []
+                handoffs = []
+                for i in range(n_jobs):
+                    jid = f"job-{i:04d}"
+                    j = {"id": jid, "ready_minute": i * 2, "due_minute": i * 2 + 10}
+                    if i > 0:
+                        j["depends_on"] = [f"job-{i - 1:04d}"]
+                    jobs.append(j)
+                    handoffs.append(
+                        {
+                            "job_id": jid,
+                            "completed_minute": i * 2 + 12,
+                            "evidence_recorded": True,
+                            "evidence_minute": i * 2 + 20,
+                        }
+                    )
+                p = tmp / f"chain-{n_jobs}.json"
+                p.write_text(
+                    json.dumps({"schema": audit.SCHEMA_ID, "scenarios": [{"id": "s", "jobs": jobs, "handoffs": handoffs}]}),
+                    encoding="utf-8",
+                )
+                return p
+
+            # 100-job chain fits cleanly under 2 MiB and matches identically on stdout and --out.
+            p100 = _make_chain(100)
+            out100 = tmp / "out100.json"
+            r100_std = _run_cli("analyze", str(p100), timeout=15)
+            r100_out = _run_cli("analyze", str(p100), "--out", str(out100), timeout=15)
+            self.assertEqual(r100_std.returncode, 0, r100_std.stderr)
+            self.assertEqual(r100_out.returncode, 0, r100_out.stderr)
+            self.assertEqual(out100.read_text(encoding="utf-8"), r100_std.stdout)
+
+            # 250-job chain exceeds MAX_OUTPUT_BYTES: MUST fail closed identically on stdout AND --out!
+            p250 = _make_chain(250)
+            out250 = tmp / "out250.json"
+            r250_std = _run_cli("analyze", str(p250), timeout=15)
+            r250_out = _run_cli("analyze", str(p250), "--out", str(out250), timeout=15)
+            self.assertEqual(r250_std.returncode, 2)
+            self.assertEqual(r250_out.returncode, 2)
+            self.assertIn("REPORT_WRITE_FAILED", r250_std.stderr)
+            self.assertIn("REPORT_WRITE_FAILED", r250_out.stderr)
+            self.assertEqual(r250_std.stdout, "")
+            self.assertEqual(r250_out.stdout, "")
+            self.assertFalse(out250.exists())
+
+            # 500-job chain succeeds cleanly on strict-audit (bounded under 4 MiB).
+            p500 = _make_chain(500)
+            out500 = tmp / "sa500.json"
+            r500_sa = _run_cli("strict-audit", str(p500), "--as-of", "50", "--out", str(out500), timeout=15)
+            self.assertEqual(r500_sa.returncode, 0, r500_sa.stderr)
+            self.assertEqual(out500.read_text(encoding="utf-8"), r500_sa.stdout)
 
     def test_cli_out_safety_exclusive_and_atomic(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -746,14 +1019,45 @@ class QueueLifecycleCheckAdversarialTests(unittest.TestCase):
             p_sp = _run_cli("check", "--repo-root", str(repo))
             self.assertEqual(p_sp.returncode, 2)
 
-            # 6. Invalid --repo-root (missing, empty, symlinked) exits 2 with USAGE_ERROR
+            # 7. Invalid --repo-root (missing, empty, symlinked, trailing-slash symlink, symlinked parent) exits 2
             sym_root = base / "sym-root"
             os.symlink(repo, sym_root)
-            for bad_root in (str(base / "absent"), "", str(sym_root)):
+            real_parent = base / "real-parent"
+            real_parent.mkdir()
+            nested_repo = _copy_minimal_repo(real_parent)
+            sym_root_parent = base / "sym-root-parent"
+            os.symlink(real_parent, sym_root_parent)
+            for bad_root in (
+                str(base / "absent"),
+                "",
+                str(sym_root),
+                f"{sym_root}/",
+                f"{sym_root}/.",
+                str(sym_root_parent / nested_repo.name),
+            ):
                 with self.subTest(bad_root=bad_root):
                     p_bad = _run_cli("check", "--repo-root", bad_root)
                     self.assertEqual(p_bad.returncode, 2)
                     self.assertIn("USAGE_ERROR", p_bad.stderr)
+
+            with self.assertRaises(ql.UsageError):
+                ql.evaluate_check(123)  # type: ignore[arg-type]
+
+            # 8. Host-path detection and redaction work with AND without trailing slashes and remove usernames.
+            for raw_sample in (
+                "symlinked parent: " + "/" + "home/alice",
+                "symlinked parent: " + "/" + "home/alice/repo",
+                "symlinked parent: " + "/" + "Users/bob",
+                "symlinked parent: " + "/" + "workspace",
+                "symlinked parent: C:\\" + "Users" + "\\alice",
+                "symlinked parent: C:\\" + "Users" + "\\alice\\sub",
+            ):
+                with self.subTest(sample=raw_sample):
+                    self.assertIsNotNone(ql._find_host_path_leak(raw_sample))
+                    red = ql._redact_host_paths(raw_sample, Path("/" + "home/alice/other"))
+                    self.assertIsNone(ql._find_host_path_leak(red), red)
+                    self.assertNotIn("alice", red)
+                    self.assertNotIn("bob", red)
 
 
 if __name__ == "__main__":

@@ -234,16 +234,21 @@ strict-I/O `audit.py` wrapping reproduce deterministically across Python
   documented in `docs/queue-lifecycle.md` and tested in
   `tests/test_queue_lifecycle.py`) fronts unmodified frozen `audit.py` through
   `strict_inputs.py` and `safe_outputs.py`:
-  - `analyze` compresses `[0, horizon]` to the exact mathematically sufficient
-    critical transition minutes `{0, ready_minute, due_minute + 1,
-    completed_minute, evidence_minute, horizon}` (inclusive discrete-minute
-    convention, `observed_snapshot_minutes = horizon + 1`, default horizon =
-    document `steady_state_minute`), computes overlap-aware per-job dwell times
-    across all 5 review-queue causes (`overdue`, `unconfirmed`,
-    `missing_prerequisite_handoff`, `handoff_before_prerequisite`,
-    `unconfirmed_prerequisite`), attributes downstream edge-minutes to
-    root-cause prerequisites, and separates recoverable prerequisite stalls from
-    irreversible `handoff_before_prerequisite` violations.
+  - `analyze` compresses `[0, horizon]` to the exact minimal set of reachable
+    critical transition minutes (`0`, `horizon`, reachable `ready_minute` and
+    `due_minute + 1` before completion, `completed_minute`, and delayed
+    `evidence_minute`), evaluates transitions incrementally in `O(N + E)` after
+    validating with unmodified `audit.audit()` and cross-checking `as_of=0` and
+    `as_of=horizon` directly against `audit.audit()`, defaults `horizon` to the
+    exact earliest `steady_state_minute` (`audit(S) == audit(10080)` and
+    `audit(S - 1) != audit(S)` for `S > 0`), enforces uniform output byte caps
+    on both stdout and `--out` with early DAG/transition memory guards, computes
+    overlap-aware per-job dwell times across all 5 review-queue causes
+    (`overdue`, `unconfirmed`, `missing_prerequisite_handoff`,
+    `handoff_before_prerequisite`, `unconfirmed_prerequisite`), attributes
+    downstream edge-minutes to root-cause prerequisites, and separates
+    recoverable prerequisite stalls from irreversible
+    `handoff_before_prerequisite` violations.
   - Parameterized in-memory `receipt_latency_sweep` (`all_recorded` and
     `delayed_only` scopes on a shared common horizon) certifies four fail-closed
     theorems: monotonic queue workload, invariant completion/delay timing, zero
@@ -252,17 +257,21 @@ strict-I/O `audit.py` wrapping reproduce deterministically across Python
     clamping if any shifted receipt exceeds `audit.MAX_MINUTE = 10080`).
   - `strict-audit` gives direct strict-I/O CLI parity (`>4300`-digit integer
     rejection on Python 3.9, parent-symlink/FIFO/trailing-slash rejection,
-    structural work caps, `--expect-sha256`, and exclusive create-new `--out`
-    writes via `safe_outputs.py`) for arbitrary `synthetic-aerial-handoffs/1`
-    logs without modifying pinned `audit.py`.
-  - `check` verifies pinned `audit.py` and all 4 canonical handoff fixtures via
+    structural work caps, `--expect-sha256`, uniform output byte caps, host-path
+    redaction on error paths, and exclusive create-new `--out` writes via
+    `safe_outputs.py`) for arbitrary `synthetic-aerial-handoffs/1` logs without
+    modifying pinned `audit.py`.
+  - `check` enforces non-symlinked parent components on `--repo-root`, verifies
+    pinned `audit.py` and all 4 canonical handoff fixtures via
     `strict_inputs.py`, proves 100% minute-by-minute brute-force parity against
-    unmodified `audit.audit_document()` across `[0, horizon]`, verifies
-    `strict-audit` parity, byte-exact determinism, and fail-closed safety
-    invariants; wired as the 12th gate in `repo_integrity_audit.py` and in
-    `.github/workflows/tests.yml`.
+    unmodified `audit.audit_document()` across `[0, horizon]` (covering every
+    transition, per-job lifecycle field, cascade attribution, document summary,
+    exact steady-state minute, and shifted receipt-latency snapshots), verifies
+    `strict-audit` parity across all 4 canonical fixtures, and checks byte-exact
+    determinism and fail-closed safety invariants; wired as the 12th gate in
+    `repo_integrity_audit.py` and in `.github/workflows/tests.yml`.
 - Full verification across Python `3.9.18`, `3.11.18`, `3.12.16`, and `3.13.18`
-  passed **455/455 unit tests** (`unittest discover`), `py_compile`,
+  passed **457/457 unit tests** (`unittest discover`), `py_compile`,
   `queue_lifecycle.py check` (`pins=5/5 | fixtures=4/4 | parity=pass |
   sweep=pass`), `repo_integrity_audit.py check` (82/82 immutable files, 83/83
   frozen files, 65/65 JSONs, 57/57 Python files 3.9 AST clean, 0 hygiene
