@@ -31,7 +31,7 @@ class RepoIntegrityStaticTests(unittest.TestCase):
         self.assertEqual(len(ria.FROZEN_FILES), 83)
         self.assertEqual(len(ria.IMMUTABLE_FILE_PATHS), 82)
         self.assertEqual(len(ria.REGISTERED_JSON_PATHS), 65)
-        self.assertEqual(len(ria.CLI_GATES), 11)
+        self.assertEqual(len(ria.CLI_GATES), 12)
 
         first = ria.evaluate(ROOT, run_cli_gates=False)
         second = ria.evaluate(ROOT, run_cli_gates=False)
@@ -426,7 +426,7 @@ class RepoIntegrityAdversarialTests(unittest.TestCase):
         for err in errors:
             self.assertNotIn("/" + "home/alice/", err)
 
-    def test_full_check_passes_all_eleven_cli_gates_on_live_repo(self):
+    def test_full_check_passes_all_twelve_cli_gates_on_live_repo(self):
         report = ria.evaluate(ROOT, run_cli_gates=True)
         self.assertIs(report["valid"], True, report["errors"])
         self.assertEqual(report["scope"], "full")
@@ -434,8 +434,8 @@ class RepoIntegrityAdversarialTests(unittest.TestCase):
             report["checks"],
             {key: ria.CHECK_PASS for key in ria.FULL_CHECK_KEYS},
         )
-        self.assertEqual(report["summary"]["cli_gate_count"], 11)
-        self.assertEqual(report["summary"]["cli_gates_passed"], 11)
+        self.assertEqual(report["summary"]["cli_gate_count"], 12)
+        self.assertEqual(report["summary"]["cli_gates_passed"], 12)
 
 
 if __name__ == "__main__":
