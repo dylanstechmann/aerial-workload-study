@@ -253,7 +253,7 @@ CHAINS: dict[str, dict[str, Any]] = {
     },
 }
 
-_HEX64_ANY_RE = re.compile(r"\b[0-9a-fA-F]{64}\b")
+_HEX64_ANY_RE = re.compile(r"(?<![0-9a-fA-F])[0-9a-fA-F]{64}(?![0-9a-fA-F])")
 _TABLE_ROW_RE = re.compile(
     r"^\|\s*`([^`]+)`\s*\|\s*([0-9]+)\s*\|\s*`([^`]+)`\s*\|$"
 )
@@ -262,7 +262,10 @@ _TABLE_HEADER_RE = re.compile(r"^\|\s*Vendored path\s*\|\s*Bytes\s*\|\s*SHA-256\
 _BULLET_FILE_RE = re.compile(r"^-\s+`([^`]+\.json)`\s*\(([^)]*)\)")
 _PARA_EXAMPLE_FILE_RE = re.compile(r"^`(examples/[^`]+\.json)`\s*\(([^)]*)\)")
 _PARA_LOCAL_FILE_RE = re.compile(r"^`([a-z0-9][a-z0-9._-]*\.json)`\s+is\s+a\s+vendored\b")
-_BYTES_TOKEN_RE = re.compile(r"(?:^|[\s(,])(-?\d+)\s+bytes\b")
+_BYTES_TOKEN_RE = re.compile(r"(?:^|[\s(,])(-?[0-9]+)\s+bytes\b")
+_ASCII_INT_RE = re.compile(r"-?[0-9]+")
+_ASCII_UINT_RE = re.compile(r"[0-9]+")
+_MAX_DECLARED_BYTES_DIGITS = 18
 _FILE_SIZE_BULLET_RE = re.compile(r"^\s*-\s+File size:\s*(\S+)\s+bytes\s*$")
 _SHA_BULLET_INLINE_RE = re.compile(r"^\s*-\s+SHA-256(?:\s+of\s+[^:]+)?:\s*`([^`]+)`\s*$")
 _SHA_BULLET_NEXT_RE = re.compile(r"^\s*-\s+SHA-256(?:\s+of\s+[^:]+)?:\s*$")
@@ -313,11 +316,28 @@ def _canonical_json_bytes(obj: Any) -> bytes:
     return (json.dumps(obj, indent=2, sort_keys=True, allow_nan=False) + "\n").encode("utf-8")
 
 
+def _exact_int_equal(left: Any, right: Any) -> bool:
+    return type(left) is int and type(right) is int and left == right
+
+
+def _exact_number_equal(left: Any, right: Any) -> bool:
+    if isinstance(left, bool) or isinstance(right, bool):
+        return False
+    if not isinstance(left, (int, float)) or not isinstance(right, (int, float)):
+        return False
+    return left == right
+
+
 def _resolve_repo_root(value: str | None) -> Path:
-    root = Path(value) if value else REPO_ROOT
-    if not root.is_dir():
-        raise UsageError(f"--repo-root is not a directory: {root}")
-    return root.resolve()
+    try:
+        root = Path(value) if value else REPO_ROOT
+        if not root.is_dir():
+            raise UsageError(f"--repo-root is not a directory: {root}")
+        return root.resolve()
+    except UsageError:
+        raise
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise UsageError(f"--repo-root is not usable: {exc}") from exc
 
 
 def _resolve_input(value: str, repo_root: Path) -> Path:
@@ -434,6 +454,10 @@ def _try_load_text(
     except UnicodeDecodeError as exc:
         errors.append(f"{label} {displayed_path}: invalid UTF-8: {exc}")
         result["parse_kind"] = strict_inputs.KIND_UTF8
+        return result
+    except MemoryError:
+        errors.append(f"{label} {displayed_path}: out of memory while decoding UTF-8")
+        result["parse_kind"] = strict_inputs.KIND_MEMORY
         return result
     result["ok_parse"] = True
     return result
@@ -697,20 +721,23 @@ def _evaluate_handoffs_audit(
         minute_def = schema_obj["$defs"].get("minute")
         if (
             not isinstance(minute_def, dict)
-            or minute_def.get("minimum") != 0
-            or minute_def.get("maximum") != audit_mod.MAX_MINUTE
+            or minute_def.get("type") != "integer"
+            or not _exact_int_equal(minute_def.get("minimum"), 0)
+            or not _exact_int_equal(minute_def.get("maximum"), audit_mod.MAX_MINUTE)
         ):
             chain_errors.append(
                 f"handoffs_schema: $defs.minute bounds must match audit.MAX_MINUTE ({audit_mod.MAX_MINUTE})"
             )
 
     audited_counts: dict[str, int] = {}
+    valid_roles: set[str] = set()
     for role in handoff_roles:
         doc = loaded[role]["obj"]
         try:
             audit_mod.validate_document(doc)
             reports = audit_mod.audit_document(doc)
             audited_counts[role] = sum(item["job_count"] for item in reports)
+            valid_roles.add(role)
         except (KeyError, TypeError, ValueError, AttributeError) as exc:
             chain_errors.append(f"{role} {displays[role]}: audit validation failed: {exc}")
         except (MemoryError, RecursionError) as exc:
@@ -719,9 +746,11 @@ def _evaluate_handoffs_audit(
                 f"{role} {displays[role]}: audit exhausted resources: {type(exc).__name__}"
             )
 
-    if not chain_errors:
+    safety_checks_completed = 0
+    expected_safety_checks = 2  # handoffs snapshot + multi_job_retrieval non-auto-clear
+
+    if "handoffs" in valid_roles:
         try:
-            # handoffs.json snapshot at minute 50: delivery queue keeps unconfirmed & overdue
             base_50 = {
                 r["scenario"]: r
                 for r in audit_mod.audit_document(loaded["handoffs"]["obj"], as_of=50)
@@ -732,7 +761,15 @@ def _evaluate_handoffs_audit(
                 safety_errors.append(
                     "handoffs: as_of=50 last-mile-delivery review_queue did not preserve unconfirmed/overdue items"
                 )
-            # handoffs-with-dependencies.json at minutes 46 & 55
+            safety_checks_completed += 1
+        except (KeyError, IndexError, TypeError, ValueError) as exc:
+            chain_errors.append(f"handoffs behavioral check failed: {exc}")
+        except (MemoryError, RecursionError) as exc:
+            checks["work_cap"] = CHECK_FAIL
+            chain_errors.append(f"handoffs behavioral check exhausted resources: {type(exc).__name__}")
+
+    if "handoffs_dependencies" in valid_roles:
+        try:
             deps_46 = {
                 r["scenario"]: r
                 for r in audit_mod.audit_document(
@@ -769,7 +806,16 @@ def _evaluate_handoffs_audit(
                 chain_errors.append(
                     "handoffs_dependencies: expected unconfirmed_prerequisite at as_of=55"
                 )
-            # handoffs-with-delayed-evidence.json at minutes 41 -> 42
+        except (KeyError, IndexError, TypeError, ValueError) as exc:
+            chain_errors.append(f"handoffs_dependencies behavioral check failed: {exc}")
+        except (MemoryError, RecursionError) as exc:
+            checks["work_cap"] = CHECK_FAIL
+            chain_errors.append(
+                f"handoffs_dependencies behavioral check exhausted resources: {type(exc).__name__}"
+            )
+
+    if "handoffs_delayed" in valid_roles:
+        try:
             del_41 = audit_mod.audit_document(loaded["handoffs_delayed"]["obj"], as_of=41)[0]
             del_42 = audit_mod.audit_document(loaded["handoffs_delayed"]["obj"], as_of=42)[0]
             delta = audit_mod.review_queue_changes(
@@ -786,7 +832,16 @@ def _evaluate_handoffs_audit(
                 chain_errors.append(
                     "handoffs_delayed: expected both jobs cleared at as_of=42 upon receipt"
                 )
-            # multi-job-retrieval-handoffs.json: all 4 stay unconfirmed and queued
+        except (KeyError, IndexError, TypeError, ValueError) as exc:
+            chain_errors.append(f"handoffs_delayed behavioral check failed: {exc}")
+        except (MemoryError, RecursionError) as exc:
+            checks["work_cap"] = CHECK_FAIL
+            chain_errors.append(
+                f"handoffs_delayed behavioral check exhausted resources: {type(exc).__name__}"
+            )
+
+    if "multi_job_retrieval" in valid_roles:
+        try:
             ret_60 = audit_mod.audit_document(loaded["multi_job_retrieval"]["obj"], as_of=60)[0]
             expected_ret = ["retrieval-01", "retrieval-02", "retrieval-03", "retrieval-04"]
             if ret_60["review_queue"] != expected_ret:
@@ -804,8 +859,14 @@ def _evaluate_handoffs_audit(
                 chain_errors.append(
                     "multi_job_retrieval: expected 3 unconfirmed_prerequisite dependency issues"
                 )
+            safety_checks_completed += 1
         except (KeyError, IndexError, TypeError, ValueError) as exc:
-            chain_errors.append(f"handoffs-audit behavioral check failed: {exc}")
+            chain_errors.append(f"multi_job_retrieval behavioral check failed: {exc}")
+        except (MemoryError, RecursionError) as exc:
+            checks["work_cap"] = CHECK_FAIL
+            chain_errors.append(
+                f"multi_job_retrieval behavioral check exhausted resources: {type(exc).__name__}"
+            )
 
     for role, record in sorted(loaded.items()):
         _walk_privacy_hygiene(record["obj"], role, safety_errors)
@@ -813,7 +874,10 @@ def _evaluate_handoffs_audit(
     errors.extend(chain_errors)
     errors.extend(safety_errors)
     checks["chain_validator"] = CHECK_FAIL if chain_errors else CHECK_PASS
-    checks["safety_invariants"] = CHECK_FAIL if safety_errors else CHECK_PASS
+    if safety_errors:
+        checks["safety_invariants"] = CHECK_FAIL
+    elif len(valid_roles) == len(handoff_roles) and safety_checks_completed == expected_safety_checks:
+        checks["safety_invariants"] = CHECK_PASS
     summary = {
         "audited_documents": len(audited_counts),
         "jobs_by_document": audited_counts,
@@ -920,6 +984,16 @@ def _evaluate_oce_survey_provenance(
                 chain_errors.append(
                     f"survey_evidence: unexpected report schema {survey_report.get('schema')!r}"
                 )
+            if (
+                survey_report.get("source", {}).get("manifestSha256")
+                != loaded["survey_manifest"]["sha256"]
+            ):
+                chain_errors.append("survey_evidence: source.manifestSha256 mismatch")
+            if (
+                survey_report.get("source", {}).get("oceResultSha256")
+                != loaded["oce_survey_result"]["sha256"]
+            ):
+                chain_errors.append("survey_evidence: source.oceResultSha256 mismatch")
             pkg_ids = [row.get("package_id") for row in survey_report.get("evidence", [])]
             if pkg_ids != list(survey_mod.PROVENANCE_PACKAGES):
                 chain_errors.append(
@@ -991,7 +1065,10 @@ def _evaluate_oce_survey_provenance(
     errors.extend(chain_errors)
     errors.extend(safety_errors)
     checks["chain_validator"] = CHECK_FAIL if chain_errors else CHECK_PASS
-    checks["safety_invariants"] = CHECK_FAIL if safety_errors else CHECK_PASS
+    if safety_errors:
+        checks["safety_invariants"] = CHECK_FAIL
+    elif oce_report is not None and survey_report is not None:
+        checks["safety_invariants"] = CHECK_PASS
     summary = {
         "oce_evidence_count": len(oce_report["evidence"]) if oce_report else 0,
         "survey_evidence_count": len(survey_report["evidence"]) if survey_report else 0,
@@ -1044,11 +1121,16 @@ def _evaluate_domain_gap_rollup(
     try:
         audit_mod = _load_repo_module("audit.py")
         domain_mod = _load_repo_module("domain_survey_evidence.py")
-        rollup_v2 = _load_repo_module("domain_rollup_v2.py")
         review_mod = _load_repo_module("review_decision.py")
     except (ImportError, OSError, SyntaxError, ValueError, AttributeError) as exc:
         checks["module_pins"] = CHECK_FAIL
-        errors.append(f"domain chain module import failed: {exc}")
+        errors.append(f"domain chain pinned module import failed: {exc}")
+        return summary
+    try:
+        rollup_v2 = _load_repo_module("domain_rollup_v2.py")
+    except (ImportError, OSError, SyntaxError, ValueError, AttributeError) as exc:
+        checks["chain_validator"] = CHECK_FAIL
+        errors.append(f"domain_rollup_v2.py import failed: {exc}")
         return summary
 
     chain_errors: list[str] = []
@@ -1117,8 +1199,18 @@ def _evaluate_domain_gap_rollup(
             continue
 
         receipts_by_name[label] = report
-        raw_receipt = _canonical_json_bytes(report)
-        rollup_inputs.append((report, hashlib.sha256(raw_receipt).hexdigest()))
+        try:
+            raw_receipt = _canonical_json_bytes(report)
+            raw_digest = sp._sha256(raw_receipt)
+        except (MemoryError, RecursionError) as exc:
+            checks["work_cap"] = CHECK_FAIL
+            chain_errors.append(f"{label}: receipt serialization exhausted resources: {type(exc).__name__}")
+            continue
+        if raw_digest is None:
+            checks["work_cap"] = CHECK_FAIL
+            chain_errors.append(f"{label}: out of memory while hashing domain receipt")
+            continue
+        rollup_inputs.append((report, raw_digest))
 
         # Common fail-closed assertions
         if report.get("synthetic") is not True or report.get("controls_robot") is not False:
@@ -1215,6 +1307,11 @@ def _evaluate_domain_gap_rollup(
                         )
             except (KeyError, IndexError, TypeError, ValueError, AttributeError) as exc:
                 chain_errors.append(f"{label}: queue/review-decision chain failed: {exc}")
+            except (MemoryError, RecursionError) as exc:
+                checks["work_cap"] = CHECK_FAIL
+                chain_errors.append(
+                    f"{label}: queue/review-decision chain exhausted resources: {type(exc).__name__}"
+                )
 
     # Gap-cluster vs gap-spread aggregate signature parity + distinct timing/digests
     if "gap_cluster" in receipts_by_name and "gap_spread" in receipts_by_name:
@@ -1232,6 +1329,7 @@ def _evaluate_domain_gap_rollup(
             )
 
     rollup_counts: dict[str, int] = {}
+    rollup_safety_checked = False
     if len(rollup_inputs) == 4:
         try:
             rollup = rollup_v2.build_rollup(rollup_inputs)
@@ -1265,6 +1363,7 @@ def _evaluate_domain_gap_rollup(
                 safety_errors.append(
                     "domain_rollup_v2: skipped-point rows must preserve has_skipped_points and has_unlocated_skips"
                 )
+            rollup_safety_checked = True
         except (KeyError, TypeError, ValueError, AttributeError) as exc:
             chain_errors.append(f"domain_rollup_v2.build_rollup failed: {exc}")
         except (MemoryError, RecursionError) as exc:
@@ -1274,10 +1373,18 @@ def _evaluate_domain_gap_rollup(
     for role, record in sorted(loaded.items()):
         _walk_privacy_hygiene(record["obj"], role, safety_errors)
 
+    expected_decisions = 3 * len(review_mod.DECISIONS)
     errors.extend(chain_errors)
     errors.extend(safety_errors)
     checks["chain_validator"] = CHECK_FAIL if chain_errors else CHECK_PASS
-    checks["safety_invariants"] = CHECK_FAIL if safety_errors else CHECK_PASS
+    if safety_errors:
+        checks["safety_invariants"] = CHECK_FAIL
+    elif (
+        len(rollup_inputs) == 4
+        and decision_count == expected_decisions
+        and rollup_safety_checked
+    ):
+        checks["safety_invariants"] = CHECK_PASS
     summary = {
         "provenance_receipts": len(rollup_inputs),
         "counts_by_target_mode": rollup_counts,
@@ -1318,23 +1425,52 @@ def _evaluate_sensitivity_sweep_parity(
         )
     checks["schema"] = CHECK_FAIL if schema_failed else CHECK_PASS
 
-    if checks["module_pins"] != CHECK_PASS or not isinstance(handoffs_obj, dict) or not isinstance(s007_obj, dict):
+    if (
+        checks["module_pins"] != CHECK_PASS
+        or not isinstance(handoffs_obj, dict)
+        or not isinstance(s007_obj, dict)
+        or loaded["handoffs"]["sha256"] is None
+        or loaded["settlement_007_audit"]["sha256"] is None
+    ):
         return summary
 
     try:
         audit_mod = _load_repo_module("audit.py")
-        sweep_mod = _load_repo_module("sensitivity_sweep.py")
     except (ImportError, OSError, SyntaxError, ValueError, AttributeError) as exc:
         checks["module_pins"] = CHECK_FAIL
-        errors.append(f"sensitivity_sweep module import failed: {exc}")
+        errors.append(f"module audit.py: import failed: {exc}")
+        return summary
+    try:
+        sweep_mod = _load_repo_module("sensitivity_sweep.py")
+    except (ImportError, OSError, SyntaxError, ValueError, AttributeError) as exc:
+        checks["chain_validator"] = CHECK_FAIL
+        errors.append(f"sensitivity_sweep.py import failed: {exc}")
         return summary
 
     chain_errors: list[str] = []
     safety_errors: list[str] = []
 
-    handoffs_snapshot = copy.deepcopy(handoffs_obj)
+    # Check settlement-007 baseline audit safety flags unconditionally on the parsed dict.
+    for flag, expected_val in (
+        ("synthetic", True),
+        ("controls_robot", False),
+        ("controls_flight", False),
+        ("physical_operation_authorized", False),
+        ("construction_authorized", False),
+        ("site_approved", False),
+        ("resolves_human_gate", False),
+        ("human_review_still_required", True),
+        ("physical_flight_ready", False),
+        ("gate_status_changed", False),
+    ):
+        if s007_obj.get(flag) is not expected_val:
+            safety_errors.append(f"settlement_007_audit: {flag} must be {expected_val!r}")
+    if s007_obj.get("resolved_gates") != []:
+        safety_errors.append("settlement_007_audit: resolved_gates must be empty")
+
     report_a: dict[str, Any] | None = None
     try:
+        handoffs_snapshot = copy.deepcopy(handoffs_obj)
         audit_mod.validate_document(handoffs_obj)
         outage_a = sweep_mod.sweep_continuous_storm_outages(handoffs_obj)
         carry_a = sweep_mod.sweep_s007_three_day_carryover(handoffs_obj)
@@ -1348,17 +1484,23 @@ def _evaluate_sensitivity_sweep_parity(
         if handoffs_obj != handoffs_snapshot:
             chain_errors.append("sensitivity_sweep: mutated in-memory handoffs document")
 
-        # Also validate full report builder on the strict-checked path
+        # Validate full report builder pinned to the exact strict-read SHA-256 (blocks TOCTOU swap)
         report_a = sweep_mod.build_sensitivity_report(
             input_paths["handoffs"],
-            expected_handoffs_sha256=None,
+            expected_handoffs_sha256=loaded["handoffs"]["sha256"],
         )
         report_b = sweep_mod.build_sensitivity_report(
             input_paths["handoffs"],
-            expected_handoffs_sha256=None,
+            expected_handoffs_sha256=loaded["handoffs"]["sha256"],
         )
         if report_a != report_b:
             chain_errors.append("sensitivity_sweep: build_sensitivity_report was non-deterministic")
+        if report_a.get("schema") != sweep_mod.SWEEP_SCHEMA:
+            chain_errors.append(
+                f"sensitivity_sweep: unexpected report schema {report_a.get('schema')!r}"
+            )
+        if report_a.get("handoffs_sha256") != loaded["handoffs"]["sha256"]:
+            chain_errors.append("sensitivity_sweep: report handoffs_sha256 mismatch")
         if (
             report_a.get("continuous_outage_matrix") != outage_a
             or report_a.get("s007_three_day_carryover_sweep") != carry_a
@@ -1374,23 +1516,34 @@ def _evaluate_sensitivity_sweep_parity(
         checks["work_cap"] = CHECK_FAIL
         chain_errors.append(f"sensitivity_sweep exhausted resources: {type(exc).__name__}")
 
+    report_safety_checked = False
     if report_a is not None and not chain_errors:
         try:
             # Verify baseline parity with settlement-007 3-day carryover at 10 min/item
             row_10 = next(
                 row
                 for row in report_a["s007_three_day_carryover_sweep"]
-                if row["review_minutes_per_item"] == 10
+                if _exact_int_equal(row.get("review_minutes_per_item"), 10)
             )
             rec_s007 = s007_obj["multiday_3day_storm_recovery_audit"]
             day_by_day = rec_s007["day_by_day_recovery"]
             if (
-                row_10["peak_crew_review_minutes_per_day"]
-                != rec_s007["peak_crew_review_minutes_per_day"]
-                or row_10["total_crew_review_minutes_used_72h"]
-                != rec_s007["total_crew_review_minutes_72h"]
-                or row_10["day2_carryover_out_count"] != day_by_day[1]["carryover_out_count"]
-                or row_10["day3_carryover_out_count"] != day_by_day[2]["carryover_out_count"]
+                not _exact_int_equal(
+                    row_10["peak_crew_review_minutes_per_day"],
+                    rec_s007["peak_crew_review_minutes_per_day"],
+                )
+                or not _exact_int_equal(
+                    row_10["total_crew_review_minutes_used_72h"],
+                    rec_s007["total_crew_review_minutes_72h"],
+                )
+                or not _exact_int_equal(
+                    row_10["day2_carryover_out_count"],
+                    day_by_day[1]["carryover_out_count"],
+                )
+                or not _exact_int_equal(
+                    row_10["day3_carryover_out_count"],
+                    day_by_day[2]["carryover_out_count"],
+                )
                 or row_10["drains_by_horizon_end"] is not True
             ):
                 chain_errors.append(
@@ -1400,7 +1553,7 @@ def _evaluate_sensitivity_sweep_parity(
             leo_matches = [
                 row
                 for row in report_a["leo_eclipse_matrix"]
-                if row["matches_settlement_007_baseline"]
+                if row.get("matches_settlement_007_baseline") is True
             ]
             if len(leo_matches) != 1:
                 chain_errors.append(
@@ -1410,13 +1563,23 @@ def _evaluate_sensitivity_sweep_parity(
                 cell = leo_matches[0]
                 leo_s007 = s007_obj["leo_16orbit_schedule_audit"]
                 if (
-                    cell["orbits_per_day"] != leo_s007["leo_orbits_per_day"]
-                    or cell["orbit_period_minutes"] != leo_s007["leo_orbit_period_minutes"]
-                    or cell["sunlit_minutes_per_orbit"] != leo_s007["leo_sunlit_minutes_per_orbit"]
-                    or cell["eclipse_minutes_per_orbit"] != leo_s007["leo_eclipse_minutes_per_orbit"]
-                    or cell["fixed_schedule_collision_count"]
-                    != leo_s007["leo_eclipse_collision_count"]
-                    or cell["fixed_schedule_collision_minutes"] != 0.0
+                    not _exact_int_equal(cell["orbits_per_day"], leo_s007["leo_orbits_per_day"])
+                    or not _exact_number_equal(
+                        cell["orbit_period_minutes"], leo_s007["leo_orbit_period_minutes"]
+                    )
+                    or not _exact_number_equal(
+                        cell["sunlit_minutes_per_orbit"],
+                        leo_s007["leo_sunlit_minutes_per_orbit"],
+                    )
+                    or not _exact_number_equal(
+                        cell["eclipse_minutes_per_orbit"],
+                        leo_s007["leo_eclipse_minutes_per_orbit"],
+                    )
+                    or not _exact_int_equal(
+                        cell["fixed_schedule_collision_count"],
+                        leo_s007["leo_eclipse_collision_count"],
+                    )
+                    or not _exact_number_equal(cell["fixed_schedule_collision_minutes"], 0.0)
                     or cell["reschedulable_zero_collision"] is not True
                 ):
                     chain_errors.append(
@@ -1426,7 +1589,7 @@ def _evaluate_sensitivity_sweep_parity(
             at_10 = [
                 row
                 for row in report_a["continuous_outage_matrix"]
-                if row["review_minutes_per_item"] == 10
+                if _exact_int_equal(row.get("review_minutes_per_item"), 10)
             ]
             if [r["backlog_peak_items"] for r in at_10] != [4, 10, 16, 22] or [
                 r["persistent_s3_items"] for r in at_10
@@ -1449,8 +1612,11 @@ def _evaluate_sensitivity_sweep_parity(
                     chain_errors.append(f"sensitivity_sweep: on-disk {role} changed during sweep")
             except strict_inputs.StrictInputError as exc:
                 chain_errors.append(f"sensitivity_sweep: post-read of {role} failed: {exc.reason}")
+            except MemoryError:
+                checks["work_cap"] = CHECK_FAIL
+                chain_errors.append(f"sensitivity_sweep: out of memory during post-read of {role}")
 
-        # Fail-closed safety checks on sensitivity report and settlement-007 baseline audit
+        # Fail-closed safety checks on sensitivity report
         for flag, expected_val in (
             ("synthetic", True),
             ("controls_robot", False),
@@ -1465,22 +1631,6 @@ def _evaluate_sensitivity_sweep_parity(
         ):
             if report_a.get(flag) is not expected_val:
                 safety_errors.append(f"sensitivity_sweep: {flag} must be {expected_val!r}")
-        for flag, expected_val in (
-            ("synthetic", True),
-            ("controls_robot", False),
-            ("controls_flight", False),
-            ("physical_operation_authorized", False),
-            ("construction_authorized", False),
-            ("site_approved", False),
-            ("resolves_human_gate", False),
-            ("human_review_still_required", True),
-            ("physical_flight_ready", False),
-            ("gate_status_changed", False),
-        ):
-            if s007_obj.get(flag) is not expected_val:
-                safety_errors.append(f"settlement_007_audit: {flag} must be {expected_val!r}")
-        if s007_obj.get("resolved_gates") != []:
-            safety_errors.append("settlement_007_audit: resolved_gates must be empty")
         if report_a.get("bg_gates_status") != "BG-001..015 UNRESOLVED":
             safety_errors.append("sensitivity_sweep: bg_gates_status must be 'BG-001..015 UNRESOLVED'")
         if any(
@@ -1491,6 +1641,7 @@ def _evaluate_sensitivity_sweep_parity(
                 "sensitivity_sweep: software_auto_clears_persistent_items must be false for all cells"
             )
         _walk_privacy_hygiene(report_a, "sensitivity_report", safety_errors)
+        report_safety_checked = True
 
     for role, record in sorted(loaded.items()):
         _walk_privacy_hygiene(record["obj"], role, safety_errors)
@@ -1498,7 +1649,10 @@ def _evaluate_sensitivity_sweep_parity(
     errors.extend(chain_errors)
     errors.extend(safety_errors)
     checks["chain_validator"] = CHECK_FAIL if chain_errors else CHECK_PASS
-    checks["safety_invariants"] = CHECK_FAIL if safety_errors else CHECK_PASS
+    if safety_errors:
+        checks["safety_invariants"] = CHECK_FAIL
+    elif report_safety_checked:
+        checks["safety_invariants"] = CHECK_PASS
     summary = {
         "continuous_outage_cells": (
             len(report_a["continuous_outage_matrix"]) if report_a else 0
@@ -1510,6 +1664,32 @@ def _evaluate_sensitivity_sweep_parity(
         "settlement_007_baseline_parity": checks["chain_validator"] == CHECK_PASS,
     }
     return summary
+
+
+def _parse_declared_bytes(
+    token: str, *, allow_negative: bool = False
+) -> tuple[int | None, str | None]:
+    pattern = _ASCII_INT_RE if allow_negative else _ASCII_UINT_RE
+    if pattern.fullmatch(token) is None:
+        return None, f"file size must be a positive ASCII integer, got {token!r}"
+    digits = token[1:] if token.startswith("-") else token
+    if len(digits) > _MAX_DECLARED_BYTES_DIGITS:
+        return (
+            None,
+            f"file size token has {len(digits)} digits, above {_MAX_DECLARED_BYTES_DIGITS}",
+        )
+    return int(token), None
+
+
+def _is_canonical_provenance_path(rel_path: str) -> bool:
+    if not rel_path or "\x00" in rel_path or "\\" in rel_path:
+        return False
+    if rel_path.startswith("/") or rel_path.endswith("/"):
+        return False
+    parts = rel_path.split("/")
+    if any(part in ("", ".", "..") for part in parts):
+        return False
+    return True
 
 
 def parse_provenance_markdown(text: str) -> tuple[list[dict[str, Any]], list[str]]:
@@ -1525,6 +1705,10 @@ def parse_provenance_markdown(text: str) -> tuple[list[dict[str, Any]], list[str
 
     def start_entry(rel_path: str, declared_bytes: int | None, line_no: int) -> dict[str, Any]:
         nonlocal current
+        if not _is_canonical_provenance_path(rel_path):
+            parse_errors.append(
+                f"PROVENANCE.md line {line_no}: unsafe or non-canonical provenance path {rel_path!r}"
+            )
         if rel_path in by_path:
             parse_errors.append(
                 f"PROVENANCE.md line {line_no}: duplicate file declaration {rel_path!r}"
@@ -1616,7 +1800,7 @@ def parse_provenance_markdown(text: str) -> tuple[list[dict[str, Any]], list[str
             continue
 
         # Markdown table rows
-        if stripped.startswith("|") and stripped.endswith("|"):
+        if stripped.startswith("|"):
             if _TABLE_HEADER_RE.match(stripped) or _TABLE_SEP_RE.match(stripped):
                 current = None
                 continue
@@ -1625,9 +1809,12 @@ def parse_provenance_markdown(text: str) -> tuple[list[dict[str, Any]], list[str
                 parse_errors.append(
                     f"PROVENANCE.md line {line_no}: malformed provenance table row"
                 )
+                current = None
                 continue
             rel_path, size_text, digest = m_row.groups()
-            size_val = int(size_text)
+            size_val, size_err = _parse_declared_bytes(size_text)
+            if size_err is not None:
+                parse_errors.append(f"PROVENANCE.md line {line_no}: {size_err}")
             entry = start_entry(rel_path, size_val, line_no)
             set_sha256(entry, digest, line_no)
             current = None
@@ -1638,7 +1825,13 @@ def parse_provenance_markdown(text: str) -> tuple[list[dict[str, Any]], list[str
         if m_bullet_file is not None:
             rel_path, paren_text = m_bullet_file.groups()
             m_bytes = _BYTES_TOKEN_RE.search(paren_text)
-            declared_bytes = int(m_bytes.group(1)) if m_bytes else None
+            declared_bytes: int | None = None
+            if m_bytes is not None:
+                declared_bytes, size_err = _parse_declared_bytes(
+                    m_bytes.group(1), allow_negative=True
+                )
+                if size_err is not None:
+                    parse_errors.append(f"PROVENANCE.md line {line_no}: {size_err}")
             start_entry(rel_path, declared_bytes, line_no)
             continue
 
@@ -1647,7 +1840,13 @@ def parse_provenance_markdown(text: str) -> tuple[list[dict[str, Any]], list[str
         if m_para_ex is not None:
             rel_path, paren_text = m_para_ex.groups()
             m_bytes = _BYTES_TOKEN_RE.search(paren_text)
-            declared_bytes = int(m_bytes.group(1)) if m_bytes else None
+            declared_bytes = None
+            if m_bytes is not None:
+                declared_bytes, size_err = _parse_declared_bytes(
+                    m_bytes.group(1), allow_negative=True
+                )
+                if size_err is not None:
+                    parse_errors.append(f"PROVENANCE.md line {line_no}: {size_err}")
             start_entry(rel_path, declared_bytes, line_no)
             continue
 
@@ -1666,12 +1865,12 @@ def parse_provenance_markdown(text: str) -> tuple[list[dict[str, Any]], list[str
                 parse_errors.append(
                     f"PROVENANCE.md line {line_no}: file size declared without an active file entry"
                 )
-            elif not size_token.isdigit():
-                parse_errors.append(
-                    f"PROVENANCE.md line {line_no}: file size must be a positive integer, got {size_token!r}"
-                )
             else:
-                set_bytes(current, int(size_token), line_no)
+                size_val, size_err = _parse_declared_bytes(size_token)
+                if size_err is not None or size_val is None:
+                    parse_errors.append(f"PROVENANCE.md line {line_no}: {size_err}")
+                else:
+                    set_bytes(current, size_val, line_no)
             continue
 
         # SHA-256 inline or multi-line attribute
@@ -1799,6 +1998,9 @@ def _evaluate_provenance_manifest(
     if loaded_doc["parse_kind"] == strict_inputs.KIND_UTF8:
         checks["utf8"] = CHECK_FAIL
         return {}, 0, 0, 0, 0, read_kinds
+    if loaded_doc["parse_kind"] == strict_inputs.KIND_MEMORY:
+        checks["work_cap"] = CHECK_FAIL
+        return {}, 0, 0, 0, 0, read_kinds
     if not loaded_doc["ok_parse"]:
         return {}, 0, 0, 0, 0, read_kinds
 
@@ -1826,6 +2028,19 @@ def _evaluate_provenance_manifest(
         expected_bytes = entry["bytes"]
         expected_sha = entry["sha256"]
         has_embedded = bool(entry["embedded"])
+        is_non_settlement = not rel_path.startswith("examples/settlement-")
+        if not _is_canonical_provenance_path(rel_path):
+            file_failures += 1
+            schema_errors.append(
+                f"provenance path {rel_path!r}: path is not a canonical repo-relative POSIX path"
+            )
+            if has_embedded:
+                embedded_failures += len(entry["embedded"])
+                for field in sorted(entry["embedded"]):
+                    chain_errors.append(
+                        f"embedded {rel_path}.{field}: host path is unsafe"
+                    )
+            continue
         try:
             disk_path = sp._safe_pin_path(repo_root, rel_path)
         except strict_inputs.StrictInputError as exc:
@@ -1845,9 +2060,14 @@ def _evaluate_provenance_manifest(
                 embedded_failures += len(entry["embedded"])
             continue
 
+        read_cap = (
+            strict_inputs.MAX_INPUT_BYTES
+            if is_non_settlement
+            else strict_inputs.MAX_PIN_BYTES
+        )
         try:
             raw = strict_inputs.read_regular_file(
-                disk_path, max_bytes=strict_inputs.MAX_PIN_BYTES, label="provenance fixture"
+                disk_path, max_bytes=read_cap, label="provenance fixture"
             )
         except strict_inputs.StrictInputError as exc:
             file_failures += 1
@@ -1884,15 +2104,19 @@ def _evaluate_provenance_manifest(
                 f"provenance file {rel_path}: byte mismatch "
                 f"(expected {expected_bytes}, found {actual_bytes})"
             )
-        elif expected_sha is not None and actual_sha != expected_sha:
+        elif expected_sha is None:
+            file_failures += 1
+            errors.append(
+                f"provenance file {rel_path}: expected SHA-256 is missing or malformed"
+            )
+        elif actual_sha != expected_sha:
             file_failures += 1
             errors.append(
                 f"provenance file {rel_path}: sha256 mismatch "
                 f"(expected {expected_sha}, found {actual_sha})"
             )
 
-        is_non_settlement = not rel_path.startswith("examples/settlement-")
-        if has_embedded or (is_non_settlement and actual_bytes <= strict_inputs.MAX_INPUT_BYTES):
+        if has_embedded or is_non_settlement:
             json_attempted_count += 1
             try:
                 parsed = strict_inputs.parse_strict_json(
@@ -1950,7 +2174,12 @@ def _evaluate_provenance_manifest(
         if "evidence_sha256" in entry["embedded"] and entry["path"].endswith("-coverage.json"):
             sibling_evidence = entry["path"][: -len("-coverage.json")] + "-evidence.json"
             sibling_sha = disk_sha_by_path.get(sibling_evidence)
-            if sibling_sha is not None and sibling_sha != entry["embedded"]["evidence_sha256"]:
+            if sibling_sha is None:
+                embedded_failures += 1
+                chain_errors.append(
+                    f"embedded {entry['path']}.evidence_sha256: sibling evidence file {sibling_evidence} was not verified on disk"
+                )
+            elif sibling_sha != entry["embedded"]["evidence_sha256"]:
                 embedded_failures += 1
                 chain_errors.append(
                     f"embedded {entry['path']}.evidence_sha256: disagrees with disk {sibling_evidence} ({sibling_sha})"
@@ -1983,7 +2212,10 @@ def _evaluate_provenance_manifest(
 
     if strict_inputs.KIND_SYMLINK_PARENT in host_read_kinds:
         checks["no_symlink_parent"] = CHECK_FAIL
-    if strict_inputs.KIND_TOO_LARGE in host_read_kinds:
+    if (
+        strict_inputs.KIND_TOO_LARGE in host_read_kinds
+        or strict_inputs.KIND_TOO_LARGE in host_parse_kinds
+    ):
         checks["byte_cap"] = CHECK_FAIL
 
     if strict_inputs.KIND_UTF8 in host_parse_kinds:
@@ -2034,9 +2266,18 @@ def _evaluate_provenance_manifest(
         if (embedded_failures or chain_errors or embedded_count < MIN_PROVENANCE_EMBEDDED_DIGESTS)
         else CHECK_PASS
     )
+    expected_non_settlement = sum(
+        1 for entry in entries if not entry["path"].startswith("examples/settlement-")
+    )
     if safety_errors:
         checks["safety_invariants"] = CHECK_FAIL
-    elif parsed_non_settlement:
+    elif (
+        expected_non_settlement > 0
+        and len(parsed_non_settlement) == expected_non_settlement
+        and not host_read_kinds
+        and not host_parse_kinds
+        and not schema_errors
+    ):
         checks["safety_invariants"] = CHECK_PASS
 
     summary = {
@@ -2268,6 +2509,17 @@ def _receipt_name(chain: str) -> str:
     return f"{chain}.json"
 
 
+def _canonical_python_version_only_difference(
+    expected_raw: bytes, parsed_expected: Any, parsed_payload: dict[str, Any]
+) -> bool:
+    """True only when the raw bytes match canonical serialization modulo python_version."""
+    if not sp._python_version_only_difference(parsed_expected, parsed_payload):
+        return False
+    adjusted = dict(parsed_payload)
+    adjusted["python_version"] = parsed_expected["python_version"]
+    return serialize_receipt(adjusted) == expected_raw
+
+
 def check_receipts(examples_dir: Path, repo_root: Path = REPO_ROOT) -> int:
     """Regenerate, byte-compare except the runtime tag, and validity-check all canonical receipts."""
     examples_dir = Path(examples_dir)
@@ -2276,6 +2528,7 @@ def check_receipts(examples_dir: Path, repo_root: Path = REPO_ROOT) -> int:
         display = _safe_display_path(expected_path, repo_root)
         try:
             receipt = evaluate(chain, repo_root)
+            payload = serialize_receipt(receipt)
         except (MemoryError, RecursionError) as exc:
             print(
                 f"CHECK_ERROR: {chain}: evaluator exhausted resources: {type(exc).__name__}",
@@ -2292,14 +2545,13 @@ def check_receipts(examples_dir: Path, repo_root: Path = REPO_ROOT) -> int:
         except strict_inputs.StrictInputError as exc:
             print(f"CHECK_ERROR: {display}: {exc.reason}", file=sys.stderr)
             return 2
-        payload = serialize_receipt(receipt)
         if payload != expected:
             try:
                 parsed_payload: dict[str, Any] | None = json.loads(payload)
             except ValueError:
                 parsed_payload = None
-            if parsed_payload is not None and sp._python_version_only_difference(
-                parsed_expected, parsed_payload
+            if parsed_payload is not None and _canonical_python_version_only_difference(
+                expected, parsed_expected, parsed_payload
             ):
                 old_version = parsed_expected["python_version"][:MAX_ERROR_CHARS]
                 new_version = parsed_payload["python_version"][:MAX_ERROR_CHARS]
@@ -2314,6 +2566,8 @@ def check_receipts(examples_dir: Path, repo_root: Path = REPO_ROOT) -> int:
                     changed = ["<unparseable>"]
                 else:
                     changed = sp._diff_paths(parsed_expected, parsed_payload)
+                    if sp._python_version_only_difference(parsed_expected, parsed_payload):
+                        changed = [*changed, "<serialization>"]
                 detail = ", ".join(changed) if changed else "<serialization>"
                 print(
                     f"DRIFT: {display} differs from the regenerated receipt "

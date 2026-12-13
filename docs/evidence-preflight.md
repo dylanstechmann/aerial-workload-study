@@ -139,11 +139,11 @@ byte-identical.
 
 | Receipt | Bytes | SHA-256 |
 | --- | ---: | --- |
-| `examples/evidence-preflight/domain-gap-rollup.json` | 6501 | `8119bbc75cf5d966e0b2f3adb6079bdb70e4feb201e9c035e3d7c9c0c7cbe440` |
-| `examples/evidence-preflight/handoffs-audit.json` | 3879 | `f765a3f69cb463b9f7b745f92ba56b063612ba407440ea387406a35acea28bb5` |
-| `examples/evidence-preflight/oce-survey-provenance.json` | 3200 | `e602bc27435f56d46c336d5cb93adb0a606e8f1c5c95ba5e1935465b462c9738` |
-| `examples/evidence-preflight/provenance-manifest.json` | 2476 | `f95d24b1f6d3b0e119d30aaeb2e735fd0fa83d21271da83f66028851b7a716fc` |
-| `examples/evidence-preflight/sensitivity-sweep-parity.json` | 3103 | `80a188b376ab8fad43259c8394cfb4c2c63a132d50c7e858ab7ac97570662b18` |
+| `examples/evidence-preflight/domain-gap-rollup.json` | 6501 | `e2e1bb29342234c885f877b2b0301c1efa61fa9a9e11514d8a790eeff09ae61e` |
+| `examples/evidence-preflight/handoffs-audit.json` | 3879 | `b6db2278d51fdab5ebb64483cac71f5e834796b2c40075eb0d5648a56f98c2c7` |
+| `examples/evidence-preflight/oce-survey-provenance.json` | 3200 | `6bdb80f7734d22a5b77cd623adc85e81e5d51c70a163e7fce778948804ca8ab2` |
+| `examples/evidence-preflight/provenance-manifest.json` | 2476 | `9c0030de69db3bb365d5daa28662661029e2c08828d85e545ef2247d5d65ae45` |
+| `examples/evidence-preflight/sensitivity-sweep-parity.json` | 3103 | `86ea86a447dfdf3319d2f32202dd294888818b11952ace141c46182bc8017743` |
 
 The table above is enforced by `tests/test_evidence_preflight.py`.
 

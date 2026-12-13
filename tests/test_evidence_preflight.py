@@ -577,6 +577,7 @@ class TamperedChainTests(unittest.TestCase):
             receipt = json.loads(out.read_bytes())
             self.assertFalse(receipt["valid"])
             self.assertEqual(receipt["checks"]["chain_validator"], ep.CHECK_FAIL)
+            self.assertEqual(receipt["checks"]["safety_invariants"], ep.CHECK_NOT_EVALUATED)
 
     def test_tampered_domain_coverage_fails_identity_and_chain(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -598,6 +599,7 @@ class TamperedChainTests(unittest.TestCase):
             receipt = json.loads(out.read_bytes())
             self.assertEqual(receipt["checks"]["identity_pins"], ep.CHECK_FAIL)
             self.assertEqual(receipt["checks"]["chain_validator"], ep.CHECK_FAIL)
+            self.assertEqual(receipt["checks"]["safety_invariants"], ep.CHECK_NOT_EVALUATED)
 
     def test_tampered_settlement_007_baseline_breaks_sensitivity_parity(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -631,6 +633,119 @@ class TamperedChainTests(unittest.TestCase):
         self.assertTrue(receipt["valid"])
         self.assertEqual(hashlib.sha256((ROOT / "handoffs.json").read_bytes()).hexdigest(), handoffs_before)
         self.assertEqual(hashlib.sha256(s007_path.read_bytes()).hexdigest(), s007_before)
+
+    def test_safety_invariants_never_silently_pass_when_chain_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            # sensitivity-sweep-parity: broken handoffs + tampered s007 safety flags -> safety FAIL
+            bad_h = tmp_path / "bad-h.json"
+            bad_h.write_text('{"schema": "synthetic-aerial-handoffs/1", "scenarios": []}', encoding="utf-8")
+            bad_s007 = json.loads(
+                (ROOT / "examples" / "settlement-007" / "multiday-recovery-and-16orbit-leo-audit.json").read_bytes()
+            )
+            bad_s007["controls_flight"] = True
+            bad_s007["resolved_gates"] = ["BG-001"]
+            bad_s007_p = tmp_path / "bad-s007.json"
+            bad_s007_p.write_text(json.dumps(bad_s007), encoding="utf-8")
+            rec_s = ep.evaluate(
+                "sensitivity-sweep-parity",
+                ROOT,
+                {"handoffs": bad_h, "settlement_007_audit": bad_s007_p},
+            )
+            self.assertFalse(rec_s["valid"])
+            self.assertEqual(rec_s["checks"]["chain_validator"], ep.CHECK_FAIL)
+            self.assertEqual(rec_s["checks"]["safety_invariants"], ep.CHECK_FAIL)
+
+            # sensitivity-sweep-parity: broken handoffs + intact s007 -> safety NOT_EVALUATED
+            rec_s2 = ep.evaluate("sensitivity-sweep-parity", ROOT, {"handoffs": bad_h})
+            self.assertEqual(rec_s2["checks"]["safety_invariants"], ep.CHECK_NOT_EVALUATED)
+
+            # handoffs-audit: broken dependencies + tampered retrieval evidence_recorded=True -> safety FAIL
+            bad_ret = json.loads((ROOT / "examples" / "multi-job-retrieval-handoffs.json").read_bytes())
+            for h in bad_ret["scenarios"][0]["handoffs"]:
+                h["evidence_recorded"] = True
+            bad_ret_p = tmp_path / "bad-ret.json"
+            bad_ret_p.write_text(json.dumps(bad_ret), encoding="utf-8")
+            rec_h = ep.evaluate(
+                "handoffs-audit",
+                ROOT,
+                {"handoffs_dependencies": bad_h, "multi_job_retrieval": bad_ret_p},
+            )
+            self.assertEqual(rec_h["checks"]["chain_validator"], ep.CHECK_FAIL)
+            self.assertEqual(rec_h["checks"]["safety_invariants"], ep.CHECK_FAIL)
+
+            # handoffs-audit: broken dependencies + intact retrieval -> safety NOT_EVALUATED
+            rec_h2 = ep.evaluate("handoffs-audit", ROOT, {"handoffs_dependencies": bad_h})
+            self.assertEqual(rec_h2["checks"]["safety_invariants"], ep.CHECK_NOT_EVALUATED)
+
+    def test_bool_as_int_rejected_in_schema_and_sensitivity_parity(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            schema = json.loads((ROOT / "handoffs.schema.json").read_bytes())
+            schema["$defs"]["minute"]["minimum"] = False
+            schema_p = tmp_path / "schema.json"
+            schema_p.write_text(json.dumps(schema), encoding="utf-8")
+            rec = ep.evaluate("handoffs-audit", ROOT, {"handoffs_schema": schema_p})
+            self.assertFalse(rec["valid"])
+            self.assertEqual(rec["checks"]["chain_validator"], ep.CHECK_FAIL)
+
+            s007 = json.loads(
+                (ROOT / "examples" / "settlement-007" / "multiday-recovery-and-16orbit-leo-audit.json").read_bytes()
+            )
+            s007["leo_16orbit_schedule_audit"]["leo_eclipse_collision_count"] = False
+            s007_p = tmp_path / "s007.json"
+            s007_p.write_text(json.dumps(s007), encoding="utf-8")
+            rec2 = ep.evaluate("sensitivity-sweep-parity", ROOT, {"settlement_007_audit": s007_p})
+            self.assertFalse(rec2["valid"])
+            self.assertEqual(rec2["checks"]["chain_validator"], ep.CHECK_FAIL)
+
+    def test_sensitivity_sweep_pins_strict_read_sha_against_toctou(self) -> None:
+        sweep_mod = ep._load_repo_module("sensitivity_sweep.py")
+        real_builder = sweep_mod.build_sensitivity_report
+        captured: list[str | None] = []
+
+        def spy_builder(path, *, expected_handoffs_sha256=None, **kwargs):
+            captured.append(expected_handoffs_sha256)
+            return real_builder(path, expected_handoffs_sha256=expected_handoffs_sha256, **kwargs)
+
+        with mock.patch.object(sweep_mod, "build_sensitivity_report", side_effect=spy_builder):
+            rec = ep.evaluate("sensitivity-sweep-parity", ROOT)
+        self.assertTrue(rec["valid"])
+        expected_sha = hashlib.sha256((ROOT / "handoffs.json").read_bytes()).hexdigest()
+        self.assertEqual(captured, [expected_sha, expected_sha])
+
+    def test_memory_and_recursion_errors_stay_contained_in_evaluate(self) -> None:
+        with mock.patch.object(ep.copy, "deepcopy", side_effect=MemoryError("oom")):
+            rec = ep.evaluate("sensitivity-sweep-parity", ROOT)
+        self.assertFalse(rec["valid"])
+        self.assertEqual(rec["checks"]["work_cap"], ep.CHECK_FAIL)
+
+        audit_mod = ep._load_repo_module("audit.py")
+        real_audit = audit_mod.audit_document
+
+        def boom_as_of(doc, as_of=None):
+            if as_of == 50:
+                raise RecursionError("deep")
+            return real_audit(doc, as_of=as_of)
+
+        with mock.patch.object(audit_mod, "audit_document", side_effect=boom_as_of):
+            rec2 = ep.evaluate("handoffs-audit", ROOT)
+        self.assertFalse(rec2["valid"])
+        self.assertEqual(rec2["checks"]["work_cap"], ep.CHECK_FAIL)
+
+        # Generator hash MemoryError fails generator_hash cleanly
+        real_read = ep.strict_inputs.read_regular_file
+
+        def fail_generator(path, *, max_bytes, label):
+            if label == "generator":
+                raise MemoryError("oom")
+            return real_read(path, max_bytes=max_bytes, label=label)
+
+        with mock.patch.object(ep.strict_inputs, "read_regular_file", side_effect=fail_generator):
+            rec3 = ep.evaluate("handoffs-audit", ROOT)
+        self.assertFalse(rec3["valid"])
+        self.assertEqual(rec3["checks"]["generator_hash"], ep.CHECK_FAIL)
+        self.assertIsNone(rec3["generator"]["sha256"])
 
 
 class ProvenanceManifestTests(unittest.TestCase):
@@ -761,6 +876,7 @@ class ProvenanceManifestTests(unittest.TestCase):
             proc3, receipt3 = self._run_prov(root3)
             self.assertEqual(proc3.returncode, 1)
             self.assertEqual(receipt3["checks"]["identity_pins"], ep.CHECK_FAIL)
+            self.assertEqual(receipt3["checks"]["safety_invariants"], ep.CHECK_NOT_EVALUATED)
             self.assertEqual(receipt3["provenance_file_failures"], 1)
 
     def test_host_fixture_duplicate_key_and_4301_digits_fail_in_provenance(self) -> None:
@@ -894,6 +1010,168 @@ class ProvenanceManifestTests(unittest.TestCase):
             self.assertTrue(receipt["errors_truncated"])
             self.assertIn("more or truncated", proc.stderr)
 
+    def test_adversarial_provenance_markdown_edge_cases_fail_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _isolated_root(tmp)
+            prov = root / "examples" / "PROVENANCE.md"
+            original = prov.read_text(encoding="utf-8")
+
+            cases = (
+                (
+                    "unicode_superscript_size",
+                    original.replace("- File size: 856 bytes", "- File size: \u00b2 bytes", 1),
+                    "positive ASCII integer",
+                ),
+                (
+                    "5000_digit_table_size",
+                    original.replace("| 292932 |", "| " + "9" * 5000 + " |", 1),
+                    "5000 digits",
+                ),
+                (
+                    "5000_digit_bullet_size",
+                    original.replace("(899 bytes,", "(" + "9" * 5000 + " bytes,", 1),
+                    "5000 digits",
+                ),
+                (
+                    "unclosed_fence",
+                    original + "\n```sh\necho unclosed\n",
+                    "unclosed fenced code block",
+                ),
+                (
+                    "dangling_sha_eof",
+                    original + "\n- `examples/extra.json` (10 bytes):\n  - SHA-256:\n",
+                    "dangling digest heading",
+                ),
+                (
+                    "uppercase_hex_digest",
+                    original.replace(
+                        "b4b8119c8b09d721f995f27025eee2ca2bbf50a1204f0baa592670a067976c9c",
+                        "B4B8119C8B09D721F995F27025EEE2CA2BBF50A1204F0BAA592670A067976C9C",
+                        1,
+                    ),
+                    "malformed SHA-256",
+                ),
+                (
+                    "unsupported_embedded_field",
+                    original.replace(
+                        "Embedded `receipt_sha256`:",
+                        "Embedded `foo_sha256`:",
+                        1,
+                    ),
+                    "unsupported embedded digest field",
+                ),
+                (
+                    "duplicate_via_dot_slash",
+                    original
+                    + "\n| `./examples/settlement-003/allocation/allocation.json` | 292932 | "
+                    "`03122bf6e83c49f1d98fe61b181196f859a70617f59e6a5668a1f9b4c1a41fac` |\n",
+                    "unsafe or non-canonical provenance path",
+                ),
+                (
+                    "backslash_path",
+                    original.replace(
+                        "| `examples/settlement-003/allocation/allocation.json` |",
+                        "| `examples\\settlement-003/allocation/allocation.json` |",
+                        1,
+                    ),
+                    "unsafe or non-canonical provenance path",
+                ),
+                (
+                    "truncated_table_row",
+                    original + "\n| `examples/bogus.json` | 100 | `" + "a" * 63 + "`\n",
+                    "malformed provenance table row",
+                ),
+                (
+                    "underscore_adjacent_orphan_hex",
+                    original + "\nNote: digest_" + "d" * 64 + " leaked.\n",
+                    "64-hex digest audit mismatch",
+                ),
+            )
+            for name, mutated, expected_substr in cases:
+                with self.subTest(case=name):
+                    prov.write_text(mutated, encoding="utf-8")
+                    rec = ep.evaluate("provenance-manifest", root)
+                    self.assertFalse(rec["valid"])
+                    self.assertEqual(rec["checks"]["schema"], ep.CHECK_FAIL)
+                    self.assertTrue(
+                        any(expected_substr in e for e in rec["errors"]),
+                        f"{name}: expected {expected_substr!r} in {rec['errors']}",
+                    )
+                    if name == "uppercase_hex_digest":
+                        self.assertEqual(rec["checks"]["identity_pins"], ep.CHECK_FAIL)
+                        self.assertGreaterEqual(rec["provenance_file_failures"], 1)
+
+    def test_oversized_non_settlement_and_embedded_fixtures_fail_byte_cap(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _isolated_root(tmp)
+            host = root / "examples" / "agriculture-yard-target.json"
+            payload = (
+                b'{"controls_robot": true, "lat": 1.0, "synthetic": false, "synthetic": false, "pad": "'
+                + b"a" * (ep.strict_inputs.MAX_INPUT_BYTES + 100)
+                + b'"}\n'
+            )
+            host.write_bytes(payload)
+            prov = root / "examples" / "PROVENANCE.md"
+            text = prov.read_text(encoding="utf-8")
+            text = text.replace("(642 bytes)", f"({len(payload)} bytes)", 1)
+            text = text.replace(
+                "c3bff86b683f883b976bb1c0162c052504aae85e3ce036b5e9ddc1384518cffc",
+                hashlib.sha256(payload).hexdigest(),
+                1,
+            )
+            prov.write_text(text, encoding="utf-8")
+            rec = ep.evaluate("provenance-manifest", root)
+            self.assertFalse(rec["valid"])
+            self.assertEqual(rec["checks"]["byte_cap"], ep.CHECK_FAIL)
+            self.assertEqual(rec["checks"]["identity_pins"], ep.CHECK_FAIL)
+            self.assertEqual(rec["checks"]["safety_invariants"], ep.CHECK_NOT_EVALUATED)
+
+        with tempfile.TemporaryDirectory() as tmp2:
+            root2 = _isolated_root(tmp2)
+            host2 = root2 / "examples" / "survey-evidence.json"
+            payload2 = (
+                b'{"receipt_sha256": "6be4cf94785f865b84f008bccf9c9bd20b970fb8af8fdb189c709c87b5a9e272", '
+                b'"trace_sha256": "be08325f83cfb019deeb311ed0ea3dbd7684b2dd2d6fd0dcbed61ddd43a73582", '
+                b'"pad": "' + b"b" * (ep.strict_inputs.MAX_INPUT_BYTES + 100) + b'"}\n'
+            )
+            host2.write_bytes(payload2)
+            prov2 = root2 / "examples" / "PROVENANCE.md"
+            text2 = prov2.read_text(encoding="utf-8")
+            text2 = text2.replace("- File size: 856 bytes", f"- File size: {len(payload2)} bytes", 1)
+            text2 = text2.replace(
+                "e75cb33acd935201ad55d92549a81b07e7c70f14111c198fe1cb1ad7e2efe973",
+                hashlib.sha256(payload2).hexdigest(),
+                1,
+            )
+            prov2.write_text(text2, encoding="utf-8")
+            rec2 = ep.evaluate("provenance-manifest", root2)
+            self.assertFalse(rec2["valid"])
+            self.assertEqual(rec2["checks"]["byte_cap"], ep.CHECK_FAIL)
+            self.assertEqual(rec2["checks"]["chain_validator"], ep.CHECK_FAIL)
+
+    def test_sibling_evidence_sha256_disagreement_fails_when_coverage_and_doc_agree(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _isolated_root(tmp)
+            ev_path = root / "examples" / "gap-cluster-survey-evidence.json"
+            old_bytes = ev_path.read_bytes()
+            old_sha = hashlib.sha256(old_bytes).hexdigest()
+            new_bytes = old_bytes + b"\n"
+            new_sha = hashlib.sha256(new_bytes).hexdigest()
+            ev_path.write_bytes(new_bytes)
+
+            prov = root / "examples" / "PROVENANCE.md"
+            text = prov.read_text(encoding="utf-8")
+            text = text.replace(f"({len(old_bytes)} bytes,", f"({len(new_bytes)} bytes,", 1)
+            text = text.replace(f"  - SHA-256: `{old_sha}`", f"  - SHA-256: `{new_sha}`", 1)
+            prov.write_text(text, encoding="utf-8")
+
+            rec = ep.evaluate("provenance-manifest", root)
+            self.assertFalse(rec["valid"])
+            self.assertEqual(rec["checks"]["identity_pins"], ep.CHECK_PASS)
+            self.assertEqual(rec["checks"]["chain_validator"], ep.CHECK_FAIL)
+            self.assertEqual(rec["embedded_digest_failures"], 1)
+            self.assertTrue(any("disagrees with disk" in e for e in rec["errors"]))
+
 
 class CheckGateTests(unittest.TestCase):
     def test_cross_version_python_version_difference_is_tolerated_with_warning(self) -> None:
@@ -941,6 +1219,35 @@ class CheckGateTests(unittest.TestCase):
                 code = ep.check_receipts(copied, ROOT)
             self.assertEqual(code, 1)
             self.assertIn("<serialization>", stderr.getvalue())
+
+    def test_formatting_drift_with_differing_python_version_still_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            copied = _copy_receipts(tmp)
+            target = copied / "handoffs-audit.json"
+            data = json.loads(target.read_bytes())
+            data["python_version"] = (
+                "3.9.18" if platform.python_version() != "3.9.18" else "3.11.18"
+            )
+            target.write_bytes(json.dumps(data, sort_keys=False).encode("utf-8"))
+            stderr = io.StringIO()
+            with contextlib.redirect_stderr(stderr), contextlib.redirect_stdout(io.StringIO()):
+                code = ep.check_receipts(copied, ROOT)
+            self.assertEqual(code, 1)
+            self.assertIn("DRIFT:", stderr.getvalue())
+            self.assertIn("<serialization>", stderr.getvalue())
+
+    def test_check_receipts_handles_evaluator_resource_exhaustion(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            copied = _copy_receipts(tmp)
+            for exc_type in (MemoryError, RecursionError):
+                with self.subTest(exc_type=exc_type.__name__):
+                    stderr = io.StringIO()
+                    with mock.patch.object(ep, "evaluate", side_effect=exc_type("exhausted")):
+                        with contextlib.redirect_stderr(stderr), contextlib.redirect_stdout(io.StringIO()):
+                            code = ep.check_receipts(copied, ROOT)
+                    self.assertEqual(code, 2)
+                    self.assertIn("CHECK_ERROR:", stderr.getvalue())
+                    self.assertIn(exc_type.__name__, stderr.getvalue())
 
     def test_symlink_duplicate_key_and_missing_receipt_exit_2(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
