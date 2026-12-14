@@ -60,6 +60,16 @@ class CliHygieneConstantsAndJsonTests(unittest.TestCase):
                         b"x", max_bytes=bad_limit, label="report", error_cls=_CustomError
                     )
 
+        for bad_payload in ("str", None, 123):
+            with self.subTest(bad_payload=bad_payload):
+                with self.assertRaises(_CustomError):
+                    cli_hygiene.check_output_byte_limit(
+                        bad_payload,  # type: ignore[arg-type]
+                        max_bytes=16,
+                        label="report",
+                        error_cls=_CustomError,
+                    )
+
 
 class HostPathLeakAndRedactionTests(unittest.TestCase):
     def test_find_and_redact_host_paths_covers_all_edge_cases(self):

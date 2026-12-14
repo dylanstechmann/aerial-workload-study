@@ -393,38 +393,44 @@ Node.js without mutating any of the 83 frozen files or 65/65 JSON files:
   stdout, early `--out` preflight before rendering/evaluation across CLIs, and
   full `cli_hygiene` host-path scanning + stderr redaction in
   `build_explorer.py`).
-- Upgraded `build_explorer.py` and regenerated `docs/index.html` (`369,135`
+- Upgraded `build_explorer.py` and regenerated `docs/index.html` (`378,691`
   bytes,
-  `sha256=ecc88607f8d9f75906732f046e6fee8d10fbc62a380d46123971236ebe0aea63`,
+  `sha256=e02900e852d160be9f26e144fca6c22a657fad2f9670c1dcdf96f96e118ef340`,
   strict `default-src 'none'` CSP, zero external URLs/CDNs/network APIs) to
   Explorer v4 across 10 sections, adding Section 10 (**Offline Local Handoff
   File Inspector**, local browser memory only, zero uploads) powered by a
   delimited JS engine (`// BEGIN_AUDIT_ENGINE` .. `// END_AUDIT_ENGINE`) with
   strict bounded RFC 8259 JSON parsing (`<= 1,000,000` UTF-8 bytes before
-  decode, fatal UTF-8, prototype-safe duplicate-key rejection, distinct
-  float-as-int tagging, cycle detection), pure-JS FIPS 180-4 SHA-256,
-  `audit.py` + `queue_lifecycle.py` parity, interactive scrubbers, 5-cause
-  dwell breakdown + step-function SVG, copyable read-only JSON receipt, and
-  **Clear Local Data**.
-- Expanded `test_explorer.py` (12 tests) with an exhaustive Node.js `v24.18.1`
+  decode, fatal UTF-8, prototype-safe duplicate-key rejection, RFC 6901
+  JSON-Pointer float-as-int tagging, cycle detection), pure-JS FIPS 180-4
+  SHA-256, `O((N + E) log N)` incremental `queue_lifecycle.py` + `audit.py`
+  parity, interactive scrubbers with scenario-switch max sync, 5-cause dwell
+  breakdown + collision-free strided-axis step-function SVG, `file://`-safe
+  copyable read-only JSON receipt, async read race guards, and complete
+  **Clear Local Data** DOM wipe.
+- Expanded `test_explorer.py` (13 tests) with an exhaustive Node.js `v24.18.1`
   JS-vs-Python parity suite proving exact equality across all 4 canonical
   fixtures (all presets + boundary minutes `0`, `max_minute`, `10080`, `null`),
-  pure-JS SHA-256 vs `hashlib.sha256` (14 vectors), 43 adversarial/malformed
-  cases vs `strict_inputs.parse_strict_json` + `audit.audit_document` (zero
-  prototype pollution), and `analyzeLifecycleScenario` vs
+  pure-JS SHA-256 vs `hashlib.sha256` (14 vectors), 61 adversarial/malformed
+  cases plus RFC 6901 pointer collision checks vs
+  `strict_inputs.parse_strict_json` + `audit.audit_document` (zero prototype
+  pollution), and `analyzeLifecycleScenario` vs
   `queue_lifecycle.analyze_document` & `analyze_scenario` across all 4
-  canonical fixtures.
+  canonical fixtures, boundary cases, and a 1,000-job synthetic stress DAG
+  (`< 200 ms`).
 - Offline headless Chromium check (Chromium 1247) and visual PNG screenshot
   review against `file://.../docs/index.html` at `1280x900` desktop and
   `390x844` mobile in auto/light/dark modes verified interactive Section 10
-  workflows (4 canonical templates, local file input upload, duplicate-key /
-  `42.0` / cycle rejection, scrubbers, Jump to Steady State, Clear Local Data)
-  with `0` console errors, `0` page errors, `0` non-`file://` requests, `0`
-  duplicate IDs, `0` unlabeled controls, `0` SVG text overlaps/clips, `0 px`
-  viewport horizontal overflow at both viewports, and `0 px` desktop table
-  overflow.
+  workflows (4 canonical templates, multi-scenario switch `49 -> 55`, local
+  file input upload, oversized drop & failed read cleanup, `steady_state=0` &
+  `max_queue_depth=60` SVG axis clarity, duplicate-key / `42.0` / cycle
+  rejection, `file://` Copy JSON Receipt fallback + reset, scrubbers, Jump to
+  Steady State, complete Clear Local Data DOM wipe) with `0` console errors,
+  `0` page errors, `0` non-`file://` requests, `0` duplicate IDs, `0` unlabeled
+  controls, `0` SVG text overlaps/clips, `0 px` viewport horizontal overflow at
+  both viewports, and `0 px` desktop table overflow.
 - Full verification across Python `3.9.18`, `3.11.18`, `3.12.16`, and `3.13.18`
-  passed **499/499 unit tests** (`unittest discover`), `py_compile`,
+  passed **500/500 unit tests** (`unittest discover`), `py_compile`,
   `build_explorer.py --check`, and `repo_integrity_audit.py check` (82/82
   immutable files, 83/83 frozen files, 65/65 JSONs, 61/61 Python files 3.9 AST
   clean, 0 hygiene violations, 13/13 CLI gates).

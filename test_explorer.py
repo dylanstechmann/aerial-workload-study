@@ -854,7 +854,7 @@ class ExplorerTests(unittest.TestCase):
                 False,
                 "validation",
             ),
-            # -0 integer normalization accepted by both Python & JS
+            # -0 integer normalization accepted by both Python & JS; -0.0 & 1e-400 float rejected in minute fields
             (
                 "neg-zero-valid",
                 b'{"schema":"synthetic-aerial-handoffs/1","scenarios":[{"id":"s1","jobs":[{"id":"j1","ready_minute":-0,"due_minute":10}],"handoffs":[{"job_id":"j1","completed_minute":-0,"evidence_recorded":true}]}]}',
@@ -862,18 +862,36 @@ class ExplorerTests(unittest.TestCase):
                 True,
                 None,
             ),
+            (
+                "neg-zero-float-rejected",
+                b'{"schema":"synthetic-aerial-handoffs/1","scenarios":[{"id":"s1","jobs":[{"id":"j1","ready_minute":-0.0,"due_minute":10}],"handoffs":[]}]}',
+                None,
+                False,
+                "validation",
+            ),
+            (
+                "float-underflow-1e-400-rejected-as-minute",
+                b'{"schema":"synthetic-aerial-handoffs/1","scenarios":[{"id":"s1","jobs":[{"id":"j1","ready_minute":1e-400,"due_minute":10}],"handoffs":[]}]}',
+                None,
+                False,
+                "validation",
+            ),
             # Nonfinite numbers
             ("overflow-1e400", b'{"x":1e400}', None, False, "nonfinite_number"),
+            ("neg-overflow-1e400", b'{"x":-1e400}', None, False, "nonfinite_number"),
             ("nan-token", b'{"x":NaN}', None, False, "nonfinite_number"),
             ("inf-token", b'{"x":Infinity}', None, False, "nonfinite_number"),
             ("neg-inf-token", b'{"x":-Infinity}', None, False, "nonfinite_number"),
-            # Integer digit bound
+            # Integer digit bound & BigInt (> MAX_SAFE_INTEGER) minute rejection
             ("int-4301-digits", ("{" + '"x":' + ("9" * 4301) + "}").encode("ascii"), None, False, "int_digits"),
             ("int-4300-digits-out-of-range-minute", ('{"schema":"synthetic-aerial-handoffs/1","scenarios":[{"id":"s1","jobs":[{"id":"j1","ready_minute":0,"due_minute":' + ("9" * 4300) + '}],"handoffs":[]}]}').encode("ascii"), None, False, "validation"),
-            # Structural caps
+            ("bigint-minute-rejected", b'{"schema":"synthetic-aerial-handoffs/1","scenarios":[{"id":"s1","jobs":[{"id":"j1","ready_minute":0,"due_minute":9007199254740993}],"handoffs":[]}]}', None, False, "validation"),
+            # Structural caps: depth 64 valid JSON (fails schema validation) vs 65 (max_depth), >20000 entries, >100000 nodes
+            ("depth-64-parses-then-fails-validation", (b"[" * 64) + (b"]" * 64), None, False, "validation"),
             ("depth-65", (b"[" * 65) + (b"]" * 65), None, False, "max_depth"),
             ("entries-20001", b"[" + b",".join([b"0"] * 20001) + b"]", None, False, "max_entries"),
-            # UTF-8 byte cap vs JS UTF-16 code units + malformed UTF-8
+            ("nodes-over-100000", b"[" + b",".join([b"[" + b",".join([b"0"] * 10000) + b"]"] * 11) + b"]", None, False, "max_nodes"),
+            # UTF-8 byte cap vs JS UTF-16 code units + malformed UTF-8 + RFC 8259 lexical edge cases
             ("ascii-over-1mb", b" " * (audit.MAX_LOG_BYTES + 1), None, False, "too_large"),
             (
                 "multibyte-utf8-under-1m-chars-over-1m-bytes",
@@ -886,6 +904,18 @@ class ExplorerTests(unittest.TestCase):
             ("utf8-bom-rejected", b"\xef\xbb\xbf{}", None, False, "invalid_json"),
             ("trailing-garbage", b"{} {}", None, False, "invalid_json"),
             ("leading-zero", b'{"a":01}', None, False, "invalid_json"),
+            ("unescaped-ctrl-0x01", b'{"a":"\x01"}', None, False, "invalid_json"),
+            ("invalid-escape-a", b'{"a":"\\a"}', None, False, "invalid_json"),
+            ("invalid-escape-x20", b'{"a":"\\x20"}', None, False, "invalid_json"),
+            ("trailing-comma-array", b"[1,]", None, False, "invalid_json"),
+            ("trailing-comma-object", b'{"a":1,}', None, False, "invalid_json"),
+            ("malformed-num-dot5", b'{"a":.5}', None, False, "invalid_json"),
+            ("malformed-num-1dot", b'{"a":1.}', None, False, "invalid_json"),
+            ("malformed-num-plus1", b'{"a":+1}', None, False, "invalid_json"),
+            ("malformed-num-1eplus", b'{"a":1e+}', None, False, "invalid_json"),
+            ("non-rfc-ws-nbsp", '{"a":\u00a01}'.encode("utf-8"), None, False, "invalid_json"),
+            ("non-rfc-ws-vt", b'{"a":\x0b1}', None, False, "invalid_json"),
+            ("non-rfc-ws-ff", b'{"a":\x0c1}', None, False, "invalid_json"),
             # Schema / field / ID errors
             ("wrong-schema", json.dumps({"schema": "other/1", "scenarios": []}).encode(), None, False, "validation"),
             ("missing-scenarios", b'{"schema":"synthetic-aerial-handoffs/1"}', None, False, "validation"),
@@ -1072,6 +1102,27 @@ class ExplorerTests(unittest.TestCase):
                 if expected_kind is not None:
                     self.assertEqual(js_res["kind"], expected_kind, js_res)
 
+        # Verify RFC 6901 JSON Pointer escaping prevents NUL / slash / tilde key collisions in floatMarkers.
+        ptr_harness = (
+            engine_js
+            + "\nconst p = parseStrictJsonBytes(new TextEncoder().encode("
+            + "'{\"a\\\\u0000b\":1.0,\"a/b\":2.0,\"a~b\":3.0,\"a\":{\"b\":1}}'));\n"
+            + "process.stdout.write(JSON.stringify({\n"
+            + "  markers: Array.from(p.floatMarkers).sort(),\n"
+            + "  nestedMarked: p.floatMarkers.has('/a/b')\n"
+            + "}));\n"
+        )
+        ptr_proc = subprocess.run(
+            ["node", "-e", ptr_harness],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(ptr_proc.returncode, 0, ptr_proc.stderr)
+        ptr_res = json.loads(ptr_proc.stdout)
+        self.assertIs(ptr_res["nestedMarked"], False)
+        self.assertEqual(ptr_res["markers"], ["/a\x00b", "/a~0b", "/a~1b"])
+
     @unittest.skipUnless(shutil.which("node"), "node not available for JS lifecycle parity test")
     def test_explorer_js_lifecycle_matches_python_queue_lifecycle(self):
         html = INDEX_HTML.read_text(encoding="utf-8")
@@ -1151,6 +1202,157 @@ class ExplorerTests(unittest.TestCase):
                         "has_irreversible_order_violation",
                     ):
                         self.assertEqual(js_j[field], py_j[field], (sc["id"], py_j["job_id"], field))
+                for seg in js_sc["timeline"]:
+                    self.assertEqual(
+                        set(seg.keys()),
+                        {"start_minute", "end_minute", "duration_minutes", "depth"},
+                    )
+
+    @unittest.skipUnless(shutil.which("node"), "node not available for JS lifecycle stress parity test")
+    def test_explorer_js_lifecycle_boundaries_and_1000_job_stress_parity(self):
+        html = INDEX_HTML.read_text(encoding="utf-8")
+        engine_js = _extract_audit_engine_js(html)
+
+        boundary_scenarios = [
+            {
+                "id": "empty-handoffs",
+                "jobs": [
+                    {"id": "j1", "ready_minute": 5, "due_minute": 10},
+                    {"id": "j2", "ready_minute": 10, "due_minute": 20, "depends_on": ["j1"]},
+                ],
+                "handoffs": [],
+            },
+            {
+                "id": "steady-zero",
+                "jobs": [{"id": "j0", "ready_minute": 0, "due_minute": 0}],
+                "handoffs": [{"job_id": "j0", "completed_minute": 0, "evidence_recorded": False}],
+            },
+            {
+                "id": "max-due-no-handoff",
+                "jobs": [{"id": "jmax", "ready_minute": 100, "due_minute": 10080}],
+                "handoffs": [],
+            },
+            {
+                "id": "max-evidence-10080",
+                "jobs": [
+                    {"id": "j1", "ready_minute": 0, "due_minute": 10000},
+                    {"id": "j2", "ready_minute": 0, "due_minute": 10050, "depends_on": ["j1"]},
+                ],
+                "handoffs": [
+                    {
+                        "job_id": "j1",
+                        "completed_minute": 10000,
+                        "evidence_recorded": True,
+                        "evidence_minute": 10080,
+                    },
+                    {"job_id": "j2", "completed_minute": 10010, "evidence_recorded": True},
+                ],
+            },
+        ]
+
+        # Build a 1,000-job synthetic scenario spanning 0..10000 with multi-edge DAG & delayed receipts
+        n_jobs = 1000
+        stress_jobs = []
+        stress_handoffs = []
+        for i in range(n_jobs):
+            ready = i * 9
+            due = ready + 15
+            job_obj: dict[str, object] = {"id": f"j-{i:04d}", "ready_minute": ready, "due_minute": due}
+            if i >= 2:
+                job_obj["depends_on"] = [f"j-{i - 2:04d}", f"j-{i - 1:04d}"]
+            elif i == 1:
+                job_obj["depends_on"] = ["j-0000"]
+            stress_jobs.append(job_obj)
+            if i % 7 == 0:
+                continue  # missing handoff -> overdue
+            comp = ready + (20 if i % 5 == 0 else 10)
+            if i % 4 == 0:
+                stress_handoffs.append(
+                    {"job_id": f"j-{i:04d}", "completed_minute": comp, "evidence_recorded": False}
+                )
+            elif i % 3 == 0:
+                stress_handoffs.append(
+                    {
+                        "job_id": f"j-{i:04d}",
+                        "completed_minute": comp,
+                        "evidence_recorded": True,
+                        "evidence_minute": min(comp + 25, audit.MAX_MINUTE),
+                    }
+                )
+            else:
+                stress_handoffs.append(
+                    {"job_id": f"j-{i:04d}", "completed_minute": comp, "evidence_recorded": True}
+                )
+        stress_scenario = {"id": "stress-1000", "jobs": stress_jobs, "handoffs": stress_handoffs}
+        all_scenarios = boundary_scenarios + [stress_scenario]
+
+        js_harness = (
+            engine_js
+            + "\nconst { performance } = require('perf_hooks');\n"
+            + "const scenarios = JSON.parse(require('fs').readFileSync(0, 'utf8'));\n"
+            + "const out = scenarios.map(sc => {\n"
+            + "  const t0 = performance.now();\n"
+            + "  const res = analyzeLifecycleScenario(sc);\n"
+            + "  const elapsed_ms = performance.now() - t0;\n"
+            + "  return { elapsed_ms, res };\n"
+            + "});\n"
+            + "process.stdout.write(JSON.stringify(out));\n"
+        )
+        proc = subprocess.run(
+            ["node", "-e", js_harness],
+            input=json.dumps(all_scenarios),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        js_items = json.loads(proc.stdout)
+
+        for sc, item in zip(all_scenarios, js_items):
+            py_steady = ql.compute_scenario_steady_state_minute(sc)
+            py_sc = ql.analyze_scenario(
+                sc,
+                horizon=py_steady,
+                _include_transitions=False,
+                _include_transitive_dag=False,
+            )
+            js_sc = item["res"]
+            py_s = py_sc["summary"]
+            with self.subTest(scenario=sc["id"]):
+                self.assertEqual(js_sc["steady_state_minute"], py_s["scenario_steady_state_minute"])
+                self.assertEqual(js_sc["max_queue_depth"], py_s["peak_review_queue_depth"])
+                self.assertEqual(js_sc["total_queue_job_minutes"], py_s["total_queue_job_minutes"])
+                self.assertEqual(
+                    js_sc["total_own_cause_queue_minutes"], py_s["total_own_cause_queue_minutes"]
+                )
+                self.assertEqual(
+                    js_sc["total_cascade_only_queue_minutes"],
+                    py_s["total_cascade_only_queue_minutes"],
+                )
+                self.assertEqual(
+                    js_sc["root_cause_prerequisites"],
+                    py_sc["cascade_analysis"]["root_cause_prerequisites"],
+                )
+                for js_j, py_j in zip(js_sc["jobs_dwell"], py_sc["job_lifecycles"]):
+                    for field in (
+                        "job_id",
+                        "status_at_horizon",
+                        "queued_minutes",
+                        "own_cause_queued_minutes",
+                        "cascade_only_queued_minutes",
+                        "dwell_by_reason",
+                        "remains_queued_at_horizon",
+                        "has_irreversible_order_violation",
+                    ):
+                        self.assertEqual(js_j[field], py_j[field])
+                for seg in js_sc["timeline"]:
+                    self.assertNotIn("review_queue", seg)
+                if sc["id"] == "stress-1000":
+                    self.assertLess(
+                        item["elapsed_ms"],
+                        200.0,
+                        f"expected O((N+E) log N) <200ms for 1000 jobs, took {item['elapsed_ms']:.1f}ms",
+                    )
 
     def test_write_mode_preflights_out_before_rendering(self):
         with tempfile.TemporaryDirectory() as directory:
