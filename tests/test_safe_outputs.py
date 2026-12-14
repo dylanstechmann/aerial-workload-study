@@ -431,5 +431,185 @@ class WriteExclusiveNewBytesTests(unittest.TestCase):
             )
 
 
+class PreflightTargetTests(unittest.TestCase):
+    def test_preflight_atomic_target_happy_paths_create_nothing(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            existing = root / "existing.json"
+            existing.write_bytes(b"keep")
+
+            self.assertEqual(
+                safe_outputs.preflight_atomic_target(existing, label="out"),
+                existing,
+            )
+            self.assertEqual(existing.read_bytes(), b"keep")
+
+            fresh = root / "fresh.json"
+            self.assertEqual(
+                safe_outputs.preflight_atomic_target(fresh, label="out"),
+                fresh,
+            )
+            self.assertFalse(fresh.exists())
+
+            nested = root / "uncreated" / "deep" / "out.json"
+            self.assertEqual(
+                safe_outputs.preflight_atomic_target(nested, label="out"),
+                nested,
+            )
+            self.assertFalse((root / "uncreated").exists())
+            self.assertEqual(list(root.glob("*.tmp")), [])
+
+            with self.assertRaises(safe_outputs.SafeOutputError) as mp_ctx:
+                safe_outputs.preflight_atomic_target(
+                    nested, label="out", create_parents=False
+                )
+            self.assertEqual(mp_ctx.exception.kind, safe_outputs.KIND_PARENT_MISSING)
+            self.assertFalse((root / "uncreated").exists())
+
+    def test_preflight_atomic_target_rejects_bad_paths_and_special_targets_without_creating(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+
+            class _BadPathLike:
+                def __fspath__(self):
+                    raise TypeError("bad fspath")
+
+            class _BytesPathLike:
+                def __fspath__(self):
+                    return b"/tmp/out.json"
+
+            for bad in (
+                "",
+                ".",
+                "..",
+                "/",
+                f"{root}/",
+                f"{root}/.",
+                f"{root}/..",
+                f"{root}/bad\x00name",
+                b"bytes.json",
+                123,
+                _BadPathLike(),
+                _BytesPathLike(),
+            ):
+                with self.subTest(bad=bad):
+                    with self.assertRaises(safe_outputs.SafeOutputError) as ctx:
+                        safe_outputs.preflight_atomic_target(bad, label="out")
+                    self.assertEqual(ctx.exception.kind, safe_outputs.KIND_INVALID_PATH)
+
+            real = root / "real.json"
+            real.write_bytes(b"orig")
+            sym = root / "sym.json"
+            os.symlink(real, sym)
+            with self.assertRaises(safe_outputs.SafeOutputError) as sym_ctx:
+                safe_outputs.preflight_atomic_target(sym, label="out")
+            self.assertEqual(sym_ctx.exception.kind, safe_outputs.KIND_SYMLINK)
+
+            dangling = root / "dangling.json"
+            os.symlink(root / "no-such.json", dangling)
+            with self.assertRaises(safe_outputs.SafeOutputError) as d_ctx:
+                safe_outputs.preflight_atomic_target(dangling, label="out")
+            self.assertEqual(d_ctx.exception.kind, safe_outputs.KIND_SYMLINK)
+
+            real_dir = root / "real-dir"
+            real_dir.mkdir()
+            link_dir = root / "link-dir"
+            os.symlink(real_dir, link_dir)
+            with self.assertRaises(safe_outputs.SafeOutputError) as sp_ctx:
+                safe_outputs.preflight_atomic_target(
+                    link_dir / "nested" / "out.json", label="out"
+                )
+            self.assertEqual(sp_ctx.exception.kind, safe_outputs.KIND_SYMLINK_PARENT)
+            self.assertFalse((real_dir / "nested").exists())
+
+            sneaky = root / "missing" / ".." / "link-dir" / "escaped" / "out.json"
+            with self.assertRaises(safe_outputs.SafeOutputError) as dd_ctx:
+                safe_outputs.preflight_atomic_target(sneaky, label="out")
+            self.assertEqual(dd_ctx.exception.kind, safe_outputs.KIND_DOTDOT_AFTER_MISSING)
+            self.assertFalse((root / "missing").exists())
+            self.assertFalse((real_dir / "escaped").exists())
+
+            with self.assertRaises(safe_outputs.SafeOutputError) as nd_ctx:
+                safe_outputs.preflight_atomic_target(real / "sub" / "out.json", label="out")
+            self.assertEqual(nd_ctx.exception.kind, safe_outputs.KIND_PARENT_NOT_DIR)
+
+            with self.assertRaises(safe_outputs.SafeOutputError) as dir_ctx:
+                safe_outputs.preflight_atomic_target(real_dir, label="out")
+            self.assertEqual(dir_ctx.exception.kind, safe_outputs.KIND_NOT_REGULAR)
+
+            if hasattr(os, "mkfifo"):
+                fifo = root / "pipe.json"
+                os.mkfifo(fifo)
+                with self.assertRaises(safe_outputs.SafeOutputError) as fifo_ctx:
+                    safe_outputs.preflight_atomic_target(fifo, label="out")
+                self.assertEqual(fifo_ctx.exception.kind, safe_outputs.KIND_NOT_REGULAR)
+
+            self.assertEqual(list(root.glob("*.tmp")), [])
+
+    def test_preflight_exclusive_target_validates_without_creating_or_overwriting(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            fresh = root / "fresh.json"
+            self.assertEqual(
+                safe_outputs.preflight_exclusive_target(fresh, label="exclusive"),
+                fresh,
+            )
+            self.assertFalse(fresh.exists())
+
+            existing = root / "existing.json"
+            existing.write_bytes(b"immutable")
+            with self.assertRaises(safe_outputs.SafeOutputError) as ex_ctx:
+                safe_outputs.preflight_exclusive_target(existing, label="exclusive")
+            self.assertEqual(ex_ctx.exception.kind, safe_outputs.KIND_EXISTS)
+            self.assertEqual(existing.read_bytes(), b"immutable")
+
+            with self.assertRaises(safe_outputs.SafeOutputError) as mp_ctx:
+                safe_outputs.preflight_exclusive_target(
+                    root / "absent" / "out.json", label="exclusive"
+                )
+            self.assertEqual(mp_ctx.exception.kind, safe_outputs.KIND_PARENT_MISSING)
+            self.assertFalse((root / "absent").exists())
+
+            with self.assertRaises(safe_outputs.SafeOutputError) as dd_ctx:
+                safe_outputs.preflight_exclusive_target(
+                    root / "absent" / ".." / "out.json", label="exclusive"
+                )
+            self.assertEqual(dd_ctx.exception.kind, safe_outputs.KIND_DOTDOT_AFTER_MISSING)
+            self.assertFalse((root / "absent").exists())
+
+            for bad in ("", ".", "..", f"{root}/", f"{root}/.", f"{root}/.."):
+                with self.subTest(bad=bad):
+                    with self.assertRaises(safe_outputs.SafeOutputError) as bad_ctx:
+                        safe_outputs.preflight_exclusive_target(bad, label="exclusive")
+                    self.assertEqual(bad_ctx.exception.kind, safe_outputs.KIND_INVALID_PATH)
+
+            sym = root / "sym.json"
+            os.symlink(existing, sym)
+            with self.assertRaises(safe_outputs.SafeOutputError) as sym_ctx:
+                safe_outputs.preflight_exclusive_target(sym, label="exclusive")
+            self.assertEqual(sym_ctx.exception.kind, safe_outputs.KIND_SYMLINK)
+
+            real_dir = root / "dir"
+            real_dir.mkdir()
+            link_dir = root / "link-dir"
+            os.symlink(real_dir, link_dir)
+            with self.assertRaises(safe_outputs.SafeOutputError) as sp_ctx:
+                safe_outputs.preflight_exclusive_target(
+                    link_dir / "fresh.json", label="exclusive"
+                )
+            self.assertEqual(sp_ctx.exception.kind, safe_outputs.KIND_SYMLINK_PARENT)
+
+            with self.assertRaises(safe_outputs.SafeOutputError) as dir_ctx:
+                safe_outputs.preflight_exclusive_target(real_dir, label="exclusive")
+            self.assertEqual(dir_ctx.exception.kind, safe_outputs.KIND_NOT_REGULAR)
+
+            if hasattr(os, "mkfifo"):
+                fifo = root / "pipe.json"
+                os.mkfifo(fifo)
+                with self.assertRaises(safe_outputs.SafeOutputError) as fifo_ctx:
+                    safe_outputs.preflight_exclusive_target(fifo, label="exclusive")
+                self.assertEqual(fifo_ctx.exception.kind, safe_outputs.KIND_NOT_REGULAR)
+
+
 if __name__ == "__main__":
     unittest.main()

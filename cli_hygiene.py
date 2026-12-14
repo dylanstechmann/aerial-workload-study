@@ -1,0 +1,296 @@
+#!/usr/bin/env python3
+"""Shared fail-closed CLI hygiene, host-path redaction, and canonical JSON helpers.
+
+Pure Python standard library (Python 3.9-3.13 compatible). Centralizes shared
+unpinned CLI hygiene logic across ``queue_lifecycle.py``, ``review_triage.py``,
+``repo_integrity_audit.py``, and ``build_explorer.py`` while leaving all 83
+frozen files (82 immutable files + ``strict_inputs.py``) and the 65/65 JSON
+inventory byte-identical.
+
+AI-assisted personal hobby and learning prototype (agent-run; owner review
+pending). Synthetic offline bookkeeping only — never authorizes flight,
+robotics, construction, site approval, or closure of any ``BG-001..015`` gate.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import stat
+from typing import Any, Sequence
+
+import strict_inputs
+
+MAX_ERRORS = 50
+MAX_ERROR_CHARS = 400
+MAX_ERROR_TEXT_BYTES = 24 * 1024
+
+FAIL_CLOSED_FLAGS: dict[str, bool] = {
+    "synthetic": True,
+    "controls_robot": False,
+    "controls_flight": False,
+    "physical_operation_authorized": False,
+    "construction_authorized": False,
+    "site_approved": False,
+    "resolves_human_gate": False,
+    "human_review_still_required": True,
+    "software_auto_clears_unconfirmed_or_overdue": False,
+}
+
+_HOST_USER_TOKEN = r'[^\s/\\"' + "'" + r"`,;:()\[\]{}<>?!]+"
+LABELED_HOST_PATH_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("host workspace path", re.compile("/" + r"+workspace(?![A-Za-z0-9_-])")),
+    ("host /home path", re.compile("/" + r"+home/+" + _HOST_USER_TOKEN)),
+    (
+        "host Windows user path",
+        re.compile(
+            r"[A-Za-z]:(?:\\+|/+)"
+            + "[Uu][Ss][Ee][Rr][Ss]"
+            + r"(?:"
+            + r"\\+(?:"
+            + _HOST_USER_TOKEN
+            + r"(?: +"
+            + _HOST_USER_TOKEN
+            + r")*(?=\\)|"
+            + _HOST_USER_TOKEN
+            + r")"
+            + r"|/+(?:"
+            + _HOST_USER_TOKEN
+            + r"(?: +"
+            + _HOST_USER_TOKEN
+            + r")*(?=/)|"
+            + _HOST_USER_TOKEN
+            + r")"
+            + r"|(?![A-Za-z0-9_-])"
+            + r")"
+        ),
+    ),
+    ("host /Users path", re.compile("/" + r"+Users/+" + _HOST_USER_TOKEN)),
+)
+
+HOST_PATH_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
+    pattern for _, pattern in LABELED_HOST_PATH_PATTERNS
+)
+
+
+def find_host_path_leak(text: str) -> str | None:
+    """Return the first matched host-path leak label, or ``None`` if clean."""
+    for label, pattern in LABELED_HOST_PATH_PATTERNS:
+        if pattern.search(text):
+            return label
+    return None
+
+
+def redact_host_paths(text: str, *roots: Path | str | None) -> str:
+    """Strip repo-root prefixes (longest first) and redact host path markers to ``<host>``."""
+    redacted = text
+    candidate_roots: list[Path] = []
+    for root in roots:
+        if root is None:
+            continue
+        if isinstance(root, Path):
+            coerced = root
+        elif isinstance(root, (str, os.PathLike)):
+            try:
+                raw = os.fspath(root)
+            except TypeError:
+                continue
+            if not isinstance(raw, str) or not raw or "\x00" in raw:
+                continue
+            coerced = Path(raw)
+        else:
+            continue
+        if coerced.is_absolute() and coerced.parent != coerced:
+            candidate_roots.append(coerced)
+
+    candidate_roots.sort(key=lambda r: len(str(r)), reverse=True)
+    seen_roots: set[str] = set()
+    for root in candidate_roots:
+        root_str = str(root).rstrip("/\\")
+        if not root_str or root_str in seen_roots:
+            continue
+        seen_roots.add(root_str)
+        forms = [root_str.replace("\\", "\\\\"), root_str] if "\\" in root_str else [root_str]
+        for form in forms:
+            escaped = re.escape(form)
+            sep_re = r"(?:/+|\\+)" if "\\" in form else r"/+"
+            redacted = re.sub(
+                escaped + sep_re + r'(?=[^\s\'"`,;:()\[\]{}<>\\/])',
+                "",
+                redacted,
+            )
+            redacted = re.sub(escaped + r"(?![A-Za-z0-9._-])", "<repo>", redacted)
+
+    for pattern in HOST_PATH_PATTERNS:
+        redacted = pattern.sub("<host>", redacted)
+    return redacted
+
+
+def resolve_repo_root(
+    value: Path | str | None,
+    *,
+    default_root: Path,
+    error_cls: type[Exception] = ValueError,
+) -> Path:
+    """Resolve and validate ``--repo-root`` (including all ancestor parents via ``os.lstat``)."""
+    target: Any = default_root if value is None else value
+    if not isinstance(target, (str, os.PathLike)):
+        raise error_cls(f"--repo-root is invalid: {target!r}")
+    try:
+        raw = os.fspath(target)
+    except TypeError as exc:
+        raise error_cls(f"--repo-root is invalid: {target!r}") from exc
+    if not isinstance(raw, str) or raw == "" or "\x00" in raw:
+        raise error_cls(f"--repo-root is invalid: {target!r}")
+    root = Path(raw)
+
+    for parent in reversed(root.parents):
+        try:
+            p_st = os.lstat(parent)
+        except (OSError, ValueError) as exc:
+            detail = getattr(exc, "strerror", None) or str(exc)
+            raise error_cls(
+                f"--repo-root parent directory is not accessible: {parent} ({detail})"
+            ) from exc
+        if stat.S_ISLNK(p_st.st_mode):
+            raise error_cls(f"--repo-root has a symlinked parent component: {parent}")
+        if not stat.S_ISDIR(p_st.st_mode):
+            raise error_cls(f"--repo-root has a non-directory parent component: {parent}")
+
+    try:
+        st = os.lstat(root)
+    except (OSError, ValueError) as exc:
+        detail = getattr(exc, "strerror", None) or str(exc)
+        raise error_cls(f"--repo-root is not accessible: {root} ({detail})") from exc
+    if stat.S_ISLNK(st.st_mode):
+        raise error_cls(f"--repo-root must not be a symlink: {root}")
+    if not stat.S_ISDIR(st.st_mode):
+        raise error_cls(f"--repo-root is not a directory: {root}")
+    return root.resolve()
+
+
+def validate_input_name(
+    name: Any,
+    *,
+    field: str = "input",
+    error_cls: type[Exception] = ValueError,
+) -> str:
+    """Validate a clean relative POSIX input label free of control chars, ``..``, and host leaks."""
+    if not isinstance(name, str) or not name or "\x00" in name:
+        raise error_cls(f"{field} must be a nonempty text string without NUL bytes")
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in name):
+        raise error_cls(f"{field} must not contain ASCII control characters")
+    if os.path.isabs(name) or name.startswith("/") or re.match(r"^[A-Za-z]:[/\\]", name):
+        raise error_cls(f"{field} must be a relative name, not an absolute host path")
+    if "\\" in name or any(part == ".." for part in name.split("/")):
+        raise error_cls(
+            f"{field} must be a clean relative POSIX name without '..' or backslashes"
+        )
+    leak = find_host_path_leak(name)
+    if leak is not None:
+        raise error_cls(f"{field} must not embed a {leak}")
+    return name
+
+
+def dedupe_and_bound_errors_with_flag(
+    errors: Sequence[str],
+    *,
+    limit: int = MAX_ERRORS,
+    max_chars: int = MAX_ERROR_CHARS,
+    max_text_bytes: int = MAX_ERROR_TEXT_BYTES,
+) -> tuple[list[str], bool]:
+    """Deduplicate, truncate per-line length, and bound error list count and UTF-8 bytes."""
+    if isinstance(limit, bool) or not isinstance(limit, int) or limit < 0:
+        raise ValueError(f"limit must be a non-negative integer, got {limit!r}")
+    if isinstance(max_chars, bool) or not isinstance(max_chars, int) or max_chars < 1:
+        raise ValueError(f"max_chars must be a positive integer, got {max_chars!r}")
+    if isinstance(max_text_bytes, bool) or not isinstance(max_text_bytes, int) or max_text_bytes < 0:
+        raise ValueError(f"max_text_bytes must be a non-negative integer, got {max_text_bytes!r}")
+
+    seen: set[str] = set()
+    unique: list[str] = []
+    for err in errors:
+        if len(err) <= max_chars:
+            cleaned = err
+        elif max_chars >= 4:
+            cleaned = err[: max_chars - 3] + "..."
+        else:
+            cleaned = err[:max_chars]
+        if cleaned in seen:
+            continue
+        seen.add(cleaned)
+        unique.append(cleaned)
+
+    truncated = len(unique) > limit
+    bounded: list[str] = []
+    total_bytes = 0
+    for err in unique[:limit]:
+        size = len(err.encode("utf-8"))
+        if bounded and total_bytes + size > max_text_bytes:
+            truncated = True
+            break
+        bounded.append(err)
+        total_bytes += size
+    return bounded, truncated
+
+
+def dedupe_and_bound_errors(
+    errors: Sequence[str],
+    *,
+    limit: int = MAX_ERRORS,
+    max_chars: int = MAX_ERROR_CHARS,
+    max_text_bytes: int = MAX_ERROR_TEXT_BYTES,
+) -> list[str]:
+    """Deduplicate and bound a sequence of error strings."""
+    bounded, _ = dedupe_and_bound_errors_with_flag(
+        errors, limit=limit, max_chars=max_chars, max_text_bytes=max_text_bytes
+    )
+    return bounded
+
+
+def canonical_json_bytes(obj: Any) -> bytes:
+    """Serialize an object to deterministic LF-terminated UTF-8 JSON with ``allow_nan=False``."""
+    return (json.dumps(obj, indent=2, sort_keys=True, allow_nan=False) + "\n").encode("utf-8")
+
+
+def check_output_byte_limit(
+    payload: bytes,
+    *,
+    max_bytes: int,
+    label: str,
+    error_cls: type[Exception] = ValueError,
+) -> None:
+    """Raise ``error_cls`` if ``payload`` exceeds ``max_bytes``."""
+    if isinstance(max_bytes, bool) or not isinstance(max_bytes, int) or max_bytes < 0:
+        raise error_cls(f"{label} max_bytes must be a non-negative integer")
+    if not isinstance(payload, (bytes, bytearray)):
+        raise error_cls(f"{label} payload must be bytes")
+    if len(payload) > max_bytes:
+        raise error_cls(
+            f"{label} exceeds the {max_bytes}-byte output limit ({len(payload)} bytes)"
+        )
+
+
+def generator_sha256_with_kind(
+    path: Path | str,
+    *,
+    label: str | None = None,
+    max_bytes: int = strict_inputs.MAX_PIN_BYTES,
+) -> tuple[str | None, str | None]:
+    """Read and SHA-256 a generator file strictly via :mod:`strict_inputs`."""
+    try:
+        coerced = Path(path)
+        effective_label = label if label is not None else (coerced.name or "generator")
+        raw = strict_inputs.read_regular_file(
+            coerced,
+            max_bytes=max_bytes,
+            label=effective_label,
+        )
+        return hashlib.sha256(raw).hexdigest(), None
+    except strict_inputs.StrictInputError as exc:
+        return None, exc.kind
+    except (OSError, MemoryError, TypeError, ValueError):
+        return None, strict_inputs.KIND_READ_ERROR

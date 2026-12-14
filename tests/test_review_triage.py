@@ -1103,6 +1103,59 @@ class ReviewTriageCliAndStrictIOTests(unittest.TestCase):
         with self.assertRaises(rt.OutputLimitError):
             rt.compare_handoff_documents(big_doc, big_doc, max_output_bytes=100_000)
 
+    def test_cli_preflights_bad_out_before_simulating_comparing_or_checking(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            existing = root / "exists.json"
+            existing.write_text("keep\n", encoding="utf-8")
+            sym = root / "sym.json"
+            os.symlink(existing, sym)
+
+            err_buf: list[str] = []
+            with mock.patch(
+                "review_triage.simulate_review_triage",
+                side_effect=AssertionError("should not simulate on bad --out"),
+            ), mock.patch("sys.stderr.write", side_effect=err_buf.append):
+                rc_sim = rt.main(
+                    [
+                        "simulate",
+                        str(ROOT / "handoffs.json"),
+                        "--zero-capacity",
+                        "--out",
+                        str(existing),
+                    ]
+                )
+            self.assertEqual(rc_sim, 2)
+            self.assertIn("REPORT_WRITE_FAILED", "".join(err_buf))
+
+            err_buf.clear()
+            with mock.patch(
+                "review_triage.compare_handoff_documents",
+                side_effect=AssertionError("should not compare on bad --out"),
+            ), mock.patch("sys.stderr.write", side_effect=err_buf.append):
+                rc_cmp = rt.main(
+                    [
+                        "compare",
+                        "--baseline",
+                        str(ROOT / "handoffs.json"),
+                        "--candidate",
+                        str(ROOT / "handoffs-with-dependencies.json"),
+                        "--out",
+                        str(existing),
+                    ]
+                )
+            self.assertEqual(rc_cmp, 2)
+            self.assertIn("REPORT_WRITE_FAILED", "".join(err_buf))
+
+            err_buf.clear()
+            with mock.patch(
+                "review_triage.evaluate_check",
+                side_effect=AssertionError("should not evaluate_check on bad --out"),
+            ), mock.patch("sys.stderr.write", side_effect=err_buf.append):
+                rc_chk = rt.main(["check", "--out", str(sym)])
+            self.assertEqual(rc_chk, 2)
+            self.assertIn("REPORT_WRITE_FAILED", "".join(err_buf))
+
 
 if __name__ == "__main__":
     unittest.main()

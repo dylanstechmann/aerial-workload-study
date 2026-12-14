@@ -745,6 +745,35 @@ class RepoIntegrityAdversarialTests(unittest.TestCase):
         self.assertEqual(report["summary"]["cli_gate_count"], 13)
         self.assertEqual(report["summary"]["cli_gates_passed"], 13)
 
+    def test_stdout_json_enforces_max_report_bytes(self):
+        fake_report = {"valid": True, "unsafe_io": False, "summary": {}, "errors": []}
+        out_buf: list[str] = []
+        err_buf: list[str] = []
+        with mock.patch("repo_integrity_audit.evaluate", return_value=fake_report), mock.patch(
+            "repo_integrity_audit.MAX_REPORT_BYTES", 10
+        ), mock.patch("sys.stdout.write", side_effect=out_buf.append), mock.patch(
+            "sys.stderr.write", side_effect=err_buf.append
+        ):
+            rc = ria.main(["static-check", "--json"])
+        self.assertEqual(rc, 2)
+        self.assertEqual("".join(out_buf), "")
+        self.assertIn("REPORT_WRITE_FAILED", "".join(err_buf))
+        self.assertIn("10-byte output limit", "".join(err_buf))
+
+    def test_cli_preflights_bad_out_before_evaluating(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            sym = root / "sym.json"
+            os.symlink(root / "target.json", sym)
+            err_buf: list[str] = []
+            with mock.patch(
+                "repo_integrity_audit.evaluate",
+                side_effect=AssertionError("should not evaluate on bad --out"),
+            ), mock.patch("sys.stderr.write", side_effect=err_buf.append):
+                rc = ria.main(["static-check", "--out", str(sym)])
+            self.assertEqual(rc, 2)
+            self.assertIn("REPORT_WRITE_FAILED", "".join(err_buf))
+
 
 if __name__ == "__main__":
     unittest.main()

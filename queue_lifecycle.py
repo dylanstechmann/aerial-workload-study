@@ -50,16 +50,15 @@ import argparse
 import copy
 from graphlib import TopologicalSorter
 import hashlib
-import json
 import os
 from pathlib import Path
 import platform
 import re
-import stat
 import sys
 from typing import Any, Sequence
 
 import audit
+import cli_hygiene
 import safe_outputs
 import strict_inputs
 
@@ -115,17 +114,7 @@ CHECK_KEYS: tuple[str, ...] = (
     "safety_invariants",
 )
 
-FAIL_CLOSED_FLAGS: dict[str, Any] = {
-    "synthetic": True,
-    "controls_robot": False,
-    "controls_flight": False,
-    "physical_operation_authorized": False,
-    "construction_authorized": False,
-    "site_approved": False,
-    "resolves_human_gate": False,
-    "human_review_still_required": True,
-    "software_auto_clears_unconfirmed_or_overdue": False,
-}
+FAIL_CLOSED_FLAGS: dict[str, bool] = dict(cli_hygiene.FAIL_CLOSED_FLAGS)
 
 PINNED_AUDIT_MODULE: tuple[str, int, str] = (
     "audit.py",
@@ -172,17 +161,6 @@ UNSAFE_READ_KINDS = frozenset(
 )
 
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
-_HOST_PATH_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
-    ("host workspace path", re.compile("/" + r"workspace(?=(?:/|['\"\s,;:\)]|$))")),
-    ("host /home path", re.compile("/" + r"home/[A-Za-z0-9._-]+(?=(?:/|['\"\s,;:\)]|$))")),
-    ("host /Users path", re.compile("/" + r"Users/[A-Za-z0-9._-]+(?=(?:/|['\"\s,;:\)]|$))")),
-    (
-        "host Windows user path",
-        re.compile(
-            r"[A-Za-z]:\\+" + "Users" + r"(?:\\+[A-Za-z0-9._-]+)?(?=(?:\\|/|['\"\s,;:\)]|$))"
-        ),
-    ),
-)
 
 NOTES: tuple[str, ...] = (
     "additive offline event-driven queue-lifecycle, cascade, and receipt-latency analyzer built on unmodified audit.py",
@@ -243,37 +221,26 @@ def _validate_latency_scope(scope: Any) -> str:
 
 
 def _find_host_path_leak(text: str) -> str | None:
-    for label, pattern in _HOST_PATH_PATTERNS:
-        if pattern.search(text):
-            return label
-    return None
+    return cli_hygiene.find_host_path_leak(text)
 
 
 def _redact_host_paths(text: str, repo_root: Path | None = None) -> str:
-    redacted = text
-    if repo_root is not None:
-        redacted = redacted.replace(str(repo_root) + "/", "").replace(str(repo_root), "<repo>")
-    redacted = redacted.replace(str(REPO_ROOT) + "/", "").replace(str(REPO_ROOT), "<repo>")
-    for _, pattern in _HOST_PATH_PATTERNS:
-        redacted = pattern.sub("<host>", redacted)
-    return redacted
+    return cli_hygiene.redact_host_paths(text, repo_root, REPO_ROOT)
 
 
 def _validate_input_name(name: Any) -> str:
-    if not isinstance(name, str) or not name or "\x00" in name:
-        raise UsageError("input_name must be a nonempty text string without NUL bytes")
-    if os.path.isabs(name) or name.startswith("/") or re.match(r"^[A-Za-z]:[/\\]", name):
-        raise UsageError("input_name must be a relative name, not an absolute host path")
-    leak = _find_host_path_leak(name)
-    if leak is not None:
-        raise UsageError(f"input_name must not embed a {leak}")
-    return name
+    return cli_hygiene.validate_input_name(name, field="input_name", error_cls=UsageError)
 
 
 def _validate_raw_input_path(path: Path | str, *, label: str) -> Path | str:
     if not isinstance(path, (str, os.PathLike)):
         raise UnsafeIOError(f"{label} path must be a string or Path", strict_inputs.KIND_PATH)
-    raw = os.fspath(path)
+    try:
+        raw = os.fspath(path)
+    except TypeError as exc:
+        raise UnsafeIOError(
+            f"{label} path must be a string or Path", strict_inputs.KIND_PATH
+        ) from exc
     if isinstance(raw, bytes):
         raise UnsafeIOError(f"{label} path must be text, not bytes", strict_inputs.KIND_PATH)
     if raw == "" or "\x00" in raw:
@@ -291,73 +258,22 @@ def _validate_raw_input_path(path: Path | str, *, label: str) -> Path | str:
 
 
 def _resolve_repo_root(value: Path | str | None) -> Path:
-    if value is None:
-        root = REPO_ROOT
-    else:
-        if not isinstance(value, (str, os.PathLike)):
-            raise UsageError(f"--repo-root is invalid: {value!r}")
-        raw = os.fspath(value)
-        if not isinstance(raw, str) or raw == "" or "\x00" in raw:
-            raise UsageError(f"--repo-root is invalid: {value!r}")
-        root = Path(raw)
-        for parent in reversed(root.parents):
-            try:
-                p_st = os.lstat(parent)
-            except (OSError, ValueError) as exc:
-                detail = getattr(exc, "strerror", None) or str(exc)
-                raise UsageError(
-                    f"--repo-root parent directory is not accessible: {parent} ({detail})"
-                ) from exc
-            if stat.S_ISLNK(p_st.st_mode):
-                raise UsageError(f"--repo-root has a symlinked parent component: {parent}")
-            if not stat.S_ISDIR(p_st.st_mode):
-                raise UsageError(f"--repo-root has a non-directory parent component: {parent}")
-    try:
-        st = os.lstat(root)
-    except (OSError, ValueError) as exc:
-        detail = getattr(exc, "strerror", None) or str(exc)
-        raise UsageError(f"--repo-root is not accessible: {root} ({detail})") from exc
-    if stat.S_ISLNK(st.st_mode):
-        raise UsageError(f"--repo-root must not be a symlink: {root}")
-    if not stat.S_ISDIR(st.st_mode):
-        raise UsageError(f"--repo-root is not a directory: {root}")
-    return root.resolve()
+    return cli_hygiene.resolve_repo_root(value, default_root=REPO_ROOT, error_cls=UsageError)
 
 
 def _dedupe_and_bound_errors(errors: list[str]) -> tuple[list[str], bool]:
-    seen: set[str] = set()
-    unique: list[str] = []
-    for err in errors:
-        cleaned = err if len(err) <= MAX_ERROR_CHARS else err[: MAX_ERROR_CHARS - 3] + "..."
-        if cleaned in seen:
-            continue
-        seen.add(cleaned)
-        unique.append(cleaned)
-    truncated = len(unique) > MAX_ERRORS
-    bounded: list[str] = []
-    total_bytes = 0
-    for err in unique[:MAX_ERRORS]:
-        size = len(err.encode("utf-8"))
-        if bounded and total_bytes + size > MAX_ERROR_TEXT_BYTES:
-            truncated = True
-            break
-        bounded.append(err)
-        total_bytes += size
-    return bounded, truncated
+    return cli_hygiene.dedupe_and_bound_errors_with_flag(
+        errors,
+        limit=MAX_ERRORS,
+        max_chars=MAX_ERROR_CHARS,
+        max_text_bytes=MAX_ERROR_TEXT_BYTES,
+    )
 
 
 def _generator_sha256_with_kind() -> tuple[str | None, str | None]:
-    try:
-        raw = strict_inputs.read_regular_file(
-            Path(__file__).resolve(),
-            max_bytes=strict_inputs.MAX_PIN_BYTES,
-            label=GENERATOR_NAME,
-        )
-        return hashlib.sha256(raw).hexdigest(), None
-    except strict_inputs.StrictInputError as exc:
-        return None, exc.kind
-    except (OSError, MemoryError):
-        return None, strict_inputs.KIND_READ_ERROR
+    return cli_hygiene.generator_sha256_with_kind(
+        Path(__file__).resolve(), label=GENERATOR_NAME
+    )
 
 
 def _generator_sha256() -> str | None:
@@ -367,7 +283,7 @@ def _generator_sha256() -> str | None:
 
 def canonical_json_bytes(obj: Any) -> bytes:
     """Serialize an object to deterministic LF-terminated UTF-8 JSON with allow_nan=False."""
-    return (json.dumps(obj, indent=2, sort_keys=True, allow_nan=False) + "\n").encode("utf-8")
+    return cli_hygiene.canonical_json_bytes(obj)
 
 
 def read_handoffs_file(
@@ -2372,13 +2288,24 @@ def evaluate_check(repo_root: Path | str | None = None) -> dict[str, Any]:
 
 
 def _check_output_byte_limit(payload: bytes, *, max_bytes: int, label: str) -> None:
-    if len(payload) > max_bytes:
-        raise OutputLimitError(
-            f"{label} exceeds the {max_bytes}-byte output limit ({len(payload)} bytes)"
-        )
+    cli_hygiene.check_output_byte_limit(
+        payload, max_bytes=max_bytes, label=label, error_cls=OutputLimitError
+    )
 
 
 def _cmd_analyze(args: argparse.Namespace) -> int:
+    if args.out is not None:
+        try:
+            safe_outputs.preflight_exclusive_target(
+                args.out, label="queue lifecycle output"
+            )
+        except (safe_outputs.SafeOutputError, OSError) as exc:
+            print(
+                f"REPORT_WRITE_FAILED: {_redact_host_paths(str(exc), REPO_ROOT)}",
+                file=sys.stderr,
+            )
+            return 2
+
     try:
         doc, raw, digest = read_handoffs_file(
             args.log, expected_sha256=args.expect_sha256
@@ -2432,6 +2359,18 @@ def _cmd_analyze(args: argparse.Namespace) -> int:
 
 
 def _cmd_strict_audit(args: argparse.Namespace) -> int:
+    if args.out is not None:
+        try:
+            safe_outputs.preflight_exclusive_target(
+                args.out, label="strict audit output"
+            )
+        except (safe_outputs.SafeOutputError, OSError) as exc:
+            print(
+                f"REPORT_WRITE_FAILED: {_redact_host_paths(str(exc), REPO_ROOT)}",
+                file=sys.stderr,
+            )
+            return 2
+
     try:
         report = run_strict_audit_file(
             args.log,
@@ -2477,20 +2416,34 @@ def _cmd_strict_audit(args: argparse.Namespace) -> int:
 
 
 def _cmd_check(args: argparse.Namespace) -> int:
+    repo_root: Path | None = None
     try:
         repo_root = _resolve_repo_root(args.repo_root)
+        if args.out is not None:
+            try:
+                safe_outputs.preflight_atomic_target(
+                    args.out,
+                    label="queue lifecycle check report",
+                    create_parents=True,
+                )
+            except (safe_outputs.SafeOutputError, OSError) as exc:
+                print(
+                    f"REPORT_WRITE_FAILED: {_redact_host_paths(str(exc), repo_root)}",
+                    file=sys.stderr,
+                )
+                return 2
+        report = evaluate_check(repo_root)
     except UsageError as exc:
-        print(f"USAGE_ERROR: {_redact_host_paths(str(exc), REPO_ROOT)}", file=sys.stderr)
+        print(f"USAGE_ERROR: {_redact_host_paths(str(exc), repo_root)}", file=sys.stderr)
         return 2
 
-    report = evaluate_check(repo_root)
     payload = canonical_json_bytes(report)
     try:
         _check_output_byte_limit(
             payload, max_bytes=MAX_CHECK_OUTPUT_BYTES, label="queue lifecycle check report"
         )
     except OutputLimitError as exc:
-        print(f"REPORT_WRITE_FAILED: {_redact_host_paths(str(exc), REPO_ROOT)}", file=sys.stderr)
+        print(f"REPORT_WRITE_FAILED: {_redact_host_paths(str(exc), repo_root)}", file=sys.stderr)
         return 2
 
     if args.out is not None:
@@ -2505,7 +2458,7 @@ def _cmd_check(args: argparse.Namespace) -> int:
             )
         except (safe_outputs.SafeOutputError, OSError) as exc:
             print(
-                f"REPORT_WRITE_FAILED: {_redact_host_paths(str(exc), REPO_ROOT)}",
+                f"REPORT_WRITE_FAILED: {_redact_host_paths(str(exc), repo_root)}",
                 file=sys.stderr,
             )
             return 2

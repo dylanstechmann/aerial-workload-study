@@ -8,9 +8,11 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 import audit
 import build_explorer as be
+import cli_hygiene
 
 
 ROOT = Path(__file__).parent
@@ -639,6 +641,70 @@ class ExplorerTests(unittest.TestCase):
                     ):
                         self.assertEqual(js_job[field], py_job[field])
                     self.assertEqual(js_job["evidence_minute"], py_job.get("evidence_minute"))
+
+    def test_write_mode_preflights_out_before_rendering(self):
+        with tempfile.TemporaryDirectory() as directory:
+            tmp = Path(directory)
+            real = tmp / "real.html"
+            real.write_text("orig", encoding="utf-8")
+            sym = tmp / "sym.html"
+            os.symlink(real, sym)
+            real_dir = tmp / "real-dir"
+            real_dir.mkdir()
+            link_dir = tmp / "link-dir"
+            os.symlink(real_dir, link_dir)
+
+            bad_targets = [
+                str(sym),
+                f"{tmp / 'trailing'}/",
+                f"{tmp / 'dot'}/.",
+                str(link_dir / "uncreated" / "index.html"),
+            ]
+            if hasattr(os, "mkfifo"):
+                fifo = tmp / "pipe.html"
+                os.mkfifo(fifo)
+                bad_targets.append(str(fifo))
+
+            for bad_out in bad_targets:
+                with self.subTest(bad_out=bad_out):
+                    err_buf: list[str] = []
+                    with mock.patch(
+                        "build_explorer.render_explorer_html",
+                        side_effect=AssertionError("should not render on bad --out"),
+                    ), mock.patch("sys.stderr.write", side_effect=err_buf.append):
+                        with self.assertRaises(SystemExit) as exit_ctx:
+                            be.main(["--out", bad_out])
+                    self.assertEqual(exit_ctx.exception.code, 2)
+                    self.assertIsNone(
+                        cli_hygiene.find_host_path_leak("".join(err_buf)),
+                        "".join(err_buf),
+                    )
+            self.assertFalse((real_dir / "uncreated").exists())
+
+    def test_embedded_json_leak_guard_catches_home_and_users_paths(self):
+        for label, bad_val in (
+            ("home", "/" + "home/alice/secret.json"),
+            ("users-mac", "/" + "Users/bob/project"),
+            ("users-win", "C:\\" + "Users\\First Last\\file.json"),
+            ("ws-double", "//" + "workspace/aerial-workload-study/x.json"),
+        ):
+            with self.subTest(leak=label):
+                with self.assertRaises(ValueError) as ctx:
+                    be.render_explorer_html({"leak": bad_val})
+                self.assertIn("host", str(ctx.exception).lower())
+
+        # parser.error must redact host paths from stderr
+        err_buf: list[str] = []
+        with mock.patch(
+            "build_explorer.safe_outputs.preflight_atomic_target",
+            side_effect=ValueError("bad path: /" + "home/alice/out.html"),
+        ), mock.patch("sys.stderr.write", side_effect=err_buf.append):
+            with self.assertRaises(SystemExit) as exit_ctx:
+                be.main(["--out", "out.html"])
+        self.assertEqual(exit_ctx.exception.code, 2)
+        stderr_text = "".join(err_buf)
+        self.assertNotIn("alice", stderr_text)
+        self.assertIsNone(cli_hygiene.find_host_path_leak(stderr_text), stderr_text)
 
 
 if __name__ == "__main__":

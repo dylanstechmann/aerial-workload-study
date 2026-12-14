@@ -26,6 +26,7 @@ import sys
 from typing import Any, Sequence
 
 import audit
+import cli_hygiene
 import domain_rollup_v2
 import domain_survey_evidence
 import evidence_preflight
@@ -1159,9 +1160,9 @@ def render_explorer_html(payload: dict[str, Any] | None = None) -> str:
         data, sort_keys=True, separators=(",", ":"), allow_nan=False
     ).replace("</", "<\\/")
 
-    host_prefix = "/" + "workspace/"
-    if host_prefix in embedded_json:
-        raise ValueError("explorer payload must not contain host workspace paths")
+    host_leak = cli_hygiene.find_host_path_leak(embedded_json)
+    if host_leak is not None:
+        raise ValueError(f"explorer payload must not contain a {host_leak}")
     if "http://" in embedded_json or "https://" in embedded_json:
         raise ValueError("explorer payload must not contain external URLs")
 
@@ -3381,13 +3382,16 @@ def main(argv: Sequence[str] | None = None) -> int:
             digest = hashlib.sha256(rendered_bytes).hexdigest()
             print(f"explorer check OK: {args.out} ({len(rendered_bytes)} bytes, sha256={digest})")
             return 0
+        safe_outputs.preflight_atomic_target(
+            args.out, label="explorer output path", create_parents=True
+        )
         rendered = render_explorer_html()
         written = _write_html_file(args.out, rendered)
         digest = hashlib.sha256(written).hexdigest()
         print(f"wrote {args.out} ({len(written)} bytes, sha256={digest})")
         return 0
     except (OSError, KeyError, TypeError, ValueError) as exc:
-        parser.error(str(exc))
+        parser.error(cli_hygiene.redact_host_paths(str(exc), REPO_ROOT))
 
 
 if __name__ == "__main__":
