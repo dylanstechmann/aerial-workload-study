@@ -1152,6 +1152,1419 @@ def collect_explorer_payload() -> dict[str, Any]:
     return payload
 
 
+_AUDIT_ENGINE_JS = r"""      // BEGIN_AUDIT_ENGINE
+      const AUDIT_SCHEMA_ID = "synthetic-aerial-handoffs/1";
+      const AUDIT_MAX_MINUTE = 10080;
+      const AUDIT_MAX_LOG_BYTES = 1000000;
+      const AUDIT_MAX_INT_DIGITS = 4300;
+      const AUDIT_MAX_JSON_DEPTH = 64;
+      const AUDIT_MAX_JSON_NODES = 100000;
+      const AUDIT_MAX_CONTAINER_ENTRIES = 20000;
+      const AUDIT_ID_RE = /^[a-z0-9][a-z0-9-]{0,39}$/;
+      const AUDIT_DWELL_REASONS = [
+        "overdue",
+        "unconfirmed",
+        "missing_prerequisite_handoff",
+        "handoff_before_prerequisite",
+        "unconfirmed_prerequisite"
+      ];
+
+      class StrictJsonError extends Error {
+        constructor(message, kind) {
+          super(message);
+          this.name = "StrictJsonError";
+          this.kind = kind;
+        }
+      }
+
+      class AuditValidationError extends Error {
+        constructor(message) {
+          super(message);
+          this.name = "AuditValidationError";
+        }
+      }
+
+      function _hasOwn(obj, key) {
+        return Object.prototype.hasOwnProperty.call(obj, key);
+      }
+
+      function _scanJsonStructure(text) {
+        let depth = 0;
+        let nodes = 1;
+        const stack = [];
+        let inString = false;
+        let escaped = false;
+        for (let i = 0; i < text.length; i++) {
+          const ch = text.charCodeAt(i);
+          if (inString) {
+            if (escaped) {
+              escaped = false;
+            } else if (ch === 92) { // '\\'
+              escaped = true;
+            } else if (ch === 34) { // '"'
+              inString = false;
+            }
+            continue;
+          }
+          if (ch === 34) {
+            inString = true;
+          } else if (ch === 123 || ch === 91) { // '{' or '['
+            depth += 1;
+            nodes += 1;
+            stack.push(1);
+            if (depth > AUDIT_MAX_JSON_DEPTH) {
+              throw new StrictJsonError(
+                "malformed JSON: nesting depth " + depth + " is above the " + AUDIT_MAX_JSON_DEPTH + " depth limit",
+                "max_depth"
+              );
+            }
+          } else if (ch === 125 || ch === 93) { // '}' or ']'
+            if (depth > 0) depth -= 1;
+            if (stack.length > 0) stack.pop();
+          } else if (ch === 44) { // ','
+            nodes += 1;
+            if (stack.length > 0) {
+              stack[stack.length - 1] += 1;
+              if (stack[stack.length - 1] > AUDIT_MAX_CONTAINER_ENTRIES) {
+                throw new StrictJsonError(
+                  "JSON container holds more than " + AUDIT_MAX_CONTAINER_ENTRIES + " entries",
+                  "max_entries"
+                );
+              }
+            }
+          } else if (ch === 58) { // ':'
+            nodes += 1;
+          }
+          if (nodes > AUDIT_MAX_JSON_NODES) {
+            throw new StrictJsonError(
+              "JSON document holds more than " + AUDIT_MAX_JSON_NODES + " nodes",
+              "max_nodes"
+            );
+          }
+        }
+      }
+
+      function parseStrictJsonBytes(inputBytes) {
+        let bytes;
+        if (inputBytes instanceof Uint8Array) {
+          bytes = inputBytes;
+        } else if (inputBytes instanceof ArrayBuffer) {
+          bytes = new Uint8Array(inputBytes);
+        } else if (ArrayBuffer.isView(inputBytes)) {
+          bytes = new Uint8Array(inputBytes.buffer, inputBytes.byteOffset, inputBytes.byteLength);
+        } else {
+          throw new StrictJsonError("input must be a Uint8Array or ArrayBuffer", "invalid_json");
+        }
+
+        if (bytes.byteLength > AUDIT_MAX_LOG_BYTES) {
+          throw new StrictJsonError(
+            "input is " + bytes.byteLength + " bytes, above the " + AUDIT_MAX_LOG_BYTES + "-byte limit",
+            "too_large"
+          );
+        }
+
+        let text;
+        try {
+          text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+        } catch (err) {
+          throw new StrictJsonError("invalid UTF-8 byte sequence", "invalid_utf8");
+        }
+
+        _scanJsonStructure(text);
+
+        const len = text.length;
+        let pos = 0;
+        const floatMarkers = new Set();
+
+        function skipWs() {
+          while (pos < len) {
+            const c = text.charCodeAt(pos);
+            if (c === 32 || c === 9 || c === 10 || c === 13) {
+              pos += 1;
+            } else {
+              break;
+            }
+          }
+        }
+
+        function parseString() {
+          if (pos >= len || text.charCodeAt(pos) !== 34) {
+            throw new StrictJsonError("expected '\"' at offset " + pos, "invalid_json");
+          }
+          pos += 1;
+          let out = "";
+          let chunkStart = pos;
+          while (pos < len) {
+            const c = text.charCodeAt(pos);
+            if (c === 34) {
+              out += text.slice(chunkStart, pos);
+              pos += 1;
+              return out;
+            }
+            if (c < 0x20) {
+              throw new StrictJsonError("unescaped control character in JSON string", "invalid_json");
+            }
+            if (c === 92) {
+              out += text.slice(chunkStart, pos);
+              pos += 1;
+              if (pos >= len) {
+                throw new StrictJsonError("unterminated escape sequence in JSON string", "invalid_json");
+              }
+              const esc = text.charCodeAt(pos);
+              pos += 1;
+              if (esc === 34) out += '"';
+              else if (esc === 92) out += "\\";
+              else if (esc === 47) out += "/";
+              else if (esc === 98) out += "\b";
+              else if (esc === 102) out += "\f";
+              else if (esc === 110) out += "\n";
+              else if (esc === 114) out += "\r";
+              else if (esc === 116) out += "\t";
+              else if (esc === 117) {
+                if (pos + 4 > len) {
+                  throw new StrictJsonError("incomplete \\uXXXX escape in JSON string", "invalid_json");
+                }
+                let code = 0;
+                for (let k = 0; k < 4; k++) {
+                  const h = text.charCodeAt(pos + k);
+                  let d = -1;
+                  if (h >= 48 && h <= 57) d = h - 48;
+                  else if (h >= 65 && h <= 70) d = h - 55;
+                  else if (h >= 97 && h <= 102) d = h - 87;
+                  if (d < 0) {
+                    throw new StrictJsonError("invalid hex digit in \\uXXXX escape", "invalid_json");
+                  }
+                  code = (code << 4) | d;
+                }
+                pos += 4;
+                out += String.fromCharCode(code);
+              } else {
+                throw new StrictJsonError("invalid escape character in JSON string", "invalid_json");
+              }
+              chunkStart = pos;
+            } else {
+              pos += 1;
+            }
+          }
+          throw new StrictJsonError("unterminated JSON string", "invalid_json");
+        }
+
+        function parseNumber(path) {
+          const start = pos;
+          if (text.charCodeAt(pos) === 45) { // '-'
+            pos += 1;
+            if (text.startsWith("Infinity", pos)) {
+              throw new StrictJsonError("nonstandard JSON number: -Infinity", "nonfinite_number");
+            }
+            if (pos >= len) {
+              throw new StrictJsonError("unexpected end of JSON number", "invalid_json");
+            }
+          }
+          const c0 = text.charCodeAt(pos);
+          if (c0 === 48) { // '0'
+            pos += 1;
+            if (pos < len) {
+              const next = text.charCodeAt(pos);
+              if (next >= 48 && next <= 57) {
+                throw new StrictJsonError("leading zeros are not allowed in JSON numbers", "invalid_json");
+              }
+            }
+          } else if (c0 >= 49 && c0 <= 57) { // '1'..'9'
+            pos += 1;
+            while (pos < len) {
+              const d = text.charCodeAt(pos);
+              if (d >= 48 && d <= 57) pos += 1;
+              else break;
+            }
+          } else {
+            throw new StrictJsonError("malformed JSON number at offset " + start, "invalid_json");
+          }
+
+          let isFloat = false;
+          if (pos < len && text.charCodeAt(pos) === 46) { // '.'
+            isFloat = true;
+            pos += 1;
+            const fracStart = pos;
+            while (pos < len) {
+              const d = text.charCodeAt(pos);
+              if (d >= 48 && d <= 57) pos += 1;
+              else break;
+            }
+            if (pos === fracStart) {
+              throw new StrictJsonError("missing fractional digits in JSON number", "invalid_json");
+            }
+          }
+          if (pos < len && (text.charCodeAt(pos) === 101 || text.charCodeAt(pos) === 69)) { // 'e'/'E'
+            isFloat = true;
+            pos += 1;
+            if (pos < len && (text.charCodeAt(pos) === 43 || text.charCodeAt(pos) === 45)) {
+              pos += 1;
+            }
+            const expStart = pos;
+            while (pos < len) {
+              const d = text.charCodeAt(pos);
+              if (d >= 48 && d <= 57) pos += 1;
+              else break;
+            }
+            if (pos === expStart) {
+              throw new StrictJsonError("missing exponent digits in JSON number", "invalid_json");
+            }
+          }
+
+          const token = text.slice(start, pos);
+          if (!isFloat) {
+            const digits = token.charCodeAt(0) === 45 ? token.length - 1 : token.length;
+            if (digits > AUDIT_MAX_INT_DIGITS) {
+              throw new StrictJsonError(
+                "integer literal has " + digits + " digits, above " + AUDIT_MAX_INT_DIGITS,
+                "int_digits"
+              );
+            }
+            if (digits <= 15) {
+              const num = Number(token);
+              return num === 0 ? 0 : num;
+            }
+            const big = BigInt(token);
+            if (big >= BigInt(Number.MIN_SAFE_INTEGER) && big <= BigInt(Number.MAX_SAFE_INTEGER)) {
+              const n = Number(big);
+              return n === 0 ? 0 : n;
+            }
+            return big;
+          }
+
+          const fval = Number(token);
+          if (!Number.isFinite(fval)) {
+            throw new StrictJsonError("nonfinite JSON number: " + token, "nonfinite_number");
+          }
+          floatMarkers.add(path);
+          return fval;
+        }
+
+        function parseValue(path, depth) {
+          skipWs();
+          if (pos >= len) {
+            throw new StrictJsonError("unexpected end of JSON input", "invalid_json");
+          }
+          const c = text.charCodeAt(pos);
+          if (c === 123) { // '{'
+            if (depth + 1 > AUDIT_MAX_JSON_DEPTH) {
+              throw new StrictJsonError("JSON nesting exceeds depth limit", "max_depth");
+            }
+            pos += 1;
+            skipWs();
+            const obj = Object.create(null);
+            const seen = new Set();
+            if (pos < len && text.charCodeAt(pos) === 125) {
+              pos += 1;
+              return obj;
+            }
+            let count = 0;
+            while (true) {
+              skipWs();
+              if (pos >= len || text.charCodeAt(pos) !== 34) {
+                throw new StrictJsonError("expected object property name at offset " + pos, "invalid_json");
+              }
+              const key = parseString();
+              if (seen.has(key)) {
+                throw new StrictJsonError("duplicate JSON object key: " + JSON.stringify(key), "duplicate_key");
+              }
+              seen.add(key);
+              count += 1;
+              if (count > AUDIT_MAX_CONTAINER_ENTRIES) {
+                throw new StrictJsonError("JSON object exceeds entry bound", "max_entries");
+              }
+              skipWs();
+              if (pos >= len || text.charCodeAt(pos) !== 58) {
+                throw new StrictJsonError("expected ':' after object key at offset " + pos, "invalid_json");
+              }
+              pos += 1;
+              const childPath = path + "\x00" + key;
+              obj[key] = parseValue(childPath, depth + 1);
+              skipWs();
+              if (pos >= len) {
+                throw new StrictJsonError("unterminated JSON object", "invalid_json");
+              }
+              const sep = text.charCodeAt(pos);
+              if (sep === 125) {
+                pos += 1;
+                return obj;
+              }
+              if (sep !== 44) {
+                throw new StrictJsonError("expected ',' or '}' in JSON object at offset " + pos, "invalid_json");
+              }
+              pos += 1;
+            }
+          }
+          if (c === 91) { // '['
+            if (depth + 1 > AUDIT_MAX_JSON_DEPTH) {
+              throw new StrictJsonError("JSON nesting exceeds depth limit", "max_depth");
+            }
+            pos += 1;
+            skipWs();
+            const arr = [];
+            if (pos < len && text.charCodeAt(pos) === 93) {
+              pos += 1;
+              return arr;
+            }
+            let idx = 0;
+            while (true) {
+              if (idx + 1 > AUDIT_MAX_CONTAINER_ENTRIES) {
+                throw new StrictJsonError("JSON array exceeds entry bound", "max_entries");
+              }
+              arr.push(parseValue(path + "\x00" + idx, depth + 1));
+              idx += 1;
+              skipWs();
+              if (pos >= len) {
+                throw new StrictJsonError("unterminated JSON array", "invalid_json");
+              }
+              const sep = text.charCodeAt(pos);
+              if (sep === 93) {
+                pos += 1;
+                return arr;
+              }
+              if (sep !== 44) {
+                throw new StrictJsonError("expected ',' or ']' in JSON array at offset " + pos, "invalid_json");
+              }
+              pos += 1;
+            }
+          }
+          if (c === 34) return parseString();
+          if (c === 45 || (c >= 48 && c <= 57)) return parseNumber(path);
+          if (text.startsWith("true", pos)) {
+            pos += 4;
+            return true;
+          }
+          if (text.startsWith("false", pos)) {
+            pos += 5;
+            return false;
+          }
+          if (text.startsWith("null", pos)) {
+            pos += 4;
+            return null;
+          }
+          if (text.startsWith("NaN", pos)) {
+            throw new StrictJsonError("nonstandard JSON number: NaN", "nonfinite_number");
+          }
+          if (text.startsWith("Infinity", pos)) {
+            throw new StrictJsonError("nonstandard JSON number: Infinity", "nonfinite_number");
+          }
+          throw new StrictJsonError("malformed JSON value at offset " + pos, "invalid_json");
+        }
+
+        const value = parseValue("$", 0);
+        skipWs();
+        if (pos !== len) {
+          throw new StrictJsonError("unexpected trailing data at offset " + pos, "invalid_json");
+        }
+        return { value: value, floatMarkers: floatMarkers };
+      }
+
+      const _SHA256_K = new Uint32Array([
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+        0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+        0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+        0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+        0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+        0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+        0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2
+      ]);
+
+      function sha256Hex(inputBytes) {
+        const bytes = inputBytes instanceof Uint8Array
+          ? inputBytes
+          : (inputBytes instanceof ArrayBuffer
+            ? new Uint8Array(inputBytes)
+            : new Uint8Array(inputBytes.buffer, inputBytes.byteOffset, inputBytes.byteLength));
+        const byteLen = bytes.length;
+        const paddedLen = Math.ceil((byteLen + 9) / 64) * 64;
+        const padded = new Uint8Array(paddedLen);
+        padded.set(bytes, 0);
+        padded[byteLen] = 0x80;
+        const bitLenHi = Math.floor(byteLen / 0x20000000);
+        const bitLenLo = (byteLen << 3) >>> 0;
+        const view = new DataView(padded.buffer);
+        view.setUint32(paddedLen - 8, bitLenHi, false);
+        view.setUint32(paddedLen - 4, bitLenLo, false);
+
+        let h0 = 0x6a09e667;
+        let h1 = 0xbb67ae85;
+        let h2 = 0x3c6ef372;
+        let h3 = 0xa54ff53a;
+        let h4 = 0x510e527f;
+        let h5 = 0x9b05688c;
+        let h6 = 0x1f83d9ab;
+        let h7 = 0x5be0cd19;
+        const w = new Uint32Array(64);
+
+        for (let off = 0; off < paddedLen; off += 64) {
+          for (let i = 0; i < 16; i++) {
+            w[i] = view.getUint32(off + i * 4, false);
+          }
+          for (let i = 16; i < 64; i++) {
+            const s0 = ((w[i - 15] >>> 7) | (w[i - 15] << 25)) ^ ((w[i - 15] >>> 18) | (w[i - 15] << 14)) ^ (w[i - 15] >>> 3);
+            const s1 = ((w[i - 2] >>> 17) | (w[i - 2] << 15)) ^ ((w[i - 2] >>> 19) | (w[i - 2] << 13)) ^ (w[i - 2] >>> 10);
+            w[i] = (w[i - 16] + s0 + w[i - 7] + s1) >>> 0;
+          }
+          let a = h0, b = h1, c = h2, d = h3, e = h4, f = h5, g = h6, h = h7;
+          for (let i = 0; i < 64; i++) {
+            const S1 = ((e >>> 6) | (e << 26)) ^ ((e >>> 11) | (e << 21)) ^ ((e >>> 25) | (e << 7));
+            const ch = (e & f) ^ (~e & g);
+            const t1 = (h + S1 + ch + _SHA256_K[i] + w[i]) >>> 0;
+            const S0 = ((a >>> 2) | (a << 30)) ^ ((a >>> 13) | (a << 19)) ^ ((a >>> 22) | (a << 10));
+            const maj = (a & b) ^ (a & c) ^ (b & c);
+            const t2 = (S0 + maj) >>> 0;
+            h = g; g = f; f = e; e = (d + t1) >>> 0;
+            d = c; c = b; b = a; a = (t1 + t2) >>> 0;
+          }
+          h0 = (h0 + a) >>> 0; h1 = (h1 + b) >>> 0; h2 = (h2 + c) >>> 0; h3 = (h3 + d) >>> 0;
+          h4 = (h4 + e) >>> 0; h5 = (h5 + f) >>> 0; h6 = (h6 + g) >>> 0; h7 = (h7 + h) >>> 0;
+        }
+        const words = [h0, h1, h2, h3, h4, h5, h6, h7];
+        let hex = "";
+        for (let i = 0; i < 8; i++) {
+          hex += words[i].toString(16).padStart(8, "0");
+        }
+        return hex;
+      }
+
+      function _checkObjectFields(value, field, required, optional) {
+        if (value === null || typeof value !== "object" || Array.isArray(value)) {
+          throw new AuditValidationError(field + " must be an object");
+        }
+        const reqSet = new Set(required);
+        const allowed = new Set(required);
+        if (optional) {
+          for (const k of optional) allowed.add(k);
+        }
+        const keys = Object.keys(value);
+        const unknown = [];
+        for (const k of keys) {
+          if (!allowed.has(k)) unknown.push(k);
+        }
+        if (unknown.length > 0) {
+          unknown.sort();
+          throw new AuditValidationError(field + " has unknown fields: " + unknown.join(", "));
+        }
+        const missing = [];
+        for (const k of reqSet) {
+          if (!_hasOwn(value, k)) missing.push(k);
+        }
+        if (missing.length > 0) {
+          missing.sort();
+          throw new AuditValidationError(field + " is missing required fields: " + missing.join(", "));
+        }
+        return value;
+      }
+
+      function _checkArray(value, field) {
+        if (!Array.isArray(value)) {
+          throw new AuditValidationError(field + " must be an array");
+        }
+        return value;
+      }
+
+      function _checkIdentifier(value, field) {
+        if (typeof value !== "string" || !AUDIT_ID_RE.test(value)) {
+          throw new AuditValidationError(field + " must be a short anonymous identifier");
+        }
+        return value;
+      }
+
+      function _checkMinute(value, field, path, floatMarkers) {
+        if (
+          typeof value !== "number" ||
+          !Number.isInteger(value) ||
+          (floatMarkers && path && floatMarkers.has(path)) ||
+          value < 0 ||
+          value > AUDIT_MAX_MINUTE
+        ) {
+          throw new AuditValidationError(field + " must be a relative integer minute from 0 to 10080");
+        }
+        return value === 0 ? 0 : value;
+      }
+
+      function _checkDependencies(depsMap, windowsMap) {
+        for (const entry of depsMap.entries()) {
+          const jobId = entry[0];
+          const prereqs = entry[1];
+          for (const pre of prereqs) {
+            if (!windowsMap.has(pre)) {
+              throw new AuditValidationError(jobId + ": unknown prerequisite " + pre);
+            }
+            if (pre === jobId) {
+              throw new AuditValidationError(jobId + ": a job cannot depend on itself");
+            }
+          }
+        }
+        // Kahn's topological cycle check matching Python graphlib.TopologicalSorter
+        const indegree = new Map();
+        const dependents = new Map();
+        for (const jobId of windowsMap.keys()) {
+          indegree.set(jobId, 0);
+          dependents.set(jobId, []);
+        }
+        for (const entry of depsMap.entries()) {
+          const jobId = entry[0];
+          const prereqs = entry[1];
+          indegree.set(jobId, prereqs.length);
+          for (const pre of prereqs) {
+            dependents.get(pre).push(jobId);
+          }
+        }
+        const queue = [];
+        for (const entry of indegree.entries()) {
+          if (entry[1] === 0) queue.push(entry[0]);
+        }
+        let visited = 0;
+        let head = 0;
+        while (head < queue.length) {
+          const curr = queue[head++];
+          visited += 1;
+          for (const dep of dependents.get(curr)) {
+            const nextDeg = indegree.get(dep) - 1;
+            indegree.set(dep, nextDeg);
+            if (nextDeg === 0) queue.push(dep);
+          }
+        }
+        if (visited !== windowsMap.size) {
+          throw new AuditValidationError("cyclic job dependencies");
+        }
+      }
+
+      function _auditScenarioInternal(scenario, asOf, floatMarkers, scPath, forUi) {
+        _checkObjectFields(scenario, "scenario", ["id", "jobs", "handoffs"], []);
+        const scenarioId = _checkIdentifier(scenario.id, "scenario ID");
+        let checkedAsOf = null;
+        if (asOf !== null && asOf !== undefined) {
+          checkedAsOf = _checkMinute(asOf, "as_of", null, null);
+        }
+        const jobs = _checkArray(scenario.jobs, scenarioId + ": jobs");
+        const handoffs = _checkArray(scenario.handoffs, scenarioId + ": handoffs");
+        const windows = new Map();
+        const deps = new Map();
+        for (let i = 0; i < jobs.length; i++) {
+          const job = jobs[i];
+          const jPath = scPath ? (scPath + "\x00jobs\x00" + i) : null;
+          _checkObjectFields(job, "job at index " + i, ["id", "ready_minute", "due_minute"], ["depends_on"]);
+          const jobId = _checkIdentifier(job.id, "job ID");
+          if (windows.has(jobId)) {
+            throw new AuditValidationError("duplicate job: " + jobId);
+          }
+          const ready = _checkMinute(job.ready_minute, "ready_minute", jPath ? (jPath + "\x00ready_minute") : null, floatMarkers);
+          const due = _checkMinute(job.due_minute, "due_minute", jPath ? (jPath + "\x00due_minute") : null, floatMarkers);
+          if (ready > due) {
+            throw new AuditValidationError(jobId + ": ready minute follows the deadline");
+          }
+          windows.set(jobId, [ready, due]);
+          const required = _hasOwn(job, "depends_on") ? job.depends_on : [];
+          if (!Array.isArray(required)) {
+            throw new AuditValidationError(jobId + ": depends_on must list prerequisite job IDs");
+          }
+          if (required.length > 0) {
+            const prereqs = [];
+            const preSet = new Set();
+            for (let p = 0; p < required.length; p++) {
+              const pid = _checkIdentifier(required[p], "prerequisite ID");
+              if (preSet.has(pid)) {
+                throw new AuditValidationError(jobId + ": duplicate prerequisite");
+              }
+              preSet.add(pid);
+              prereqs.push(pid);
+            }
+            deps.set(jobId, prereqs);
+          }
+        }
+        if (windows.size === 0) {
+          throw new AuditValidationError(scenarioId + ": no jobs");
+        }
+        if (deps.size > 0) {
+          _checkDependencies(deps, windows);
+        }
+
+        const records = new Map();
+        for (let i = 0; i < handoffs.length; i++) {
+          const rec = handoffs[i];
+          const hPath = scPath ? (scPath + "\x00handoffs\x00" + i) : null;
+          _checkObjectFields(
+            rec,
+            "handoff at index " + i,
+            ["job_id", "completed_minute", "evidence_recorded"],
+            ["evidence_minute"]
+          );
+          const jobId = _checkIdentifier(rec.job_id, "handoff job ID");
+          if (!windows.has(jobId) || records.has(jobId)) {
+            throw new AuditValidationError("handoff must name one known job exactly once: " + jobId);
+          }
+          const ts = _checkMinute(
+            rec.completed_minute,
+            "completed_minute",
+            hPath ? (hPath + "\x00completed_minute") : null,
+            floatMarkers
+          );
+          if (ts < windows.get(jobId)[0]) {
+            throw new AuditValidationError(jobId + ": handoff precedes the ready minute");
+          }
+          let ev = rec.evidence_recorded;
+          if (typeof ev !== "boolean") {
+            throw new AuditValidationError(jobId + ": evidence_recorded must be a boolean");
+          }
+          let receipt = null;
+          if (_hasOwn(rec, "evidence_minute")) {
+            if (!ev) {
+              throw new AuditValidationError(jobId + ": evidence_minute requires evidence_recorded to be true");
+            }
+            receipt = _checkMinute(
+              rec.evidence_minute,
+              "evidence_minute",
+              hPath ? (hPath + "\x00evidence_minute") : null,
+              floatMarkers
+            );
+            if (receipt < ts) {
+              throw new AuditValidationError(jobId + ": evidence_minute precedes completion");
+            }
+            ev = (checkedAsOf === null) || receipt <= checkedAsOf;
+            if (!ev) receipt = null;
+          }
+          records.set(jobId, [ts, ev, receipt]);
+        }
+
+        const visible = new Map();
+        for (const entry of records.entries()) {
+          if (checkedAsOf === null || entry[1][0] <= checkedAsOf) {
+            visible.set(entry[0], entry[1]);
+          }
+        }
+
+        const counts = { confirmed_on_time: 0, confirmed_late: 0, unconfirmed: 0 };
+        if (checkedAsOf === null) {
+          counts.no_record = 0;
+        } else {
+          counts.not_ready = 0;
+          counts.pending = 0;
+          counts.overdue = 0;
+        }
+
+        const results = [];
+        for (const entry of windows.entries()) {
+          const jobId = entry[0];
+          const ready = entry[1][0];
+          const due = entry[1][1];
+          const rec = visible.get(jobId) || [null, null, null];
+          let delay = null;
+          let status = "";
+          if (rec[0] === null) {
+            if (checkedAsOf === null) status = "no_record";
+            else if (checkedAsOf < ready) status = "not_ready";
+            else if (checkedAsOf <= due) status = "pending";
+            else status = "overdue";
+          } else {
+            delay = Math.max(rec[0] - due, 0);
+            status = rec[1] ? (delay ? "confirmed_late" : "confirmed_on_time") : "unconfirmed";
+          }
+          counts[status] += 1;
+          const jobResult = {
+            job_id: jobId,
+            ready_minute: ready,
+            due_minute: due,
+            completed_minute: rec[0],
+            delay_minutes: delay,
+            evidence_recorded: rec[1],
+            status: status
+          };
+          if (forUi) {
+            jobResult.evidence_minute = rec[2];
+            jobResult.depends_on = deps.has(jobId) ? deps.get(jobId).slice() : [];
+          } else if (rec[2] !== null) {
+            jobResult.evidence_minute = rec[2];
+          }
+          results.push(jobResult);
+        }
+
+        const issues = [];
+        const depKeys = Array.from(deps.keys()).sort();
+        for (const jobId of depKeys) {
+          if (!visible.has(jobId)) continue;
+          const completed = visible.get(jobId)[0];
+          const prereqs = deps.get(jobId).slice().sort();
+          for (const pre of prereqs) {
+            let reason = null;
+            if (!visible.has(pre)) {
+              reason = "missing_prerequisite_handoff";
+            } else {
+              const prior = visible.get(pre);
+              if (prior[0] > completed) {
+                reason = "handoff_before_prerequisite";
+              } else if (!prior[1]) {
+                reason = "unconfirmed_prerequisite";
+              }
+            }
+            if (reason) {
+              issues.push({ job_id: jobId, prerequisite_id: pre, reason: reason });
+            }
+          }
+        }
+
+        const report = {
+          scenario: scenarioId,
+          job_count: results.length,
+          summary: counts,
+          jobs: results
+        };
+        if (forUi || deps.size > 0) {
+          report.dependency_issues = issues;
+        }
+        if (checkedAsOf !== null) {
+          const flagged = new Set(issues.map(function (i) { return i.job_id; }));
+          const queue = results
+            .filter(function (j) {
+              return j.status === "unconfirmed" || j.status === "overdue" || flagged.has(j.job_id);
+            })
+            .sort(function (a, b) {
+              if (a.due_minute !== b.due_minute) return a.due_minute - b.due_minute;
+              return a.job_id < b.job_id ? -1 : (a.job_id > b.job_id ? 1 : 0);
+            })
+            .map(function (j) { return j.job_id; });
+          report.review_queue = queue;
+        }
+        return report;
+      }
+
+      function auditDocument(doc, asOf, floatMarkers) {
+        _checkObjectFields(doc, "document", ["schema", "scenarios"], []);
+        if (doc.schema !== AUDIT_SCHEMA_ID) {
+          throw new AuditValidationError("expected " + AUDIT_SCHEMA_ID);
+        }
+        const scenarios = _checkArray(doc.scenarios, "scenarios");
+        if (scenarios.length === 0) {
+          throw new AuditValidationError("expected at least one scenario");
+        }
+        const effAsOf = asOf === undefined ? null : asOf;
+        const audits = [];
+        const seenIds = new Set();
+        for (let i = 0; i < scenarios.length; i++) {
+          const scPath = "$\x00scenarios\x00" + i;
+          const rep = _auditScenarioInternal(scenarios[i], effAsOf, floatMarkers || null, scPath, false);
+          if (seenIds.has(rep.scenario)) {
+            throw new AuditValidationError("expected unique scenario IDs");
+          }
+          seenIds.add(rep.scenario);
+          audits.push(rep);
+        }
+        return audits;
+      }
+
+      function validateDocument(doc, floatMarkers) {
+        auditDocument(doc, null, floatMarkers || null);
+        return doc;
+      }
+
+      function auditScenario(scenario, asOf) {
+        return _auditScenarioInternal(scenario, asOf === undefined ? null : asOf, null, null, true);
+      }
+
+      function reviewQueueChanges(earlier, current) {
+        const eSet = new Set(earlier);
+        const cSet = new Set(current);
+        return {
+          entered: current.filter(function (id) { return !eSet.has(id); }),
+          cleared: earlier.filter(function (id) { return !cSet.has(id); }),
+          still_queued: current.filter(function (id) { return eSet.has(id); })
+        };
+      }
+
+      function analyzeLifecycleScenario(scenario, horizonOpt, floatMarkers, scPath) {
+        _auditScenarioInternal(scenario, null, floatMarkers || null, scPath || null, false);
+        const handoffByJob = new Map();
+        for (const rec of scenario.handoffs) {
+          handoffByJob.set(rec.job_id, rec);
+        }
+        let steadyState = 0;
+        for (const job of scenario.jobs) {
+          const rec = handoffByJob.get(job.id);
+          if (rec) {
+            const finalEv = _hasOwn(rec, "evidence_minute") ? rec.evidence_minute : rec.completed_minute;
+            if (finalEv > steadyState) steadyState = finalEv;
+          } else {
+            const bound = job.due_minute < AUDIT_MAX_MINUTE ? (job.due_minute + 1) : job.ready_minute;
+            if (bound > steadyState) steadyState = bound;
+          }
+        }
+        const horizon = (horizonOpt === null || horizonOpt === undefined)
+          ? steadyState
+          : _checkMinute(horizonOpt, "horizon", null, null);
+        const pointSet = new Set([0, horizon]);
+        for (const job of scenario.jobs) {
+          const ready = job.ready_minute;
+          const dueAfter = job.due_minute + 1;
+          const rec = handoffByJob.get(job.id);
+          if (!rec) {
+            if (ready > 0 && ready <= horizon) pointSet.add(ready);
+            if (dueAfter > 0 && dueAfter <= horizon) pointSet.add(dueAfter);
+          } else {
+            const comp = rec.completed_minute;
+            if (ready > 0 && ready < comp && ready <= horizon) pointSet.add(ready);
+            if (dueAfter > 0 && dueAfter < comp && dueAfter <= horizon) pointSet.add(dueAfter);
+            if (comp >= 0 && comp <= horizon) pointSet.add(comp);
+            if (_hasOwn(rec, "evidence_minute")) {
+              const evMin = rec.evidence_minute;
+              if (evMin > comp && evMin <= horizon) pointSet.add(evMin);
+            }
+          }
+        }
+        const criticalMinutes = Array.from(pointSet).sort(function (a, b) { return a - b; });
+
+        const jobOrder = scenario.jobs.map(function (j) { return j.id; });
+        const acc = new Map();
+        const rootMap = new Map();
+        for (const jid of jobOrder) {
+          acc.set(jid, {
+            job_id: jid,
+            queued_minutes: 0,
+            own_cause_queued_minutes: 0,
+            cascade_only_queued_minutes: 0,
+            dwell_by_reason: {
+              overdue: 0,
+              unconfirmed: 0,
+              missing_prerequisite_handoff: 0,
+              handoff_before_prerequisite: 0,
+              unconfirmed_prerequisite: 0
+            },
+            status_at_horizon: "not_ready",
+            remains_queued_at_horizon: false,
+            has_irreversible_order_violation: false
+          });
+          rootMap.set(jid, {
+            prerequisite_id: jid,
+            downstream_edge_issue_minutes: 0,
+            downstream_cascade_only_edge_minutes: 0,
+            affected: new Set(),
+            reasons: new Set()
+          });
+        }
+
+        const timeline = [];
+        let maxQueueDepth = 0;
+        let totalQueueJobMinutes = 0;
+        let totalOwnCause = 0;
+        let totalCascadeOnly = 0;
+        let lastSnap = null;
+
+        for (let idx = 0; idx < criticalMinutes.length; idx++) {
+          const t = criticalMinutes[idx];
+          const segEnd = idx + 1 < criticalMinutes.length ? (criticalMinutes[idx + 1] - 1) : horizon;
+          const weight = segEnd - t + 1;
+          const snap = _auditScenarioInternal(scenario, t, null, null, true);
+          lastSnap = snap;
+          const depth = snap.review_queue.length;
+          if (depth > maxQueueDepth) maxQueueDepth = depth;
+          totalQueueJobMinutes += depth * weight;
+          timeline.push({
+            start_minute: t,
+            end_minute: segEnd,
+            duration_minutes: weight,
+            depth: depth,
+            review_queue: snap.review_queue.slice()
+          });
+
+          const qSet = new Set(snap.review_queue);
+          const issuesByJob = new Map();
+          for (const iss of snap.dependency_issues) {
+            if (!issuesByJob.has(iss.job_id)) issuesByJob.set(iss.job_id, []);
+            issuesByJob.get(iss.job_id).push(iss);
+          }
+
+          for (const jobRow of snap.jobs) {
+            const jid = jobRow.job_id;
+            if (!qSet.has(jid)) continue;
+            const entry = acc.get(jid);
+            entry.queued_minutes += weight;
+            const hasOwn = jobRow.status === "overdue" || jobRow.status === "unconfirmed";
+            if (hasOwn) {
+              entry.own_cause_queued_minutes += weight;
+              totalOwnCause += weight;
+              entry.dwell_by_reason[jobRow.status] += weight;
+            } else {
+              entry.cascade_only_queued_minutes += weight;
+              totalCascadeOnly += weight;
+            }
+            const jobIssues = issuesByJob.get(jid) || [];
+            const seenReasons = new Set();
+            for (const iss of jobIssues) {
+              if (!seenReasons.has(iss.reason)) {
+                seenReasons.add(iss.reason);
+                entry.dwell_by_reason[iss.reason] += weight;
+              }
+              const rEntry = rootMap.get(iss.prerequisite_id);
+              rEntry.downstream_edge_issue_minutes += weight;
+              if (!hasOwn) rEntry.downstream_cascade_only_edge_minutes += weight;
+              rEntry.affected.add(jid);
+              rEntry.reasons.add(iss.reason);
+            }
+          }
+        }
+
+        const lastQSet = new Set(lastSnap ? lastSnap.review_queue : []);
+        const lastStatusByJob = new Map();
+        if (lastSnap) {
+          for (const jobRow of lastSnap.jobs) {
+            lastStatusByJob.set(jobRow.job_id, jobRow.status);
+          }
+        }
+        const jobsDwell = [];
+        for (const jid of jobOrder) {
+          const entry = acc.get(jid);
+          entry.status_at_horizon = lastStatusByJob.get(jid) || "not_ready";
+          entry.remains_queued_at_horizon = lastQSet.has(jid);
+          entry.has_irreversible_order_violation = entry.dwell_by_reason.handoff_before_prerequisite > 0;
+          jobsDwell.push(entry);
+        }
+
+        const rootCauses = [];
+        for (const rEntry of rootMap.values()) {
+          if (rEntry.downstream_edge_issue_minutes > 0) {
+            rootCauses.push({
+              prerequisite_id: rEntry.prerequisite_id,
+              downstream_edge_issue_minutes: rEntry.downstream_edge_issue_minutes,
+              downstream_cascade_only_edge_minutes: rEntry.downstream_cascade_only_edge_minutes,
+              affected_downstream_jobs: Array.from(rEntry.affected).sort(),
+              reasons_caused: Array.from(rEntry.reasons).sort()
+            });
+          }
+        }
+        rootCauses.sort(function (a, b) {
+          if (a.downstream_edge_issue_minutes !== b.downstream_edge_issue_minutes) {
+            return b.downstream_edge_issue_minutes - a.downstream_edge_issue_minutes;
+          }
+          return a.prerequisite_id < b.prerequisite_id ? -1 : (a.prerequisite_id > b.prerequisite_id ? 1 : 0);
+        });
+
+        return {
+          scenario: scenario.id,
+          steady_state_minute: steadyState,
+          max_queue_depth: maxQueueDepth,
+          critical_minutes: criticalMinutes,
+          timeline: timeline,
+          jobs_dwell: jobsDwell,
+          total_queue_job_minutes: totalQueueJobMinutes,
+          total_own_cause_queue_minutes: totalOwnCause,
+          total_cascade_only_queue_minutes: totalCascadeOnly,
+          root_cause_prerequisites: rootCauses
+        };
+      }
+      // END_AUDIT_ENGINE"""
+
+
+_INSPECTOR_UI_JS = r"""      // Section 10: Offline Local Handoff File Inspector (Local Browser Only)
+      (function renderLocalInspector() {
+        const fileInput = document.getElementById("inspector-file");
+        const dropzone = document.getElementById("inspectorDropzone");
+        const templateSelect = document.getElementById("inspector-template");
+        const jsonArea = document.getElementById("inspector-json");
+        const validateBtn = document.getElementById("inspectorValidateBtn");
+        const clearBtn = document.getElementById("inspectorClearBtn");
+        const statusBadge = document.getElementById("inspectorStatusBadge");
+        const bytesEl = document.getElementById("inspectorBytes");
+        const shaEl = document.getElementById("inspectorSha256");
+        const errorBox = document.getElementById("inspectorErrorBox");
+        const resultsWrap = document.getElementById("inspectorResults");
+        const scenarioSelect = document.getElementById("inspectorScenarioSelect");
+        const compareSlider = document.getElementById("inspectorCompareSlider");
+        const asOfSlider = document.getElementById("inspectorAsOfSlider");
+        const compareVal = document.getElementById("inspectorCompareVal");
+        const asOfVal = document.getElementById("inspectorAsOfVal");
+        const steadyBtn = document.getElementById("inspectorSteadyBtn");
+        const kpiHost = document.getElementById("inspectorKpis");
+        const qCur = document.getElementById("inspectorQueueCurrent");
+        const qEnt = document.getElementById("inspectorQueueEntered");
+        const qClr = document.getElementById("inspectorQueueCleared");
+        const qStl = document.getElementById("inspectorQueueStill");
+        const depthFrame = document.getElementById("inspectorDepthSvgFrame");
+        const dwellBody = document.getElementById("inspectorDwellBody");
+        const issuesBody = document.getElementById("inspectorIssuesBody");
+        const receiptPre = document.getElementById("inspectorReceiptPre");
+        const copyBtn = document.getElementById("inspectorCopyBtn");
+
+        let activeState = null;
+
+        templateSelect.appendChild(el("option", { value: "" }, "-- Load a canonical fixture template --"));
+        for (const fx of DATA.fixtures) {
+          templateSelect.appendChild(el("option", { value: fx.id }, fx.title + " (" + fx.path + ")"));
+        }
+
+        function setDiagnostic(statusText, badgeCls, byteLen, shaHex, errMsg) {
+          statusBadge.className = "badge " + badgeCls;
+          statusBadge.textContent = statusText;
+          bytesEl.textContent = byteLen === null
+            ? "0 / 1,000,000 bytes"
+            : (byteLen.toLocaleString("en-US") + " / 1,000,000 bytes");
+          shaEl.textContent = shaHex ? ("sha256: " + shaHex) : "sha256: —";
+          if (errMsg) {
+            errorBox.textContent = errMsg;
+            errorBox.classList.remove("hidden");
+          } else {
+            errorBox.textContent = "";
+            errorBox.classList.add("hidden");
+          }
+        }
+
+        function drawInspectorDepthSvg(lifecycle, asOf, compareFrom) {
+          depthFrame.textContent = "";
+          const W = 940;
+          const H = 178;
+          const padL = 56;
+          const padR = 24;
+          const padT = 26;
+          const padB = 34;
+          const chartW = W - padL - padR;
+          const chartH = H - padT - padB;
+          const horizon = Math.max(lifecycle.steady_state_minute, 1);
+          const maxD = Math.max(lifecycle.max_queue_depth, 1);
+          const sx = function (m) { return padL + (Math.min(m, horizon) / horizon) * chartW; };
+          const sy = function (d) { return padT + chartH - (d / maxD) * chartH; };
+
+          const svg = svgEl("svg", {
+            viewBox: "0 0 " + W + " " + H,
+            role: "img",
+            "aria-label": "Local handoff review queue depth step function for " + lifecycle.scenario
+          });
+
+          for (let d = 0; d <= maxD; d++) {
+            const y = sy(d);
+            svg.appendChild(svgEl("line", { x1: padL, y1: y, x2: W - padR, y2: y, stroke: "var(--border)", "stroke-dasharray": "3 3" }));
+            svg.appendChild(svgEl("text", { x: padL - 8, y: y + 4, "text-anchor": "end", fill: "var(--muted)", "font-size": "10.5", "font-family": "var(--mono)" }, String(d)));
+          }
+
+          const ticks = 4;
+          for (let i = 0; i <= ticks; i++) {
+            const m = Math.round((horizon * i) / ticks);
+            const x = sx(m);
+            const anchor = i === 0 ? "start" : (i === ticks ? "end" : "middle");
+            svg.appendChild(svgEl("text", { x: x, y: H - 10, "text-anchor": anchor, fill: "var(--muted)", "font-size": "10.5", "font-family": "var(--mono)" }, "m=" + m));
+          }
+
+          if (lifecycle.timeline.length > 0) {
+            let lineD = "";
+            let areaD = "";
+            for (let i = 0; i < lifecycle.timeline.length; i++) {
+              const seg = lifecycle.timeline[i];
+              const x0 = sx(seg.start_minute);
+              const x1 = i + 1 < lifecycle.timeline.length ? sx(lifecycle.timeline[i + 1].start_minute) : sx(horizon);
+              const y = sy(seg.depth);
+              if (i === 0) {
+                lineD += "M " + x0 + " " + y + " L " + x1 + " " + y;
+                areaD += "M " + x0 + " " + sy(0) + " L " + x0 + " " + y + " L " + x1 + " " + y;
+              } else {
+                lineD += " L " + x0 + " " + y + " L " + x1 + " " + y;
+                areaD += " L " + x0 + " " + y + " L " + x1 + " " + y;
+              }
+            }
+            areaD += " L " + sx(horizon) + " " + sy(0) + " Z";
+            svg.appendChild(svgEl("path", { d: areaD, fill: "var(--accent-soft)", opacity: "0.75" }));
+            svg.appendChild(svgEl("path", { d: lineD, fill: "none", stroke: "var(--accent)", "stroke-width": "2.4" }));
+          }
+
+          const xCmp = sx(compareFrom);
+          const xAs = sx(asOf);
+          svg.appendChild(svgEl("line", { x1: xCmp, y1: padT - 4, x2: xCmp, y2: padT + chartH, stroke: "var(--warn)", "stroke-width": "1.8", "stroke-dasharray": "4 3" }));
+          svg.appendChild(svgEl("line", { x1: xAs, y1: padT - 4, x2: xAs, y2: padT + chartH, stroke: "var(--danger)", "stroke-width": "2" }));
+
+          svg.appendChild(svgEl("text", { x: padL, y: 15, fill: "var(--muted)", "font-size": "11", "font-weight": "700" }, "Local Queue Depth [0.." + lifecycle.steady_state_minute + "]"));
+          svg.appendChild(svgEl("text", { x: W - padR, y: 15, "text-anchor": "end", fill: "var(--muted)", "font-size": "11", "font-family": "var(--mono)" }, "peak=" + lifecycle.max_queue_depth + " | job-min=" + lifecycle.total_queue_job_minutes));
+          depthFrame.appendChild(svg);
+        }
+
+        function renderInspectorScenario() {
+          if (!activeState) return;
+          const idx = Math.max(0, Math.min(Number(scenarioSelect.value) || 0, activeState.doc.scenarios.length - 1));
+          const scenario = activeState.doc.scenarios[idx];
+          const lifecycle = activeState.lifecycles[idx];
+          const maxSlider = Math.max(lifecycle.steady_state_minute, 10);
+          compareSlider.max = String(maxSlider);
+          asOfSlider.max = String(maxSlider);
+          if (Number(asOfSlider.value) > maxSlider) asOfSlider.value = String(maxSlider);
+          if (Number(compareSlider.value) > Number(asOfSlider.value)) compareSlider.value = asOfSlider.value;
+
+          const cmpMin = Number(compareSlider.value);
+          const asOfMin = Number(asOfSlider.value);
+          compareVal.textContent = "m=" + cmpMin;
+          asOfVal.textContent = "m=" + asOfMin;
+
+          const curRep = auditScenario(scenario, asOfMin);
+          const earRep = auditScenario(scenario, cmpMin);
+          const delta = reviewQueueChanges(earRep.review_queue, curRep.review_queue);
+
+          kpiHost.textContent = "";
+          const kpis = [
+            ["Scenarios", String(activeState.doc.scenarios.length)],
+            ["Scenario Jobs", String(scenario.jobs.length)],
+            ["Steady State", "m=" + lifecycle.steady_state_minute],
+            ["Peak Queue Depth", String(lifecycle.max_queue_depth)],
+            ["Total Queue Job-Min", lifecycle.total_queue_job_minutes + " (" + lifecycle.total_own_cause_queue_minutes + " own / " + lifecycle.total_cascade_only_queue_minutes + " casc)"],
+            ["Queued @ m=" + asOfMin, String(curRep.review_queue.length)]
+          ];
+          for (const pair of kpis) {
+            const box = el("div", { class: "kpi" });
+            box.appendChild(el("div", { class: "k-label" }, pair[0]));
+            box.appendChild(el("div", { class: "k-val" }, pair[1]));
+            kpiHost.appendChild(box);
+          }
+
+          renderChips(qCur, curRep.review_queue, "danger");
+          renderChips(qEnt, delta.entered, "warn");
+          renderChips(qClr, delta.cleared, "ok");
+          renderChips(qStl, delta.still_queued, "info");
+
+          drawInspectorDepthSvg(lifecycle, asOfMin, cmpMin);
+
+          dwellBody.textContent = "";
+          for (const jd of lifecycle.jobs_dwell) {
+            const tr = el("tr");
+            tr.appendChild(el("th", { scope: "row", class: "mono" }, jd.job_id));
+            const tdSt = el("td");
+            tdSt.appendChild(el("span", { class: "badge nowrap " + statusBadgeClass(jd.status_at_horizon) }, jd.status_at_horizon));
+            tr.appendChild(tdSt);
+            tr.appendChild(el("td", { class: "mono" }, jd.queued_minutes));
+            tr.appendChild(el("td", { class: "mono" }, jd.own_cause_queued_minutes + " / " + jd.cascade_only_queued_minutes));
+            const dbr = jd.dwell_by_reason;
+            tr.appendChild(el("td", { class: "mono" }, dbr.overdue));
+            tr.appendChild(el("td", { class: "mono" }, dbr.unconfirmed));
+            tr.appendChild(el("td", { class: "mono" }, dbr.missing_prerequisite_handoff));
+            tr.appendChild(el("td", { class: "mono " + (dbr.handoff_before_prerequisite > 0 ? "cell-danger" : "") }, dbr.handoff_before_prerequisite));
+            tr.appendChild(el("td", { class: "mono" }, dbr.unconfirmed_prerequisite));
+            dwellBody.appendChild(tr);
+          }
+
+          issuesBody.textContent = "";
+          if (!curRep.dependency_issues.length) {
+            const tr = el("tr");
+            tr.appendChild(el("td", { colspan: "3", class: "mono" }, "No dependency issues visible at m=" + asOfMin + "."));
+            issuesBody.appendChild(tr);
+          } else {
+            for (const iss of curRep.dependency_issues) {
+              const tr = el("tr");
+              tr.appendChild(el("th", { scope: "row", class: "mono" }, iss.job_id));
+              tr.appendChild(el("td", { class: "mono" }, iss.prerequisite_id));
+              const tdR = el("td");
+              tdR.appendChild(el("span", { class: "badge " + (iss.reason === "handoff_before_prerequisite" ? "danger" : "warn") }, iss.reason));
+              tr.appendChild(tdR);
+              issuesBody.appendChild(tr);
+            }
+          }
+
+          const receipt = {
+            schema: "synthetic-aerial-local-inspector-receipt/1",
+            source_name: activeState.sourceName,
+            input_bytes: activeState.byteLen,
+            input_sha256: activeState.sha256,
+            scenario: scenario.id,
+            as_of_minute: asOfMin,
+            compare_from_minute: cmpMin,
+            steady_state_minute: lifecycle.steady_state_minute,
+            max_queue_depth: lifecycle.max_queue_depth,
+            total_queue_job_minutes: lifecycle.total_queue_job_minutes,
+            review_queue: curRep.review_queue,
+            review_queue_changes: delta,
+            dependency_issues: curRep.dependency_issues,
+            synthetic: true,
+            controls_flight: false,
+            controls_robot: false,
+            physical_operation_authorized: false,
+            resolves_human_gate: false,
+            human_review_still_required: true,
+            software_auto_clears_unconfirmed_or_overdue: false,
+            bg_gates_status: "BG-001..015 UNRESOLVED",
+            authorizes: []
+          };
+          receiptPre.textContent = JSON.stringify(receipt, null, 2);
+        }
+
+        function inspectBytes(uint8Array, sourceName) {
+          const byteLen = uint8Array.byteLength;
+          let digest = null;
+          if (byteLen <= AUDIT_MAX_LOG_BYTES) {
+            digest = sha256Hex(uint8Array);
+          }
+          try {
+            const parsed = parseStrictJsonBytes(uint8Array);
+            validateDocument(parsed.value, parsed.floatMarkers);
+            const lifecycles = [];
+            for (let i = 0; i < parsed.value.scenarios.length; i++) {
+              lifecycles.push(
+                analyzeLifecycleScenario(parsed.value.scenarios[i], null, parsed.floatMarkers, "$\x00scenarios\x00" + i)
+              );
+            }
+            activeState = {
+              sourceName: sourceName,
+              byteLen: byteLen,
+              sha256: digest,
+              doc: parsed.value,
+              lifecycles: lifecycles
+            };
+            setDiagnostic("VALID", "ok", byteLen, digest, null);
+            scenarioSelect.textContent = "";
+            for (let i = 0; i < parsed.value.scenarios.length; i++) {
+              const sc = parsed.value.scenarios[i];
+              scenarioSelect.appendChild(
+                el("option", { value: String(i) }, sc.id + " (steady m=" + lifecycles[i].steady_state_minute + ")")
+              );
+            }
+            const firstSteady = lifecycles[0].steady_state_minute;
+            compareSlider.max = String(Math.max(firstSteady, 10));
+            asOfSlider.max = String(Math.max(firstSteady, 10));
+            compareSlider.value = "0";
+            asOfSlider.value = String(firstSteady);
+            resultsWrap.classList.remove("hidden");
+            renderInspectorScenario();
+          } catch (err) {
+            activeState = null;
+            resultsWrap.classList.add("hidden");
+            const kindPrefix = err && err.kind ? ("[" + err.kind + "] ") : "";
+            setDiagnostic("REJECTED", "danger", byteLen, digest, kindPrefix + (err && err.message ? err.message : String(err)));
+          }
+        }
+
+        function readLocalFile(file) {
+          if (!file) return;
+          templateSelect.value = "";
+          if (typeof file.size === "number" && file.size > AUDIT_MAX_LOG_BYTES) {
+            activeState = null;
+            resultsWrap.classList.add("hidden");
+            setDiagnostic(
+              "REJECTED",
+              "danger",
+              file.size,
+              null,
+              "[too_large] input is " + file.size + " bytes, above the " + AUDIT_MAX_LOG_BYTES + "-byte limit"
+            );
+            return;
+          }
+          const handleBuffer = function (buf) {
+            const bytes = new Uint8Array(buf);
+            if (bytes.byteLength <= AUDIT_MAX_LOG_BYTES) {
+              try {
+                jsonArea.value = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+              } catch (_e) {
+                jsonArea.value = "";
+              }
+            }
+            inspectBytes(bytes, file.name || "local-file.json");
+          };
+          if (typeof file.arrayBuffer === "function") {
+            file.arrayBuffer().then(handleBuffer).catch(function () {
+              setDiagnostic("REJECTED", "danger", 0, null, "could not read local file bytes");
+            });
+          } else {
+            const reader = new FileReader();
+            reader.onload = function () { handleBuffer(reader.result); };
+            reader.onerror = function () { setDiagnostic("REJECTED", "danger", 0, null, "could not read local file bytes"); };
+            reader.readAsArrayBuffer(file);
+          }
+        }
+
+        templateSelect.addEventListener("change", function () {
+          if (!templateSelect.value) return;
+          fileInput.value = "";
+          const fx = DATA.fixtures.find(function (f) { return f.id === templateSelect.value; });
+          if (!fx) return;
+          const doc = { schema: AUDIT_SCHEMA_ID, scenarios: fx.scenarios };
+          const text = JSON.stringify(doc, null, 2) + "\n";
+          jsonArea.value = text;
+          inspectBytes(new TextEncoder().encode(text), fx.path);
+        });
+
+        validateBtn.addEventListener("click", function () {
+          const text = jsonArea.value;
+          const bytes = new TextEncoder().encode(text);
+          inspectBytes(bytes, "local-editor.json");
+        });
+
+        clearBtn.addEventListener("click", function () {
+          activeState = null;
+          fileInput.value = "";
+          templateSelect.value = "";
+          jsonArea.value = "";
+          receiptPre.textContent = "";
+          resultsWrap.classList.add("hidden");
+          setDiagnostic("IDLE", "info", null, null, null);
+        });
+
+        fileInput.addEventListener("change", function () {
+          if (fileInput.files && fileInput.files[0]) {
+            readLocalFile(fileInput.files[0]);
+          }
+        });
+
+        dropzone.addEventListener("dragover", function (ev) {
+          ev.preventDefault();
+          dropzone.classList.add("drag-over");
+        });
+        dropzone.addEventListener("dragleave", function () {
+          dropzone.classList.remove("drag-over");
+        });
+        dropzone.addEventListener("drop", function (ev) {
+          ev.preventDefault();
+          dropzone.classList.remove("drag-over");
+          if (ev.dataTransfer && ev.dataTransfer.files && ev.dataTransfer.files[0]) {
+            readLocalFile(ev.dataTransfer.files[0]);
+          }
+        });
+
+        scenarioSelect.addEventListener("change", function () {
+          if (!activeState) return;
+          const idx = Math.max(0, Math.min(Number(scenarioSelect.value) || 0, activeState.lifecycles.length - 1));
+          const steady = activeState.lifecycles[idx].steady_state_minute;
+          compareSlider.value = "0";
+          asOfSlider.value = String(steady);
+          renderInspectorScenario();
+        });
+        compareSlider.addEventListener("input", function () {
+          if (Number(compareSlider.value) > Number(asOfSlider.value)) {
+            asOfSlider.value = compareSlider.value;
+          }
+          renderInspectorScenario();
+        });
+        asOfSlider.addEventListener("input", function () {
+          if (Number(asOfSlider.value) < Number(compareSlider.value)) {
+            compareSlider.value = asOfSlider.value;
+          }
+          renderInspectorScenario();
+        });
+        steadyBtn.addEventListener("click", function () {
+          if (!activeState) return;
+          const idx = Math.max(0, Math.min(Number(scenarioSelect.value) || 0, activeState.lifecycles.length - 1));
+          asOfSlider.value = String(activeState.lifecycles[idx].steady_state_minute);
+          renderInspectorScenario();
+        });
+
+        copyBtn.addEventListener("click", function () {
+          const text = receiptPre.textContent || "";
+          if (!text) return;
+          const markCopied = function () {
+            copyBtn.textContent = "Copied Receipt";
+            setTimeout(function () { copyBtn.textContent = "Copy JSON Receipt"; }, 1400);
+          };
+          if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+            navigator.clipboard.writeText(text).then(markCopied).catch(function () {
+              copyBtn.textContent = "Copy unavailable";
+            });
+          } else {
+            const ta = document.createElement("textarea");
+            ta.value = text;
+            ta.setAttribute("readonly", "");
+            ta.style.position = "fixed";
+            ta.style.left = "-9999px";
+            document.body.appendChild(ta);
+            ta.select();
+            try { document.execCommand("copy"); markCopied(); } catch (_e) { copyBtn.textContent = "Copy unavailable"; }
+            document.body.removeChild(ta);
+          }
+        });
+
+        setDiagnostic("IDLE", "info", null, null, null);
+      })();"""
+
+
 def render_explorer_html(payload: dict[str, Any] | None = None) -> str:
     """Render deterministic, self-contained HTML with zero external network dependencies."""
     data = collect_explorer_payload() if payload is None else payload
@@ -1316,6 +2729,18 @@ def render_explorer_html(payload: dict[str, Any] | None = None) -> str:
     .swatch.dot {{ border-radius: 50%; }}
     .swatch.diamond {{ transform: rotate(45deg); width: 9px; height: 9px; border-radius: 1px; }}
     .matrix-stack {{ display: flex; flex-direction: column; gap: 18px; }}
+    .local-notice {{ padding: 10px 12px; border-radius: 8px; border: 1px solid var(--accent); background: var(--accent-soft); font-size: 0.85rem; margin-bottom: 12px; }}
+    .dropzone {{ border: 2px dashed var(--border); border-radius: 8px; padding: 12px; background: var(--surface-alt); margin-bottom: 12px; }}
+    .dropzone.drag-over {{ border-color: var(--accent); background: var(--accent-soft); }}
+    .dropzone-row {{ display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }}
+    .inspector-file-input {{ max-width: 100%; font-size: 0.84rem; }}
+    .inspector-textarea {{ width: 100%; min-height: 150px; font-family: var(--mono); font-size: 0.82rem; padding: 10px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); color: var(--text); resize: vertical; margin-bottom: 10px; }}
+    .inspector-textarea:focus-visible {{ outline: 2px solid var(--accent); outline-offset: 2px; }}
+    .inspector-diag {{ display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-alt); margin-bottom: 12px; }}
+    .inspector-error {{ padding: 10px 12px; border-radius: 8px; border: 1px solid var(--danger); background: var(--danger-soft); color: var(--danger); font-family: var(--mono); font-size: 0.82rem; margin-bottom: 12px; overflow-wrap: anywhere; }}
+    .receipt-head {{ display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; margin: 16px 0 6px; }}
+    .receipt-pre {{ margin: 0; padding: 12px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface-alt); font-family: var(--mono); font-size: 0.78rem; max-height: 260px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }}
+    .hidden {{ display: none !important; }}
     footer {{ text-align: center; color: var(--muted); font-size: 0.8rem; padding: 12px 0 24px; }}
     code {{ font-family: var(--mono); font-size: 0.85em; }}
   </style>
@@ -1326,8 +2751,8 @@ def render_explorer_html(payload: dict[str, Any] | None = None) -> str:
     <header class="hero">
       <div class="hero-top">
         <div>
-          <h1>Civilian Aerial Workload Study — Offline Audit Explorer</h1>
-          <p>AI-assisted personal hobby and learning prototype (agent-run; owner review pending). Self-contained static view of deterministic <code>audit.py</code> snapshots, <code>settlement-007</code> 72-hour post-storm carryover &amp; 16-orbit LEO schedules, <code>sensitivity_sweep.py</code> matrices, <code>domain_rollup_v2.py</code> &amp; gap-distribution boundaries, 16 canonical strict preflight receipts &amp; <code>PROVENANCE.md</code> inventory, the <code>settlement-001..007</code> cross-generation ledger, <code>queue_lifecycle.py</code> cascade &amp; receipt-latency analytics, and <code>review_triage.py</code> bounded S3 crew-review triage &amp; differential log comparisons. Zero external network requests.</p>
+          <h1>Civilian Aerial Workload Study — Offline Audit Explorer (v4)</h1>
+          <p>AI-assisted personal hobby and learning prototype (agent-run; owner review pending). Self-contained static view of deterministic <code>audit.py</code> snapshots, <code>settlement-007</code> 72-hour post-storm carryover &amp; 16-orbit LEO schedules, <code>sensitivity_sweep.py</code> matrices, <code>domain_rollup_v2.py</code> &amp; gap-distribution boundaries, 16 canonical strict preflight receipts &amp; <code>PROVENANCE.md</code> inventory, the <code>settlement-001..007</code> cross-generation ledger, <code>queue_lifecycle.py</code> cascade &amp; receipt-latency analytics, <code>review_triage.py</code> bounded S3 crew-review triage &amp; differential log comparisons, and Section 10's 100%-offline local handoff file inspector. Zero external network requests.</p>
         </div>
         <button id="themeToggle" class="theme-btn" type="button" aria-label="Toggle color theme">Theme: Auto</button>
       </div>
@@ -1356,6 +2781,7 @@ def render_explorer_html(payload: dict[str, Any] | None = None) -> str:
       <a href="#settlements">7. Settlement 001..007 Ledger</a>
       <a href="#lifecycle">8. Queue Lifecycle &amp; Receipt Latency</a>
       <a href="#triage">9. S3 Crew Triage &amp; Log Diff</a>
+      <a href="#inspector">10. Offline Local Handoff Inspector</a>
     </nav>
 
     <main id="main">
@@ -1809,10 +3235,130 @@ def render_explorer_html(payload: dict[str, Any] | None = None) -> str:
           </table>
         </div>
       </section>
+
+      <section id="inspector" class="card" aria-labelledby="h-inspector">
+        <h2 id="h-inspector">10. Offline Local Handoff File Inspector (Local Browser Only)</h2>
+        <div class="local-notice" role="region" aria-label="Local browser privacy and non-authorization boundary">
+          <strong>Local-only offline sandbox:</strong> Runs 100% in local browser memory — zero uploads, zero network requests. Enforces strict bounded RFC 8259 JSON parsing (<code>&lt;= 1,000,000</code> UTF-8 bytes, duplicate-key rejection, strict float-vs-integer minute checking, cycle detection) and computes pure-JS SHA-256 locally. Synthetic offline bookkeeping only; does not auto-clear jobs or resolve <code>BG-001..015</code>.
+        </div>
+
+        <div id="inspectorDropzone" class="dropzone">
+          <div class="dropzone-row">
+            <div class="control" style="flex:1 1 240px;">
+              <label for="inspector-file">Load or Drop Local <code>synthetic-aerial-handoffs/1</code> JSON File</label>
+              <input id="inspector-file" class="inspector-file-input" type="file" accept=".json,application/json">
+            </div>
+            <div class="control" style="flex:1 1 240px;">
+              <label for="inspector-template">Or Clone Embedded Canonical Fixture Template</label>
+              <select id="inspector-template"></select>
+            </div>
+          </div>
+        </div>
+
+        <div class="control" style="margin-bottom:8px;">
+          <label for="inspector-json">Local JSON Editor (UTF-8, strict RFC 8259)</label>
+          <textarea id="inspector-json" class="inspector-textarea" spellcheck="false" placeholder="Drop a local handoffs JSON file above, select a canonical fixture template, or paste synthetic-aerial-handoffs/1 JSON here..."></textarea>
+        </div>
+
+        <div class="preset-row">
+          <button id="inspectorValidateBtn" class="preset-btn" type="button">Validate &amp; Audit</button>
+          <button id="inspectorClearBtn" class="preset-btn" type="button">Clear Local Data</button>
+        </div>
+
+        <div class="inspector-diag" aria-live="polite">
+          <span id="inspectorStatusBadge" class="badge info">IDLE</span>
+          <span id="inspectorBytes" class="badge">0 / 1,000,000 bytes</span>
+          <span id="inspectorSha256" class="badge">sha256: —</span>
+        </div>
+        <div id="inspectorErrorBox" class="inspector-error hidden" role="alert"></div>
+
+        <div id="inspectorResults" class="hidden">
+          <div class="controls">
+            <div class="control">
+              <label for="inspectorScenarioSelect">Inspected Scenario</label>
+              <select id="inspectorScenarioSelect"></select>
+            </div>
+            <div class="control">
+              <label class="range-label" for="inspectorCompareSlider"><span>--compare-from</span><output id="inspectorCompareVal" class="mono">m=0</output></label>
+              <input id="inspectorCompareSlider" type="range" min="0" max="60" value="0">
+            </div>
+            <div class="control">
+              <label class="range-label" for="inspectorAsOfSlider"><span>--as-of</span><output id="inspectorAsOfVal" class="mono">m=0</output></label>
+              <input id="inspectorAsOfSlider" type="range" min="0" max="60" value="0">
+            </div>
+            <div class="control" style="justify-content:flex-end;">
+              <button id="inspectorSteadyBtn" class="preset-btn" type="button">Jump to Steady State</button>
+            </div>
+          </div>
+
+          <div class="kpi-grid" id="inspectorKpis"></div>
+
+          <div class="delta-grid" aria-live="polite">
+            <div class="delta-box">
+              <h3>Review Queue @ --as-of</h3>
+              <div class="chip-list" id="inspectorQueueCurrent"></div>
+            </div>
+            <div class="delta-box">
+              <h3>Entered Since --compare-from</h3>
+              <div class="chip-list" id="inspectorQueueEntered"></div>
+            </div>
+            <div class="delta-box">
+              <h3>Cleared Since --compare-from</h3>
+              <div class="chip-list" id="inspectorQueueCleared"></div>
+            </div>
+            <div class="delta-box">
+              <h3>Still Queued</h3>
+              <div class="chip-list" id="inspectorQueueStill"></div>
+            </div>
+          </div>
+
+          <div class="svg-frame" id="inspectorDepthSvgFrame" aria-label="Local handoff review queue depth step function"></div>
+
+          <h3 class="sub-heading">A. 5-Cause Overlap-Aware Dwell Breakdown</h3>
+          <div class="table-wrap" tabindex="0" role="region" aria-label="Local handoff per-job 5-cause dwell breakdown">
+            <table>
+              <thead>
+                <tr>
+                  <th scope="col">Job ID</th>
+                  <th scope="col">Status @ Steady</th>
+                  <th scope="col">Queued (min)</th>
+                  <th scope="col">Own / Cascade</th>
+                  <th scope="col">Overdue</th>
+                  <th scope="col">Unconf</th>
+                  <th scope="col">Missing Pre</th>
+                  <th scope="col">Before Pre</th>
+                  <th scope="col">Unconf Pre</th>
+                </tr>
+              </thead>
+              <tbody id="inspectorDwellBody"></tbody>
+            </table>
+          </div>
+
+          <h3 class="sub-heading">B. Visible Dependency Issues @ <code>--as-of</code></h3>
+          <div class="table-wrap" tabindex="0" role="region" aria-label="Local handoff visible dependency issues">
+            <table>
+              <thead>
+                <tr>
+                  <th scope="col">Job ID</th>
+                  <th scope="col">Prerequisite ID</th>
+                  <th scope="col">Reason</th>
+                </tr>
+              </thead>
+              <tbody id="inspectorIssuesBody"></tbody>
+            </table>
+          </div>
+
+          <div class="receipt-head">
+            <h3 class="sub-heading" style="margin:0;">C. Local Canonical Read-Only JSON Receipt</h3>
+            <button id="inspectorCopyBtn" class="preset-btn" type="button">Copy JSON Receipt</button>
+          </div>
+          <pre id="inspectorReceiptPre" class="receipt-pre"></pre>
+        </div>
+      </section>
     </main>
 
     <footer>
-      Generated deterministically by <code>build_explorer.py</code> from local synthetic repository fixtures. No telemetry, cookies, external scripts, or network requests.
+      Explorer v4 — Generated deterministically by <code>build_explorer.py</code> from local synthetic repository fixtures. No telemetry, cookies, external scripts, uploads, or network requests.
     </footer>
   </div>
 
@@ -1841,97 +3387,8 @@ def render_explorer_html(payload: dict[str, Any] | None = None) -> str:
         }}
       }});
 
-      // Exact JavaScript mirror of audit.py core snapshot & delta logic
-      function auditScenario(scenario, asOf) {{
-        const windows = new Map();
-        const deps = new Map();
-        for (const job of scenario.jobs) {{
-          windows.set(job.id, [job.ready_minute, job.due_minute]);
-          if (job.depends_on && job.depends_on.length > 0) {{
-            deps.set(job.id, job.depends_on.slice());
-          }}
-        }}
-        const visible = new Map();
-        for (const rec of scenario.handoffs) {{
-          if (rec.completed_minute <= asOf) {{
-            let ev = rec.evidence_recorded;
-            let receipt = null;
-            if (Object.prototype.hasOwnProperty.call(rec, "evidence_minute")) {{
-              receipt = rec.evidence_minute;
-              ev = receipt <= asOf;
-              if (!ev) receipt = null;
-            }}
-            visible.set(rec.job_id, [rec.completed_minute, ev, receipt]);
-          }}
-        }}
-        const issues = [];
-        const depKeys = Array.from(deps.keys()).sort();
-        for (const jobId of depKeys) {{
-          if (!visible.has(jobId)) continue;
-          const completed = visible.get(jobId)[0];
-          const prereqs = deps.get(jobId).slice().sort();
-          for (const pre of prereqs) {{
-            let reason = null;
-            if (!visible.has(pre)) {{
-              reason = "missing_prerequisite_handoff";
-            }} else {{
-              const prior = visible.get(pre);
-              if (prior[0] > completed) {{
-                reason = "handoff_before_prerequisite";
-              }} else if (!prior[1]) {{
-                reason = "unconfirmed_prerequisite";
-              }}
-            }}
-            if (reason) issues.push({{ job_id: jobId, prerequisite_id: pre, reason: reason }});
-          }}
-        }}
-        const flagged = new Set(issues.map(function (i) {{ return i.job_id; }}));
-        const results = [];
-        for (const job of scenario.jobs) {{
-          const ready = job.ready_minute;
-          const due = job.due_minute;
-          const rec = visible.get(job.id) || [null, null, null];
-          let status = "";
-          let delay = null;
-          if (rec[0] === null) {{
-            if (asOf < ready) status = "not_ready";
-            else if (asOf <= due) status = "pending";
-            else status = "overdue";
-          }} else {{
-            delay = Math.max(rec[0] - due, 0);
-            status = rec[1] ? (delay ? "confirmed_late" : "confirmed_on_time") : "unconfirmed";
-          }}
-          results.push({{
-            job_id: job.id,
-            ready_minute: ready,
-            due_minute: due,
-            completed_minute: rec[0],
-            delay_minutes: delay,
-            evidence_recorded: rec[1],
-            evidence_minute: rec[2],
-            status: status,
-            depends_on: job.depends_on ? job.depends_on.slice() : []
-          }});
-        }}
-        const queue = results
-          .filter(function (j) {{ return j.status === "unconfirmed" || j.status === "overdue" || flagged.has(j.job_id); }})
-          .sort(function (a, b) {{
-            if (a.due_minute !== b.due_minute) return a.due_minute - b.due_minute;
-            return a.job_id < b.job_id ? -1 : (a.job_id > b.job_id ? 1 : 0);
-          }})
-          .map(function (j) {{ return j.job_id; }});
-        return {{ jobs: results, dependency_issues: issues, review_queue: queue }};
-      }}
-
-      function reviewQueueChanges(earlier, current) {{
-        const eSet = new Set(earlier);
-        const cSet = new Set(current);
-        return {{
-          entered: current.filter(function (id) {{ return !eSet.has(id); }}),
-          cleared: earlier.filter(function (id) {{ return !cSet.has(id); }}),
-          still_queued: current.filter(function (id) {{ return eSet.has(id); }})
-        }};
-      }}
+      // Exact JavaScript mirror of strict_inputs.py, audit.py, and queue_lifecycle.py
+{_AUDIT_ENGINE_JS}
 
       function el(tag, attrs, text) {{
         const node = document.createElement(tag);
@@ -3291,6 +4748,8 @@ def render_explorer_html(payload: dict[str, Any] | None = None) -> str:
           dBody.appendChild(tr);
         }}
       }})();
+
+{_INSPECTOR_UI_JS}
     }})();
   </script>
 </body>

@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import hashlib
 import json
 import os
@@ -13,6 +15,8 @@ from unittest import mock
 import audit
 import build_explorer as be
 import cli_hygiene
+import queue_lifecycle as ql
+import strict_inputs
 
 
 ROOT = Path(__file__).parent
@@ -29,6 +33,17 @@ def _extract_embedded_json(html_text: str) -> dict:
         raise AssertionError("missing embedded explorer-data JSON script tag")
     raw = match.group(1).replace("<\\/", "</")
     return json.loads(raw)
+
+
+def _extract_audit_engine_js(html_text: str) -> str:
+    match = re.search(
+        r"// BEGIN_AUDIT_ENGINE\n(.*?)// END_AUDIT_ENGINE",
+        html_text,
+        re.DOTALL,
+    )
+    if not match:
+        raise AssertionError("missing // BEGIN_AUDIT_ENGINE .. // END_AUDIT_ENGINE block in HTML")
+    return match.group(1)
 
 
 class ExplorerTests(unittest.TestCase):
@@ -564,22 +579,22 @@ class ExplorerTests(unittest.TestCase):
     def test_embedded_js_audit_logic_matches_python_audit_py_exactly(self):
         html = INDEX_HTML.read_text(encoding="utf-8")
         data = _extract_embedded_json(html)
-        script_match = re.search(
-            r"(function auditScenario\(scenario, asOf\).*?function reviewQueueChanges\(earlier, current\) \{.*?\n      \})",
-            html,
-            re.DOTALL,
-        )
-        self.assertIsNotNone(script_match, "could not locate auditScenario / reviewQueueChanges in HTML")
+        engine_js = _extract_audit_engine_js(html)
         js_harness = (
-            script_match.group(1)
+            engine_js
             + "\nconst input = JSON.parse(require('fs').readFileSync(0, 'utf8'));\n"
-            + "const out = input.cases.map(c => ({\n"
-            + "  as_of: auditScenario(c.scenario, c.as_of),\n"
-            + "  delta: reviewQueueChanges(\n"
-            + "    auditScenario(c.scenario, c.compare_from).review_queue,\n"
-            + "    auditScenario(c.scenario, c.as_of).review_queue\n"
-            + "  )\n"
-            + "}));\n"
+            + "const out = input.cases.map(c => {\n"
+            + "  const doc = { schema: AUDIT_SCHEMA_ID, scenarios: [c.scenario] };\n"
+            + "  return {\n"
+            + "    as_of: auditScenario(c.scenario, c.as_of),\n"
+            + "    doc_as_of: auditDocument(doc, c.as_of)[0],\n"
+            + "    doc_full: auditDocument(doc, null)[0],\n"
+            + "    delta: c.compare_from === null ? null : reviewQueueChanges(\n"
+            + "      auditScenario(c.scenario, c.compare_from).review_queue,\n"
+            + "      auditScenario(c.scenario, c.as_of).review_queue\n"
+            + "    )\n"
+            + "  };\n"
+            + "});\n"
             + "process.stdout.write(JSON.stringify(out));\n"
         )
 
@@ -593,12 +608,24 @@ class ExplorerTests(unittest.TestCase):
                         "compare_from": preset["compare_from"],
                         "as_of": preset["as_of"],
                     })
-                # Also test boundary minutes 0 and max_minute
+                # Also test boundary minutes 0, max_minute, 10080, and null (full audit)
                 cases.append({
                     "fixture": fx["id"],
                     "scenario": sc,
                     "compare_from": 0,
                     "as_of": fx["max_minute"],
+                })
+                cases.append({
+                    "fixture": fx["id"],
+                    "scenario": sc,
+                    "compare_from": 0,
+                    "as_of": audit.MAX_MINUTE,
+                })
+                cases.append({
+                    "fixture": fx["id"],
+                    "scenario": sc,
+                    "compare_from": None,
+                    "as_of": None,
                 })
 
         proc = subprocess.run(
@@ -613,9 +640,9 @@ class ExplorerTests(unittest.TestCase):
         self.assertEqual(len(js_results), len(cases))
 
         for case, js_res in zip(cases, js_results):
-            py_cur = audit.audit(case["scenario"], as_of=case["as_of"])
-            py_ear = audit.audit(case["scenario"], as_of=case["compare_from"])
-            py_delta = audit.review_queue_changes(py_ear["review_queue"], py_cur["review_queue"])
+            doc = {"schema": audit.SCHEMA_ID, "scenarios": [case["scenario"]]}
+            py_cur = audit.audit_document(doc, as_of=case["as_of"])[0]
+            py_full = audit.audit_document(doc, as_of=None)[0]
 
             with self.subTest(
                 fixture=case["fixture"],
@@ -623,12 +650,19 @@ class ExplorerTests(unittest.TestCase):
                 compare_from=case["compare_from"],
                 as_of=case["as_of"],
             ):
-                self.assertEqual(js_res["as_of"]["review_queue"], py_cur["review_queue"])
+                self.assertEqual(js_res["doc_as_of"], py_cur)
+                self.assertEqual(js_res["doc_full"], py_full)
                 self.assertEqual(
                     js_res["as_of"]["dependency_issues"],
                     py_cur.get("dependency_issues", []),
                 )
-                self.assertEqual(js_res["delta"], py_delta)
+                if case["as_of"] is not None:
+                    self.assertEqual(js_res["as_of"]["review_queue"], py_cur["review_queue"])
+                    py_ear = audit.audit(case["scenario"], as_of=case["compare_from"])
+                    py_delta = audit.review_queue_changes(
+                        py_ear["review_queue"], py_cur["review_queue"]
+                    )
+                    self.assertEqual(js_res["delta"], py_delta)
                 for js_job, py_job in zip(js_res["as_of"]["jobs"], py_cur["jobs"]):
                     for field in (
                         "job_id",
@@ -641,6 +675,482 @@ class ExplorerTests(unittest.TestCase):
                     ):
                         self.assertEqual(js_job[field], py_job[field])
                     self.assertEqual(js_job["evidence_minute"], py_job.get("evidence_minute"))
+
+    def test_explorer_v4_section_10_offline_inspector_markers(self):
+        html = INDEX_HTML.read_text(encoding="utf-8")
+        for marker in (
+            "// BEGIN_AUDIT_ENGINE",
+            "// END_AUDIT_ENGINE",
+            'id="inspector"',
+            'id="inspector-file"',
+            'id="inspector-template"',
+            'id="inspector-json"',
+            'id="inspectorValidateBtn"',
+            'id="inspectorClearBtn"',
+            'id="inspectorStatusBadge"',
+            'id="inspectorBytes"',
+            'id="inspectorSha256"',
+            'id="inspectorErrorBox"',
+            'id="inspectorScenarioSelect"',
+            'id="inspectorCompareSlider"',
+            'id="inspectorAsOfSlider"',
+            'id="inspectorSteadyBtn"',
+            'id="inspectorDepthSvgFrame"',
+            'id="inspectorDwellBody"',
+            'id="inspectorIssuesBody"',
+            'id="inspectorReceiptPre"',
+            'id="inspectorCopyBtn"',
+        ):
+            with self.subTest(marker=marker):
+                self.assertIn(marker, html)
+
+    @unittest.skipUnless(shutil.which("node"), "node not available for JS SHA-256 parity test")
+    def test_explorer_js_sha256_matches_python_hashlib(self):
+        import base64
+
+        html = INDEX_HTML.read_text(encoding="utf-8")
+        engine_js = _extract_audit_engine_js(html)
+        samples: list[tuple[str, bytes]] = [
+            ("empty", b""),
+            ("single-a", b"a"),
+            ("abc", b"abc"),
+            ("utf8-emoji", "héllo 🌍 café — synthetic\n".encode("utf-8")),
+            ("len-55", b"x" * 55),
+            ("len-56", b"x" * 56),
+            ("len-63", b"x" * 63),
+            ("len-64", b"x" * 64),
+            ("len-65", b"x" * 65),
+            ("len-128", bytes(range(128))),
+        ]
+        for rel in (
+            "handoffs.json",
+            "handoffs-with-dependencies.json",
+            "handoffs-with-delayed-evidence.json",
+            "examples/multi-job-retrieval-handoffs.json",
+        ):
+            samples.append((rel, (ROOT / rel).read_bytes()))
+
+        js_harness = (
+            engine_js
+            + "\nconst items = JSON.parse(require('fs').readFileSync(0, 'utf8'));\n"
+            + "const out = items.map(it => sha256Hex(Uint8Array.from(Buffer.from(it.b64, 'base64'))));\n"
+            + "process.stdout.write(JSON.stringify(out));\n"
+        )
+        payload = [
+            {"label": label, "b64": base64.b64encode(raw).decode("ascii")}
+            for label, raw in samples
+        ]
+        proc = subprocess.run(
+            ["node", "-e", js_harness],
+            input=json.dumps(payload),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        js_hashes = json.loads(proc.stdout)
+        for (label, raw), js_hex in zip(samples, js_hashes):
+            with self.subTest(sample=label):
+                self.assertEqual(js_hex, hashlib.sha256(raw).hexdigest())
+
+    @unittest.skipUnless(shutil.which("node"), "node not available for JS adversarial parity test")
+    def test_explorer_js_rejects_adversarial_inputs_matching_python(self):
+        import base64
+
+        html = INDEX_HTML.read_text(encoding="utf-8")
+        engine_js = _extract_audit_engine_js(html)
+
+        def _valid_doc(ready=0, due=10, comp=5, ev=True, extra_job=None, extra_handoff=None):
+            jobs = [{"id": "j1", "ready_minute": ready, "due_minute": due}]
+            if extra_job:
+                jobs.extend(extra_job)
+            handoffs = [{"job_id": "j1", "completed_minute": comp, "evidence_recorded": ev}]
+            if extra_handoff:
+                handoffs.extend(extra_handoff)
+            return {
+                "schema": audit.SCHEMA_ID,
+                "scenarios": [{"id": "s1", "jobs": jobs, "handoffs": handoffs}],
+            }
+
+        # (label, raw_bytes, as_of, expected_ok, expected_js_kind_or_None)
+        cases: list[tuple[str, bytes, int | None, bool, str | None]] = [
+            # Duplicate keys (top-level, nested, __proto__)
+            (
+                "dup-top-level",
+                b'{"schema":"synthetic-aerial-handoffs/1","schema":"synthetic-aerial-handoffs/1","scenarios":[]}',
+                None,
+                False,
+                "duplicate_key",
+            ),
+            (
+                "dup-nested",
+                b'{"schema":"synthetic-aerial-handoffs/1","scenarios":[{"id":"s1","id":"s2","jobs":[{"id":"j1","ready_minute":0,"due_minute":10}],"handoffs":[]}]}',
+                None,
+                False,
+                "duplicate_key",
+            ),
+            (
+                "dup-proto",
+                b'{"__proto__":1,"__proto__":2}',
+                None,
+                False,
+                "duplicate_key",
+            ),
+            # Prototype-pollution probes (rejected cleanly by validator without mutating Object.prototype)
+            (
+                "single-proto-key",
+                b'{"schema":"synthetic-aerial-handoffs/1","__proto__":{"polluted":true},"scenarios":[{"id":"s1","jobs":[{"id":"j1","ready_minute":0,"due_minute":10}],"handoffs":[]}]}',
+                None,
+                False,
+                "validation",
+            ),
+            (
+                "constructor-key",
+                b'{"schema":"synthetic-aerial-handoffs/1","constructor":{"polluted":true},"scenarios":[{"id":"s1","jobs":[{"id":"j1","ready_minute":0,"due_minute":10}],"handoffs":[]}]}',
+                None,
+                False,
+                "validation",
+            ),
+            # Float-as-integer tokens rejected in minute fields (1.0, 42.0, 1e2, 0.0)
+            (
+                "float-ready-1.0",
+                b'{"schema":"synthetic-aerial-handoffs/1","scenarios":[{"id":"s1","jobs":[{"id":"j1","ready_minute":1.0,"due_minute":10}],"handoffs":[]}]}',
+                None,
+                False,
+                "validation",
+            ),
+            (
+                "float-due-42.0",
+                b'{"schema":"synthetic-aerial-handoffs/1","scenarios":[{"id":"s1","jobs":[{"id":"j1","ready_minute":0,"due_minute":42.0}],"handoffs":[]}]}',
+                None,
+                False,
+                "validation",
+            ),
+            (
+                "float-due-1e2",
+                b'{"schema":"synthetic-aerial-handoffs/1","scenarios":[{"id":"s1","jobs":[{"id":"j1","ready_minute":0,"due_minute":1e2}],"handoffs":[]}]}',
+                None,
+                False,
+                "validation",
+            ),
+            (
+                "float-ready-0.0",
+                b'{"schema":"synthetic-aerial-handoffs/1","scenarios":[{"id":"s1","jobs":[{"id":"j1","ready_minute":0.0,"due_minute":10}],"handoffs":[]}]}',
+                None,
+                False,
+                "validation",
+            ),
+            (
+                "float-completed-5.0",
+                b'{"schema":"synthetic-aerial-handoffs/1","scenarios":[{"id":"s1","jobs":[{"id":"j1","ready_minute":0,"due_minute":10}],"handoffs":[{"job_id":"j1","completed_minute":5.0,"evidence_recorded":true}]}]}',
+                None,
+                False,
+                "validation",
+            ),
+            (
+                "float-evidence-min-6.0",
+                b'{"schema":"synthetic-aerial-handoffs/1","scenarios":[{"id":"s1","jobs":[{"id":"j1","ready_minute":0,"due_minute":10}],"handoffs":[{"job_id":"j1","completed_minute":5,"evidence_recorded":true,"evidence_minute":6.0}]}]}',
+                None,
+                False,
+                "validation",
+            ),
+            # -0 integer normalization accepted by both Python & JS
+            (
+                "neg-zero-valid",
+                b'{"schema":"synthetic-aerial-handoffs/1","scenarios":[{"id":"s1","jobs":[{"id":"j1","ready_minute":-0,"due_minute":10}],"handoffs":[{"job_id":"j1","completed_minute":-0,"evidence_recorded":true}]}]}',
+                0,
+                True,
+                None,
+            ),
+            # Nonfinite numbers
+            ("overflow-1e400", b'{"x":1e400}', None, False, "nonfinite_number"),
+            ("nan-token", b'{"x":NaN}', None, False, "nonfinite_number"),
+            ("inf-token", b'{"x":Infinity}', None, False, "nonfinite_number"),
+            ("neg-inf-token", b'{"x":-Infinity}', None, False, "nonfinite_number"),
+            # Integer digit bound
+            ("int-4301-digits", ("{" + '"x":' + ("9" * 4301) + "}").encode("ascii"), None, False, "int_digits"),
+            ("int-4300-digits-out-of-range-minute", ('{"schema":"synthetic-aerial-handoffs/1","scenarios":[{"id":"s1","jobs":[{"id":"j1","ready_minute":0,"due_minute":' + ("9" * 4300) + '}],"handoffs":[]}]}').encode("ascii"), None, False, "validation"),
+            # Structural caps
+            ("depth-65", (b"[" * 65) + (b"]" * 65), None, False, "max_depth"),
+            ("entries-20001", b"[" + b",".join([b"0"] * 20001) + b"]", None, False, "max_entries"),
+            # UTF-8 byte cap vs JS UTF-16 code units + malformed UTF-8
+            ("ascii-over-1mb", b" " * (audit.MAX_LOG_BYTES + 1), None, False, "too_large"),
+            (
+                "multibyte-utf8-under-1m-chars-over-1m-bytes",
+                ('{"a":"' + ("\u00e9" * 500_000) + '"}').encode("utf-8"),
+                None,
+                False,
+                "too_large",
+            ),
+            ("invalid-utf8-fffe", b"\xff\xfe{}", None, False, "invalid_utf8"),
+            ("utf8-bom-rejected", b"\xef\xbb\xbf{}", None, False, "invalid_json"),
+            ("trailing-garbage", b"{} {}", None, False, "invalid_json"),
+            ("leading-zero", b'{"a":01}', None, False, "invalid_json"),
+            # Schema / field / ID errors
+            ("wrong-schema", json.dumps({"schema": "other/1", "scenarios": []}).encode(), None, False, "validation"),
+            ("missing-scenarios", b'{"schema":"synthetic-aerial-handoffs/1"}', None, False, "validation"),
+            ("empty-scenarios", b'{"schema":"synthetic-aerial-handoffs/1","scenarios":[]}', None, False, "validation"),
+            (
+                "dup-scenario-id",
+                json.dumps({
+                    "schema": audit.SCHEMA_ID,
+                    "scenarios": [
+                        {"id": "s1", "jobs": [{"id": "j1", "ready_minute": 0, "due_minute": 5}], "handoffs": []},
+                        {"id": "s1", "jobs": [{"id": "j2", "ready_minute": 0, "due_minute": 5}], "handoffs": []},
+                    ],
+                }).encode(),
+                None,
+                False,
+                "validation",
+            ),
+            ("invalid-id-upper", json.dumps(_valid_doc(extra_job=[{"id": "A", "ready_minute": 0, "due_minute": 5}])).encode(), None, False, "validation"),
+            ("invalid-id-newline", json.dumps(_valid_doc(extra_job=[{"id": "bad\n", "ready_minute": 0, "due_minute": 5}])).encode(), None, False, "validation"),
+            ("invalid-id-41-chars", json.dumps(_valid_doc(extra_job=[{"id": "a" * 41, "ready_minute": 0, "due_minute": 5}])).encode(), None, False, "validation"),
+            # Dependency errors (self-dep, 2-cycle, 3-cycle at as_of=0, unknown prereq, dup prereq)
+            (
+                "self-dep-at-as-of-0",
+                json.dumps({
+                    "schema": audit.SCHEMA_ID,
+                    "scenarios": [{
+                        "id": "s1",
+                        "jobs": [{"id": "a", "ready_minute": 0, "due_minute": 10, "depends_on": ["a"]}],
+                        "handoffs": [],
+                    }],
+                }).encode(),
+                0,
+                False,
+                "validation",
+            ),
+            (
+                "cycle-2-at-as-of-0",
+                json.dumps({
+                    "schema": audit.SCHEMA_ID,
+                    "scenarios": [{
+                        "id": "s1",
+                        "jobs": [
+                            {"id": "a", "ready_minute": 0, "due_minute": 10, "depends_on": ["b"]},
+                            {"id": "b", "ready_minute": 0, "due_minute": 10, "depends_on": ["a"]},
+                        ],
+                        "handoffs": [],
+                    }],
+                }).encode(),
+                0,
+                False,
+                "validation",
+            ),
+            (
+                "cycle-3-at-as-of-0",
+                json.dumps({
+                    "schema": audit.SCHEMA_ID,
+                    "scenarios": [{
+                        "id": "s1",
+                        "jobs": [
+                            {"id": "a", "ready_minute": 0, "due_minute": 10, "depends_on": ["c"]},
+                            {"id": "b", "ready_minute": 0, "due_minute": 10, "depends_on": ["a"]},
+                            {"id": "c", "ready_minute": 0, "due_minute": 10, "depends_on": ["b"]},
+                        ],
+                        "handoffs": [],
+                    }],
+                }).encode(),
+                0,
+                False,
+                "validation",
+            ),
+            (
+                "unknown-prereq",
+                json.dumps(_valid_doc(extra_job=[{"id": "j2", "ready_minute": 0, "due_minute": 5, "depends_on": ["ghost"]}])).encode(),
+                None,
+                False,
+                "validation",
+            ),
+            ("dup-job-id", json.dumps(_valid_doc(extra_job=[{"id": "j1", "ready_minute": 0, "due_minute": 5}])).encode(), None, False, "validation"),
+            (
+                "dup-handoff-id",
+                json.dumps(_valid_doc(extra_handoff=[{"job_id": "j1", "completed_minute": 6, "evidence_recorded": True}])).encode(),
+                None,
+                False,
+                "validation",
+            ),
+            # Temporal & evidence errors (including future handoff invalid even at as_of=0!)
+            ("completed-before-ready", json.dumps(_valid_doc(ready=10, due=20, comp=5)).encode(), 0, False, "validation"),
+            (
+                "evidence-minute-with-false",
+                json.dumps({
+                    "schema": audit.SCHEMA_ID,
+                    "scenarios": [{
+                        "id": "s1",
+                        "jobs": [{"id": "j1", "ready_minute": 0, "due_minute": 10}],
+                        "handoffs": [{"job_id": "j1", "completed_minute": 5, "evidence_recorded": False, "evidence_minute": 6}],
+                    }],
+                }).encode(),
+                0,
+                False,
+                "validation",
+            ),
+            (
+                "future-evidence-before-completion-at-as-of-0",
+                json.dumps({
+                    "schema": audit.SCHEMA_ID,
+                    "scenarios": [{
+                        "id": "s1",
+                        "jobs": [{"id": "j1", "ready_minute": 0, "due_minute": 100}],
+                        "handoffs": [{"job_id": "j1", "completed_minute": 50, "evidence_recorded": True, "evidence_minute": 40}],
+                    }],
+                }).encode(),
+                0,
+                False,
+                "validation",
+            ),
+            # Valid boundary minutes (0 and 10080)
+            (
+                "valid-boundary-0-and-10080",
+                json.dumps({
+                    "schema": audit.SCHEMA_ID,
+                    "scenarios": [{
+                        "id": "s-bound",
+                        "jobs": [
+                            {"id": "j0", "ready_minute": 0, "due_minute": 0},
+                            {"id": "jmax", "ready_minute": 10080, "due_minute": 10080},
+                        ],
+                        "handoffs": [
+                            {"job_id": "j0", "completed_minute": 0, "evidence_recorded": True, "evidence_minute": 0},
+                            {"job_id": "jmax", "completed_minute": 10080, "evidence_recorded": True, "evidence_minute": 10080},
+                        ],
+                    }],
+                }).encode(),
+                10080,
+                True,
+                None,
+            ),
+        ]
+
+        js_harness = (
+            engine_js
+            + "\nconst cases = JSON.parse(require('fs').readFileSync(0, 'utf8'));\n"
+            + "const out = cases.map(c => {\n"
+            + "  const bytes = Uint8Array.from(Buffer.from(c.b64, 'base64'));\n"
+            + "  try {\n"
+            + "    const parsed = parseStrictJsonBytes(bytes);\n"
+            + "    auditDocument(parsed.value, c.as_of, parsed.floatMarkers);\n"
+            + "    return { ok: true, kind: null, polluted: ({}).polluted === true };\n"
+            + "  } catch (err) {\n"
+            + "    const kind = err instanceof StrictJsonError ? err.kind : (err instanceof AuditValidationError ? 'validation' : 'other');\n"
+            + "    return { ok: false, kind: kind, msg: err.message, polluted: ({}).polluted === true };\n"
+            + "  }\n"
+            + "});\n"
+            + "process.stdout.write(JSON.stringify(out));\n"
+        )
+        js_in = [
+            {"label": lbl, "b64": base64.b64encode(raw).decode("ascii"), "as_of": as_of}
+            for lbl, raw, as_of, _, _ in cases
+        ]
+        proc = subprocess.run(
+            ["node", "-e", js_harness],
+            input=json.dumps(js_in),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        js_out = json.loads(proc.stdout)
+
+        for (label, raw, as_of, expected_ok, expected_kind), js_res in zip(cases, js_out):
+            # Run exact Python oracle: strict_inputs.parse_strict_json + audit.audit_document
+            try:
+                py_parsed = strict_inputs.parse_strict_json(
+                    raw, f"{label}.json", max_bytes=audit.MAX_LOG_BYTES
+                )
+                audit.audit_document(py_parsed, as_of=as_of)
+                py_ok = True
+            except (strict_inputs.StrictInputError, ValueError, TypeError, KeyError):
+                py_ok = False
+
+            with self.subTest(case=label):
+                self.assertEqual(py_ok, expected_ok, f"Python oracle mismatch on {label}")
+                self.assertEqual(js_res["ok"], py_ok, f"JS vs Python parity mismatch on {label}: {js_res}")
+                self.assertFalse(js_res["polluted"], f"prototype pollution on {label}")
+                if expected_kind is not None:
+                    self.assertEqual(js_res["kind"], expected_kind, js_res)
+
+    @unittest.skipUnless(shutil.which("node"), "node not available for JS lifecycle parity test")
+    def test_explorer_js_lifecycle_matches_python_queue_lifecycle(self):
+        html = INDEX_HTML.read_text(encoding="utf-8")
+        engine_js = _extract_audit_engine_js(html)
+
+        fixture_paths = (
+            "handoffs.json",
+            "handoffs-with-dependencies.json",
+            "handoffs-with-delayed-evidence.json",
+            "examples/multi-job-retrieval-handoffs.json",
+        )
+        cases = []
+        for rel in fixture_paths:
+            doc, raw, digest = ql.read_handoffs_file(ROOT / rel)
+            py_doc_rep = ql.analyze_document(
+                doc,
+                input_name=Path(rel).name,
+                input_sha256=digest,
+                input_bytes=len(raw),
+                include_latency_sweep=False,
+            )
+            doc_horizon = py_doc_rep["horizon_minute"]
+            for sc, py_sc_doc in zip(doc["scenarios"], py_doc_rep["scenarios"]):
+                sc_steady = ql.compute_scenario_steady_state_minute(sc)
+                py_sc_own = ql.analyze_scenario(sc, horizon=sc_steady)
+                cases.append((rel, "scenario_steady", sc, None, py_sc_own))
+                cases.append((rel, "doc_horizon", sc, doc_horizon, py_sc_doc))
+
+        js_harness = (
+            engine_js
+            + "\nconst items = JSON.parse(require('fs').readFileSync(0, 'utf8'));\n"
+            + "const out = items.map(it => analyzeLifecycleScenario(it.sc, it.horizon));\n"
+            + "process.stdout.write(JSON.stringify(out));\n"
+        )
+        proc = subprocess.run(
+            ["node", "-e", js_harness],
+            input=json.dumps([{"sc": sc, "horizon": h} for _, _, sc, h, _ in cases]),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        js_out = json.loads(proc.stdout)
+
+        for (rel, mode, sc, horizon, py_sc), js_sc in zip(cases, js_out):
+            with self.subTest(fixture=rel, mode=mode, scenario=sc["id"]):
+                py_s = py_sc["summary"]
+                eff_horizon = py_sc["horizon_minute"]
+                self.assertEqual(js_sc["steady_state_minute"], py_s["scenario_steady_state_minute"])
+                self.assertEqual(js_sc["max_queue_depth"], py_s["peak_review_queue_depth"])
+                self.assertEqual(
+                    js_sc["critical_minutes"],
+                    ql.critical_minutes_for_scenario(sc, eff_horizon),
+                )
+                self.assertEqual(js_sc["total_queue_job_minutes"], py_s["total_queue_job_minutes"])
+                self.assertEqual(
+                    js_sc["total_own_cause_queue_minutes"], py_s["total_own_cause_queue_minutes"]
+                )
+                self.assertEqual(
+                    js_sc["total_cascade_only_queue_minutes"],
+                    py_s["total_cascade_only_queue_minutes"],
+                )
+                self.assertEqual(
+                    js_sc["root_cause_prerequisites"],
+                    py_sc["cascade_analysis"]["root_cause_prerequisites"],
+                )
+                self.assertEqual(len(js_sc["jobs_dwell"]), len(py_sc["job_lifecycles"]))
+                for js_j, py_j in zip(js_sc["jobs_dwell"], py_sc["job_lifecycles"]):
+                    for field in (
+                        "job_id",
+                        "status_at_horizon",
+                        "queued_minutes",
+                        "own_cause_queued_minutes",
+                        "cascade_only_queued_minutes",
+                        "dwell_by_reason",
+                        "remains_queued_at_horizon",
+                        "has_irreversible_order_violation",
+                    ):
+                        self.assertEqual(js_j[field], py_j[field], (sc["id"], py_j["job_id"], field))
 
     def test_write_mode_preflights_out_before_rendering(self):
         with tempfile.TemporaryDirectory() as directory:
