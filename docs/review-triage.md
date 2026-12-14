@@ -51,8 +51,10 @@ through three subcommands:
    - Note on discrete non-preemptive scheduling: appending a later shift (or
      extending the last shift) is guaranteed monotonically non-increasing for
      `untriaged_persistent_count`, whereas lowering `review_minutes_per_item`
-     amid brief transient arrivals can exhibit classical Graham scheduling
-     anomalies when a shorter slot lands on a transient blip.
+     amid brief transient arrivals (or extending shift duration into transient
+     arrivals) can exhibit classical Graham scheduling anomalies — directly
+     swept and surfaced by companion [staffing_envelope.py](../staffing_envelope.py)
+     ([docs/staffing-envelope.md](staffing-envelope.md)).
 2. **`compare` (`synthetic-aerial-lifecycle-comparison/1`):**
    - Compares any two `synthetic-aerial-handoffs/1` logs (`--baseline` vs
      `--candidate`) on a shared common horizon (default

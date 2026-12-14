@@ -441,6 +441,87 @@ neither `cli_hygiene.py`, `safe_outputs.py` preflight, nor Explorer v4 Section
 site, auto-clears unconfirmed or overdue jobs, or resolves any `BG-001..015`
 gate; owner review remains pending.
 
+## Update 2026-12-14 (Wave 7): additive staffing-envelope, inverse capacity, SLA wait, policy-dominance & Graham-anomaly analyzer (`staffing_envelope.py`)
+
+On wave branch `agy/staffing-envelope-001` (stacked on
+`agy/hygiene-explorer-v4-001` `79b9d74`; `origin/main` untouched), agent-run
+offline checks established only that inverse staffing-envelope analysis,
+contiguous-spell SLA wait verification, policy-dominance detection, Graham
+anomaly surfacing, and the `settlement-007` 72h recovery daily-capacity
+envelope reproduce deterministically across Python 3.9–3.13 without mutating
+any of the 83 frozen files, 65/65 JSON files, or `docs/index.html`:
+
+- New pure-stdlib `staffing_envelope.py` (`synthetic-aerial-staffing-envelope/1`,
+  `synthetic-aerial-staffing-envelope-check/1`, documented in
+  `docs/staffing-envelope.md` and tested in `tests/test_staffing_envelope.py`)
+  builds strictly on unmodified frozen `audit.py`, frozen `review_decision.py`,
+  `queue_lifecycle.py`, `review_triage.py`,
+  `settlement_007_dispatch_audit.py`, `strict_inputs.py`, `safe_outputs.py`,
+  and `cli_hygiene.py` (zero duplicated hygiene logic):
+  - `sweep` sweeps
+    `receipt_deltas x review_minutes x shift_starts x shift_durations x policies`
+    on a shared common horizon with strict non-bool int and unique-sorted range
+    validation, strict `MAX_GRID_CELLS = 512` budget before work, early
+    `safe_outputs.preflight_exclusive_target()` for `--out`, uniform
+    `--max-output-bytes` checks before both stdout and `--out`, fail-closed
+    receipt shifting (`> 10080` rejected rather than clamped, zero fabricated
+    receipts for `evidence_recorded: false`), and per-cell certification of
+    `audit_py_auto_cleared_count == 0` and exact 4-way job conservation.
+  - Computes exact `max_triage_wait_minutes` from `active_queue_entry_minute()`
+    (current contiguous active queue spell start; `0` when 0 triaged and 0
+    persistent untriaged; `null` / SLA-infeasible whenever
+    `untriaged_persistent_count > 0`) and `sla_satisfied`, verifying
+    minute-by-minute brute-force parity directly against `audit.audit_document()`
+    and confirming `audit.py`'s Single-Interval Contiguity Theorem across valid
+    handoff timelines.
+  - Aggregates inverse capacity frontiers
+    (`min_shift_duration_for_zero_carryover_by_start`,
+    `min_shift_duration_for_sla_by_start`, `earliest_zero_churn_shift_start` +
+    minimum duration), `policy_divergence_cells` with best-policy sets, and
+    discrete non-preemptive scheduling anomalies (duration-extension
+    `graham_anomalies` and faster-reviewer `review_rate_graham_anomalies`).
+  - Canonical findings: `+10 min` receipt latency on `handoffs.json` exposes a
+    3-metric policy dominance cell at `[58, 88)` where `irreversible_first`
+    prioritizes `overdue` `parcel-03` while `bw-009` clears organically at
+    `m=59` (`0` carryover, `0` churn, `22 min` wait vs `1` carryover, `1`
+    churn, `null` wait under the other 3 policies);
+    `handoffs-with-dependencies.json` diverges on both `[55, 75)` carryover
+    and `[55, 85)` SLA wait (`20` vs `29 min`);
+    `handoffs-with-delayed-evidence.json` exhibits duration-extension Graham
+    anomaly `(30, 10, 20)` and shifts `earliest_zero_churn_shift_start` from
+    `42 -> 52` under `delta=+10`;
+    `examples/multi-job-retrieval-handoffs.json` stays 100% invariant under
+    `delta=+10` (`evidence_recorded: false`, zero fabricated receipts) while
+    favoring early start `15` (`14 min` wait) over steady-state `31` (`30 min`
+    wait).
+  - `evaluate_settlement_007_envelope()` verifies exact baseline 4-shift parity
+    at `10 min/item` (`30 / 10 / 50 min/d`, `90 min` total, `2` Day-2
+    carryover, `1184 min` max wait, `0` storm overlap, `0` auto-cleared) and
+    sweeps `review_minutes` (`5, 10, 15, 20`) × uniform storm-free daily
+    capacities (`30..80 min/day`) across all 4 policies (`96` cells, `0` storm
+    overlap, `0` auto-cleared), establishing exact minimum daily capacities
+    eliminating Day-2 & Day-3 carryover at **`30 / 30 / 50 / 60 min/day`**
+    (slashing `R=10` max wait from `1184 -> 444 min`).
+  - `check` verifies all 7 pinned files, canonical sweeps across all 4 handoff
+    fixtures, minute-by-minute wait-time brute-force parity, `settlement-007`
+    72h envelope parity, byte-exact determinism, and fail-closed safety flags;
+    wired as the **14th CLI gate** (`staffing_envelope`) in
+    `repo_integrity_audit.py` and in `.github/workflows/tests.yml`.
+- Full verification across Python `3.9.18`, `3.11.18`, `3.12.16`, and `3.13.18`
+  passed **517/517 unit tests** (`unittest discover`), `py_compile`,
+  `build_explorer.py --check`, `staffing_envelope.py check`
+  (`pins=7/7 | fixtures=4/4 | s007_envelope=pass | frontiers=pass`), and
+  `repo_integrity_audit.py check` (82/82 immutable files, 83/83 frozen files,
+  65/65 JSONs, 63/63 Python files 3.9 AST clean, 0 hygiene violations, 14/14 CLI
+  gates). `docs/index.html` stayed byte-identical (`378,691` bytes,
+  `sha256=e02900e852d160be9f26e144fca6c22a657fad2f9670c1dcdf96f96e118ef340`).
+
+This remains synthetic offline bookkeeping. The frontier below is unchanged:
+`staffing_envelope.py` never flies hardware, never establishes survey control,
+never approves any site, never validates real crew workload or shift fatigue,
+never auto-clears unconfirmed or overdue jobs, and never resolves any
+`BG-001..015` gate; owner review remains pending.
+
 ## Frontier / not established
 
 - **Flight, hardware, and physical operations:** No aircraft, drone, free-flyer, battery pack, ground control station, or robot is controlled, built, flown, or physically validated (`controls_flight: false`, `controls_robot: false`, `physical_flight_ready: false`, `physical_operation_authorized: false`).
