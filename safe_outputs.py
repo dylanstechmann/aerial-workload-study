@@ -66,7 +66,12 @@ class SafeOutputError(ValueError):
 def _coerce_path(path: Path | str, *, label: str) -> Path:
     if not isinstance(path, (str, os.PathLike)):
         raise SafeOutputError(".", f"{label} path must be a string or Path", KIND_INVALID_PATH)
-    raw = os.fspath(path)
+    try:
+        raw = os.fspath(path)
+    except TypeError as exc:
+        raise SafeOutputError(
+            ".", f"{label} path must be a string or Path", KIND_INVALID_PATH
+        ) from exc
     if isinstance(raw, bytes):
         raise SafeOutputError(".", f"{label} path must be text, not bytes", KIND_INVALID_PATH)
     if "\x00" in raw or raw == "":
@@ -182,13 +187,13 @@ def validate_parent_dirs(
         try:
             parent_stat = os.lstat(parent)
         except FileNotFoundError as exc:
+            if any(rem.name == ".." for rem in parents_top_down[idx:]):
+                raise SafeOutputError(
+                    coerced,
+                    f"{label} path must not traverse '..' after a missing directory: {coerced}",
+                    KIND_DOTDOT_AFTER_MISSING,
+                ) from exc
             if allow_missing:
-                if any(rem.name == ".." for rem in parents_top_down[idx:]):
-                    raise SafeOutputError(
-                        coerced,
-                        f"{label} path must not traverse '..' after a missing directory: {coerced}",
-                        KIND_DOTDOT_AFTER_MISSING,
-                    ) from exc
                 return False
             raise SafeOutputError(
                 coerced,
@@ -318,6 +323,47 @@ def _write_all(descriptor: int, payload: bytes, *, path: Path, label: str) -> No
         view = view[written:]
 
 
+def preflight_atomic_target(
+    path: Path | str,
+    *,
+    label: str = "output",
+    create_parents: bool = True,
+) -> Path:
+    """Validate an atomic output target without creating any directories or temp files."""
+    coerced = _coerce_path(path, label=label)
+    parents_exist = validate_parent_dirs(coerced, label=label, allow_missing=create_parents)
+    if parents_exist:
+        pre_stat = _lstat_target(coerced, label=label)
+        if pre_stat is not None:
+            if stat.S_ISLNK(pre_stat.st_mode):
+                raise SafeOutputError(
+                    coerced, f"{label} must be a regular non-symlink file", KIND_SYMLINK
+                )
+            if not stat.S_ISREG(pre_stat.st_mode):
+                raise SafeOutputError(
+                    coerced, f"{label} must be a regular non-symlink file", KIND_NOT_REGULAR
+                )
+    return coerced
+
+
+def preflight_exclusive_target(path: Path | str, *, label: str = "output") -> Path:
+    """Validate an exclusive create-new output target without creating or modifying anything."""
+    coerced = _coerce_path(path, label=label)
+    validate_parent_dirs(coerced, label=label, allow_missing=False)
+    existing = _lstat_target(coerced, label=label)
+    if existing is not None:
+        if stat.S_ISLNK(existing.st_mode):
+            raise SafeOutputError(
+                coerced, f"{label} must be a regular non-symlink file", KIND_SYMLINK
+            )
+        if not stat.S_ISREG(existing.st_mode):
+            raise SafeOutputError(
+                coerced, f"{label} must be a regular non-symlink file", KIND_NOT_REGULAR
+            )
+        raise SafeOutputError(coerced, f"{label} already exists", KIND_EXISTS)
+    return coerced
+
+
 def write_atomic_bytes(
     path: Path | str,
     payload: bytes,
@@ -332,18 +378,7 @@ def write_atomic_bytes(
     limit = _check_max_bytes(coerced, max_bytes, label=label)
     data = _check_payload(coerced, payload, max_bytes=limit, label=label)
 
-    parents_exist = validate_parent_dirs(coerced, label=label, allow_missing=create_parents)
-    if parents_exist:
-        pre_stat = _lstat_target(coerced, label=label)
-        if pre_stat is not None:
-            if stat.S_ISLNK(pre_stat.st_mode):
-                raise SafeOutputError(
-                    coerced, f"{label} must be a regular non-symlink file", KIND_SYMLINK
-                )
-            if not stat.S_ISREG(pre_stat.st_mode):
-                raise SafeOutputError(
-                    coerced, f"{label} must be a regular non-symlink file", KIND_NOT_REGULAR
-                )
+    preflight_atomic_target(coerced, label=label, create_parents=create_parents)
 
     if create_parents:
         ensure_parent_dirs(coerced, label=label)
@@ -450,18 +485,7 @@ def write_exclusive_new_bytes(
     limit = _check_max_bytes(coerced, max_bytes, label=label)
     data = _check_payload(coerced, payload, max_bytes=limit, label=label)
 
-    validate_parent_dirs(coerced, label=label, allow_missing=False)
-    existing = _lstat_target(coerced, label=label)
-    if existing is not None:
-        if stat.S_ISLNK(existing.st_mode):
-            raise SafeOutputError(
-                coerced, f"{label} must be a regular non-symlink file", KIND_SYMLINK
-            )
-        if not stat.S_ISREG(existing.st_mode):
-            raise SafeOutputError(
-                coerced, f"{label} must be a regular non-symlink file", KIND_NOT_REGULAR
-            )
-        raise SafeOutputError(coerced, f"{label} already exists", KIND_EXISTS)
+    preflight_exclusive_target(coerced, label=label)
 
     flags = (
         os.O_WRONLY

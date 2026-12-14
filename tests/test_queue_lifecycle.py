@@ -6,10 +6,12 @@ import os
 from pathlib import Path
 import random
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 import audit
 import queue_lifecycle as ql
@@ -1057,6 +1059,111 @@ class QueueLifecycleCheckAdversarialTests(unittest.TestCase):
                     self.assertIsNone(ql._find_host_path_leak(red), red)
                     self.assertNotIn("alice", red)
                     self.assertNotIn("bob", red)
+
+
+class QueueLifecycleWave6HygieneTests(unittest.TestCase):
+    def test_check_catches_toctou_usage_error_and_redacts_custom_repo_root(self):
+        with tempfile.TemporaryDirectory() as directory:
+            custom_root = Path(directory) / "custom-repo"
+            custom_root.mkdir()
+            err_buf: list[str] = []
+
+            def toctou_usage_error(_root):
+                raise ql.UsageError(
+                    f"--repo-root must not be a symlink: {custom_root}/sub and /"
+                    + "home/alice/secret"
+                )
+
+            with mock.patch("queue_lifecycle.evaluate_check", side_effect=toctou_usage_error), mock.patch(
+                "sys.stderr.write", side_effect=err_buf.append
+            ):
+                rc = ql.main(["check", "--repo-root", str(custom_root)])
+
+            stderr_text = "".join(err_buf)
+            self.assertEqual(rc, 2)
+            self.assertIn("USAGE_ERROR:", stderr_text)
+            self.assertNotIn(str(custom_root), stderr_text)
+            self.assertNotIn("alice", stderr_text)
+            self.assertIsNone(ql._find_host_path_leak(stderr_text), stderr_text)
+
+    def test_resolve_repo_root_handles_bad_fspath_and_default_parents(self):
+        class _BadPathLike:
+            def __fspath__(self):
+                raise TypeError("bad fspath")
+
+        with self.assertRaises(ql.UsageError):
+            ql._resolve_repo_root(_BadPathLike())  # type: ignore[arg-type]
+
+        real_lstat = os.lstat
+        default_parent = ql.REPO_ROOT.parent
+
+        class _FakeSymStat:
+            st_mode = stat.S_IFLNK | 0o777
+
+        def fake_lstat(p):
+            if Path(p) == default_parent:
+                return _FakeSymStat()
+            return real_lstat(p)
+
+        with mock.patch("cli_hygiene.os.lstat", side_effect=fake_lstat):
+            with self.assertRaises(ql.UsageError) as ctx:
+                ql._resolve_repo_root(None)
+        self.assertIn("symlinked parent", str(ctx.exception).lower())
+
+    def test_validate_input_name_rejects_control_chars_backslashes_and_dotdot(self):
+        for bad in (
+            "../etc/passwd",
+            "a/../b.json",
+            "sub\\file.json",
+            "bad\nname.json",
+            "bad\tname.json",
+            "bad\x7fname.json",
+            "/abs/file.json",
+            "rel/" + "home/alice/x.json",
+        ):
+            with self.subTest(bad=bad):
+                with self.assertRaises(ql.UsageError):
+                    ql._validate_input_name(bad)
+
+    def test_redact_host_paths_preserves_sibling_prefix_and_windows_repr(self):
+        sibling = f"dir: {ROOT}-copy/a.json"
+        red = ql._redact_host_paths(sibling, ROOT)
+        self.assertNotIn("<repo>-copy", red)
+        self.assertIsNone(ql._find_host_path_leak(red), red)
+
+        win_repr = "invalid: 'C:\\\\" + "Users\\\\First Last\\\\project' and /" + "home/u@host/x"
+        red_win = ql._redact_host_paths(win_repr, Path("/"))
+        self.assertIsNone(ql._find_host_path_leak(red_win), red_win)
+        self.assertNotIn("First Last", red_win)
+        self.assertNotIn("u@host", red_win)
+
+    def test_cli_preflights_bad_out_before_analyzing_or_checking(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            existing = root / "exists.json"
+            existing.write_text("keep\n", encoding="utf-8")
+            sym = root / "sym.json"
+            os.symlink(existing, sym)
+
+            err_buf: list[str] = []
+            with mock.patch(
+                "queue_lifecycle.analyze_document",
+                side_effect=AssertionError("should not analyze on bad --out"),
+            ), mock.patch("sys.stderr.write", side_effect=err_buf.append):
+                rc = ql.main(
+                    ["analyze", str(ROOT / "handoffs.json"), "--out", str(existing)]
+                )
+            self.assertEqual(rc, 2)
+            self.assertIn("REPORT_WRITE_FAILED", "".join(err_buf))
+
+            err_buf.clear()
+            with mock.patch(
+                "queue_lifecycle.evaluate_check",
+                side_effect=AssertionError("should not evaluate_check on bad --out"),
+            ), mock.patch("sys.stderr.write", side_effect=err_buf.append):
+                rc2 = ql.main(["check", "--out", str(sym)])
+            self.assertEqual(rc2, 2)
+            self.assertIn("REPORT_WRITE_FAILED", "".join(err_buf))
 
 
 if __name__ == "__main__":

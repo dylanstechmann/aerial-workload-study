@@ -49,7 +49,6 @@ import argparse
 import ast
 import hashlib
 from html.parser import HTMLParser
-import json
 import os
 from pathlib import Path
 import platform
@@ -59,6 +58,7 @@ import subprocess
 import sys
 from typing import Any, Sequence
 
+import cli_hygiene
 import safe_outputs
 import strict_inputs
 
@@ -89,17 +89,7 @@ MAX_REPORT_BYTES = 262_144
 MAX_HTML_BYTES = 1_048_576
 CLI_GATE_TIMEOUT_SECONDS = 60
 
-FAIL_CLOSED_FLAGS: dict[str, Any] = {
-    "synthetic": True,
-    "controls_robot": False,
-    "controls_flight": False,
-    "physical_operation_authorized": False,
-    "construction_authorized": False,
-    "site_approved": False,
-    "resolves_human_gate": False,
-    "human_review_still_required": True,
-    "software_auto_clears_unconfirmed_or_overdue": False,
-}
+FAIL_CLOSED_FLAGS: dict[str, bool] = dict(cli_hygiene.FAIL_CLOSED_FLAGS)
 
 NOTES: tuple[str, ...] = (
     "additive offline repository integrity audit; leaves all 82 immutable files and strict_inputs.py byte-identical",
@@ -110,36 +100,6 @@ NOTES: tuple[str, ...] = (
 )
 
 HOST_WORKSPACE_MARKER = "/" + "workspace/"
-_HOST_USER_TOKEN = r'[^\s/\\"' + "'" + r"`,;:()\[\]{}<>?!]+"
-_HOST_PATH_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
-    ("host workspace path", re.compile("/" + r"+workspace(?![A-Za-z0-9_-])")),
-    ("host /home path", re.compile("/" + r"+home/+" + _HOST_USER_TOKEN)),
-    (
-        "host Windows user path",
-        re.compile(
-            r"[A-Za-z]:(?:\\+|/+)"
-            + "[Uu][Ss][Ee][Rr][Ss]"
-            + r"(?:"
-            + r"\\+(?:"
-            + _HOST_USER_TOKEN
-            + r"(?: +"
-            + _HOST_USER_TOKEN
-            + r")*(?=\\)|"
-            + _HOST_USER_TOKEN
-            + r")"
-            + r"|/+(?:"
-            + _HOST_USER_TOKEN
-            + r"(?: +"
-            + _HOST_USER_TOKEN
-            + r")*(?=/)|"
-            + _HOST_USER_TOKEN
-            + r")"
-            + r"|(?![A-Za-z0-9_-])"
-            + r")"
-        ),
-    ),
-    ("host /Users path", re.compile("/" + r"+Users/+" + _HOST_USER_TOKEN)),
-)
 ALLOWED_HTML_URLS = frozenset({"http://www.w3.org/2000/svg"})
 FORBIDDEN_HTML_SCRIPT_RE = re.compile(
     r"\b(?:fetch\s*\(|XMLHttpRequest|WebSocket|EventSource|sendBeacon)\b|@import\b",
@@ -720,37 +680,11 @@ class UsageError(ValueError):
 
 
 def _find_host_path_leak(text: str) -> str | None:
-    for label, pattern in _HOST_PATH_PATTERNS:
-        if pattern.search(text):
-            return label
-    return None
+    return cli_hygiene.find_host_path_leak(text)
 
 
 def _redact_host_paths(text: str, repo_root: Path | None = None) -> str:
-    redacted = text
-    candidate_roots = [
-        r for r in (repo_root, REPO_ROOT) if r is not None and r.is_absolute() and r.parent != r
-    ]
-    candidate_roots.sort(key=lambda r: len(str(r)), reverse=True)
-    seen_roots: set[str] = set()
-    for root in candidate_roots:
-        root_str = str(root).rstrip("/\\")
-        if not root_str or root_str in seen_roots:
-            continue
-        seen_roots.add(root_str)
-        forms = [root_str.replace("\\", "\\\\"), root_str] if "\\" in root_str else [root_str]
-        for form in forms:
-            escaped = re.escape(form)
-            sep_re = r"(?:/+|\\+)" if "\\" in form else r"/+"
-            redacted = re.sub(
-                escaped + sep_re + r'(?=[^\s\'"`,;:()\[\]{}<>\\/])',
-                "",
-                redacted,
-            )
-            redacted = re.sub(escaped + r"(?![A-Za-z0-9._-])", "<repo>", redacted)
-    for _, pattern in _HOST_PATH_PATTERNS:
-        redacted = pattern.sub("<host>", redacted)
-    return redacted
+    return cli_hygiene.redact_host_paths(text, repo_root, REPO_ROOT)
 
 
 class _OfflineHtmlAuditor(HTMLParser):
@@ -853,62 +787,16 @@ def _audit_offline_html(html_text: str, rel_path: str) -> list[str]:
 
 
 def _resolve_repo_root(value: Path | str | None) -> Path:
-    if value is None:
-        root = REPO_ROOT
-    else:
-        if not isinstance(value, (str, os.PathLike)):
-            raise UsageError(f"--repo-root is invalid: {value!r}")
-        try:
-            raw = os.fspath(value)
-        except TypeError as exc:
-            raise UsageError(f"--repo-root is invalid: {value!r}") from exc
-        if not isinstance(raw, str) or raw == "" or "\x00" in raw:
-            raise UsageError(f"--repo-root is invalid: {value!r}")
-        root = Path(raw)
-    for parent in reversed(root.parents):
-        try:
-            p_st = os.lstat(parent)
-        except (OSError, ValueError) as exc:
-            detail = getattr(exc, "strerror", None) or str(exc)
-            raise UsageError(
-                f"--repo-root parent directory is not accessible: {parent} ({detail})"
-            ) from exc
-        if stat.S_ISLNK(p_st.st_mode):
-            raise UsageError(f"--repo-root has a symlinked parent component: {parent}")
-        if not stat.S_ISDIR(p_st.st_mode):
-            raise UsageError(f"--repo-root has a non-directory parent component: {parent}")
-    try:
-        st = os.lstat(root)
-    except (OSError, ValueError) as exc:
-        detail = getattr(exc, "strerror", None) or str(exc)
-        raise UsageError(f"--repo-root is not accessible: {root} ({detail})") from exc
-    if stat.S_ISLNK(st.st_mode):
-        raise UsageError(f"--repo-root must not be a symlink: {root}")
-    if not stat.S_ISDIR(st.st_mode):
-        raise UsageError(f"--repo-root is not a directory: {root}")
-    return root.resolve()
+    return cli_hygiene.resolve_repo_root(value, default_root=REPO_ROOT, error_cls=UsageError)
 
 
 def _dedupe_and_bound_errors(errors: list[str]) -> tuple[list[str], bool]:
-    seen: set[str] = set()
-    unique: list[str] = []
-    for err in errors:
-        cleaned = err if len(err) <= MAX_ERROR_CHARS else err[: MAX_ERROR_CHARS - 3] + "..."
-        if cleaned in seen:
-            continue
-        seen.add(cleaned)
-        unique.append(cleaned)
-    truncated = len(unique) > MAX_ERRORS
-    bounded: list[str] = []
-    total_bytes = 0
-    for err in unique[:MAX_ERRORS]:
-        size = len(err.encode("utf-8"))
-        if bounded and total_bytes + size > MAX_ERROR_TEXT_BYTES:
-            truncated = True
-            break
-        bounded.append(err)
-        total_bytes += size
-    return bounded, truncated
+    return cli_hygiene.dedupe_and_bound_errors_with_flag(
+        errors,
+        limit=MAX_ERRORS,
+        max_chars=MAX_ERROR_CHARS,
+        max_text_bytes=MAX_ERROR_TEXT_BYTES,
+    )
 
 
 def _walk_repo(
@@ -1267,15 +1155,10 @@ def _find_privacy_keys(obj: Any, rel_path: str, hits: list[str], prefix: str = "
 
 
 def _generator_sha256() -> str | None:
-    try:
-        raw = strict_inputs.read_regular_file(
-            Path(__file__).resolve(),
-            max_bytes=strict_inputs.MAX_PIN_BYTES,
-            label=GENERATOR_NAME,
-        )
-        return hashlib.sha256(raw).hexdigest()
-    except (strict_inputs.StrictInputError, OSError, MemoryError):
-        return None
+    digest, _ = cli_hygiene.generator_sha256_with_kind(
+        Path(__file__).resolve(), label=GENERATOR_NAME
+    )
+    return digest
 
 
 def _run_cli_gates(repo_root: Path, errors: list[str]) -> tuple[list[dict[str, Any]], bool, bool]:
@@ -1688,7 +1571,7 @@ def evaluate(repo_root: Path | str | None = None, *, run_cli_gates: bool = False
 
 def canonical_json_bytes(report: dict[str, Any]) -> bytes:
     """Serialize report to deterministic LF-terminated UTF-8 JSON with allow_nan=False."""
-    return (json.dumps(report, indent=2, sort_keys=True, allow_nan=False) + "\n").encode("utf-8")
+    return cli_hygiene.canonical_json_bytes(report)
 
 
 def _emit_human_summary(report: dict[str, Any]) -> None:
@@ -1711,14 +1594,38 @@ def _emit_human_summary(report: dict[str, Any]) -> None:
 
 
 def _run_command(args: argparse.Namespace, *, run_cli_gates: bool) -> int:
+    repo_root: Path | None = None
     try:
         repo_root = _resolve_repo_root(args.repo_root)
+        if args.out is not None:
+            try:
+                safe_outputs.preflight_atomic_target(
+                    args.out,
+                    label="repo integrity report",
+                    create_parents=True,
+                )
+            except (safe_outputs.SafeOutputError, OSError) as exc:
+                print(
+                    f"REPORT_WRITE_FAILED: {_redact_host_paths(str(exc), repo_root)}",
+                    file=sys.stderr,
+                )
+                return 2
         report = evaluate(repo_root, run_cli_gates=run_cli_gates)
     except UsageError as exc:
-        print(f"USAGE_ERROR: {_redact_host_paths(str(exc), REPO_ROOT)}", file=sys.stderr)
+        print(f"USAGE_ERROR: {_redact_host_paths(str(exc), repo_root)}", file=sys.stderr)
         return 2
 
     payload = canonical_json_bytes(report)
+    try:
+        cli_hygiene.check_output_byte_limit(
+            payload, max_bytes=MAX_REPORT_BYTES, label="repo integrity report"
+        )
+    except ValueError as exc:
+        print(
+            f"REPORT_WRITE_FAILED: {_redact_host_paths(str(exc), repo_root)}",
+            file=sys.stderr,
+        )
+        return 2
 
     if args.out is not None:
         try:

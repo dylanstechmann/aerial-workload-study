@@ -363,6 +363,84 @@ control, approves any site, validates real crew ergonomics, auto-clears
 unconfirmed or overdue jobs, or resolves any `BG-001..015` gate; owner review
 remains pending.
 
+## Update 2026-12-14 (Wave 6): shared `cli_hygiene.py`, `safe_outputs.py` preflight & Explorer v4 Offline Local Handoff File Inspector
+
+On wave branch `agy/hygiene-explorer-v4-001` (stacked on
+`agy/review-triage-explorer-v3-001` `e8d4e39`; `origin/main` untouched),
+agent-run offline checks established only that shared CLI hygiene
+consolidation, non-creating `--out` preflight guards, and the 10-section
+offline HTML Explorer v4 reproduce deterministically across Python 3.9–3.13 and
+Node.js without mutating any of the 83 frozen files or 65/65 JSON files:
+
+- Added non-creating `preflight_atomic_target()` and
+  `preflight_exclusive_target()` helpers to `safe_outputs.py` (tested in
+  `tests/test_safe_outputs.py`), rejecting trailing `/`, `/.`, `..`, symlinks,
+  symlinked parents, missing-dir-then-`..`, FIFOs, directories, and (for
+  exclusive) existing files without creating directories or temporary files.
+- Added pure-stdlib `cli_hygiene.py` (tested in `tests/test_cli_hygiene.py`)
+  centralizing `FAIL_CLOSED_FLAGS`, `HOST_PATH_PATTERNS`,
+  `find_host_path_leak`, sibling-safe `redact_host_paths`, parent-`lstat`
+  `resolve_repo_root`, strict `validate_input_name`, error bounding,
+  `canonical_json_bytes`, `check_output_byte_limit`, and strict
+  `generator_sha256_with_kind`.
+- Migrated `queue_lifecycle.py`, `review_triage.py`, `repo_integrity_audit.py`,
+  and `build_explorer.py` onto `cli_hygiene.py` and `safe_outputs.py`
+  preflight, closing all 7 residual Wave 4–5 CLI hygiene gaps (stale
+  `queue_lifecycle.py` host-path regexes, `os.fspath` `TypeError` and
+  default-root parent `lstat`, TOCTOU `UsageError` handling and active
+  `repo_root` redaction in `queue_lifecycle.py check`, strict `input_name`
+  filtering, `MAX_REPORT_BYTES` enforcement on `repo_integrity_audit.py --json`
+  stdout, early `--out` preflight before rendering/evaluation across CLIs, and
+  full `cli_hygiene` host-path scanning + stderr redaction in
+  `build_explorer.py`).
+- Upgraded `build_explorer.py` and regenerated `docs/index.html` (`378,691`
+  bytes,
+  `sha256=e02900e852d160be9f26e144fca6c22a657fad2f9670c1dcdf96f96e118ef340`,
+  strict `default-src 'none'` CSP, zero external URLs/CDNs/network APIs) to
+  Explorer v4 across 10 sections, adding Section 10 (**Offline Local Handoff
+  File Inspector**, local browser memory only, zero uploads) powered by a
+  delimited JS engine (`// BEGIN_AUDIT_ENGINE` .. `// END_AUDIT_ENGINE`) with
+  strict bounded RFC 8259 JSON parsing (`<= 1,000,000` UTF-8 bytes before
+  decode, fatal UTF-8, prototype-safe duplicate-key rejection, RFC 6901
+  JSON-Pointer float-as-int tagging, cycle detection), pure-JS FIPS 180-4
+  SHA-256, `O((N + E) log N)` incremental `queue_lifecycle.py` + `audit.py`
+  parity, interactive scrubbers with scenario-switch max sync, 5-cause dwell
+  breakdown + collision-free strided-axis step-function SVG, `file://`-safe
+  copyable read-only JSON receipt, async read race guards, and complete
+  **Clear Local Data** DOM wipe.
+- Expanded `test_explorer.py` (13 tests) with an exhaustive Node.js `v24.18.1`
+  JS-vs-Python parity suite proving exact equality across all 4 canonical
+  fixtures (all presets + boundary minutes `0`, `max_minute`, `10080`, `null`),
+  pure-JS SHA-256 vs `hashlib.sha256` (14 vectors), 61 adversarial/malformed
+  cases plus RFC 6901 pointer collision checks vs
+  `strict_inputs.parse_strict_json` + `audit.audit_document` (zero prototype
+  pollution), and `analyzeLifecycleScenario` vs
+  `queue_lifecycle.analyze_document` & `analyze_scenario` across all 4
+  canonical fixtures, boundary cases, and a 1,000-job synthetic stress DAG
+  (`< 200 ms`).
+- Offline headless Chromium check (Chromium 1247) and visual PNG screenshot
+  review against `file://.../docs/index.html` at `1280x900` desktop and
+  `390x844` mobile in auto/light/dark modes verified interactive Section 10
+  workflows (4 canonical templates, multi-scenario switch `49 -> 55`, local
+  file input upload, oversized drop & failed read cleanup, `steady_state=0` &
+  `max_queue_depth=60` SVG axis clarity, duplicate-key / `42.0` / cycle
+  rejection, `file://` Copy JSON Receipt fallback + reset, scrubbers, Jump to
+  Steady State, complete Clear Local Data DOM wipe) with `0` console errors,
+  `0` page errors, `0` non-`file://` requests, `0` duplicate IDs, `0` unlabeled
+  controls, `0` SVG text overlaps/clips, `0 px` viewport horizontal overflow at
+  both viewports, and `0 px` desktop table overflow.
+- Full verification across Python `3.9.18`, `3.11.18`, `3.12.16`, and `3.13.18`
+  passed **500/500 unit tests** (`unittest discover`), `py_compile`,
+  `build_explorer.py --check`, and `repo_integrity_audit.py check` (82/82
+  immutable files, 83/83 frozen files, 65/65 JSONs, 61/61 Python files 3.9 AST
+  clean, 0 hygiene violations, 13/13 CLI gates).
+
+This remains synthetic offline bookkeeping. The frontier below is unchanged:
+neither `cli_hygiene.py`, `safe_outputs.py` preflight, nor Explorer v4 Section
+10 flies hardware, uploads files, establishes survey control, approves any
+site, auto-clears unconfirmed or overdue jobs, or resolves any `BG-001..015`
+gate; owner review remains pending.
+
 ## Frontier / not established
 
 - **Flight, hardware, and physical operations:** No aircraft, drone, free-flyer, battery pack, ground control station, or robot is controlled, built, flown, or physically validated (`controls_flight: false`, `controls_robot: false`, `physical_flight_ready: false`, `physical_operation_authorized: false`).
