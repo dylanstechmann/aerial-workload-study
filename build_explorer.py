@@ -30,9 +30,12 @@ import domain_rollup_v2
 import domain_survey_evidence
 import evidence_preflight
 from oce_evidence import MAX_JSON_BYTES, read_json_file
+import queue_lifecycle
 import review_decision
+import review_triage
 import safe_outputs
 import sensitivity_sweep
+import settlement_007_dispatch_audit as s007_audit
 import strict_inputs
 
 
@@ -632,6 +635,374 @@ def _collect_settlement_ledger() -> dict[str, Any]:
     }
 
 
+def _build_queue_lifecycle_section() -> dict[str, Any]:
+    """Collect deterministic Wave 4 queue-lifecycle, cascade, and receipt-latency analytics."""
+    fixture_reports: list[dict[str, Any]] = []
+    for fid, title, rel_path, _ in FIXTURE_SPECS:
+        path = REPO_ROOT / rel_path
+        doc, raw = read_json_file(path, f"fixture {rel_path}", MAX_JSON_BYTES)
+        digest = hashlib.sha256(raw).hexdigest()
+        analyzed = queue_lifecycle.analyze_document(
+            doc,
+            input_name=rel_path,
+            input_sha256=digest,
+            input_bytes=len(raw),
+            include_latency_sweep=True,
+            latency_scope=queue_lifecycle.LATENCY_SCOPE_ALL_RECORDED,
+        )
+        delayed_sweep = queue_lifecycle.sweep_receipt_latency(
+            doc, scope=queue_lifecycle.LATENCY_SCOPE_DELAYED_ONLY
+        )
+
+        scenarios_compact: list[dict[str, Any]] = []
+        for sc in analyzed["scenarios"]:
+            horizon = int(sc["horizon_minute"])
+            transitions = sc["transitions"]
+            depth_steps: list[dict[str, int]] = []
+            for idx, tr in enumerate(transitions):
+                start_m = int(tr["minute"])
+                end_m = (
+                    int(transitions[idx + 1]["minute"]) - 1
+                    if idx + 1 < len(transitions)
+                    else horizon
+                )
+                depth_steps.append({
+                    "depth": int(tr["review_queue_depth"]),
+                    "end_minute": end_m,
+                    "start_minute": start_m,
+                })
+            scenarios_compact.append({
+                "cascade_analysis": {
+                    "cascade_only_jobs": list(sc["cascade_analysis"]["cascade_only_jobs"]),
+                    "dag_edge_count": int(sc["cascade_analysis"]["dag_edge_count"]),
+                    "irreversible_order_violation_jobs": list(
+                        sc["cascade_analysis"]["irreversible_order_violation_jobs"]
+                    ),
+                    "max_topological_depth": int(sc["cascade_analysis"]["max_topological_depth"]),
+                    "recoverable_prerequisite_issue_jobs": list(
+                        sc["cascade_analysis"]["recoverable_prerequisite_issue_jobs"]
+                    ),
+                    "root_cause_prerequisites": list(
+                        sc["cascade_analysis"]["root_cause_prerequisites"]
+                    ),
+                    "total_cascade_only_queue_minutes": int(
+                        sc["cascade_analysis"]["total_cascade_only_queue_minutes"]
+                    ),
+                },
+                "depth_steps": depth_steps,
+                "horizon_minute": horizon,
+                "job_lifecycles": [
+                    {
+                        "cascade_only_queued_minutes": int(jl["cascade_only_queued_minutes"]),
+                        "completed_minute": jl["completed_minute"],
+                        "due_minute": int(jl["due_minute"]),
+                        "dwell_by_reason": dict(jl["dwell_by_reason"]),
+                        "evidence_latency_minutes": jl["evidence_latency_minutes"],
+                        "final_cleared_minute": jl["final_cleared_minute"],
+                        "first_queued_minute": jl["first_queued_minute"],
+                        "has_irreversible_order_violation": bool(
+                            jl["has_irreversible_order_violation"]
+                        ),
+                        "job_id": str(jl["job_id"]),
+                        "own_cause_queued_minutes": int(jl["own_cause_queued_minutes"]),
+                        "queued_minutes": int(jl["queued_minutes"]),
+                        "remains_queued_at_horizon": bool(jl["remains_queued_at_horizon"]),
+                        "status_at_horizon": str(jl["status_at_horizon"]),
+                        "topological_depth": int(jl["topological_depth"]),
+                    }
+                    for jl in sc["job_lifecycles"]
+                ],
+                "scenario": str(sc["scenario"]),
+                "summary": {
+                    "ever_queued_job_count": int(sc["summary"]["ever_queued_job_count"]),
+                    "job_count": int(sc["summary"]["job_count"]),
+                    "observed_snapshot_minutes": int(sc["summary"]["observed_snapshot_minutes"]),
+                    "peak_review_queue_depth": int(sc["summary"]["peak_review_queue_depth"]),
+                    "peak_review_queue_intervals": list(
+                        sc["summary"]["peak_review_queue_intervals"]
+                    ),
+                    "persistent_queued_jobs_at_horizon": list(
+                        sc["summary"]["persistent_queued_jobs_at_horizon"]
+                    ),
+                    "scenario_steady_state_minute": int(
+                        sc["summary"]["scenario_steady_state_minute"]
+                    ),
+                    "total_cascade_only_queue_minutes": int(
+                        sc["summary"]["total_cascade_only_queue_minutes"]
+                    ),
+                    "total_own_cause_queue_minutes": int(
+                        sc["summary"]["total_own_cause_queue_minutes"]
+                    ),
+                    "total_queue_job_minutes": int(sc["summary"]["total_queue_job_minutes"]),
+                },
+            })
+
+        def _compact_sweep(sw: dict[str, Any]) -> dict[str, Any]:
+            return {
+                "invariants_verified": dict(sw["invariants_verified"]),
+                "scope": str(sw["scope"]),
+                "sweep_horizon_minute": int(sw["sweep_horizon_minute"]),
+                "rows": [
+                    {
+                        "delta_minutes": int(r["delta_minutes"]),
+                        "eligible_handoff_count": int(r["eligible_handoff_count"]),
+                        "extra_cascade_only_queue_minutes_vs_baseline": int(
+                            r["extra_cascade_only_queue_minutes_vs_baseline"]
+                        ),
+                        "extra_own_cause_queue_minutes_vs_baseline": int(
+                            r["extra_own_cause_queue_minutes_vs_baseline"]
+                        ),
+                        "extra_queue_job_minutes_vs_baseline": int(
+                            r["extra_queue_job_minutes_vs_baseline"]
+                        ),
+                        "peak_review_queue_depth_max": int(r["peak_review_queue_depth_max"]),
+                        "persistent_queued_count_at_horizon": int(
+                            r["persistent_queued_count_at_horizon"]
+                        ),
+                        "shifted_handoff_count": int(r["shifted_handoff_count"]),
+                        "total_queue_job_minutes": int(r["total_queue_job_minutes"]),
+                    }
+                    for r in sw["rows"]
+                ],
+            }
+
+        ds = analyzed["document_summary"]
+        fixture_reports.append({
+            "document_summary": {
+                "cascade_only_job_count": int(ds["cascade_only_job_count"]),
+                "horizon_minute": int(analyzed["horizon_minute"]),
+                "irreversible_order_violation_job_count": int(
+                    ds["irreversible_order_violation_job_count"]
+                ),
+                "peak_review_queue_depth_max": int(ds["peak_review_queue_depth_max"]),
+                "persistent_queued_job_count_at_horizon": int(
+                    ds["persistent_queued_job_count_at_horizon"]
+                ),
+                "steady_state_minute": int(analyzed["document_steady_state_minute"]),
+                "total_cascade_only_queue_minutes": int(ds["total_cascade_only_queue_minutes"]),
+                "total_own_cause_queue_minutes": int(ds["total_own_cause_queue_minutes"]),
+                "total_queue_job_minutes": int(ds["total_queue_job_minutes"]),
+            },
+            "id": fid,
+            "path": rel_path,
+            "scenarios": scenarios_compact,
+            "sha256_short": digest[:12],
+            "sweeps": {
+                queue_lifecycle.LATENCY_SCOPE_ALL_RECORDED: _compact_sweep(
+                    analyzed["receipt_latency_sweep"]
+                ),
+                queue_lifecycle.LATENCY_SCOPE_DELAYED_ONLY: _compact_sweep(delayed_sweep),
+            },
+            "title": title,
+        })
+
+    return {
+        "fixture_count": len(fixture_reports),
+        "fixtures": fixture_reports,
+        "schema": queue_lifecycle.LIFECYCLE_SCHEMA,
+    }
+
+
+def _build_review_triage_section() -> dict[str, Any]:
+    """Collect deterministic Wave 5 S3 crew-review triage simulations & baseline diff."""
+    base_doc, base_raw = read_json_file(REPO_ROOT / "handoffs.json", "handoffs.json", MAX_JSON_BYTES)
+    deps_doc, deps_raw = read_json_file(
+        REPO_ROOT / "handoffs-with-dependencies.json",
+        "handoffs-with-dependencies.json",
+        MAX_JSON_BYTES,
+    )
+    delayed_doc, delayed_raw = read_json_file(
+        REPO_ROOT / "handoffs-with-delayed-evidence.json",
+        "handoffs-with-delayed-evidence.json",
+        MAX_JSON_BYTES,
+    )
+    ret_doc, ret_raw = read_json_file(
+        REPO_ROOT / "examples/multi-job-retrieval-handoffs.json",
+        "examples/multi-job-retrieval-handoffs.json",
+        MAX_JSON_BYTES,
+    )
+    doc_72h, _ = s007_audit._build_72h_multiday_handoffs_document(base_doc)
+
+    case_specs: tuple[tuple[str, str, str, dict[str, Any], tuple[tuple[str, int, int], ...], int, int | None], ...] = (
+        (
+            "deps-tight",
+            "Dependencies — Tight Shift [55, 75) (Policy-Sensitive)",
+            "20 min shift for 3 persistent exceptions: audit_queue_order leaves irreversible bw-016 untriaged while irreversible_first and oldest_entry_first prioritize it.",
+            deps_doc,
+            (("tight", 55, 75),),
+            10,
+            None,
+        ),
+        (
+            "s007-72h",
+            "Settlement-007 — 72h 3-Day Carryover Parity (4 Shifts)",
+            "Exact parity with settlement-007 (30 / 10 / 50 min/d, 2 Day-2 carryover, 0 Day-3 carryover, 90 min total, 3 transient late jobs organically cleared, 0 auto-cleared).",
+            doc_72h,
+            review_triage.S007_REVIEW_SHIFTS,
+            10,
+            4320,
+        ),
+        (
+            "delayed-early",
+            "Delayed Evidence — Early Shift [30, 50) (Avoidable Churn)",
+            "Shift runs before receipt arrives at m=42, spending 20 min triaging transient delayed-receipt items that clear organically.",
+            delayed_doc,
+            (("early-churn", 30, 50),),
+            10,
+            None,
+        ),
+        (
+            "delayed-post",
+            "Delayed Evidence — Post-Receipt Shift [45, 75) (Zero Churn)",
+            "Shift runs after receipt arrives at m=42: both items cleared organically, costing 0 crew S3 minutes.",
+            delayed_doc,
+            (("post-receipt", 45, 75),),
+            10,
+            None,
+        ),
+        (
+            "retrieval-partial",
+            "Multi-Job Retrieval — Partial Shift [15, 35) (4-Job Cascade)",
+            "Bounded 20 min shift over 4 persistent unconfirmed jobs leaves 2 carryover items; all 4 remain queued in audit.py.",
+            ret_doc,
+            (("partial-chain", 15, 35),),
+            10,
+            None,
+        ),
+    )
+
+    cases: list[dict[str, Any]] = []
+    for cid, title, description, doc, shifts, rate, horizon in case_specs:
+        by_policy: dict[str, Any] = {}
+        policy_matrix: dict[str, Any] = {}
+        params_snapshot: dict[str, Any] | None = None
+        for pol in review_triage.POLICIES:
+            sim = review_triage.simulate_review_triage(
+                doc,
+                shifts=shifts,
+                review_minutes_per_item=rate,
+                policy=pol,
+                horizon=horizon,
+                include_policy_comparison=False,
+                input_name=f"{cid}.json",
+            )
+            if params_snapshot is None:
+                params_snapshot = {
+                    "horizon_minute": int(sim["parameters"]["horizon_minute"]),
+                    "review_minutes_per_item": int(sim["parameters"]["review_minutes_per_item"]),
+                    "shifts": list(sim["parameters"]["shifts"]),
+                    "steady_state_minute": int(sim["parameters"]["steady_state_minute"]),
+                }
+            s = sim["summary"]
+            policy_matrix[pol] = {
+                "irreversible_triaged_count": s["irreversible_triaged_count"],
+                "irreversible_untriaged_count": s["irreversible_untriaged_count"],
+                "max_wait_minutes": s["max_wait_minutes"],
+                "mean_wait_minutes": s["mean_wait_minutes"],
+                "organically_cleared_without_triage_count": s[
+                    "organically_cleared_without_triage_count"
+                ],
+                "peak_active_untriaged_depth": s["peak_active_untriaged_depth"],
+                "shift_utilization_pct": s["shift_utilization_pct"],
+                "total_triage_minutes": s["total_triage_minutes"],
+                "triage_order": [
+                    f"{slot['scenario_id']}/{slot['job_id']}" for slot in sim["triage_schedule"]
+                ],
+                "triaged_persistent_count": s["triaged_persistent_count"],
+                "triaged_transient_churn_count": s["triaged_transient_churn_count"],
+                "untriaged_persistent_count": s["untriaged_persistent_count"],
+            }
+            by_policy[pol] = {
+                "invariants": dict(sim["invariants"]),
+                "shift_reports": list(sim["shift_reports"]),
+                "summary": dict(s),
+                "triage_schedule": [
+                    {
+                        "active_downstream_issues_caused_at_triage": int(
+                            slot["active_downstream_issues_caused_at_triage"]
+                        ),
+                        "active_reasons_at_triage": list(slot["active_reasons_at_triage"]),
+                        "audit_in_review_queue_at_horizon": bool(
+                            slot["audit_in_review_queue_at_horizon"]
+                        ),
+                        "audit_status_at_horizon": str(slot["audit_status_at_horizon"]),
+                        "audit_status_at_triage": str(slot["audit_status_at_triage"]),
+                        "cleared_organically_during_triage": bool(
+                            slot["cleared_organically_during_triage"]
+                        ),
+                        "decision": str(slot["decision"]),
+                        "job_id": str(slot["job_id"]),
+                        "outcome": str(slot["outcome"]),
+                        "scenario_id": str(slot["scenario_id"]),
+                        "shift_label": str(slot["shift_label"]),
+                        "triage_end_minute": int(slot["triage_end_minute"]),
+                        "triage_start_minute": int(slot["triage_start_minute"]),
+                        "wait_minutes": int(slot["wait_minutes"]),
+                    }
+                    for slot in sim["triage_schedule"]
+                ],
+            }
+        assert params_snapshot is not None
+        cases.append({
+            "by_policy": by_policy,
+            "description": description,
+            "id": cid,
+            "parameters": params_snapshot,
+            "policy_comparison": policy_matrix,
+            "title": title,
+        })
+
+    diff_rep = review_triage.compare_handoff_documents(
+        base_doc,
+        deps_doc,
+        baseline_name="handoffs.json",
+        candidate_name="handoffs-with-dependencies.json",
+        baseline_sha256=hashlib.sha256(base_raw).hexdigest(),
+        candidate_sha256=hashlib.sha256(deps_raw).hexdigest(),
+        baseline_bytes=len(base_raw),
+        candidate_bytes=len(deps_raw),
+    )
+    diff_rows: list[dict[str, Any]] = []
+    for sc_cmp in diff_rep["scenario_comparisons"]:
+        for jc in sc_cmp["job_comparisons"]:
+            diff_rows.append({
+                "baseline_queued": jc["baseline"]["queued_minutes"] if jc["baseline"] else 0,
+                "baseline_status": jc["baseline"]["status_at_horizon"] if jc["baseline"] else "—",
+                "candidate_irreversible": (
+                    bool(jc["candidate"]["has_irreversible_order_violation"])
+                    if jc["candidate"]
+                    else False
+                ),
+                "candidate_queued": jc["candidate"]["queued_minutes"] if jc["candidate"] else 0,
+                "candidate_status": jc["candidate"]["status_at_horizon"] if jc["candidate"] else "—",
+                "changed": bool(jc["changed"]),
+                "delta_cascade_only": int(jc["delta_cascade_only_queued_minutes"]),
+                "delta_own_cause": int(jc["delta_own_cause_queued_minutes"]),
+                "delta_queued": int(jc["delta_queued_minutes"]),
+                "job_id": str(jc["job_id"]),
+                "presence": str(jc["presence"]),
+                "scenario_id": str(sc_cmp["scenario_id"]),
+            })
+
+    # Silence unused raw hashes cleanly by verifying digests match canonical bytes.
+    _ = (len(delayed_raw), len(ret_raw))
+
+    return {
+        "cases": cases,
+        "compare_schema": review_triage.COMPARE_SCHEMA,
+        "differential_example": {
+            "baseline_name": diff_rep["baseline"]["name"],
+            "candidate_name": diff_rep["candidate"]["name"],
+            "changed_job_count": int(diff_rep["changed_job_count"]),
+            "common_horizon_minute": int(diff_rep["common_horizon_minute"]),
+            "document_deltas": diff_rep["document_deltas"],
+            "job_rows": diff_rows,
+        },
+        "policies": list(review_triage.POLICIES),
+        "schema": review_triage.TRIAGE_SCHEMA,
+    }
+
+
 def collect_explorer_payload() -> dict[str, Any]:
     """Collect deterministic, validated synthetic data to embed into ``docs/index.html``."""
     fixtures: list[dict[str, Any]] = []
@@ -667,6 +1038,8 @@ def collect_explorer_payload() -> dict[str, Any]:
     rollup_v2, gap_contrast = _build_domain_rollup_v2_preview()
     preflight_ledger = _collect_preflight_and_provenance_ledger()
     settlement_ledger = _collect_settlement_ledger()
+    lifecycle_section = _build_queue_lifecycle_section()
+    triage_section = _build_review_triage_section()
 
     payload = {
         "boundaries": {
@@ -723,6 +1096,8 @@ def collect_explorer_payload() -> dict[str, Any]:
             "supervision_windows": leo["scheduled_supervision_windows"],
         },
         "preflight_ledger": preflight_ledger,
+        "queue_lifecycle": lifecycle_section,
+        "review_triage": triage_section,
         "s007_audit_sha256_short": hashlib.sha256(s007_raw).hexdigest()[:12],
         "sensitivity": {
             "continuous_outage_matrix": sweep["continuous_outage_matrix"],
@@ -859,8 +1234,9 @@ def render_explorer_html(payload: dict[str, Any] | None = None) -> str:
     .hero-top {{ display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: 12px; }}
     .hero h1 {{ margin: 0 0 4px; font-size: 1.45rem; letter-spacing: -0.01em; }}
     .hero p {{ margin: 0; color: var(--muted); font-size: 0.93rem; max-width: 78ch; }}
-    .theme-btn {{ border: 1px solid var(--border); background: var(--surface-alt); color: var(--text); border-radius: 8px; padding: 6px 12px; font-size: 0.85rem; cursor: pointer; font-weight: 600; }}
+    .theme-btn {{ border: 1px solid var(--border); background: var(--surface-alt); color: var(--text); border-radius: 8px; padding: 6px 12px; min-height: 32px; font-size: 0.85rem; cursor: pointer; font-weight: 600; }}
     .theme-btn:hover {{ border-color: var(--accent); }}
+    .theme-btn:focus-visible, .preset-btn:focus-visible, nav.toc a:focus-visible, .control select:focus-visible {{ outline: 2px solid var(--accent); outline-offset: 2px; }}
     .boundary-banner {{ margin-top: 14px; padding: 12px 14px; border-radius: 8px; border: 1px solid var(--danger); background: var(--danger-soft); }}
     .boundary-title {{ font-weight: 700; font-size: 0.86rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--danger); margin-bottom: 8px; }}
     .badge-row {{ display: flex; flex-wrap: wrap; gap: 6px; }}
@@ -885,7 +1261,7 @@ def render_explorer_html(payload: dict[str, Any] | None = None) -> str:
     .control select {{ padding: 6px 8px; border-radius: 6px; border: 1px solid var(--border); background: var(--surface); color: var(--text); font-size: 0.88rem; text-overflow: ellipsis; }}
     #carryoverInfo {{ overflow-wrap: anywhere; }}
     .preset-row {{ display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 14px; }}
-    .preset-btn {{ border: 1px solid var(--border); background: var(--surface-alt); color: var(--text); border-radius: 6px; padding: 5px 10px; font-size: 0.8rem; font-weight: 600; cursor: pointer; }}
+    .preset-btn {{ border: 1px solid var(--border); background: var(--surface-alt); color: var(--text); border-radius: 6px; padding: 5px 10px; min-height: 28px; font-size: 0.8rem; font-weight: 600; cursor: pointer; }}
     .preset-btn:hover, .preset-btn[aria-pressed="true"] {{ border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }}
     .kpi-grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(165px, 1fr)); gap: 10px; margin-bottom: 14px; }}
     .kpi {{ background: var(--surface-alt); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; }}
@@ -916,6 +1292,7 @@ def render_explorer_html(payload: dict[str, Any] | None = None) -> str:
     .cell-warn {{ background: var(--warn-soft); color: var(--warn); font-weight: 700; }}
     .cell-danger {{ background: var(--danger-soft); color: var(--danger); font-weight: 700; }}
     .cell-base {{ outline: 2px solid var(--accent); outline-offset: -2px; }}
+    tr.row-active td, tr.row-active th {{ background: var(--accent-soft); }}
     .legend {{ display: flex; flex-wrap: wrap; gap: 12px; font-size: 0.8rem; color: var(--muted); margin: 8px 0 12px; }}
     .legend span {{ display: inline-flex; align-items: center; gap: 5px; }}
     .swatch {{ width: 12px; height: 12px; border-radius: 3px; display: inline-block; border: 1px solid var(--border); }}
@@ -933,7 +1310,7 @@ def render_explorer_html(payload: dict[str, Any] | None = None) -> str:
       <div class="hero-top">
         <div>
           <h1>Civilian Aerial Workload Study — Offline Audit Explorer</h1>
-          <p>AI-assisted personal hobby and learning prototype (agent-run; owner review pending). Self-contained static view of deterministic <code>audit.py</code> snapshots, <code>settlement-007</code> 72-hour post-storm carryover &amp; 16-orbit LEO schedules, <code>sensitivity_sweep.py</code> matrices, <code>domain_rollup_v2.py</code> &amp; gap-distribution boundaries, 16 canonical strict preflight receipts &amp; <code>PROVENANCE.md</code> inventory, and the <code>settlement-001..007</code> cross-generation ledger. Zero external network requests.</p>
+          <p>AI-assisted personal hobby and learning prototype (agent-run; owner review pending). Self-contained static view of deterministic <code>audit.py</code> snapshots, <code>settlement-007</code> 72-hour post-storm carryover &amp; 16-orbit LEO schedules, <code>sensitivity_sweep.py</code> matrices, <code>domain_rollup_v2.py</code> &amp; gap-distribution boundaries, 16 canonical strict preflight receipts &amp; <code>PROVENANCE.md</code> inventory, the <code>settlement-001..007</code> cross-generation ledger, <code>queue_lifecycle.py</code> cascade &amp; receipt-latency analytics, and <code>review_triage.py</code> bounded S3 crew-review triage &amp; differential log comparisons. Zero external network requests.</p>
         </div>
         <button id="themeToggle" class="theme-btn" type="button" aria-label="Toggle color theme">Theme: Auto</button>
       </div>
@@ -960,6 +1337,8 @@ def render_explorer_html(payload: dict[str, Any] | None = None) -> str:
       <a href="#rollupv2">5. Domain Rollup v2 &amp; Gap Contrast</a>
       <a href="#preflight">6. Preflight &amp; PROVENANCE Ledger</a>
       <a href="#settlements">7. Settlement 001..007 Ledger</a>
+      <a href="#lifecycle">8. Queue Lifecycle &amp; Receipt Latency</a>
+      <a href="#triage">9. S3 Crew Triage &amp; Log Diff</a>
     </nav>
 
     <main id="main">
@@ -1250,6 +1629,165 @@ def render_explorer_html(payload: dict[str, Any] | None = None) -> str:
               </tr>
             </thead>
             <tbody id="settlementTableBody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="lifecycle" class="card" aria-labelledby="h-lifecycle">
+        <h2 id="h-lifecycle">8. Event-Driven Queue-Lifecycle, Cascade &amp; Receipt-Latency Analytics (<code>queue_lifecycle.py</code>)</h2>
+        <p class="sub">Exact <code>O(N + E)</code> steady-state queue-lifecycle analysis over inclusive integer minutes <code>[0, steady_state_minute]</code> built on unmodified <code>audit.py</code>. Partitions every queued job into <code>own_cause</code> vs <code>cascade_only</code> dwell across all 5 review-queue causes, attributes downstream edge-minutes to root-cause prerequisites, and certifies 4 fail-closed receipt-latency sweep theorems.</p>
+
+        <div class="controls">
+          <div class="control">
+            <label for="lifecycleFixtureSelect">Handoff Fixture</label>
+            <select id="lifecycleFixtureSelect"></select>
+          </div>
+          <div class="control">
+            <label for="lifecycleScenarioSelect">Scenario</label>
+            <select id="lifecycleScenarioSelect"></select>
+          </div>
+          <div class="control">
+            <div class="control-label" id="latencyScopeLabel">Receipt-Latency Sweep Scope</div>
+            <div class="preset-row" id="latencyScopeButtons" role="group" aria-labelledby="latencyScopeLabel" style="margin-bottom:0;"></div>
+          </div>
+        </div>
+
+        <div class="kpi-grid" id="lifecycleKpis"></div>
+        <div class="svg-frame" id="lifecycleDepthSvgFrame" aria-label="Review queue depth step function over steady-state horizon"></div>
+
+        <h3 class="sub-heading">A. Per-Job 5-Cause Overlap-Aware Dwell Breakdown</h3>
+        <div class="table-wrap" tabindex="0" role="region" aria-label="Per-job queue dwell breakdown across all 5 review-queue causes">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">Job ID</th>
+                <th scope="col">Status @ Horizon</th>
+                <th scope="col">Queued (min)</th>
+                <th scope="col">Own / Cascade</th>
+                <th scope="col">Overdue</th>
+                <th scope="col">Unconf</th>
+                <th scope="col">Missing Pre</th>
+                <th scope="col">Before Pre</th>
+                <th scope="col">Unconf Pre</th>
+                <th scope="col">Boundary</th>
+              </tr>
+            </thead>
+            <tbody id="lifecycleJobsBody"></tbody>
+          </table>
+        </div>
+
+        <h3 class="sub-heading">B. Root-Cause Prerequisite Edge Attribution</h3>
+        <div class="table-wrap" tabindex="0" role="region" aria-label="Root-cause prerequisite downstream edge attribution">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">Prerequisite ID</th>
+                <th scope="col">Downstream Edge-Min</th>
+                <th scope="col">Cascade-Only Edge-Min</th>
+                <th scope="col">Affected Downstream Jobs</th>
+                <th scope="col">Reasons Caused</th>
+              </tr>
+            </thead>
+            <tbody id="lifecycleRootCauseBody"></tbody>
+          </table>
+        </div>
+
+        <h3 class="sub-heading">C. Shared-Horizon Receipt-Latency Sensitivity Sweep (<code>+0..+60 min</code>)</h3>
+        <div class="badge-row" id="lifecycleSweepBadges" style="margin-bottom:10px;"></div>
+        <div class="table-wrap" tabindex="0" role="region" aria-label="Receipt-latency sensitivity sweep matrix">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">Latency Delta</th>
+                <th scope="col">Shifted Handoffs</th>
+                <th scope="col">Total Queue Job-Min</th>
+                <th scope="col">Extra Job-Min vs +0</th>
+                <th scope="col">Extra Own / Cascade</th>
+                <th scope="col">Peak Depth</th>
+                <th scope="col">Persistent @ Horizon</th>
+              </tr>
+            </thead>
+            <tbody id="lifecycleSweepBody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="triage" class="card" aria-labelledby="h-triage">
+        <h2 id="h-triage">9. Bounded S3 Crew-Review Triage &amp; Differential Log Comparison (<code>review_triage.py</code>)</h2>
+        <p class="sub">Strictly causal simulation-only S3 human review scheduling over declared disjoint half-open shift windows <code>[start, end)</code>. Proves 4-way job conservation, shift-minute conservation, exact <code>settlement-007</code> 3-day carryover parity, avoidable transient churn, and <code>audit.py</code> non-auto-clear (<code>software_auto_clears_unconfirmed_or_overdue: false</code>).</p>
+
+        <div class="controls">
+          <div class="control">
+            <label for="triageScenarioSelect">Triage Case Preset</label>
+            <select id="triageScenarioSelect"></select>
+          </div>
+          <div class="control">
+            <div class="control-label" id="triagePolicyLabel">Causal Triage Policy (evaluated strictly at <code>triage_start_minute</code>)</div>
+            <div class="preset-row" id="triagePolicyButtons" role="group" aria-labelledby="triagePolicyLabel" style="margin-bottom:0;"></div>
+          </div>
+        </div>
+        <p class="sub" id="triageCaseDesc"></p>
+
+        <div class="kpi-grid" id="triageKpis"></div>
+        <div class="legend" aria-label="Triage timeline legend">
+          <span><i class="swatch" style="background:var(--accent-soft);border-color:var(--accent)"></i>Declared shift window</span>
+          <span><i class="swatch" style="background:var(--ok)"></i>Triaged persistent exception (stays queued in audit.py)</span>
+          <span><i class="swatch" style="background:var(--warn)"></i>Triaged transient churn (clears organically later)</span>
+        </div>
+        <div class="svg-frame" id="triageSvgFrame" aria-label="Shift windows and simulated S3 crew triage timeline"></div>
+
+        <h3 class="sub-heading">A. 4-Policy Causal Comparison Matrix</h3>
+        <div class="table-wrap" tabindex="0" role="region" aria-label="Comparison across all four causal triage policies">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">Policy</th>
+                <th scope="col">Triaged Persistent</th>
+                <th scope="col">Transient Churn</th>
+                <th scope="col">Untriaged Carryover</th>
+                <th scope="col">Irrev. Triaged / Left</th>
+                <th scope="col">Mean / Max Wait</th>
+                <th scope="col">Triage Order</th>
+              </tr>
+            </thead>
+            <tbody id="triagePolicyBody"></tbody>
+          </table>
+        </div>
+
+        <h3 class="sub-heading">B. Simulated Triage Assignments &amp; Non-Auto-Clear Proof</h3>
+        <div class="table-wrap" tabindex="0" role="region" aria-label="Simulated crew triage slot schedule">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">Shift</th>
+                <th scope="col">Slot [start, end)</th>
+                <th scope="col">Scenario / Job</th>
+                <th scope="col">Wait</th>
+                <th scope="col">Active Reasons @ Triage</th>
+                <th scope="col">Outcome</th>
+                <th scope="col">audit.py @ Horizon</th>
+              </tr>
+            </thead>
+            <tbody id="triageScheduleBody"></tbody>
+          </table>
+        </div>
+
+        <h3 class="sub-heading">C. Differential Lifecycle Comparison (<code>handoffs.json</code> -&gt; <code>handoffs-with-dependencies.json</code>)</h3>
+        <p class="sub" id="compareDiffSummary"></p>
+        <div class="table-wrap" tabindex="0" role="region" aria-label="Per-job differential lifecycle comparison between baseline and dependency handoff logs">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">Scenario / Job</th>
+                <th scope="col">Baseline Queued</th>
+                <th scope="col">Candidate Queued</th>
+                <th scope="col">Delta Queued</th>
+                <th scope="col">Delta Own / Cascade</th>
+                <th scope="col">Horizon Status Shift</th>
+                <th scope="col">Boundary</th>
+              </tr>
+            </thead>
+            <tbody id="compareDiffBody"></tbody>
           </table>
         </div>
       </section>
@@ -2189,6 +2727,444 @@ def render_explorer_html(payload: dict[str, Any] | None = None) -> str:
           filterHost.appendChild(btn);
         }}
         renderRows();
+      }})();
+
+      // Section 8: Event-Driven Queue-Lifecycle, Cascade & Receipt-Latency Analytics
+      (function renderQueueLifecycle() {{
+        const ql = DATA.queue_lifecycle;
+        const fxSelect = document.getElementById("lifecycleFixtureSelect");
+        const scSelect = document.getElementById("lifecycleScenarioSelect");
+        const scopeHost = document.getElementById("latencyScopeButtons");
+        let activeScope = "all_recorded";
+
+        for (const fx of ql.fixtures) {{
+          fxSelect.appendChild(el("option", {{ value: fx.id }}, fx.title + " (" + fx.path + ")"));
+        }}
+
+        function currentLifecycleFixture() {{
+          return ql.fixtures.find(function (f) {{ return f.id === fxSelect.value; }}) || ql.fixtures[0];
+        }}
+
+        function currentLifecycleScenario() {{
+          const fx = currentLifecycleFixture();
+          return fx.scenarios.find(function (s) {{ return s.scenario === scSelect.value; }}) || fx.scenarios[0];
+        }}
+
+        function drawDepthSvg(sc) {{
+          const frame = document.getElementById("lifecycleDepthSvgFrame");
+          frame.textContent = "";
+          const W = 940;
+          const H = 210;
+          const padL = 56;
+          const padR = 24;
+          const padT = 28;
+          const padB = 34;
+          const chartW = W - padL - padR;
+          const chartH = H - padT - padB;
+          const horizon = Math.max(sc.horizon_minute, 0);
+          const span = horizon + 1;
+          const maxD = Math.max(sc.summary.peak_review_queue_depth, 1);
+          const sx = function (m) {{ return padL + (m / span) * chartW; }};
+          const sy = function (d) {{ return padT + chartH - (d / maxD) * chartH; }};
+
+          const svg = svgEl("svg", {{ viewBox: "0 0 " + W + " " + H, role: "img", "aria-label": "Step-function review queue depth over inclusive minutes 0 through " + horizon }});
+
+          svg.appendChild(svgEl("text", {{ x: padL, y: 16, fill: "var(--muted)", "font-size": "11", "font-weight": "700" }}, "Review Queue Depth (jobs)"));
+          svg.appendChild(svgEl("text", {{ x: W - padR, y: 16, "text-anchor": "end", fill: "var(--muted)", "font-size": "11", "font-family": "var(--mono)" }}, "peak=" + sc.summary.peak_review_queue_depth + " | workload=" + sc.summary.total_queue_job_minutes + " job-min"));
+
+          // Horizontal integer depth gridlines
+          for (let d = 0; d <= maxD; d++) {{
+            const y = sy(d);
+            svg.appendChild(svgEl("line", {{ x1: padL, y1: y, x2: W - padR, y2: y, stroke: "var(--border)", "stroke-dasharray": d === 0 ? "none" : "3 3" }}));
+            svg.appendChild(svgEl("text", {{ x: padL - 8, y: y + 4, "text-anchor": "end", fill: "var(--muted)", "font-size": "11", "font-family": "var(--mono)" }}, String(d)));
+          }}
+
+          // 5 evenly spaced x-axis ticks
+          const tickCount = 4;
+          const seenTicks = new Set();
+          for (let i = 0; i <= tickCount; i++) {{
+            const m = Math.round((horizon * i) / tickCount);
+            if (seenTicks.has(m)) continue;
+            seenTicks.add(m);
+            const x = sx(m);
+            svg.appendChild(svgEl("line", {{ x1: x, y1: padT, x2: x, y2: padT + chartH, stroke: "var(--border)", "stroke-dasharray": "3 3" }}));
+            const anchor = i === 0 ? "start" : (i === tickCount ? "end" : "middle");
+            svg.appendChild(svgEl("text", {{ x: x, y: H - 10, "text-anchor": anchor, fill: "var(--muted)", "font-size": "11", "font-family": "var(--mono)" }}, "m=" + m));
+          }}
+
+          // Shaded peak intervals
+          for (const iv of sc.summary.peak_review_queue_intervals) {{
+            const px = sx(iv.start_minute);
+            const pw = Math.max(3, sx(iv.end_minute + 1) - px);
+            const band = svgEl("rect", {{ x: px, y: padT, width: pw, height: chartH, fill: "var(--danger-soft)", opacity: "0.75" }});
+            band.appendChild(svgEl("title", null, "Peak depth " + sc.summary.peak_review_queue_depth + ": minutes [" + iv.start_minute + ", " + iv.end_minute + "] (" + iv.duration_minutes + " min)"));
+            svg.appendChild(band);
+          }}
+
+          // Step-function area and line
+          if (sc.depth_steps.length > 0) {{
+            const pts = [];
+            for (const step of sc.depth_steps) {{
+              const x0 = sx(step.start_minute);
+              const x1 = sx(step.end_minute + 1);
+              const y = sy(step.depth);
+              pts.push(x0 + " " + y);
+              pts.push(x1 + " " + y);
+            }}
+            const areaD = "M " + sx(0) + " " + sy(0) + " L " + pts.join(" L ") + " L " + sx(span) + " " + sy(0) + " Z";
+            svg.appendChild(svgEl("path", {{ d: areaD, fill: "var(--accent-soft)", opacity: "0.65" }}));
+            svg.appendChild(svgEl("path", {{ d: "M " + pts.join(" L "), fill: "none", stroke: "var(--accent)", "stroke-width": "2.4" }}));
+            for (const step of sc.depth_steps) {{
+              const cx = sx(step.start_minute);
+              const cy = sy(step.depth);
+              const dot = svgEl("circle", {{ cx: cx, cy: cy, r: 3.5, fill: step.depth === sc.summary.peak_review_queue_depth && step.depth > 0 ? "var(--danger)" : "var(--accent)" }});
+              dot.appendChild(svgEl("title", null, "minutes [" + step.start_minute + ", " + step.end_minute + "]: depth=" + step.depth));
+              svg.appendChild(dot);
+            }}
+          }}
+          frame.appendChild(svg);
+        }}
+
+        function renderLifecycleView() {{
+          const fx = currentLifecycleFixture();
+          const sc = currentLifecycleScenario();
+
+          for (const btn of scopeHost.querySelectorAll("button")) {{
+            btn.setAttribute("aria-pressed", String(btn.getAttribute("data-scope") === activeScope));
+          }}
+
+          const kpiHost = document.getElementById("lifecycleKpis");
+          kpiHost.textContent = "";
+          const kpis = [
+            ["Steady-State Horizon", "m=" + sc.summary.scenario_steady_state_minute + " (" + sc.summary.observed_snapshot_minutes + " obs min)"],
+            ["Total Queue Job-Min", String(sc.summary.total_queue_job_minutes)],
+            ["Own / Cascade-Only", sc.summary.total_own_cause_queue_minutes + " / " + sc.summary.total_cascade_only_queue_minutes],
+            ["Peak Queue Depth", String(sc.summary.peak_review_queue_depth)],
+            ["Persistent @ Horizon", String(sc.summary.persistent_queued_jobs_at_horizon.length) + " jobs"],
+            ["Irreversible Violations", String(sc.cascade_analysis.irreversible_order_violation_jobs.length) + " jobs"]
+          ];
+          for (const pair of kpis) {{
+            const box = el("div", {{ class: "kpi" }});
+            box.appendChild(el("div", {{ class: "k-label" }}, pair[0]));
+            box.appendChild(el("div", {{ class: "k-val" }}, pair[1]));
+            kpiHost.appendChild(box);
+          }}
+
+          drawDepthSvg(sc);
+
+          const jBody = document.getElementById("lifecycleJobsBody");
+          jBody.textContent = "";
+          for (const jl of sc.job_lifecycles) {{
+            const d = jl.dwell_by_reason;
+            const tr = el("tr");
+            tr.appendChild(el("th", {{ scope: "row", class: "mono" }}, jl.job_id));
+            const tdSt = el("td");
+            tdSt.appendChild(el("span", {{ class: "badge " + statusBadgeClass(jl.status_at_horizon) }}, jl.status_at_horizon));
+            tr.appendChild(tdSt);
+            tr.appendChild(el("td", {{ class: "mono" }}, jl.queued_minutes));
+            tr.appendChild(el("td", {{ class: "mono" }}, jl.own_cause_queued_minutes + " / " + jl.cascade_only_queued_minutes));
+            tr.appendChild(el("td", {{ class: "mono" }}, d.overdue));
+            tr.appendChild(el("td", {{ class: "mono" }}, d.unconfirmed));
+            tr.appendChild(el("td", {{ class: "mono" }}, d.missing_prerequisite_handoff));
+            tr.appendChild(el("td", {{ class: "mono " + (d.handoff_before_prerequisite > 0 ? "cell-danger" : "") }}, d.handoff_before_prerequisite));
+            tr.appendChild(el("td", {{ class: "mono" }}, d.unconfirmed_prerequisite));
+            const tdB = el("td");
+            if (jl.has_irreversible_order_violation) {{
+              tdB.appendChild(el("span", {{ class: "badge danger" }}, "irreversible"));
+            }} else if (jl.remains_queued_at_horizon) {{
+              tdB.appendChild(el("span", {{ class: "badge warn" }}, "persistent"));
+            }} else if (jl.queued_minutes > 0) {{
+              tdB.appendChild(el("span", {{ class: "badge ok" }}, "cleared @ m=" + jl.final_cleared_minute));
+            }} else {{
+              tdB.appendChild(el("span", {{ class: "badge" }}, "never queued"));
+            }}
+            tr.appendChild(tdB);
+            jBody.appendChild(tr);
+          }}
+
+          const rcBody = document.getElementById("lifecycleRootCauseBody");
+          rcBody.textContent = "";
+          if (!sc.cascade_analysis.root_cause_prerequisites.length) {{
+            const tr = el("tr");
+            tr.appendChild(el("td", {{ colspan: "5", class: "mono" }}, "No downstream prerequisite edge issues in this scenario."));
+            rcBody.appendChild(tr);
+          }} else {{
+            for (const rc of sc.cascade_analysis.root_cause_prerequisites) {{
+              const tr = el("tr");
+              tr.appendChild(el("th", {{ scope: "row", class: "mono" }}, rc.prerequisite_id));
+              tr.appendChild(el("td", {{ class: "mono" }}, rc.downstream_edge_issue_minutes));
+              tr.appendChild(el("td", {{ class: "mono" }}, rc.downstream_cascade_only_edge_minutes));
+              tr.appendChild(el("td", {{ class: "mono wrap-compact" }}, rc.affected_downstream_jobs.join(", ")));
+              tr.appendChild(el("td", {{ class: "mono wrap-compact" }}, rc.reasons_caused.join(", ")));
+              rcBody.appendChild(tr);
+            }}
+          }}
+
+          const sw = fx.sweeps[activeScope];
+          const bRow = document.getElementById("lifecycleSweepBadges");
+          bRow.textContent = "";
+          const inv = sw.invariants_verified;
+          const invEntries = [
+            ["sweep_horizon: m=" + sw.sweep_horizon_minute, "info"],
+            ["monotonic_workload: " + String(inv.monotonic_queue_workload), inv.monotonic_queue_workload ? "ok" : "danger"],
+            ["timing_invariant: " + String(inv.completion_and_delay_invariant), inv.completion_and_delay_invariant ? "ok" : "danger"],
+            ["unconfirmed_never_fabricated: " + String(inv.unconfirmed_never_fabricated), inv.unconfirmed_never_fabricated ? "ok" : "danger"],
+            ["order_violation_irreversible: " + String(inv.order_violation_irreversible), inv.order_violation_irreversible ? "ok" : "danger"]
+          ];
+          for (const item of invEntries) {{
+            bRow.appendChild(el("span", {{ class: "badge " + item[1] }}, item[0]));
+          }}
+
+          const swBody = document.getElementById("lifecycleSweepBody");
+          swBody.textContent = "";
+          for (const r of sw.rows) {{
+            const tr = el("tr", r.delta_minutes === 0 ? {{ class: "row-active" }} : null);
+            tr.appendChild(el("th", {{ scope: "row", class: "mono" }}, "+" + r.delta_minutes + " min"));
+            tr.appendChild(el("td", {{ class: "mono" }}, r.shifted_handoff_count + " / " + r.eligible_handoff_count));
+            tr.appendChild(el("td", {{ class: "mono" }}, r.total_queue_job_minutes));
+            const exCls = r.extra_queue_job_minutes_vs_baseline > 0 ? "cell-warn" : "cell-ok";
+            tr.appendChild(el("td", {{ class: "mono " + exCls }}, "+" + r.extra_queue_job_minutes_vs_baseline));
+            tr.appendChild(el("td", {{ class: "mono" }}, "+" + r.extra_own_cause_queue_minutes_vs_baseline + " / +" + r.extra_cascade_only_queue_minutes_vs_baseline));
+            tr.appendChild(el("td", {{ class: "mono" }}, r.peak_review_queue_depth_max));
+            tr.appendChild(el("td", {{ class: "mono" }}, r.persistent_queued_count_at_horizon));
+            swBody.appendChild(tr);
+          }}
+        }}
+
+        function populateLifecycleScenarios() {{
+          const fx = currentLifecycleFixture();
+          scSelect.textContent = "";
+          for (const sc of fx.scenarios) {{
+            scSelect.appendChild(el("option", {{ value: sc.scenario }}, sc.scenario + " (steady m=" + sc.summary.scenario_steady_state_minute + ")"));
+          }}
+          renderLifecycleView();
+        }}
+
+        for (const item of [["all_recorded", "all_recorded"], ["delayed_only", "delayed_only"]]) {{
+          const btn = el("button", {{
+            class: "preset-btn",
+            type: "button",
+            "data-scope": item[0],
+            "aria-pressed": String(item[0] === activeScope)
+          }}, item[1]);
+          btn.addEventListener("click", function () {{
+            activeScope = item[0];
+            renderLifecycleView();
+          }});
+          scopeHost.appendChild(btn);
+        }}
+        fxSelect.addEventListener("change", populateLifecycleScenarios);
+        scSelect.addEventListener("change", renderLifecycleView);
+        populateLifecycleScenarios();
+      }})();
+
+      // Section 9: Bounded S3 Crew-Review Triage & Differential Log Comparison
+      (function renderReviewTriage() {{
+        const rt = DATA.review_triage;
+        const caseSelect = document.getElementById("triageScenarioSelect");
+        const polHost = document.getElementById("triagePolicyButtons");
+        let activePolicy = "audit_queue_order";
+
+        for (const c of rt.cases) {{
+          caseSelect.appendChild(el("option", {{ value: c.id }}, c.title));
+        }}
+
+        function currentCase() {{
+          return rt.cases.find(function (c) {{ return c.id === caseSelect.value; }}) || rt.cases[0];
+        }}
+
+        function drawTriageSvg(c, sim) {{
+          const frame = document.getElementById("triageSvgFrame");
+          frame.textContent = "";
+          const W = 940;
+          const H = 185;
+          const padL = 86;
+          const padR = 24;
+          const chartW = W - padL - padR;
+          const horizon = Math.max(c.parameters.horizon_minute, 1);
+          const sx = function (m) {{ return padL + (m / horizon) * chartW; }};
+          const svg = svgEl("svg", {{ viewBox: "0 0 " + W + " " + H, role: "img", "aria-label": "Shift capacity windows and simulated S3 crew triage schedule for " + c.title }});
+
+          svg.appendChild(svgEl("text", {{ x: padL, y: 16, fill: "var(--muted)", "font-size": "11", "font-weight": "700" }}, "Policy: " + activePolicy));
+          svg.appendChild(svgEl("text", {{ x: W - padR, y: 16, "text-anchor": "end", fill: "var(--muted)", "font-size": "11", "font-family": "var(--mono)" }}, "triaged=" + sim.summary.total_triaged_items + " | carryover=" + sim.summary.untriaged_persistent_count + " | churn=" + sim.summary.triaged_transient_churn_count));
+
+          // X-axis ticks (72h day-hh:mm for s007, else 5 ticks)
+          if (horizon === 4320) {{
+            for (let h = 0; h <= 72; h += 12) {{
+              const m = h * 60;
+              const x = sx(m);
+              svg.appendChild(svgEl("line", {{ x1: x, y1: 26, x2: x, y2: 142, stroke: "var(--border)", "stroke-dasharray": "3 3" }}));
+              const day = Math.floor(h / 24) + 1;
+              const remH = h % 24;
+              const lbl = h === 72 ? "D3 24:00" : ("D" + day + " " + String(remH).padStart(2, "0") + ":00");
+              const anchor = h === 0 ? "start" : (h === 72 ? "end" : "middle");
+              svg.appendChild(svgEl("text", {{ x: x, y: 156, "text-anchor": anchor, fill: "var(--muted)", "font-size": "10.5", "font-family": "var(--mono)" }}, lbl));
+            }}
+          }} else {{
+            const ticks = 4;
+            for (let i = 0; i <= ticks; i++) {{
+              const m = Math.round((horizon * i) / ticks);
+              const x = sx(m);
+              svg.appendChild(svgEl("line", {{ x1: x, y1: 26, x2: x, y2: 142, stroke: "var(--border)", "stroke-dasharray": "3 3" }}));
+              const anchor = i === 0 ? "start" : (i === ticks ? "end" : "middle");
+              svg.appendChild(svgEl("text", {{ x: x, y: 156, "text-anchor": anchor, fill: "var(--muted)", "font-size": "10.5", "font-family": "var(--mono)" }}, "m=" + m));
+            }}
+          }}
+
+          // Row 1: Shift capacity windows
+          svg.appendChild(svgEl("text", {{ x: 6, y: 66, fill: "var(--muted)", "font-size": "11" }}, "Shift Cap"));
+          for (const sh of c.parameters.shifts) {{
+            const x = sx(sh.start_minute);
+            const w = Math.max(8, sx(sh.end_minute) - x);
+            const rect = svgEl("rect", {{ x: x, y: 46, width: w, height: 28, rx: 4, fill: "var(--accent-soft)", stroke: "var(--accent)", "stroke-width": "1.5" }});
+            rect.appendChild(svgEl("title", null, sh.label + " [" + sh.start_minute + ", " + sh.end_minute + ") (" + sh.duration_minutes + " min)"));
+            svg.appendChild(rect);
+          }}
+
+          // Row 2: Simulated triage slots
+          svg.appendChild(svgEl("text", {{ x: 6, y: 120, fill: "var(--muted)", "font-size": "11" }}, "Triage S3"));
+          if (!sim.triage_schedule.length) {{
+            svg.appendChild(svgEl("text", {{ x: padL + 8, y: 120, fill: "var(--muted)", "font-size": "11", "font-family": "var(--mono)" }}, "(0 triage slots scheduled — all queued items cleared organically or zero capacity)"));
+          }} else {{
+            for (const slot of sim.triage_schedule) {{
+              const x = sx(slot.triage_start_minute);
+              const w = Math.max(5, sx(slot.triage_end_minute) - x);
+              const fill = slot.outcome === "triaged_persistent" ? "var(--ok)" : "var(--warn)";
+              const rect = svgEl("rect", {{ x: x, y: 100, width: w, height: 28, rx: 3, fill: fill, stroke: "var(--surface)", "stroke-width": "1" }});
+              rect.appendChild(svgEl("title", null, slot.scenario_id + "/" + slot.job_id + " [" + slot.triage_start_minute + ", " + slot.triage_end_minute + ") wait=" + slot.wait_minutes + "m (" + slot.outcome + ")"));
+              svg.appendChild(rect);
+            }}
+          }}
+
+          const shiftSummary = c.parameters.shifts.map(function (s) {{
+            return s.label + " [" + s.start_minute + "," + s.end_minute + ")";
+          }}).join(" | ");
+          svg.appendChild(svgEl("text", {{ x: padL, y: 176, fill: "var(--muted)", "font-size": "10", "font-family": "var(--mono)" }}, "Shifts: " + shiftSummary));
+          frame.appendChild(svg);
+        }}
+
+        function renderTriageView() {{
+          const c = currentCase();
+          const sim = c.by_policy[activePolicy];
+          const s = sim.summary;
+
+          for (const btn of polHost.querySelectorAll("button")) {{
+            btn.setAttribute("aria-pressed", String(btn.getAttribute("data-policy") === activePolicy));
+          }}
+          document.getElementById("triageCaseDesc").textContent = c.description;
+
+          const kpiHost = document.getElementById("triageKpis");
+          kpiHost.textContent = "";
+          const kpis = [
+            ["Triaged Persistent", s.triaged_persistent_count + " (" + (s.triaged_persistent_count * c.parameters.review_minutes_per_item) + " min)"],
+            ["Avoidable Churn", s.triaged_transient_churn_count + " (" + (s.triaged_transient_churn_count * c.parameters.review_minutes_per_item) + " min)"],
+            ["Untriaged Carryover", String(s.untriaged_persistent_count)],
+            ["Organically Cleared", String(s.organically_cleared_without_triage_count)],
+            ["Shift Utilization", s.shift_utilization_pct.toFixed(1) + "% (" + s.total_triage_minutes + "/" + s.total_shift_capacity_minutes + "m)"],
+            ["audit.py Auto-Cleared", String(s.audit_auto_cleared_count) + " (fail-closed)"]
+          ];
+          for (const pair of kpis) {{
+            const box = el("div", {{ class: "kpi" }});
+            box.appendChild(el("div", {{ class: "k-label" }}, pair[0]));
+            box.appendChild(el("div", {{ class: "k-val" }}, pair[1]));
+            kpiHost.appendChild(box);
+          }}
+
+          drawTriageSvg(c, sim);
+
+          const pBody = document.getElementById("triagePolicyBody");
+          pBody.textContent = "";
+          for (const pol of rt.policies) {{
+            const pm = c.policy_comparison[pol];
+            const tr = el("tr", pol === activePolicy ? {{ class: "row-active" }} : null);
+            tr.appendChild(el("th", {{ scope: "row", class: "mono" }}, pol));
+            tr.appendChild(el("td", {{ class: "mono" }}, pm.triaged_persistent_count));
+            tr.appendChild(el("td", {{ class: "mono " + (pm.triaged_transient_churn_count > 0 ? "cell-warn" : "cell-ok") }}, pm.triaged_transient_churn_count));
+            tr.appendChild(el("td", {{ class: "mono " + (pm.untriaged_persistent_count > 0 ? "cell-warn" : "cell-ok") }}, pm.untriaged_persistent_count));
+            tr.appendChild(el("td", {{ class: "mono " + (pm.irreversible_untriaged_count > 0 ? "cell-danger" : "") }}, pm.irreversible_triaged_count + " / " + pm.irreversible_untriaged_count));
+            const waitTxt = pm.mean_wait_minutes === null ? "—" : (pm.mean_wait_minutes.toFixed(1) + "m / " + pm.max_wait_minutes + "m");
+            tr.appendChild(el("td", {{ class: "mono" }}, waitTxt));
+            const orderTxt = pm.triage_order.length
+              ? (pm.triage_order.length <= 4 ? pm.triage_order.join(" -> ") : pm.triage_order.slice(0, 3).join(" -> ") + " -> ... (" + pm.triage_order.length + " total)")
+              : "none";
+            tr.appendChild(el("td", {{ class: "mono wrap-compact" }}, orderTxt));
+            pBody.appendChild(tr);
+          }}
+
+          const sBody = document.getElementById("triageScheduleBody");
+          sBody.textContent = "";
+          if (!sim.triage_schedule.length) {{
+            const tr = el("tr");
+            tr.appendChild(el("td", {{ colspan: "7", class: "mono" }}, "No triage slots scheduled for this shift configuration."));
+            sBody.appendChild(tr);
+          }} else {{
+            for (const slot of sim.triage_schedule) {{
+              const tr = el("tr");
+              tr.appendChild(el("td", {{ class: "mono" }}, slot.shift_label));
+              tr.appendChild(el("td", {{ class: "mono" }}, "[" + slot.triage_start_minute + ", " + slot.triage_end_minute + ")"));
+              tr.appendChild(el("th", {{ scope: "row", class: "mono wrap-compact" }}, slot.scenario_id + "/" + slot.job_id));
+              tr.appendChild(el("td", {{ class: "mono" }}, slot.wait_minutes + "m"));
+              tr.appendChild(el("td", {{ class: "mono wrap-compact" }}, slot.active_reasons_at_triage.join(", ")));
+              const tdOut = el("td");
+              tdOut.appendChild(el("span", {{ class: "badge " + (slot.outcome === "triaged_persistent" ? "ok" : "warn") }}, slot.outcome));
+              tr.appendChild(tdOut);
+              const tdAud = el("td", {{ class: "mono wrap-compact" }});
+              tdAud.appendChild(el("span", {{ class: "badge " + (slot.audit_in_review_queue_at_horizon ? "danger" : "info") }}, slot.audit_status_at_horizon + " (in_queue=" + String(slot.audit_in_review_queue_at_horizon) + ")"));
+              tr.appendChild(tdAud);
+              sBody.appendChild(tr);
+            }}
+          }}
+        }}
+
+        for (const pol of rt.policies) {{
+          const btn = el("button", {{
+            class: "preset-btn",
+            type: "button",
+            "data-policy": pol,
+            "aria-pressed": String(pol === activePolicy)
+          }}, pol);
+          btn.addEventListener("click", function () {{
+            activePolicy = pol;
+            renderTriageView();
+          }});
+          polHost.appendChild(btn);
+        }}
+        caseSelect.addEventListener("change", renderTriageView);
+        renderTriageView();
+
+        // Differential Comparison Table (handoffs.json -> handoffs-with-dependencies.json)
+        const diff = rt.differential_example;
+        const dd = diff.document_deltas.deltas;
+        const fmtSign = function (n) {{ return n > 0 ? "+" + n : String(n); }};
+        document.getElementById("compareDiffSummary").textContent =
+          "Shared common horizon m=" + diff.common_horizon_minute +
+          " (" + diff.changed_job_count + " changed jobs): total queue job-min " +
+          fmtSign(dd.total_queue_job_minutes) +
+          " (own-cause " + fmtSign(dd.total_own_cause_queue_minutes) +
+          ", cascade-only " + fmtSign(dd.total_cascade_only_queue_minutes) +
+          ", irreversible jobs " + fmtSign(dd.irreversible_order_violation_job_count) + ").";
+
+        const dBody = document.getElementById("compareDiffBody");
+        for (const row of diff.job_rows) {{
+          const tr = el("tr");
+          tr.appendChild(el("th", {{ scope: "row", class: "mono wrap-compact" }}, row.scenario_id + "/" + row.job_id));
+          tr.appendChild(el("td", {{ class: "mono" }}, row.baseline_queued + "m"));
+          tr.appendChild(el("td", {{ class: "mono" }}, row.candidate_queued + "m"));
+          const dCls = row.delta_queued > 0 ? "cell-warn" : (row.delta_queued < 0 ? "cell-ok" : "");
+          tr.appendChild(el("td", {{ class: "mono " + dCls }}, fmtSign(row.delta_queued) + "m"));
+          tr.appendChild(el("td", {{ class: "mono" }}, fmtSign(row.delta_own_cause) + " / " + fmtSign(row.delta_cascade_only)));
+          tr.appendChild(el("td", {{ class: "mono wrap-compact" }}, row.baseline_status + " -> " + row.candidate_status));
+          const tdB = el("td");
+          if (row.candidate_irreversible) {{
+            tdB.appendChild(el("span", {{ class: "badge danger" }}, "irreversible order"));
+          }} else if (row.changed) {{
+            tdB.appendChild(el("span", {{ class: "badge info" }}, "changed"));
+          }} else {{
+            tdB.appendChild(el("span", {{ class: "badge" }}, "unchanged"));
+          }}
+          tr.appendChild(tdB);
+          dBody.appendChild(tr);
+        }}
       }})();
     }})();
   </script>

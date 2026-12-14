@@ -236,6 +236,129 @@ class ExplorerTests(unittest.TestCase):
             with self.subTest(marker=marker):
                 self.assertIn(marker, html)
 
+    def test_explorer_v3_sections_8_9_lifecycle_triage_and_diff(self):
+        html = INDEX_HTML.read_text(encoding="utf-8")
+        data = _extract_embedded_json(html)
+
+        # Section 8: queue_lifecycle.py embedded payload across all 4 canonical fixtures
+        ql = data["queue_lifecycle"]
+        self.assertEqual(ql["schema"], "synthetic-aerial-queue-lifecycle/1")
+        self.assertEqual(ql["fixture_count"], 4)
+        self.assertEqual(
+            [fx["id"] for fx in ql["fixtures"]],
+            ["handoffs-delayed", "handoffs-deps", "handoffs-base", "retrieval-chain"],
+        )
+        by_fid = {fx["id"]: fx for fx in ql["fixtures"]}
+        self.assertEqual(by_fid["handoffs-base"]["document_summary"]["steady_state_minute"], 58)
+        self.assertEqual(by_fid["handoffs-base"]["document_summary"]["total_queue_job_minutes"], 30)
+        self.assertEqual(by_fid["handoffs-deps"]["document_summary"]["steady_state_minute"], 55)
+        self.assertEqual(by_fid["handoffs-deps"]["document_summary"]["total_queue_job_minutes"], 24)
+        self.assertEqual(
+            by_fid["handoffs-deps"]["document_summary"]["total_cascade_only_queue_minutes"], 11
+        )
+        self.assertEqual(
+            by_fid["handoffs-deps"]["document_summary"]["irreversible_order_violation_job_count"], 1
+        )
+        self.assertEqual(by_fid["handoffs-delayed"]["document_summary"]["steady_state_minute"], 42)
+        self.assertEqual(by_fid["handoffs-delayed"]["document_summary"]["total_queue_job_minutes"], 21)
+        self.assertEqual(by_fid["retrieval-chain"]["document_summary"]["steady_state_minute"], 31)
+        self.assertEqual(by_fid["retrieval-chain"]["document_summary"]["total_queue_job_minutes"], 64)
+        for fx in ql["fixtures"]:
+            self.assertEqual(set(fx["sweeps"]), {"all_recorded", "delayed_only"})
+            for scope, sw in fx["sweeps"].items():
+                inv = sw["invariants_verified"]
+                self.assertIs(inv["monotonic_queue_workload"], True, (fx["id"], scope))
+                self.assertIs(inv["completion_and_delay_invariant"], True, (fx["id"], scope))
+                self.assertIs(inv["unconfirmed_never_fabricated"], True, (fx["id"], scope))
+                self.assertIs(inv["order_violation_irreversible"], True, (fx["id"], scope))
+
+        # Section 9: review_triage.py embedded cases, policy divergence, s007 parity & diff
+        rt = data["review_triage"]
+        self.assertEqual(rt["schema"], "synthetic-aerial-review-triage/1")
+        self.assertEqual(rt["compare_schema"], "synthetic-aerial-lifecycle-comparison/1")
+        self.assertEqual(
+            rt["policies"],
+            [
+                "audit_queue_order",
+                "root_cause_first",
+                "irreversible_first",
+                "oldest_entry_first",
+            ],
+        )
+        cases = {c["id"]: c for c in rt["cases"]}
+        self.assertEqual(
+            set(cases),
+            {"deps-tight", "s007-72h", "delayed-early", "delayed-post", "retrieval-partial"},
+        )
+
+        # Policy divergence on deps-tight [55, 75)
+        deps_pc = cases["deps-tight"]["policy_comparison"]
+        self.assertEqual(deps_pc["audit_queue_order"]["irreversible_untriaged_count"], 1)
+        self.assertEqual(deps_pc["irreversible_first"]["irreversible_triaged_count"], 1)
+        self.assertEqual(deps_pc["irreversible_first"]["irreversible_untriaged_count"], 0)
+        self.assertEqual(deps_pc["oldest_entry_first"]["irreversible_triaged_count"], 1)
+
+        # Exact settlement-007 72h carryover parity
+        s007_sim = cases["s007-72h"]["by_policy"]["audit_queue_order"]
+        self.assertEqual(s007_sim["summary"]["triaged_persistent_count"], 9)
+        self.assertEqual(s007_sim["summary"]["triaged_transient_churn_count"], 0)
+        self.assertEqual(s007_sim["summary"]["organically_cleared_without_triage_count"], 3)
+        self.assertEqual(s007_sim["summary"]["untriaged_persistent_count"], 0)
+        self.assertEqual(s007_sim["summary"]["total_triage_minutes"], 90)
+        self.assertEqual(s007_sim["summary"]["audit_auto_cleared_count"], 0)
+
+        # Avoidable transient churn contrast on delayed evidence
+        self.assertEqual(
+            cases["delayed-early"]["by_policy"]["audit_queue_order"]["summary"][
+                "triaged_transient_churn_count"
+            ],
+            2,
+        )
+        self.assertEqual(
+            cases["delayed-post"]["by_policy"]["audit_queue_order"]["summary"][
+                "total_triage_minutes"
+            ],
+            0,
+        )
+        self.assertEqual(
+            cases["delayed-post"]["by_policy"]["audit_queue_order"]["summary"][
+                "organically_cleared_without_triage_count"
+            ],
+            2,
+        )
+
+        # Differential comparison (handoffs.json -> handoffs-with-dependencies.json)
+        diff = rt["differential_example"]
+        self.assertEqual(diff["common_horizon_minute"], 58)
+        self.assertEqual(diff["changed_job_count"], 2)
+        self.assertEqual(
+            diff["document_deltas"]["deltas"]["irreversible_order_violation_job_count"], 1
+        )
+        self.assertGreater(
+            diff["document_deltas"]["deltas"]["total_cascade_only_queue_minutes"], 0
+        )
+
+        # HTML structure markers for Sections 8-9
+        for marker in (
+            'id="lifecycle"',
+            'id="lifecycleFixtureSelect"',
+            'id="lifecycleScenarioSelect"',
+            'id="latencyScopeButtons"',
+            'id="lifecycleDepthSvgFrame"',
+            'id="lifecycleJobsBody"',
+            'id="lifecycleRootCauseBody"',
+            'id="lifecycleSweepBody"',
+            'id="triage"',
+            'id="triageScenarioSelect"',
+            'id="triagePolicyButtons"',
+            'id="triageSvgFrame"',
+            'id="triagePolicyBody"',
+            'id="triageScheduleBody"',
+            'id="compareDiffBody"',
+        ):
+            with self.subTest(marker=marker):
+                self.assertIn(marker, html)
+
     def test_cli_check_detects_stale_missing_and_symlink_paths(self):
         with tempfile.TemporaryDirectory() as directory:
             tmp = Path(directory)

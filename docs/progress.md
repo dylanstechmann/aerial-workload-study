@@ -1,5 +1,22 @@
 # Progress log
 
+## 2026-12-14 — bounded S3 crew-review triage simulator, differential lifecycle comparator & offline Explorer v3 (`agy/review-triage-explorer-v3-001`)
+
+### Plan
+
+1. Create Wave 5 branch `agy/review-triage-explorer-v3-001` stacked on `agy/queue-lifecycle-analysis-001` (`ea2f55d`), keeping `origin/main` untouched and preserving all 83 frozen files (82 immutable files + `strict_inputs.py`, 65/65 JSONs) byte-identically.
+2. Add pure-stdlib `review_triage.py` (Python 3.9–3.13 compatible) built strictly on unmodified frozen `audit.py`, frozen `review_decision.py`, `queue_lifecycle.py`, `strict_inputs.py`, and `safe_outputs.py`, exposing `simulate` (strictly causal 4-policy bounded S3 crew-review shift triage with exact 4-way job & shift-minute conservation, avoidable transient churn detection, and zero `audit.py` auto-clearing), `compare` (shared-horizon differential log comparator satisfying exact identity and antisymmetry), and `check` (7-pin verification, `review_decision.py` cross-check, exact `settlement-007` 72h 3-day carryover parity, comparison algebra, and determinism).
+3. Upgrade `build_explorer.py` -> `docs/index.html` to Explorer v3 (9 sections) surfacing Wave 4's `queue_lifecycle.py` analytics (Section 8) and Wave 5's `review_triage.py` S3 triage & differential comparison (Section 9) with accessible responsive tables and non-overlapping inline SVGs, verified in offline Chromium 1247 across desktop (`1280x900`) and mobile (`390x844`) in light and dark modes.
+4. Wire `review_triage.py check` as the 13th CLI gate in `repo_integrity_audit.py` and in `.github/workflows/tests.yml`; add exhaustive tests in `tests/test_review_triage.py`, `test_explorer.py`, and `tests/test_repo_integrity_audit.py`; update `docs/review-triage.md`, `docs/repo-integrity-audit.md`, `AGENTS.md`, `README.md`, `docs/FRONTIER_VS_ESTABLISHED.md`, and `docs/progress.md`; verify across Python 3.9, 3.11, 3.12, and 3.13 plus Node `test_explorer` parity.
+
+### Result
+
+- Added `review_triage.py`, `docs/review-triage.md`, and `tests/test_review_triage.py`, wired `review_triage.py check` as the 13th CLI gate in `repo_integrity_audit.py` and in `.github/workflows/tests.yml`, upgraded `build_explorer.py` and regenerated `docs/index.html` (`297,556` bytes, `sha256=2fac325fa7cf96cfe0858f7afaf794ed9a3b0942aa8188659b074457bd1fc74b`), and synced `AGENTS.md`, `README.md`, `docs/repo-integrity-audit.md`, and `docs/FRONTIER_VS_ESTABLISHED.md`.
+- Adversarial hardening applied before commit: reconciled sweep-line `peak_active_untriaged_depth` exit boundaries (`min(triage_end_minute, clear_m)`) with `active_untriaged_at_shift_start`/`active_untriaged_at_shift_end` and added fail-closed `peak_bounds_consistent` + `settlement-007` zero-storm-overlap assertions; verified Graham's non-preemptive discrete scheduling anomaly (`R=6` vs `R=5` with a 1-minute transient blip) while enforcing provable append-shift monotonicity; eliminated redundant policy re-simulation inside `build_explorer.py`; and verified uniform output byte caps on both stdout and `--out`, Python 3.9 `>4300`-digit integer rejection, hardened host-path redaction, and isolated-repo tamper failure modes.
+- Verified in offline Chromium 1247 at `1280x900` and `390x844` across auto/light/dark themes: `0` console/page errors, `0` non-`file://` requests, `0` duplicate IDs or broken form labels, `0` SVG text overlaps or viewBox clips across every interactive state of all 9 sections, `0 px` viewport overflow on both viewports, and `0 px` horizontal overflow across all 16 data tables on desktop.
+- Verified **472/472 unit tests** (`unittest discover`), `py_compile`, `review_triage.py check` (`pins=7/7 | fixtures=4/4 | s007_parity=pass | compare=pass`), and `repo_integrity_audit.py check` (82/82 immutable files, 83/83 frozen files, 65/65 JSONs, 59/59 Python files 3.9 AST clean, 0 hygiene violations, 13/13 CLI gates) across Python `3.9.18`, `3.11.18`, `3.12.16`, and `3.13.18`, plus Node `v24.18.1` `test_explorer` parity (6/6 tests).
+- Agent-run; owner review pending. No authorization is claimed.
+
 ## 2026-12-13 — event-driven queue-lifecycle, cascade & receipt-latency analyzer + strict `audit.py` wrapper (`agy/queue-lifecycle-analysis-001`)
 
 ### Plan
