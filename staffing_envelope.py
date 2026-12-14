@@ -11,11 +11,11 @@ or ``docs/index.html``.
 Capabilities:
 1. **Parameterized staffing-envelope sweep (``sweep``):**
    Sweeps ``receipt_deltas x review_minutes x shift_starts x shift_durations x policies``
-   (strict ``MAX_GRID_CELLS = 512`` budget) over any valid
-   ``synthetic-aerial-handoffs/1`` log on a shared common horizon via unmodified
-   :func:`audit.validate_document`, :func:`audit.audit_document`,
-   :func:`queue_lifecycle.analyze_document`, and
-   :func:`review_triage.simulate_review_triage`. Computes exact per-scenario and
+   (strict ``MAX_GRID_CELLS = 512`` and ``MAX_SCENARIO_CELLS = 4096`` budgets)
+   over any valid ``synthetic-aerial-handoffs/1`` log on a shared common horizon
+   via unmodified :func:`audit.validate_document`, :func:`audit.audit_document`,
+   lightweight :func:`queue_lifecycle.analyze_scenario`, and
+   :mod:`review_triage` deterministic simulation. Computes exact per-scenario and
    document-wide counts, shift utilization ratio, exact ``max_triage_wait_minutes``
    from contiguous active queue spells, SLA feasibility, inverse capacity
    frontiers (``min_shift_duration_for_zero_carryover_by_start``,
@@ -80,6 +80,8 @@ MODULE_DIR = Path(__file__).resolve().parent
 REPO_ROOT = MODULE_DIR
 
 MAX_GRID_CELLS = 512
+MAX_SCENARIO_CELLS = 4096
+MIN_CELL_JSON_BYTES = 600
 MIN_REVIEW_MINUTES = 1
 MAX_REVIEW_MINUTES = 120
 DEFAULT_MAX_OUTPUT_BYTES = 2 * 1024 * 1024
@@ -311,9 +313,87 @@ def _shift_receipts_strict(
     try:
         return queue_lifecycle._apply_receipt_latency(doc, delta=delta, scope=scope)
     except queue_lifecycle.ValidationError as exc:
-        raise ValidationError(str(exc)) from exc
+        msg = str(exc)
+        msg = msg.replace("latency delta ", "receipt delta ")
+        msg = msg.replace(
+            "pass smaller --latency-deltas or --no-latency-sweep",
+            "pass smaller --receipt-deltas",
+        )
+        raise ValidationError(msg) from exc
     except (KeyError, TypeError, ValueError) as exc:
         raise ValidationError(str(exc)) from exc
+
+
+def _prepare_document_triage_context(
+    doc: dict[str, Any],
+    *,
+    horizon: int,
+) -> dict[str, Any]:
+    """Precompute lightweight O(N + E) lifecycle intervals, causal models, timeline, and horizon queues."""
+    horizon_audit_reports = audit.audit_document(doc, as_of=horizon)
+    audit_horizon_queues: dict[str, set[str]] = {
+        str(rep["scenario"]): set(rep["review_queue"]) for rep in horizon_audit_reports
+    }
+    causal_models: dict[str, Any] = {}
+    all_jobs: list[dict[str, Any]] = []
+    intervals_by_key: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    single_interval_ok = True
+
+    for scenario in doc["scenarios"]:
+        sc_id = str(scenario["id"])
+        causal_models[sc_id] = review_triage._ScenarioCausalModel(scenario)
+        sc_life = queue_lifecycle.analyze_scenario(
+            scenario,
+            horizon=horizon,
+            _include_transitions=False,
+            _include_transitive_dag=False,
+        )
+        for jl in sc_life["job_lifecycles"]:
+            intervals = list(jl["queued_intervals"])
+            jid = str(jl["job_id"])
+            key = (sc_id, jid)
+            intervals_by_key[key] = intervals
+            if len(intervals) > 1:
+                single_interval_ok = False
+                raise ValidationError(
+                    f"internal single-interval invariant violated for {sc_id}/{jid}"
+                )
+            ever_queued = len(intervals) == 1
+            q_start = int(intervals[0]["start_minute"]) if ever_queued else None
+            q_end = int(intervals[0]["end_minute"]) if ever_queued else None
+            all_jobs.append(
+                {
+                    "due_minute": int(jl["due_minute"]),
+                    "ever_queued": ever_queued,
+                    "final_cleared_minute": jl["final_cleared_minute"],
+                    "has_irreversible_order_violation": bool(
+                        jl["has_irreversible_order_violation"]
+                    ),
+                    "job_id": jid,
+                    "key": key,
+                    "q_end": q_end,
+                    "q_start": q_start,
+                    "remains_queued_at_horizon": bool(jl["remains_queued_at_horizon"]),
+                    "scenario_id": sc_id,
+                    "status_at_horizon": str(jl["status_at_horizon"]),
+                    "topological_depth": int(jl["topological_depth"]),
+                }
+            )
+
+    queued_items = [item for item in all_jobs if item["ever_queued"]]
+    timeline = review_triage._build_triage_timeline(
+        queued_items=queued_items,
+        causal_models=causal_models,
+        horizon=horizon,
+    )
+    return {
+        "all_jobs": all_jobs,
+        "audit_horizon_queues": audit_horizon_queues,
+        "causal_models": causal_models,
+        "intervals_by_key": intervals_by_key,
+        "single_interval_ok": single_interval_ok,
+        "timeline": timeline,
+    }
 
 
 def active_queue_entry_minute(
@@ -847,9 +927,16 @@ def sweep_document(
         raise ValidationError(str(exc)) from exc
 
     scenario_ids = [str(sc["id"]) for sc in doc["scenarios"]]
+    scenario_cell_count = grid_cell_count * len(scenario_ids)
+    if scenario_cell_count > MAX_SCENARIO_CELLS:
+        raise UsageError(
+            f"requested sweep has {scenario_cell_count} scenario cells "
+            f"({grid_cell_count} grid cells x {len(scenario_ids)} scenarios), "
+            f"exceeding MAX_SCENARIO_CELLS ({MAX_SCENARIO_CELLS})"
+        )
     if max_output_bytes is not None:
-        # Strict conservative lower bound: each cell record serializes to > 350 bytes.
-        min_est_bytes = grid_cell_count * (1 + len(scenario_ids)) * 300
+        # Strict conservative lower bound: each cell inside JSON arrays serializes to > 700 bytes.
+        min_est_bytes = grid_cell_count * (1 + len(scenario_ids)) * MIN_CELL_JSON_BYTES
         if min_est_bytes > max_output_bytes:
             raise OutputLimitError(
                 f"staffing envelope output exceeds the {max_output_bytes}-byte output limit "
@@ -865,7 +952,6 @@ def sweep_document(
 
     # Eagerly validate max receipt shift so >10080 fails closed before any heavy work.
     shifted_docs: dict[int, dict[str, Any]] = {}
-    shifted_shas: dict[int, tuple[str, int]] = {}
     max_delta = clean_deltas[-1]
     if max_delta > 0:
         max_shifted, _, _ = _shift_receipts_strict(doc, delta=max_delta, scope=receipt_scope)
@@ -873,13 +959,9 @@ def sweep_document(
     for delta in clean_deltas:
         if delta == 0:
             shifted_docs[0] = doc
-            shifted_shas[0] = (input_sha256, input_bytes)
-        else:
-            if delta not in shifted_docs:
-                s_doc, _, _ = _shift_receipts_strict(doc, delta=delta, scope=receipt_scope)
-                shifted_docs[delta] = s_doc
-            raw_s = canonical_json_bytes(shifted_docs[delta])
-            shifted_shas[delta] = (hashlib.sha256(raw_s).hexdigest(), len(raw_s))
+        elif delta not in shifted_docs:
+            s_doc, _, _ = _shift_receipts_strict(doc, delta=delta, scope=receipt_scope)
+            shifted_docs[delta] = s_doc
 
     max_steady_state = max(
         queue_lifecycle.compute_steady_state_minute(shifted_docs[d]) for d in clean_deltas
@@ -888,34 +970,14 @@ def sweep_document(
         clean_horizon if clean_horizon is not None else max(max_steady_state, max_shift_end)
     )
 
-    # Precompute unmodified queue_lifecycle intervals and audit.py horizon queues per receipt_delta.
-    intervals_by_delta: dict[int, dict[tuple[str, str], list[dict[str, Any]]]] = {}
-    audit_queues_by_delta: dict[int, dict[str, set[str]]] = {}
+    # Precompute lightweight O(N + E) context once per receipt_delta (no O(N^2) transitive DAG or per-cell disk I/O).
+    contexts_by_delta: dict[int, dict[str, Any]] = {}
     single_interval_ok = True
     for delta in clean_deltas:
-        s_doc = shifted_docs[delta]
-        s_sha, s_bytes = shifted_shas[delta]
-        life_rep = queue_lifecycle.analyze_document(
-            s_doc,
-            input_name=clean_name,
-            input_sha256=s_sha,
-            input_bytes=s_bytes,
-            horizon=resolved_horizon,
-            include_latency_sweep=False,
-        )
-        imap: dict[tuple[str, str], list[dict[str, Any]]] = {}
-        for sc_rep in life_rep["scenarios"]:
-            sc_id = str(sc_rep["scenario"])
-            for jl in sc_rep["job_lifecycles"]:
-                q_ivs = list(jl["queued_intervals"])
-                if len(q_ivs) > 1:
-                    single_interval_ok = False
-                imap[(sc_id, str(jl["job_id"]))] = q_ivs
-        intervals_by_delta[delta] = imap
-        h_audits = audit.audit_document(s_doc, as_of=resolved_horizon)
-        audit_queues_by_delta[delta] = {
-            str(rep["scenario"]): set(rep["review_queue"]) for rep in h_audits
-        }
+        ctx = _prepare_document_triage_context(shifted_docs[delta], horizon=resolved_horizon)
+        if not ctx["single_interval_ok"]:
+            single_interval_ok = False
+        contexts_by_delta[delta] = ctx
 
     doc_cells: list[dict[str, Any]] = []
     sc_cells_map: dict[str, list[dict[str, Any]]] = {sc_id: [] for sc_id in scenario_ids}
@@ -923,25 +985,34 @@ def sweep_document(
 
     for delta in clean_deltas:
         s_doc = shifted_docs[delta]
-        s_sha, s_bytes = shifted_shas[delta]
-        imap = intervals_by_delta[delta]
-        h_queues = audit_queues_by_delta[delta]
+        ctx = contexts_by_delta[delta]
+        all_jobs = ctx["all_jobs"]
+        causal_models = ctx["causal_models"]
+        timeline = ctx["timeline"]
+        imap = ctx["intervals_by_key"]
+        h_queues = ctx["audit_horizon_queues"]
         for rate in clean_rates:
             for start in clean_starts:
                 for dur in clean_durations:
-                    shift_spec = [("shift-01", start, start + dur)]
+                    clean_shifts = review_triage.normalize_shifts(
+                        [("shift-01", start, start + dur)]
+                    )
                     for pol in clean_policies:
-                        sim = review_triage.simulate_review_triage(
-                            s_doc,
-                            shifts=shift_spec,
-                            review_minutes_per_item=rate,
-                            policy=pol,
-                            horizon=resolved_horizon,
-                            include_policy_comparison=False,
-                            input_name=clean_name,
-                            input_sha256=s_sha,
-                            input_bytes=s_bytes,
-                        )
+                        try:
+                            sim = review_triage._run_single_policy_simulation(
+                                all_jobs=all_jobs,
+                                causal_models=causal_models,
+                                timeline=timeline,
+                                shifts=clean_shifts,
+                                review_minutes_per_item=rate,
+                                policy=pol,
+                                horizon=resolved_horizon,
+                                audit_horizon_queues=h_queues,
+                            )
+                        except review_triage.ValidationError as exc:
+                            raise ValidationError(str(exc)) from exc
+                        except review_triage.UsageError as exc:
+                            raise UsageError(str(exc)) from exc
                         outcomes = sim["job_outcomes"]
                         schedule = sim["triage_schedule"]
                         doc_cell = _build_cell_record(
@@ -959,12 +1030,22 @@ def sweep_document(
                         total_auto_cleared += int(doc_cell["audit_py_auto_cleared_count"])
                         doc_cells.append(doc_cell)
 
+                        # Partition outcomes and schedule by scenario in a single O(J) pass.
+                        outcomes_by_sc: dict[str, list[dict[str, Any]]] = {
+                            sc_id: [] for sc_id in scenario_ids
+                        }
+                        for row in outcomes:
+                            outcomes_by_sc[str(row["scenario_id"])].append(row)
+                        slots_by_sc: dict[str, list[dict[str, Any]]] = {
+                            sc_id: [] for sc_id in scenario_ids
+                        }
+                        for slot in schedule:
+                            slots_by_sc[str(slot["scenario_id"])].append(slot)
+
                         for sc_id in scenario_ids:
-                            sc_outcomes = [o for o in outcomes if o["scenario_id"] == sc_id]
-                            sc_slots = [s for s in schedule if s["scenario_id"] == sc_id]
                             sc_cell = _build_cell_record(
-                                outcomes=sc_outcomes,
-                                triage_slots=sc_slots,
+                                outcomes=outcomes_by_sc[sc_id],
+                                triage_slots=slots_by_sc[sc_id],
                                 audit_horizon_queues=h_queues,
                                 intervals_by_key=imap,
                                 receipt_delta=delta,
@@ -976,6 +1057,14 @@ def sweep_document(
                             )
                             total_auto_cleared += int(sc_cell["audit_py_auto_cleared_count"])
                             sc_cells_map[sc_id].append(sc_cell)
+
+        # Post-sweep non-mutation re-verification against unmodified audit.py.
+        post_queues = {
+            str(rep["scenario"]): set(rep["review_queue"])
+            for rep in audit.audit_document(s_doc, as_of=resolved_horizon)
+        }
+        if post_queues != h_queues:
+            raise ValidationError("post-sweep audit.py review queues drifted unexpectedly")
 
     doc_frontiers, doc_dominance, doc_rate_anomalies = _aggregate_frontiers_and_dominance(
         cells=doc_cells,
@@ -1050,6 +1139,7 @@ def sweep_document(
             "horizon_minute": resolved_horizon,
             "horizon_truncates_events": resolved_horizon < max_steady_state,
             "max_grid_cells": MAX_GRID_CELLS,
+            "max_scenario_cells": MAX_SCENARIO_CELLS,
             "max_steady_state_minute": max_steady_state,
             "policies": list(clean_policies),
             "receipt_deltas": list(clean_deltas),
@@ -1089,36 +1179,51 @@ def verify_wait_times_against_audit(
     horizon: int,
 ) -> list[str]:
     """Cross-verify ``active_queue_entry_minute`` and ``max_triage_wait_minutes`` minute-by-minute against ``audit.py``."""
+    clean_start = _validate_int_in_range(shift_start, "shift_start", 0, audit.MAX_MINUTE)
+    clean_dur = _validate_int_in_range(shift_duration, "shift_duration", 1, audit.MAX_MINUTE)
+    clean_rate = _validate_int_in_range(
+        review_minutes_per_item,
+        "review_minutes_per_item",
+        MIN_REVIEW_MINUTES,
+        MAX_REVIEW_MINUTES,
+    )
+    if not isinstance(policy, str) or policy not in review_triage.POLICIES:
+        raise UsageError(f"policy must be one of: {', '.join(review_triage.POLICIES)}")
+    clean_horizon = _validate_int_in_range(horizon, "horizon", 0, audit.MAX_MINUTE)
+    shift_end = clean_start + clean_dur
+    if shift_end > audit.MAX_MINUTE:
+        raise UsageError(
+            f"shift window [{clean_start}, {shift_end}) exceeds audit.MAX_MINUTE ({audit.MAX_MINUTE})"
+        )
+    if shift_end > clean_horizon:
+        raise UsageError(f"shift end_minute {shift_end} exceeds explicit horizon {clean_horizon}")
+
+    try:
+        audit.validate_document(doc)
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ValidationError(str(exc)) from exc
+
     errors: list[str] = []
-    sim = review_triage.simulate_review_triage(
-        doc,
-        shifts=[("shift-01", shift_start, shift_start + shift_duration)],
-        review_minutes_per_item=review_minutes_per_item,
+    ctx = _prepare_document_triage_context(doc, horizon=clean_horizon)
+    clean_shifts = review_triage.normalize_shifts([("shift-01", clean_start, shift_end)])
+    sim = review_triage._run_single_policy_simulation(
+        all_jobs=ctx["all_jobs"],
+        causal_models=ctx["causal_models"],
+        timeline=ctx["timeline"],
+        shifts=clean_shifts,
+        review_minutes_per_item=clean_rate,
         policy=policy,
-        horizon=horizon,
-        include_policy_comparison=False,
+        horizon=clean_horizon,
+        audit_horizon_queues=ctx["audit_horizon_queues"],
     )
-    raw_doc = canonical_json_bytes(doc)
-    life_rep = queue_lifecycle.analyze_document(
-        doc,
-        input_name="verify-wait.json",
-        input_sha256=hashlib.sha256(raw_doc).hexdigest(),
-        input_bytes=len(raw_doc),
-        horizon=horizon,
-        include_latency_sweep=False,
-    )
-    imap: dict[tuple[str, str], list[dict[str, Any]]] = {}
-    for sc_rep in life_rep["scenarios"]:
-        sc_id = str(sc_rep["scenario"])
-        for jl in sc_rep["job_lifecycles"]:
-            imap[(sc_id, str(jl["job_id"]))] = list(jl["queued_intervals"])
+    imap = ctx["intervals_by_key"]
 
     queues_by_min: list[dict[str, set[str]]] = [
         {
             str(rep["scenario"]): set(rep["review_queue"])
             for rep in audit.audit_document(doc, as_of=t)
         }
-        for t in range(0, horizon + 1)
+        for t in range(0, clean_horizon + 1)
     ]
 
     bf_waits: list[int] = []
@@ -1155,6 +1260,49 @@ def verify_wait_times_against_audit(
     return errors
 
 
+def _extract_s007_expected(s007_audit_doc: Any) -> dict[str, int]:
+    """Strictly validate and extract expected baseline integers from ``s007_audit_doc``."""
+    if not isinstance(s007_audit_doc, dict):
+        raise ValidationError("s007_audit_doc must be a JSON object")
+    section = s007_audit_doc.get("multiday_3day_storm_recovery_audit")
+    if not isinstance(section, dict):
+        raise ValidationError("s007_audit_doc missing multiday_3day_storm_recovery_audit object")
+    days = section.get("day_by_day_recovery")
+    if not isinstance(days, list) or len(days) < 3:
+        raise ValidationError("s007_audit_doc day_by_day_recovery must list at least 3 days")
+    for idx in range(3):
+        if not isinstance(days[idx], dict):
+            raise ValidationError(f"s007_audit_doc day_by_day_recovery[{idx}] must be an object")
+
+    def _req_int(mapping: dict[str, Any], key: str, label: str) -> int:
+        if key not in mapping:
+            raise ValidationError(f"s007_audit_doc missing {label}.{key}")
+        val = mapping[key]
+        if type(val) is not int or val < 0:
+            raise ValidationError(f"s007_audit_doc {label}.{key} must be a non-negative integer")
+        return val
+
+    return {
+        "d1_carryover_out": _req_int(days[0], "carryover_out_count", "day_by_day_recovery[0]"),
+        "d1_total_min": _req_int(days[0], "crew_review_minutes_total", "day_by_day_recovery[0]"),
+        "d2_carryover_out": _req_int(days[1], "carryover_out_count", "day_by_day_recovery[1]"),
+        "d2_total_min": _req_int(days[1], "crew_review_minutes_total", "day_by_day_recovery[1]"),
+        "d3_carryover_out": _req_int(days[2], "carryover_out_count", "day_by_day_recovery[2]"),
+        "d3_evening_min": _req_int(
+            days[2], "crew_review_minutes_evening", "day_by_day_recovery[2]"
+        ),
+        "d3_morning_min": _req_int(
+            days[2], "crew_review_minutes_morning", "day_by_day_recovery[2]"
+        ),
+        "peak_day_min": _req_int(
+            section, "peak_crew_review_minutes_per_day", "multiday_3day_storm_recovery_audit"
+        ),
+        "total_72h_min": _req_int(
+            section, "total_crew_review_minutes_72h", "multiday_3day_storm_recovery_audit"
+        ),
+    }
+
+
 def evaluate_settlement_007_envelope(
     handoffs_doc: dict[str, Any],
     s007_audit_doc: dict[str, Any],
@@ -1188,31 +1336,18 @@ def evaluate_settlement_007_envelope(
         audit.validate_document(handoffs_doc)
     except (KeyError, TypeError, ValueError) as exc:
         raise ValidationError(str(exc)) from exc
-    if not isinstance(s007_audit_doc, dict) or "multiday_3day_storm_recovery_audit" not in s007_audit_doc:
-        raise ValidationError("s007_audit_doc missing multiday_3day_storm_recovery_audit")
+    exp = _extract_s007_expected(s007_audit_doc)
+    try:
+        doc_72h, _ = s007_audit._build_72h_multiday_handoffs_document(handoffs_doc)
+        audit.validate_document(doc_72h)
+    except (KeyError, IndexError, TypeError, ValueError) as exc:
+        raise ValidationError(f"failed to construct settlement-007 72h document: {exc}") from exc
 
-    s007_expected = s007_audit_doc["multiday_3day_storm_recovery_audit"]
-    exp_days = s007_expected["day_by_day_recovery"]
-    doc_72h, _ = s007_audit._build_72h_multiday_handoffs_document(handoffs_doc)
-    raw_72h = canonical_json_bytes(doc_72h)
-    sha_72h = hashlib.sha256(raw_72h).hexdigest()
     horizon_72h = s007_audit.HORIZON_MINUTES
-
-    life_72h = queue_lifecycle.analyze_document(
-        doc_72h,
-        input_name="settlement-007-72h-replay.json",
-        input_sha256=sha_72h,
-        input_bytes=len(raw_72h),
-        horizon=horizon_72h,
-        include_latency_sweep=False,
-    )
-    imap_72h: dict[tuple[str, str], list[dict[str, Any]]] = {}
-    for sc_rep in life_72h["scenarios"]:
-        sc_id = str(sc_rep["scenario"])
-        for jl in sc_rep["job_lifecycles"]:
-            imap_72h[(sc_id, str(jl["job_id"]))] = list(jl["queued_intervals"])
-    h_audits_72h = audit.audit_document(doc_72h, as_of=horizon_72h)
-    h_queues_72h = {str(rep["scenario"]): set(rep["review_queue"]) for rep in h_audits_72h}
+    ctx_72h = _prepare_document_triage_context(doc_72h, horizon=horizon_72h)
+    imap_72h = ctx_72h["intervals_by_key"]
+    h_queues_72h = ctx_72h["audit_horizon_queues"]
+    baseline_shifts = review_triage.normalize_shifts(review_triage.S007_REVIEW_SHIFTS)
 
     def _storm_overlap(schedule: Sequence[dict[str, Any]]) -> int:
         return sum(
@@ -1230,16 +1365,15 @@ def evaluate_settlement_007_envelope(
     baseline_by_policy: dict[str, dict[str, Any]] = {}
     baseline_parity_ok = True
     for pol in clean_policies:
-        base_sim = review_triage.simulate_review_triage(
-            doc_72h,
-            shifts=review_triage.S007_REVIEW_SHIFTS,
+        base_sim = review_triage._run_single_policy_simulation(
+            all_jobs=ctx_72h["all_jobs"],
+            causal_models=ctx_72h["causal_models"],
+            timeline=ctx_72h["timeline"],
+            shifts=baseline_shifts,
             review_minutes_per_item=10,
             policy=pol,
             horizon=horizon_72h,
-            include_policy_comparison=False,
-            input_name="settlement-007-72h-replay.json",
-            input_sha256=sha_72h,
-            input_bytes=len(raw_72h),
+            audit_horizon_queues=h_queues_72h,
         )
         sh = {str(s["label"]): s for s in base_sim["shift_reports"]}
         d1_min = int(sh["d1-evening"]["triage_minutes"])
@@ -1258,17 +1392,16 @@ def evaluate_settlement_007_envelope(
             intervals_by_key=imap_72h,
         )
         pol_ok = (
-            d1_min == int(exp_days[0]["crew_review_minutes_total"])
-            and d2_min == int(exp_days[1]["crew_review_minutes_total"])
-            and d3_morn_min == int(exp_days[2]["crew_review_minutes_morning"])
-            and d3_eve_min == int(exp_days[2]["crew_review_minutes_evening"])
-            and d3_total == int(s007_expected["peak_crew_review_minutes_per_day"])
-            and d1_co == int(exp_days[0]["carryover_out_count"])
-            and d2_co == int(exp_days[1]["carryover_out_count"])
+            d1_min == exp["d1_total_min"]
+            and d2_min == exp["d2_total_min"]
+            and d3_morn_min == exp["d3_morning_min"]
+            and d3_eve_min == exp["d3_evening_min"]
+            and d3_total == exp["peak_day_min"]
+            and d1_co == exp["d1_carryover_out"]
+            and d2_co == exp["d2_carryover_out"]
             and d3_morn_co == 0
-            and d3_co == int(exp_days[2]["carryover_out_count"])
-            and int(base_sim["summary"]["total_triage_minutes"])
-            == int(s007_expected["total_crew_review_minutes_72h"])
+            and d3_co == exp["d3_carryover_out"]
+            and int(base_sim["summary"]["total_triage_minutes"]) == exp["total_72h_min"]
             and int(base_sim["summary"]["triaged_persistent_count"]) == 9
             and int(base_sim["summary"]["triaged_transient_churn_count"]) == 0
             and int(base_sim["summary"]["organically_cleared_without_triage_count"]) == 3
@@ -1318,18 +1451,19 @@ def evaluate_settlement_007_envelope(
     storm_overlap_total = 0
     for rate in clean_rates:
         for cap in clean_caps:
-            shifts = [(lbl, start, start + cap) for lbl, start in S007_EVENING_STARTS]
+            clean_shifts = review_triage.normalize_shifts(
+                [(lbl, start, start + cap) for lbl, start in S007_EVENING_STARTS]
+            )
             for pol in clean_policies:
-                sim = review_triage.simulate_review_triage(
-                    doc_72h,
-                    shifts=shifts,
+                sim = review_triage._run_single_policy_simulation(
+                    all_jobs=ctx_72h["all_jobs"],
+                    causal_models=ctx_72h["causal_models"],
+                    timeline=ctx_72h["timeline"],
+                    shifts=clean_shifts,
                     review_minutes_per_item=rate,
                     policy=pol,
                     horizon=horizon_72h,
-                    include_policy_comparison=False,
-                    input_name="settlement-007-72h-replay.json",
-                    input_sha256=sha_72h,
-                    input_bytes=len(raw_72h),
+                    audit_horizon_queues=h_queues_72h,
                 )
                 sh = {str(s["label"]): s for s in sim["shift_reports"]}
                 overlap = _storm_overlap(sim["triage_schedule"])
@@ -1746,6 +1880,7 @@ def evaluate_check(repo_root: Path | str | None = None) -> dict[str, Any]:
                             break
 
             # Verify settlement-007 72h recovery envelope & determinism.
+            s007_evaluated = False
             try:
                 s007_env1 = evaluate_settlement_007_envelope(
                     parsed_docs["handoffs.json"],
@@ -1759,6 +1894,7 @@ def evaluate_check(repo_root: Path | str | None = None) -> dict[str, Any]:
                         "examples/settlement-007/multiday-recovery-and-16orbit-leo-audit.json"
                     ],
                 )
+                s007_evaluated = True
                 if canonical_json_bytes(s007_env1) != canonical_json_bytes(s007_env2):
                     determinism_failures += 1
                     errors.append("settlement-007 72h envelope non-deterministic")
@@ -1767,13 +1903,26 @@ def evaluate_check(repo_root: Path | str | None = None) -> dict[str, Any]:
                     s007_failures += 1
                     errors.append("settlement-007 72h envelope invariants failed")
                 expected_caps = {5: 30, 10: 30, 15: 50, 20: 60}
+                observed_caps_by_rate_pol: dict[str, dict[str, int | None]] = {}
                 for f in s007_env1["frontiers"]:
                     rate = int(f["review_minutes_per_item"])
-                    if f["min_daily_capacity_for_zero_day2_and_day3_carryover"] != expected_caps[rate]:
+                    pol_name = str(f["policy"])
+                    obs_cap = f["min_daily_capacity_for_zero_day2_and_day3_carryover"]
+                    observed_caps_by_rate_pol.setdefault(str(rate), {})[pol_name] = obs_cap
+                    if obs_cap != expected_caps[rate]:
                         s007_failures += 1
                         errors.append(
-                            f"settlement-007 envelope min capacity mismatch at R={rate} ({f['policy']})"
+                            f"settlement-007 envelope min capacity mismatch at R={rate} ({pol_name})"
                         )
+                observed_min_caps: dict[str, Any] = {}
+                for rate_key, pol_map in sorted(
+                    observed_caps_by_rate_pol.items(), key=lambda kv: int(kv[0])
+                ):
+                    unique_vals = set(pol_map.values())
+                    if len(unique_vals) == 1:
+                        observed_min_caps[rate_key] = next(iter(unique_vals))
+                    else:
+                        observed_min_caps[rate_key] = dict(pol_map)
                 bp = s007_env1["baseline_parity"]
                 s007_summary = {
                     "all_policies_parity_verified": bp["all_policies_parity_verified"],
@@ -1787,34 +1936,55 @@ def evaluate_check(repo_root: Path | str | None = None) -> dict[str, Any]:
                     "baseline_max_triage_wait_minutes": bp["max_triage_wait_minutes"],
                     "baseline_total_review_minutes_72h": bp["total_review_minutes_72h"],
                     "cell_count": s007_env1["summary"]["cell_count"],
-                    "min_daily_capacity_by_review_rate": {
-                        str(r): expected_caps[r] for r in S007_ENVELOPE_REVIEW_MINUTES
-                    },
+                    "min_daily_capacity_by_review_rate": observed_min_caps,
                     "storm_overlap_total_minutes": s007_env1["summary"][
                         "storm_overlap_total_minutes"
                     ],
                 }
-            except (KeyError, TypeError, UsageError, ValidationError, ValueError) as exc:
+            except (IndexError, KeyError, TypeError, UsageError, ValidationError, ValueError) as exc:
                 s007_failures += 1
                 errors.append(f"settlement-007 72h envelope failed: {exc}")
 
+            all_fixtures_verified = len(reports_by_rel) == len(canonical_handoff_paths)
             checks["canonical_fixture_sweeps"] = (
-                CHECK_PASS if sweep_failures == 0 else CHECK_FAIL
+                CHECK_FAIL
+                if sweep_failures > 0
+                else (CHECK_PASS if all_fixtures_verified else CHECK_NOT_EVALUATED)
             )
             checks["policy_divergence_and_zero_churn_frontiers"] = (
-                CHECK_PASS if frontier_failures == 0 else CHECK_FAIL
+                CHECK_FAIL
+                if frontier_failures > 0
+                else (CHECK_PASS if all_fixtures_verified else CHECK_NOT_EVALUATED)
             )
             checks["receipt_latency_and_non_fabrication"] = (
-                CHECK_PASS if receipt_failures == 0 else CHECK_FAIL
+                CHECK_FAIL
+                if receipt_failures > 0
+                else (CHECK_PASS if all_fixtures_verified else CHECK_NOT_EVALUATED)
             )
             checks["wait_time_audit_brute_force_parity"] = (
-                CHECK_PASS if bf_wait_failures == 0 else CHECK_FAIL
+                CHECK_FAIL
+                if bf_wait_failures > 0
+                else (CHECK_PASS if all_fixtures_verified else CHECK_NOT_EVALUATED)
             )
             checks["settlement_007_72h_envelope"] = (
-                CHECK_PASS if s007_failures == 0 else CHECK_FAIL
+                CHECK_FAIL
+                if s007_failures > 0
+                else (CHECK_PASS if s007_evaluated else CHECK_NOT_EVALUATED)
             )
-            checks["determinism"] = CHECK_PASS if determinism_failures == 0 else CHECK_FAIL
-            checks["safety_invariants"] = CHECK_PASS if safety_failures == 0 else CHECK_FAIL
+            checks["determinism"] = (
+                CHECK_FAIL
+                if determinism_failures > 0
+                else (
+                    CHECK_PASS
+                    if (all_fixtures_verified and s007_evaluated)
+                    else CHECK_NOT_EVALUATED
+                )
+            )
+            checks["safety_invariants"] = (
+                CHECK_FAIL
+                if safety_failures > 0
+                else (CHECK_PASS if all_fixtures_verified else CHECK_NOT_EVALUATED)
+            )
 
     checks["no_symlink_parent"] = (
         CHECK_FAIL
@@ -1955,6 +2125,7 @@ def _cmd_sweep(args: argparse.Namespace) -> int:
             sla_max_wait=sla_max_wait,
             policies=policies,
             horizon=horizon,
+            receipt_scope=args.receipt_scope,
             input_name=Path(os.fspath(args.log)).name,
             input_sha256=digest,
             input_bytes=len(raw),
@@ -2052,15 +2223,17 @@ def _cmd_check(args: argparse.Namespace) -> int:
         stream = sys.stdout if report["valid"] else sys.stderr
         s = report["summary"]
         s007_status = report["checks"]["settlement_007_72h_envelope"]
-        frontier_status = (
-            CHECK_PASS
-            if (
-                report["checks"]["policy_divergence_and_zero_churn_frontiers"] == CHECK_PASS
-                and report["checks"]["receipt_latency_and_non_fabrication"] == CHECK_PASS
-                and report["checks"]["wait_time_audit_brute_force_parity"] == CHECK_PASS
-            )
-            else CHECK_FAIL
+        frontier_checks = (
+            report["checks"]["policy_divergence_and_zero_churn_frontiers"],
+            report["checks"]["receipt_latency_and_non_fabrication"],
+            report["checks"]["wait_time_audit_brute_force_parity"],
         )
+        if any(c == CHECK_FAIL for c in frontier_checks):
+            frontier_status = CHECK_FAIL
+        elif all(c == CHECK_PASS for c in frontier_checks):
+            frontier_status = CHECK_PASS
+        else:
+            frontier_status = CHECK_NOT_EVALUATED
         print(
             f"{status}: staffing-envelope check | "
             f"pins={s['pin_verified_count']}/{s['pin_count']} | "
@@ -2105,6 +2278,16 @@ def build_parser() -> argparse.ArgumentParser:
         "--receipt-deltas",
         default=None,
         help="Optional comma-separated unique additive receipt-latency deltas in 0..10080 (default: 0).",
+    )
+    p_sweep.add_argument(
+        "--receipt-scope",
+        choices=queue_lifecycle.LATENCY_SCOPES,
+        default=queue_lifecycle.LATENCY_SCOPE_ALL_RECORDED,
+        help=(
+            "Which confirmed handoffs receive additive receipt-delta shifts "
+            "(all_recorded shifts omitted evidence_minute from completed_minute; "
+            "delayed_only shifts only explicit evidence_minute; default: all_recorded)."
+        ),
     )
     p_sweep.add_argument(
         "--sla-max-wait",

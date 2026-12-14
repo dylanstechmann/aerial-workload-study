@@ -30,16 +30,22 @@ and a pure-stdlib programmatic API:
      `0..10080`, `shift_durations` in `1..10080` with
      `shift_start + shift_duration <= 10080` and `<= horizon`, `review_minutes`
      in `1..120`, `receipt_deltas` in `0..10080`, optional `sla_max_wait` in
-     `0..10080`, `policies` subset of `review_triage.POLICIES`), a strict
-     **`MAX_GRID_CELLS = 512`** budget enforced before execution, early
-     non-creating `--out` preflight via
+     `0..10080`, `policies` subset of `review_triage.POLICIES`, and
+     `--receipt-scope` in `{all_recorded, delayed_only}`), strict
+     **`MAX_GRID_CELLS = 512`** and **`MAX_SCENARIO_CELLS = 4096`** budgets
+     enforced before execution, early non-creating `--out` preflight via
      `safe_outputs.preflight_exclusive_target()`, shared `cli_hygiene.py`
      host-path redaction and input-name validation, and uniform
-     `--max-output-bytes` enforcement before both stdout and `--out`.
+     `--max-output-bytes` enforcement (plus an early `600`-byte/cell lower-bound
+     guard) before both stdout and `--out`.
    - Receipt-latency shifting delegates to unmodified `queue_lifecycle.py`
      semantics: failing closed (`ValidationError`, exit `1`) rather than
      clamping if any shifted `evidence_minute > 10080`, and never fabricating
-     receipts for `evidence_recorded: false` handoffs.
+     receipts for `evidence_recorded: false` handoffs. Under the default
+     `--receipt-scope all_recorded`, confirmed handoffs (`evidence_recorded: true`)
+     with an omitted `evidence_minute` are shifted from `completed_minute` to
+     `completed_minute + delta`; under `--receipt-scope delayed_only`, only
+     confirmed handoffs carrying an explicit `evidence_minute` are shifted.
    - Certifies `audit_py_auto_cleared_count == 0` (verified directly against
      unmodified `audit.audit_document()`) and exact 4-way job conservation
      (`triaged_persistent + triaged_transient_churn + untriaged_persistent +
@@ -64,13 +70,15 @@ and a pure-stdlib programmatic API:
      - `min_shift_duration_for_sla_by_start` (when `--sla-max-wait` is given)
      - `earliest_zero_churn_shift_start` and
        `earliest_zero_churn_min_shift_duration`
-     - `graham_anomalies`: exact `(shift_start, dur_small, dur_large)` pairs
-       where a strictly longer shift strictly worsens
+     - `graham_anomalies`: adjacent swept duration pairs `(shift_start, dur_small, dur_large)`
+       where a strictly longer swept shift strictly worsens
        `untriaged_persistent_count`, `triaged_transient_churn_count`, or
-       `max_triage_wait_minutes`, complemented by
-       `review_rate_graham_anomalies` where a strictly faster reviewer
-       (`review_minutes_small < review_minutes_large`) strictly worsens metrics
-       amid transient arrivals.
+       `max_triage_wait_minutes` (adjacent comparison is complete because all
+       three metrics are totally ordered and keeps output `O(cells)`),
+       complemented by `review_rate_graham_anomalies` comparing adjacent swept
+       review rates (`review_minutes_small < review_minutes_large`) where a
+       strictly faster reviewer strictly worsens metrics amid transient
+       arrivals.
    - Aggregates **policy dominance** (`policy_divergence_cells`) whenever swept
      policies disagree on `untriaged_persistent_count`,
      `triaged_transient_churn_count`, or `max_triage_wait_minutes`, naming the
@@ -87,7 +95,9 @@ and a pure-stdlib programmatic API:
      evening shift capacities (`30, 40, 50, 60, 70, 80 min/day` starting at
      `D1 19:30`, `D2 19:30`, `D3 19:30`) across all 4 policies (`96` cells,
      `0` storm overlap, `0` auto-cleared), reporting exact minimum daily
-     capacities eliminating Day-2 & Day-3 carryover.
+     capacities on the swept `10`-min-step grid eliminating Day-2 & Day-3
+     carryover (`30 / 30 / 50 / 60 min/day`, versus the continuous 3-item/day
+     threshold `15 / 30 / 45 / 60 min/day`).
 3. **`check` (`synthetic-aerial-staffing-envelope-check/1`):**
    - Verifies 7 pinned files (`audit.py`, `review_decision.py`, all 4 canonical
      handoff fixtures, and
@@ -97,7 +107,7 @@ and a pure-stdlib programmatic API:
      minute-by-minute wait-time parity directly against `audit.audit_document()`,
      certifies zero auto-clearing, exact 4-way conservation, byte-exact
      determinism, and fail-closed safety invariants. Wired as the **14th CLI
-     gate** (`staffing_envelope`) in `repo_integrity_audit.py` and in
+     gate** (`staffing-envelope`) in `repo_integrity_audit.py` and in
      `.github/workflows/tests.yml`.
 
 ## Canonical empirical findings
@@ -108,7 +118,7 @@ and a pure-stdlib programmatic API:
 | `handoffs-with-dependencies.json` | `starts=55`, `durs=20,30`, `R=10`, `sla=20` | Policy divergence on both `[55, 75)` (scenario carryover split) and `[55, 85)` (`max_triage_wait_minutes = 20` and `sla_satisfied = true` under `irreversible_first`/`oldest_entry_first` vs `29` and `sla_satisfied = false` under `audit_queue_order`/`root_cause_first`) |
 | `handoffs-with-delayed-evidence.json` | `starts=30,42,52`, `durs=10,20`, `R=10`, `deltas=0,10` | Early shift `[30, 40)` -> `[30, 50)` exhibits duration-extension Graham anomaly `(30, 10, 20)` worsening churn (`1->2`) and max wait (`2->5`); post-receipt `earliest_zero_churn_shift_start` shifts cleanly from `42` (`delta=0`) to `52` (`delta=10`) |
 | `examples/multi-job-retrieval-handoffs.json` | `starts=15,31`, `durs=20,40`, `R=10`, `deltas=0,10`, `sla=20` | `100%` invariant under `delta=+10` (all 4 jobs have `evidence_recorded: false`, zero fabricated receipts); early start `15` satisfies `sla=20` (`wait=14`) whereas steady-state start `31` violates it (`wait=30`) |
-| `settlement-007` 72h recovery envelope | `R=5,10,15,20` × `C=30,40,50,60,70,80 min/d` × 4 policies | Baseline 4-shift parity verified (`30/10/50 min/d`, `90 min`, `2` Day-2 carryover, `1184 min` max wait); uniform storm-free daily capacities eliminating Day-2 & Day-3 carryover are **`30 / 30 / 50 / 60 min/day`** for `R = 5 / 10 / 15 / 20 min/item`, slashing `R=10` max wait by `740 min` (`1184 -> 444 min`) with `0` storm overlap and `0` auto-cleared |
+| `settlement-007` 72h recovery envelope | `R=5,10,15,20` × `C=30,40,50,60,70,80 min/d` × 4 policies | Baseline 4-shift parity verified (`30/10/50 min/d`, `90 min`, `2` Day-2 carryover, `1184 min` max wait); uniform storm-free daily capacities on the swept `30..80 min/day` (`10`-min step) grid eliminating Day-2 & Day-3 carryover are **`30 / 30 / 50 / 60 min/day`** for `R = 5 / 10 / 15 / 20 min/item` (continuous 3-item/day minimum: `15 / 30 / 45 / 60 min/day`), slashing `R=10` max wait by `740 min` (`1184 -> 444 min`) with `0` storm overlap and `0` auto-cleared |
 
 ## CLI usage & exit codes
 
@@ -128,9 +138,10 @@ python3 -B staffing_envelope.py check --json --out /tmp/staffing-envelope-check.
   - `1`: validation, schema, JSON parse, SHA-256 mismatch, receipt shift above
     `audit.MAX_MINUTE = 10080`, or `check` drift/failure (`VALIDATION_ERROR` /
     `FAIL`).
-  - `2`: invalid CLI usage / CSV tokens / bounds / `> 512` grid cells / invalid
-    `--repo-root` (`USAGE_ERROR`), unsafe input I/O (`UNSAFE_IO`), or output
-    exceeding byte limits / unusable `--out` destination (`REPORT_WRITE_FAILED`).
+  - `2`: invalid CLI usage / CSV tokens / bounds / `> 512` grid cells / `> 4096`
+    scenario cells / invalid `--repo-root` (`USAGE_ERROR`), unsafe input I/O
+    (`UNSAFE_IO`), or output exceeding byte limits / unusable `--out`
+    destination (`REPORT_WRITE_FAILED`).
 
 ## Non-claims
 

@@ -461,12 +461,17 @@ any of the 83 frozen files, 65/65 JSON files, or `docs/index.html`:
   - `sweep` sweeps
     `receipt_deltas x review_minutes x shift_starts x shift_durations x policies`
     on a shared common horizon with strict non-bool int and unique-sorted range
-    validation, strict `MAX_GRID_CELLS = 512` budget before work, early
-    `safe_outputs.preflight_exclusive_target()` for `--out`, uniform
-    `--max-output-bytes` checks before both stdout and `--out`, fail-closed
-    receipt shifting (`> 10080` rejected rather than clamped, zero fabricated
-    receipts for `evidence_recorded: false`), and per-cell certification of
-    `audit_py_auto_cleared_count == 0` and exact 4-way job conservation.
+    validation, `--receipt-scope` (`all_recorded` default shifting omitted
+    `evidence_minute` from `completed_minute` to `completed_minute + delta`, or
+    `delayed_only`), strict `MAX_GRID_CELLS = 512` and
+    `MAX_SCENARIO_CELLS = 4096` budgets before work, lightweight per-scenario
+    `O(N + E)` precomputation per `receipt_delta` (no `O(N^2)` transitive DAG),
+    early `safe_outputs.preflight_exclusive_target()` for `--out`, uniform
+    `--max-output-bytes` checks (with `600`-byte/cell early guard) before both
+    stdout and `--out`, fail-closed receipt shifting (`> 10080` rejected rather
+    than clamped, zero fabricated receipts for `evidence_recorded: false`), and
+    per-cell certification of `audit_py_auto_cleared_count == 0` and exact
+    4-way job conservation.
   - Computes exact `max_triage_wait_minutes` from `active_queue_entry_minute()`
     (current contiguous active queue spell start; `0` when 0 triaged and 0
     persistent untriaged; `null` / SLA-infeasible whenever
@@ -478,8 +483,9 @@ any of the 83 frozen files, 65/65 JSON files, or `docs/index.html`:
     (`min_shift_duration_for_zero_carryover_by_start`,
     `min_shift_duration_for_sla_by_start`, `earliest_zero_churn_shift_start` +
     minimum duration), `policy_divergence_cells` with best-policy sets, and
-    discrete non-preemptive scheduling anomalies (duration-extension
-    `graham_anomalies` and faster-reviewer `review_rate_graham_anomalies`).
+    discrete non-preemptive scheduling anomalies comparing adjacent swept grid
+    points (duration-extension `graham_anomalies` and faster-reviewer
+    `review_rate_graham_anomalies`).
   - Canonical findings: `+10 min` receipt latency on `handoffs.json` exposes a
     3-metric policy dominance cell at `[58, 88)` where `irreversible_first`
     prioritizes `overdue` `parcel-03` while `bw-009` clears organically at
@@ -498,17 +504,19 @@ any of the 83 frozen files, 65/65 JSON files, or `docs/index.html`:
     at `10 min/item` (`30 / 10 / 50 min/d`, `90 min` total, `2` Day-2
     carryover, `1184 min` max wait, `0` storm overlap, `0` auto-cleared) and
     sweeps `review_minutes` (`5, 10, 15, 20`) × uniform storm-free daily
-    capacities (`30..80 min/day`) across all 4 policies (`96` cells, `0` storm
-    overlap, `0` auto-cleared), establishing exact minimum daily capacities
-    eliminating Day-2 & Day-3 carryover at **`30 / 30 / 50 / 60 min/day`**
-    (slashing `R=10` max wait from `1184 -> 444 min`).
+    capacities (`30..80 min/day`, `10`-min step) across all 4 policies (`96`
+    cells, `0` storm overlap, `0` auto-cleared), establishing exact minimum
+    daily capacities on the swept grid eliminating Day-2 & Day-3 carryover at
+    **`30 / 30 / 50 / 60 min/day`** (continuous 3-item/day minimum:
+    `15 / 30 / 45 / 60 min/day`; slashing `R=10` max wait from
+    `1184 -> 444 min`).
   - `check` verifies all 7 pinned files, canonical sweeps across all 4 handoff
     fixtures, minute-by-minute wait-time brute-force parity, `settlement-007`
     72h envelope parity, byte-exact determinism, and fail-closed safety flags;
-    wired as the **14th CLI gate** (`staffing_envelope`) in
+    wired as the **14th CLI gate** (`staffing-envelope`) in
     `repo_integrity_audit.py` and in `.github/workflows/tests.yml`.
 - Full verification across Python `3.9.18`, `3.11.18`, `3.12.16`, and `3.13.18`
-  passed **517/517 unit tests** (`unittest discover`), `py_compile`,
+  passed **522/522 unit tests** (`unittest discover`), `py_compile`,
   `build_explorer.py --check`, `staffing_envelope.py check`
   (`pins=7/7 | fixtures=4/4 | s007_envelope=pass | frontiers=pass`), and
   `repo_integrity_audit.py check` (82/82 immutable files, 83/83 frozen files,

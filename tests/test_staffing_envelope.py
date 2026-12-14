@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -19,7 +20,6 @@ import staffing_envelope as se
 
 
 ROOT = Path(__file__).resolve().parent.parent
-HOST_MARKER = "/" + "workspace/"
 
 
 def _load_fixture(rel_path: str) -> tuple[dict, bytes, str]:
@@ -528,6 +528,271 @@ class ValidationBudgetAndReceiptTests(unittest.TestCase):
         self.assertEqual(rep_512["parameters"]["grid_cell_count"], 512)
         self.assertEqual(rep_512["summary"]["grid_cell_count"], 512)
 
+    def test_scenario_cell_cap_4096_and_tightened_600_byte_early_guard(self):
+        # 10 scenarios x 500 grid cells = 5000 scenario cells > MAX_SCENARIO_CELLS (4096) -> UsageError!
+        ten_scenarios = [
+            {
+                "id": f"sc-{idx:02d}",
+                "jobs": [{"id": "j1", "ready_minute": 0, "due_minute": 10}],
+                "handoffs": [{"job_id": "j1", "completed_minute": 5, "evidence_recorded": True}],
+            }
+            for idx in range(10)
+        ]
+        multi_doc = {"schema": audit.SCHEMA_ID, "scenarios": ten_scenarios}
+        self.assertEqual(se.MAX_SCENARIO_CELLS, 4096)
+        with self.assertRaises(se.UsageError) as ctx:
+            se.sweep_document(
+                multi_doc,
+                shift_starts=list(range(10, 35)),  # 25
+                shift_durations=[5, 6, 7, 8, 9],   # 5
+                review_minutes=[5],                # 1
+                receipt_deltas=[0],                # 1
+                policies=list(rt.POLICIES),        # 4 -> 500 grid cells * 10 = 5000 > 4096
+            )
+        self.assertIn("MAX_SCENARIO_CELLS", str(ctx.exception))
+
+        # Tightened 600-byte/cell early guard fires BEFORE running simulations when budget is 500 bytes/cell.
+        one_sc_doc = {"schema": audit.SCHEMA_ID, "scenarios": [ten_scenarios[0]]}
+        # 2 grid cells * (1 doc + 1 sc) * 600 = 2400 bytes > 2000 bytes (would have missed old 300-byte guard = 1200!)
+        with mock.patch(
+            "review_triage._run_single_policy_simulation",
+            side_effect=AssertionError("should fail early byte guard before simulating"),
+        ):
+            with self.assertRaises(se.OutputLimitError):
+                se.sweep_document(
+                    one_sc_doc,
+                    shift_starts=[0, 10],
+                    shift_durations=[5],
+                    review_minutes=[5],
+                    policies=[rt.POLICY_AUDIT_QUEUE_ORDER],
+                    max_output_bytes=2000,
+                )
+
+    def test_500_job_linear_dependency_chain_completes_rapidly_without_quadratic_blowup(self):
+        # 500-job linear chain j000 <- j001 <- ... <- j499: O(N^2) transitive closure would be ~125k entries.
+        n = 500
+        jobs = []
+        handoffs = []
+        for idx in range(n):
+            j: dict = {"id": f"j{idx:03d}", "ready_minute": 0, "due_minute": 100}
+            if idx > 0:
+                j["depends_on"] = [f"j{idx - 1:03d}"]
+            jobs.append(j)
+            handoffs.append(
+                {
+                    "job_id": f"j{idx:03d}",
+                    "completed_minute": 10,
+                    "evidence_recorded": (idx != 0),
+                }
+            )
+        chain_doc = {
+            "schema": audit.SCHEMA_ID,
+            "scenarios": [{"id": "chain-500", "jobs": jobs, "handoffs": handoffs}],
+        }
+        t0 = time.monotonic()
+        rep = se.sweep_document(
+            chain_doc,
+            shift_starts=[20],
+            shift_durations=[20, 40],
+            review_minutes=[10],
+            policies=[rt.POLICY_AUDIT_QUEUE_ORDER, rt.POLICY_ROOT_CAUSE_FIRST],
+        )
+        elapsed = time.monotonic() - t0
+        self.assertLess(elapsed, 15.0, f"500-job chain sweep took {elapsed:.2f}s")
+        self.assertEqual(rep["summary"]["audit_py_auto_cleared_total"], 0)
+        self.assertIs(rep["invariants"]["all_cells_four_way_job_conservation_exact"], True)
+        # j000 unconfirmed cascades to j001 (direct dependent only -> 2 persistent queued jobs).
+        cells = {
+            (c["shift_duration"], c["policy"]): c for c in rep["scenarios"][0]["cells"]
+        }
+        self.assertEqual(cells[(20, rt.POLICY_AUDIT_QUEUE_ORDER)]["triaged_persistent_count"], 2)
+        self.assertEqual(cells[(20, rt.POLICY_AUDIT_QUEUE_ORDER)]["untriaged_persistent_count"], 0)
+        self.assertEqual(cells[(20, rt.POLICY_ROOT_CAUSE_FIRST)]["triaged_persistent_count"], 2)
+
+    def test_receipt_scope_delayed_only_nonzero_deltas_truncated_horizon_and_error_wording(self):
+        # 1. Receipt > 10080 error mentions --receipt-deltas (NOT --latency-deltas / --no-latency-sweep).
+        overflow_doc = {
+            "schema": audit.SCHEMA_ID,
+            "scenarios": [
+                {
+                    "id": "overflow",
+                    "jobs": [{"id": "j1", "ready_minute": 0, "due_minute": 10080}],
+                    "handoffs": [
+                        {"job_id": "j1", "completed_minute": 10075, "evidence_recorded": True}
+                    ],
+                }
+            ],
+        }
+        with self.assertRaises(se.ValidationError) as ctx:
+            se.sweep_document(
+                overflow_doc,
+                shift_starts=[0],
+                shift_durations=[10],
+                review_minutes=[10],
+                receipt_deltas=[10],
+                policies=[rt.POLICY_AUDIT_QUEUE_ORDER],
+            )
+        msg = str(ctx.exception)
+        self.assertIn("--receipt-deltas", msg)
+        self.assertNotIn("--latency-deltas", msg)
+        self.assertNotIn("--no-latency-sweep", msg)
+
+        # 2. receipt_scope="delayed_only" vs "all_recorded" on handoffs-with-delayed-evidence.json,
+        # plus receipt_deltas omitting 0 ([10]) and explicit truncated horizon (horizon=40 < steady_state=52).
+        doc, raw, sha = _load_fixture("handoffs-with-delayed-evidence.json")
+        # In handoffs-with-delayed-evidence.json:
+        #   depot-transfer: completed=28, evidence_minute=42 (explicit delayed)
+        #   recipient-delivery: completed=35, evidence_recorded=true (no explicit evidence_minute)
+        # With delta=10, shift [42, 52):
+        #   all_recorded shifts depot-transfer 42->52 AND recipient-delivery 35->45 (both queued at 42).
+        #   delayed_only shifts ONLY depot-transfer 42->52 (recipient-delivery still confirmed at 35,
+        #   though cascade-queued via depot-transfer until 52!).
+        # Test on handoffs.json where bw-009 has NO explicit evidence_minute:
+        #   all_recorded +10 shifts bw-009 49->59 (so start=58 incurs churn=1 under audit_queue_order);
+        #   delayed_only +10 leaves bw-009 at 49 (so start=58 incurs churn=0!).
+        h_doc, h_raw, h_sha = _load_fixture("handoffs.json")
+        rep_all = se.sweep_document(
+            h_doc,
+            shift_starts=[58],
+            shift_durations=[30],
+            review_minutes=[10],
+            receipt_deltas=[10],
+            receipt_scope="all_recorded",
+            policies=[rt.POLICY_AUDIT_QUEUE_ORDER],
+            input_name="handoffs.json",
+            input_sha256=h_sha,
+            input_bytes=len(h_raw),
+        )
+        rep_del = se.sweep_document(
+            h_doc,
+            shift_starts=[58],
+            shift_durations=[30],
+            review_minutes=[10],
+            receipt_deltas=[10],
+            receipt_scope="delayed_only",
+            policies=[rt.POLICY_AUDIT_QUEUE_ORDER],
+            input_name="handoffs.json",
+            input_sha256=h_sha,
+            input_bytes=len(h_raw),
+        )
+        self.assertEqual(rep_all["parameters"]["receipt_deltas"], [10])
+        self.assertEqual(rep_all["parameters"]["receipt_scope"], "all_recorded")
+        self.assertEqual(rep_del["parameters"]["receipt_scope"], "delayed_only")
+        self.assertEqual(rep_all["document"]["cells"][0]["triaged_transient_churn_count"], 1)
+        self.assertEqual(rep_del["document"]["cells"][0]["triaged_transient_churn_count"], 0)
+
+        # CLI --receipt-scope delayed_only produces identical report.
+        proc = subprocess.run(
+            [
+                sys.executable,
+                "-B",
+                "staffing_envelope.py",
+                "sweep",
+                "handoffs.json",
+                "--shift-starts",
+                "58",
+                "--shift-durations",
+                "30",
+                "--review-minutes",
+                "10",
+                "--receipt-deltas",
+                "10",
+                "--receipt-scope",
+                "delayed_only",
+                "--policies",
+                "audit_queue_order",
+            ],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        cli_parsed = json.loads(proc.stdout)
+        self.assertEqual(cli_parsed["parameters"]["receipt_scope"], "delayed_only")
+        self.assertEqual(cli_parsed["document"]["cells"][0]["triaged_transient_churn_count"], 0)
+
+        # 3. Truncated explicit horizon (horizon=40 < steady_state=42 on delayed-evidence):
+        # At horizon=40, depot-transfer & recipient-delivery have NOT cleared yet -> persistent at horizon=40!
+        rep_trunc = se.sweep_document(
+            doc,
+            shift_starts=[30],
+            shift_durations=[10],
+            review_minutes=[10],
+            receipt_deltas=[0],
+            horizon=40,
+            policies=[rt.POLICY_AUDIT_QUEUE_ORDER],
+            input_name="handoffs-with-delayed-evidence.json",
+            input_sha256=sha,
+            input_bytes=len(raw),
+        )
+        self.assertIs(rep_trunc["parameters"]["horizon_truncates_events"], True)
+        self.assertEqual(rep_trunc["parameters"]["horizon_minute"], 40)
+        self.assertEqual(rep_trunc["document"]["cells"][0]["triaged_persistent_count"], 1)
+        self.assertEqual(rep_trunc["document"]["cells"][0]["untriaged_persistent_count"], 1)
+        self.assertIsNone(rep_trunc["document"]["cells"][0]["max_triage_wait_minutes"])
+
+    def test_verify_wait_times_and_settlement_007_programmatic_validation(self):
+        doc, _, _ = _load_fixture("handoffs-with-delayed-evidence.json")
+        # Bool and out-of-range arguments rejected with UsageError at entry of verify_wait_times_against_audit.
+        bad_verify_calls = [
+            dict(shift_start=True, shift_duration=10, review_minutes_per_item=10, policy=rt.POLICY_AUDIT_QUEUE_ORDER, horizon=50),
+            dict(shift_start=30, shift_duration=True, review_minutes_per_item=10, policy=rt.POLICY_AUDIT_QUEUE_ORDER, horizon=50),
+            dict(shift_start=30, shift_duration=10, review_minutes_per_item=True, policy=rt.POLICY_AUDIT_QUEUE_ORDER, horizon=50),
+            dict(shift_start=30, shift_duration=10, review_minutes_per_item=10, policy="bogus", horizon=50),
+            dict(shift_start=30, shift_duration=10, review_minutes_per_item=10, policy=rt.POLICY_AUDIT_QUEUE_ORDER, horizon=True),
+            dict(shift_start=30, shift_duration=30, review_minutes_per_item=10, policy=rt.POLICY_AUDIT_QUEUE_ORDER, horizon=50),
+            dict(shift_start=10080, shift_duration=1, review_minutes_per_item=10, policy=rt.POLICY_AUDIT_QUEUE_ORDER, horizon=10080),
+        ]
+        for idx, kw in enumerate(bad_verify_calls):
+            with self.subTest(verify_bad=idx, kw=kw):
+                with self.assertRaises(se.UsageError):
+                    se.verify_wait_times_against_audit(doc, **kw)  # type: ignore[arg-type]
+
+        # Malformed s007_audit_doc raises ValidationError (never raw KeyError/IndexError/TypeError).
+        h_doc, _, _ = _load_fixture("handoffs.json")
+        bad_s007_docs = [
+            "not-a-dict",
+            {},
+            {"multiday_3day_storm_recovery_audit": "not-a-dict"},
+            {"multiday_3day_storm_recovery_audit": {}},
+            {"multiday_3day_storm_recovery_audit": {"day_by_day_recovery": []}},
+            {"multiday_3day_storm_recovery_audit": {"day_by_day_recovery": [1, 2, 3]}},
+            {
+                "multiday_3day_storm_recovery_audit": {
+                    "day_by_day_recovery": [{}, {}, {}],
+                    "peak_crew_review_minutes_per_day": 50,
+                    "total_crew_review_minutes_72h": 90,
+                }
+            },
+            {
+                "multiday_3day_storm_recovery_audit": {
+                    "day_by_day_recovery": [
+                        {"crew_review_minutes_total": True, "carryover_out_count": 0},
+                        {"crew_review_minutes_total": 10, "carryover_out_count": 2},
+                        {
+                            "crew_review_minutes_morning": 20,
+                            "crew_review_minutes_evening": 30,
+                            "carryover_out_count": 0,
+                        },
+                    ],
+                    "peak_crew_review_minutes_per_day": 50,
+                    "total_crew_review_minutes_72h": 90,
+                }
+            },
+        ]
+        for idx, bad_s007 in enumerate(bad_s007_docs):
+            with self.subTest(bad_s007=idx):
+                with self.assertRaises(se.ValidationError):
+                    se.evaluate_settlement_007_envelope(h_doc, bad_s007)  # type: ignore[arg-type]
+
+        # Non-handoffs.json doc missing expected scenario IDs raises ValidationError in evaluate_settlement_007_envelope.
+        s007_doc, _, _ = _load_fixture(
+            "examples/settlement-007/multiday-recovery-and-16orbit-leo-audit.json"
+        )
+        with self.assertRaises(se.ValidationError):
+            se.evaluate_settlement_007_envelope(doc, s007_doc)
+
     def test_strict_parameter_validation_rejects_bools_bounds_and_duplicates(self):
         doc, _, _ = _load_fixture("handoffs-with-delayed-evidence.json")
         bad_kwargs_list = [
@@ -953,6 +1218,134 @@ class CliHygienePreflightAndCheckTests(unittest.TestCase):
             )
             self.assertEqual(proc_drift.returncode, 1)
             self.assertIn("FAIL:", proc_drift.stderr)
+            self.assertIn("s007_envelope=not_evaluated", proc_drift.stderr)
+            self.assertIn("frontiers=not_evaluated", proc_drift.stderr)
+
+            # Symlinked pin and symlinked parent inside --repo-root fail with UNSAFE_IO (exit 2).
+            iso_sym = _copy_pins_for_check(tmp / "sym-case")
+            target_file = tmp / "outside-handoffs.json"
+            shutil.copy2(ROOT / "handoffs.json", target_file)
+            (iso_sym / "handoffs.json").unlink()
+            os.symlink(target_file, iso_sym / "handoffs.json")
+            proc_sym_pin = subprocess.run(
+                [
+                    sys.executable,
+                    "-B",
+                    "staffing_envelope.py",
+                    "check",
+                    "--repo-root",
+                    str(iso_sym),
+                ],
+                cwd=ROOT,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc_sym_pin.returncode, 2)
+            self.assertIn("UNSAFE_IO:", proc_sym_pin.stderr)
+            self.assertIn("frontiers=not_evaluated", proc_sym_pin.stderr)
+            self.assertIsNone(cli_hygiene.find_host_path_leak(proc_sym_pin.stderr))
+
+            # Symlinked input & FIFO input to sweep fail with UNSAFE_IO (exit 2) + host-path redaction.
+            sym_input = tmp / "sym-handoffs.json"
+            os.symlink(ROOT / "handoffs.json", sym_input)
+            fifo_input = tmp / "fifo-handoffs.json"
+            os.mkfifo(fifo_input)
+            for unsafe_in in (str(sym_input), str(fifo_input)):
+                with self.subTest(unsafe_sweep_input=unsafe_in):
+                    proc_u = subprocess.run(
+                        [
+                            sys.executable,
+                            "-B",
+                            "staffing_envelope.py",
+                            "sweep",
+                            unsafe_in,
+                            "--shift-starts",
+                            "58",
+                            "--shift-durations",
+                            "30",
+                            "--review-minutes",
+                            "10",
+                        ],
+                        cwd=ROOT,
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                    self.assertEqual(proc_u.returncode, 2)
+                    self.assertIn("UNSAFE_IO:", proc_u.stderr)
+                    self.assertIsNone(cli_hygiene.find_host_path_leak(proc_u.stderr))
+
+            # Host-path redaction on sweep UNSAFE_IO / VALIDATION_ERROR / USAGE_ERROR stderr.
+            err_buf_host: list[str] = []
+            with mock.patch("sys.stderr.write", side_effect=err_buf_host.append):
+                rc_host = se.main(
+                    [
+                        "sweep",
+                        "/" + "home/alice/missing-handoffs.json",
+                        "--shift-starts",
+                        "58",
+                        "--shift-durations",
+                        "30",
+                        "--review-minutes",
+                        "10",
+                    ]
+                )
+            host_stderr = "".join(err_buf_host)
+            self.assertEqual(rc_host, 2)
+            self.assertIn("UNSAFE_IO:", host_stderr)
+            self.assertIsNone(cli_hygiene.find_host_path_leak(host_stderr), host_stderr)
+            self.assertNotIn("alice", host_stderr)
+
+    def test_evaluate_check_marks_skipped_checks_not_evaluated_and_records_observed_s007_caps(self):
+        real_sweep = se.sweep_document
+
+        def _fail_one_fixture(doc, **kwargs):
+            if kwargs.get("input_name") == "handoffs-with-dependencies.json":
+                raise se.ValidationError("simulated fixture sweep failure")
+            return real_sweep(doc, **kwargs)
+
+        with mock.patch("staffing_envelope.sweep_document", side_effect=_fail_one_fixture):
+            rep = se.evaluate_check(ROOT)
+        self.assertIs(rep["valid"], False)
+        self.assertEqual(rep["checks"]["canonical_fixture_sweeps"], se.CHECK_FAIL)
+        # Downstream checks that skipped the failed fixture must be NOT_EVALUATED (never false CHECK_PASS)!
+        self.assertEqual(
+            rep["checks"]["policy_divergence_and_zero_churn_frontiers"],
+            se.CHECK_NOT_EVALUATED,
+        )
+        self.assertEqual(
+            rep["checks"]["receipt_latency_and_non_fabrication"],
+            se.CHECK_NOT_EVALUATED,
+        )
+        self.assertEqual(
+            rep["checks"]["wait_time_audit_brute_force_parity"],
+            se.CHECK_NOT_EVALUATED,
+        )
+        self.assertEqual(rep["checks"]["determinism"], se.CHECK_NOT_EVALUATED)
+        self.assertEqual(rep["checks"]["safety_invariants"], se.CHECK_NOT_EVALUATED)
+
+        # min_daily_capacity_by_review_rate reflects OBSERVED capacities from s007_env1["frontiers"],
+        # never hardcoded expected_caps (even when observed diverges or differs by policy)!
+        real_s007 = se.evaluate_settlement_007_envelope
+
+        def _mutated_s007(*args, **kwargs):
+            env = real_s007(*args, **kwargs)
+            for f in env["frontiers"]:
+                if f["review_minutes_per_item"] == 15:
+                    f["min_daily_capacity_for_zero_day2_and_day3_carryover"] = (
+                        60 if f["policy"] == rt.POLICY_AUDIT_QUEUE_ORDER else 50
+                    )
+            return env
+
+        with mock.patch("staffing_envelope.evaluate_settlement_007_envelope", side_effect=_mutated_s007):
+            rep_s007 = se.evaluate_check(ROOT)
+        self.assertIs(rep_s007["valid"], False)
+        self.assertEqual(rep_s007["checks"]["settlement_007_72h_envelope"], se.CHECK_FAIL)
+        obs = rep_s007["settlement_007_envelope"]["min_daily_capacity_by_review_rate"]
+        self.assertIsInstance(obs["15"], dict)
+        self.assertEqual(obs["15"][rt.POLICY_AUDIT_QUEUE_ORDER], 60)
+        self.assertEqual(obs["15"][rt.POLICY_IRREVERSIBLE_FIRST], 50)
 
 
 class RandomizedDifferentialFuzzTests(unittest.TestCase):

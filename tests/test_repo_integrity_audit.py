@@ -32,6 +32,8 @@ class RepoIntegrityStaticTests(unittest.TestCase):
         self.assertEqual(len(ria.IMMUTABLE_FILE_PATHS), 82)
         self.assertEqual(len(ria.REGISTERED_JSON_PATHS), 65)
         self.assertEqual(len(ria.CLI_GATES), 14)
+        self.assertIn("staffing-envelope", [g[0] for g in ria.CLI_GATES])
+        self.assertTrue(all("_" not in g[0] for g in ria.CLI_GATES))
 
         first = ria.evaluate(ROOT, run_cli_gates=False)
         second = ria.evaluate(ROOT, run_cli_gates=False)

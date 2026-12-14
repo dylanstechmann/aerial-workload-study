@@ -233,7 +233,7 @@ CLI_GATES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     ("offline-explorer", "build_explorer.py", ("--check",)),
     ("queue-lifecycle", "queue_lifecycle.py", ("check",)),
     ("review-triage", "review_triage.py", ("check",)),
-    ("staffing_envelope", "staffing_envelope.py", ("check",)),
+    ("staffing-envelope", "staffing_envelope.py", ("check",)),
 )
 
 # Authoritative 83-file frozen baseline:
