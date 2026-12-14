@@ -19,11 +19,14 @@ review windows only for one fixed 3-day storm schedule on `handoffs.json`.
 through three subcommands:
 
 1. **`simulate` (`synthetic-aerial-review-triage/1`):**
-   - Schedules simulation-only S3 human review triage over declared disjoint
-     half-open shift windows `[start, end)` (`--shift START:END` or
+   - Schedules simulation-only S3 human review triage in exact
+     `O((N + E) log(N + E))` event-driven priority-queue time over declared
+     disjoint half-open shift windows `[start, end)` (`--shift START:END` or
      `--shift LABEL=START:END`, repeatable; or explicit `--zero-capacity`) with
-     configurable `--review-minutes-per-item` (`1..1440`, default `10`) and
-     optional `--horizon` (default `max(steady_state_minute, max_shift_end)`).
+     configurable `--review-minutes-per-item` (`1..1440`, default `10`),
+     optional `--horizon` (default `max(steady_state_minute, max_shift_end)`),
+     and early `max_output_bytes` fail-closed size guards before serializing
+     large graphs.
    - Supports four **strictly causal** triage priority policies evaluated only
      from unmodified `audit.py` state visible at `triage_start_minute` (zero
      future peeking):
@@ -62,20 +65,26 @@ through three subcommands:
      handoff fixtures, and
      `examples/settlement-007/multiday-recovery-and-16orbit-leo-audit.json`)
      via `strict_inputs.py`, proves 4-way and shift-minute conservation,
-     cross-verifies every triaged slot against frozen `review_decision.py`,
-     proves exact `settlement-007` 72h 3-day carryover parity (`30 / 10 / 50`
-     min/d, `2` Day-2 carryover, `0` Day-3 carryover, `90` min total, `3`
-     organically cleared transient jobs, `0` storm overlap, `0` auto-cleared),
-     verifies comparison identity and antisymmetry, checks byte-exact
-     determinism, and enforces fail-closed safety and host-path redaction
-     invariants. Wired as the **13th CLI gate** in `repo_integrity_audit.py`
-     and in `.github/workflows/tests.yml`.
+     cross-verifies every unique triaged slot across all 4 policies against
+     frozen `review_decision.py`, proves exact day-by-day aggregate
+     `settlement-007` 72h 3-day carryover parity (`30 / 10 / 50` min/d, `0`
+     Day-1 / `2` Day-2 / `0` Day-3-morning / `0` Day-3 carryover, `90` min
+     total, `3` organically cleared transient jobs, `0` storm overlap, `0`
+     auto-cleared; note that `audit_queue_order` sorts globally by
+     `(due_minute, scenario_id, job_id)` across scenarios whereas
+     `settlement_007_dispatch_audit.py` concatenates per-scenario queues, so
+     Day-2 evening triages `d2-parcel-02` vs `d2-bw-016-restoration-photos`
+     before Day-3 morning drains the remaining 2 carryover items), verifies
+     document-, scenario-, and job-level comparison identity and antisymmetry,
+     checks byte-exact determinism, and enforces fail-closed safety and
+     host-path redaction invariants. Wired as the **13th CLI gate** in
+     `repo_integrity_audit.py` and in `.github/workflows/tests.yml`.
 
 ## Canonical scenario findings
 
 | Case | Shifts (`R=10 min/item`) | Notable analytical finding |
 | --- | --- | --- |
-| `settlement-007` 72h replay | `d1=1170:1200`, `d2=2610:2620`, `d3m=3360:3380`, `d3e=4050:4080` | Exact parity: `9` persistent triaged (`90 min`), `3` late `bw-009` jobs cleared organically, `2` Day-2 carryover drained Day-3 morning, `0` storm overlap, `0` auto-cleared |
+| `settlement-007` 72h replay | `d1=1170:1200`, `d2=2610:2620`, `d3m=3360:3380`, `d3e=4050:4080` | Aggregate day-by-day parity: `9` persistent triaged (`90 min`), `3` late `bw-009` jobs cleared organically, `2` Day-2 carryover drained Day-3 morning, `0` storm overlap, `0` auto-cleared (global `due_minute` tie-break picks `d2-parcel-02` on Day-2 evening vs `settlement_007_dispatch_audit.py`'s scenario-grouped `d2-bw-016`) |
 | `handoffs-with-dependencies.json` | `tight=55:75` | Policy divergence: `audit_queue_order` & `root_cause_first` pick `parcel-02, parcel-03` leaving irreversible `bw-016` untriaged; `irreversible_first` picks `bw-016, parcel-02`; `oldest_entry_first` picks `parcel-02, bw-016` |
 | `handoffs-with-delayed-evidence.json` | `early=30:50` vs `post=45:75` | Early shift spends `20 min` on avoidable transient churn (`recipient-delivery` clears mid-triage @ m=42); post-receipt shift spends `0 min` (`2` organically cleared) |
 | `examples/multi-job-retrieval-handoffs.json` | `partial=15:35` | `2` of `4` persistent unconfirmed jobs triaged, `2` carryover; all `4` remain `in_review_queue: true` in `audit.py` |

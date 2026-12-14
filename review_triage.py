@@ -47,6 +47,7 @@ import argparse
 from decimal import Decimal, ROUND_HALF_EVEN
 from fractions import Fraction
 import hashlib
+import heapq
 import json
 import os
 from pathlib import Path
@@ -383,8 +384,12 @@ def _validate_policy(policy: Any) -> str:
 def _validate_input_name(name: Any, field: str = "input_name") -> str:
     if not isinstance(name, str) or not name or "\x00" in name:
         raise UsageError(f"{field} must be a nonempty text string without NUL bytes")
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in name):
+        raise UsageError(f"{field} must not contain ASCII control characters")
     if os.path.isabs(name) or name.startswith("/") or re.match(r"^[A-Za-z]:[/\\]", name):
         raise UsageError(f"{field} must be a relative name, not an absolute host path")
+    if "\\" in name or any(part == ".." for part in name.split("/")):
+        raise UsageError(f"{field} must be a clean relative POSIX name without '..' or backslashes")
     leak = _find_host_path_leak(name)
     if leak is not None:
         raise UsageError(f"{field} must not embed a {leak}")
@@ -437,12 +442,20 @@ def normalize_shifts(
     shifts: Sequence[tuple[str, int, int] | tuple[int, int] | dict[str, Any]],
 ) -> list[dict[str, Any]]:
     """Validate, sort, and check disjointness of half-open shift windows ``[start, end)``."""
+    if isinstance(shifts, (str, bytes, bytearray, dict)) or not isinstance(shifts, Sequence):
+        raise UsageError("shifts must be a sequence of shift specifications")
     if len(shifts) > MAX_SHIFTS:
         raise UsageError(f"shift count exceeds maximum of {MAX_SHIFTS}")
     parsed: list[tuple[int, int, str]] = []
     seen_labels: set[str] = set()
+    allowed_dict_keys = frozenset({"label", "start_minute", "end_minute"})
     for idx, raw in enumerate(shifts, start=1):
         if isinstance(raw, dict):
+            unknown = sorted(str(k) for k in raw.keys() - allowed_dict_keys)
+            if unknown:
+                raise UsageError(
+                    f"shift entry at index {idx} has unknown fields: {', '.join(unknown)}"
+                )
             label = raw.get("label", f"shift-{idx:02d}")
             start = raw.get("start_minute")
             end = raw.get("end_minute")
@@ -625,56 +638,235 @@ class _ScenarioCausalModel:
         }
 
 
+_EV_QUEUE_ENTER = 0
+_EV_QUEUE_EXIT = 1
+_EV_STATUS_RANK = 2
+_EV_IRREV_INC = 3
+_EV_DOWNSTREAM_DELTA = 4
+
+
+def _base_status_rank(status: str) -> int:
+    if status == "overdue":
+        return 1
+    if status == "unconfirmed":
+        return 2
+    return 3
+
+
+def _build_triage_timeline(
+    *,
+    queued_items: list[dict[str, Any]],
+    causal_models: dict[str, _ScenarioCausalModel],
+    horizon: int,
+) -> dict[str, Any]:
+    """Precompute O(N + E) exact causal timeline events across ``[0, horizon]``."""
+    q_count = len(queued_items)
+    key_to_qidx: dict[tuple[str, str], int] = {
+        item["key"]: idx for idx, item in enumerate(queued_items)
+    }
+    init_status_rank: list[int] = [3] * q_count
+    init_irrev: list[int] = [0] * q_count
+    init_downstream: list[int] = [0] * q_count
+    events: list[tuple[int, int, int, int]] = []
+
+    for idx, item in enumerate(queued_items):
+        sc_id = str(item["scenario_id"])
+        jid = str(item["job_id"])
+        model = causal_models[sc_id]
+        q_start = int(item["q_start"])
+        events.append((q_start, _EV_QUEUE_ENTER, idx, 0))
+        final_cleared = item["final_cleared_minute"]
+        if final_cleared is not None and int(final_cleared) <= horizon:
+            events.append((int(final_cleared), _EV_QUEUE_EXIT, idx, 0))
+
+        _, due = model.job_windows[jid]
+        comp = model.comp[jid]
+        ev_vis = (
+            None
+            if comp is None
+            else (model.ev_min[jid] if model.ev_min[jid] is not None else (comp if model.ev_log[jid] else None))
+        )
+        cand_minutes: set[int] = {0}
+        if due + 1 <= horizon and (comp is None or due + 1 < comp):
+            cand_minutes.add(due + 1)
+        if comp is not None and comp <= horizon:
+            cand_minutes.add(comp)
+        if ev_vis is not None and ev_vis <= horizon:
+            cand_minutes.add(ev_vis)
+        sorted_cands = sorted(cand_minutes)
+        prev_rank = _base_status_rank(model.status_at(jid, 0))
+        init_status_rank[idx] = prev_rank
+        for m in sorted_cands:
+            if m == 0:
+                continue
+            cur_rank = _base_status_rank(model.status_at(jid, m))
+            if cur_rank != prev_rank:
+                events.append((m, _EV_STATUS_RANK, idx, cur_rank))
+                prev_rank = cur_rank
+
+    for sc_id, model in causal_models.items():
+        for dep_id, prereqs in model.direct_prereqs.items():
+            c_dep = model.comp[dep_id]
+            if c_dep is None or c_dep > horizon:
+                continue
+            dep_qidx = key_to_qidx.get((sc_id, dep_id))
+            for pre_id in prereqs:
+                pre_qidx = key_to_qidx.get((sc_id, pre_id))
+                if dep_qidx is None and pre_qidx is None:
+                    continue
+                c_pre = model.comp[pre_id]
+                ev_pre = (
+                    None
+                    if c_pre is None
+                    else (
+                        model.ev_min[pre_id]
+                        if model.ev_min[pre_id] is not None
+                        else (c_pre if model.ev_log[pre_id] else None)
+                    )
+                )
+                edge_cands: set[int] = {0, c_dep}
+                if c_pre is not None and c_pre <= horizon:
+                    edge_cands.add(c_pre)
+                if ev_pre is not None and ev_pre <= horizon:
+                    edge_cands.add(ev_pre)
+                sorted_ec = sorted(edge_cands)
+                prev_reason = model.edge_reason_at(dep_id, pre_id, 0)
+                if prev_reason is not None and pre_qidx is not None:
+                    init_downstream[pre_qidx] += 1
+                if prev_reason == "handoff_before_prerequisite" and dep_qidx is not None:
+                    init_irrev[dep_qidx] += 1
+                for m in sorted_ec:
+                    if m == 0:
+                        continue
+                    cur_reason = model.edge_reason_at(dep_id, pre_id, m)
+                    prev_active = prev_reason is not None
+                    cur_active = cur_reason is not None
+                    if cur_active != prev_active and pre_qidx is not None:
+                        events.append(
+                            (m, _EV_DOWNSTREAM_DELTA, pre_qidx, 1 if cur_active else -1)
+                        )
+                    prev_irrev = prev_reason == "handoff_before_prerequisite"
+                    cur_irrev = cur_reason == "handoff_before_prerequisite"
+                    if cur_irrev and not prev_irrev and dep_qidx is not None:
+                        events.append((m, _EV_IRREV_INC, dep_qidx, 1))
+                    prev_reason = cur_reason
+
+    events.sort(key=lambda ev: (ev[0], ev[1], ev[2]))
+    items_by_q_start = sorted(
+        ((int(item["q_start"]), idx) for idx, item in enumerate(queued_items))
+    )
+    return {
+        "events": events,
+        "init_downstream": init_downstream,
+        "init_irrev": init_irrev,
+        "init_status_rank": init_status_rank,
+        "items_by_q_start": items_by_q_start,
+        "queued_items": queued_items,
+    }
+
+
 def _run_single_policy_simulation(
     *,
     all_jobs: list[dict[str, Any]],
     causal_models: dict[str, _ScenarioCausalModel],
+    timeline: dict[str, Any],
     shifts: list[dict[str, Any]],
     review_minutes_per_item: int,
     policy: str,
     horizon: int,
     audit_horizon_queues: dict[str, set[str]],
 ) -> dict[str, Any]:
-    """Execute one deterministic causal shift-window triage simulation for a given policy."""
-    queued_items: list[dict[str, Any]] = [item for item in all_jobs if item["ever_queued"]]
-    triaged_keys: set[tuple[str, str]] = set()
+    """Execute one O((N + E) log(N + E)) deterministic causal triage simulation."""
+    if policy not in POLICIES:
+        raise UsageError(f"unsupported triage policy: {policy}")
+
+    queued_items: list[dict[str, Any]] = timeline["queued_items"]
+    events: list[tuple[int, int, int, int]] = timeline["events"]
+    items_by_q_start: list[tuple[int, int]] = timeline["items_by_q_start"]
+    q_count = len(queued_items)
+
+    in_queue: list[bool] = [False] * q_count
+    triaged: list[bool] = [False] * q_count
+    status_rank: list[int] = list(timeline["init_status_rank"])
+    irrev_count: list[int] = list(timeline["init_irrev"])
+    downstream_caused: list[int] = list(timeline["init_downstream"])
+    version: list[int] = [0] * q_count
+    active_untriaged = 0
+    ev_ptr = 0
+    ev_total = len(events)
+    next_entry_ptr = 0
+    heap: list[tuple[tuple[Any, ...], int, int]] = []
+
     triaged_info: dict[tuple[str, str], dict[str, Any]] = {}
     triage_schedule: list[dict[str, Any]] = []
     shift_reports: list[dict[str, Any]] = []
 
-    def _active_untriaged_count(minute: int) -> int:
-        return sum(
-            1
-            for item in queued_items
-            if item["key"] not in triaged_keys and item["q_start"] <= minute <= item["q_end"]
-        )
-
-    def _priority_key(item: dict[str, Any], minute: int, snap: dict[str, Any]) -> tuple[Any, ...]:
+    def _priority_key_fast(idx: int) -> tuple[Any, ...]:
+        item = queued_items[idx]
         if policy == POLICY_AUDIT_QUEUE_ORDER:
             return (item["due_minute"], item["scenario_id"], item["job_id"])
         if policy == POLICY_ROOT_CAUSE_FIRST:
             return (
-                -snap["active_downstream_issues_caused"],
+                -downstream_caused[idx],
                 item["topological_depth"],
                 item["due_minute"],
                 item["scenario_id"],
                 item["job_id"],
             )
         if policy == POLICY_IRREVERSIBLE_FIRST:
+            sev = 0 if irrev_count[idx] > 0 else status_rank[idx]
             return (
-                snap["severity_rank"],
+                sev,
                 item["due_minute"],
                 item["scenario_id"],
                 item["job_id"],
             )
-        if policy == POLICY_OLDEST_ENTRY_FIRST:
-            return (
-                item["q_start"],
-                item["due_minute"],
-                item["scenario_id"],
-                item["job_id"],
-            )
-        raise UsageError(f"unsupported triage policy: {policy}")
+        return (
+            item["q_start"],
+            item["due_minute"],
+            item["scenario_id"],
+            item["job_id"],
+        )
+
+    def _advance_to(target_minute: int) -> None:
+        nonlocal ev_ptr, active_untriaged
+        dirty: set[int] = set()
+        while ev_ptr < ev_total and events[ev_ptr][0] <= target_minute:
+            _, kind, idx, arg = events[ev_ptr]
+            ev_ptr += 1
+            if kind == _EV_QUEUE_ENTER:
+                in_queue[idx] = True
+                if not triaged[idx]:
+                    active_untriaged += 1
+                    dirty.add(idx)
+            elif kind == _EV_QUEUE_EXIT:
+                in_queue[idx] = False
+                if not triaged[idx]:
+                    active_untriaged -= 1
+            elif kind == _EV_STATUS_RANK:
+                status_rank[idx] = arg
+                if policy == POLICY_IRREVERSIBLE_FIRST and in_queue[idx] and not triaged[idx]:
+                    dirty.add(idx)
+            elif kind == _EV_IRREV_INC:
+                irrev_count[idx] += arg
+                if policy == POLICY_IRREVERSIBLE_FIRST and in_queue[idx] and not triaged[idx]:
+                    dirty.add(idx)
+            elif kind == _EV_DOWNSTREAM_DELTA:
+                downstream_caused[idx] += arg
+                if policy == POLICY_ROOT_CAUSE_FIRST and in_queue[idx] and not triaged[idx]:
+                    dirty.add(idx)
+        for idx in dirty:
+            if in_queue[idx] and not triaged[idx]:
+                version[idx] += 1
+                heapq.heappush(heap, (_priority_key_fast(idx), version[idx], idx))
+
+    def _pop_best_eligible() -> int | None:
+        while heap:
+            _, ver, idx = heapq.heappop(heap)
+            if ver != version[idx] or triaged[idx] or not in_queue[idx]:
+                continue
+            return idx
+        return None
 
     for sh in shifts:
         sh_start = int(sh["start_minute"])
@@ -683,42 +875,48 @@ def _run_single_policy_simulation(
         sh_label = str(sh["label"])
         sh_idx = int(sh["shift_index"])
 
-        active_at_start = _active_untriaged_count(sh_start)
+        _advance_to(sh_start)
+        active_at_start = active_untriaged
         cursor = sh_start
         shift_triaged_ids: list[str] = []
 
         while cursor + review_minutes_per_item <= sh_end:
-            eligible = [
-                item
-                for item in queued_items
-                if item["key"] not in triaged_keys and item["q_start"] <= cursor <= item["q_end"]
-            ]
-            if not eligible:
-                next_starts = [
-                    item["q_start"]
-                    for item in queued_items
-                    if item["key"] not in triaged_keys
-                    and cursor < item["q_start"]
-                    and item["q_start"] + review_minutes_per_item <= sh_end
-                ]
-                if not next_starts:
+            _advance_to(cursor)
+            chosen_idx = _pop_best_eligible()
+            if chosen_idx is None:
+                while next_entry_ptr < q_count:
+                    cand_start, cand_idx = items_by_q_start[next_entry_ptr]
+                    if cand_start <= cursor or triaged[cand_idx]:
+                        next_entry_ptr += 1
+                        continue
                     break
-                cursor = min(next_starts)
+                if next_entry_ptr >= q_count:
+                    break
+                next_q_start = items_by_q_start[next_entry_ptr][0]
+                if next_q_start + review_minutes_per_item > sh_end:
+                    break
+                cursor = next_q_start
                 continue
 
-            scored: list[tuple[tuple[Any, ...], dict[str, Any], dict[str, Any]]] = []
-            for item in eligible:
-                snap = causal_models[item["scenario_id"]].causal_snapshot_for_job(
-                    item["job_id"], cursor
+            chosen = queued_items[chosen_idx]
+            chosen_snap = causal_models[chosen["scenario_id"]].causal_snapshot_for_job(
+                chosen["job_id"], cursor
+            )
+            if not chosen_snap["active_reasons"]:
+                raise ValidationError(
+                    f"internal causal parity mismatch: {chosen['scenario_id']}/{chosen['job_id']} "
+                    f"had no active audit reasons at minute {cursor}"
                 )
-                if not snap["active_reasons"]:
-                    raise ValidationError(
-                        f"internal causal parity mismatch: {item['scenario_id']}/{item['job_id']} "
-                        f"had no active audit reasons at minute {cursor}"
-                    )
-                scored.append((_priority_key(item, cursor, snap), item, snap))
-            scored.sort(key=lambda entry: entry[0])
-            _, chosen, chosen_snap = scored[0]
+            exp_sev = 0 if irrev_count[chosen_idx] > 0 else status_rank[chosen_idx]
+            if (
+                int(chosen_snap["severity_rank"]) != exp_sev
+                or int(chosen_snap["active_downstream_issues_caused"])
+                != downstream_caused[chosen_idx]
+            ):
+                raise ValidationError(
+                    f"internal incremental priority parity mismatch for "
+                    f"{chosen['scenario_id']}/{chosen['job_id']} at minute {cursor}"
+                )
 
             t_start = cursor
             t_end = cursor + review_minutes_per_item
@@ -762,7 +960,8 @@ def _run_single_policy_simulation(
                 "wait_minutes": wait,
             }
             triage_schedule.append(slot)
-            triaged_keys.add(chosen["key"])
+            triaged[chosen_idx] = True
+            active_untriaged -= 1
             triaged_info[chosen["key"]] = slot
             shift_triaged_ids.append(f"{chosen['scenario_id']}/{chosen['job_id']}")
             cursor = t_end
@@ -774,7 +973,8 @@ def _run_single_policy_simulation(
         )
         # Active untriaged remaining right after the shift closes (at min(sh_end, horizon)).
         end_probe = min(sh_end, horizon)
-        active_at_end = _active_untriaged_count(end_probe)
+        _advance_to(end_probe)
+        active_at_end = active_untriaged
         shift_reports.append(
             {
                 "active_untriaged_at_shift_end": active_at_end,
@@ -852,11 +1052,11 @@ def _run_single_policy_simulation(
         slot = triaged_info.get(item["key"])
         remains = bool(item["remains_queued_at_horizon"])
         in_live_audit_queue = item["job_id"] in audit_horizon_queues[item["scenario_id"]]
-        if remains != in_live_audit_queue:
-            raise ValidationError(
-                f"internal horizon queue mismatch for {item['scenario_id']}/{item['job_id']}"
-            )
         if not item["ever_queued"]:
+            if in_live_audit_queue:
+                raise ValidationError(
+                    f"internal horizon queue mismatch for {item['scenario_id']}/{item['job_id']}"
+                )
             outcome = OUTCOME_NEVER_QUEUED
             never_queued += 1
         elif slot is not None:
@@ -866,11 +1066,19 @@ def _run_single_policy_simulation(
                 if not in_live_audit_queue:
                     audit_auto_cleared_count += 1
             else:
+                if in_live_audit_queue:
+                    raise ValidationError(
+                        f"internal horizon queue mismatch for {item['scenario_id']}/{item['job_id']}"
+                    )
                 outcome = OUTCOME_TRIAGED_TRANSIENT_CHURN
                 triaged_transient += 1
             if item["has_irreversible_order_violation"]:
                 irreversible_triaged += 1
         else:
+            if remains != in_live_audit_queue:
+                raise ValidationError(
+                    f"internal horizon queue mismatch for {item['scenario_id']}/{item['job_id']}"
+                )
             if remains:
                 outcome = OUTCOME_UNTRIAGED_PERSISTENT
                 untriaged_persistent += 1
@@ -988,6 +1196,7 @@ def simulate_review_triage(
     input_name: str = "in-memory-handoffs.json",
     input_sha256: str | None = None,
     input_bytes: int | None = None,
+    max_output_bytes: int | None = None,
 ) -> dict[str, Any]:
     """Run deterministic bounded S3 crew-review triage simulation on a handoffs document."""
     try:
@@ -999,10 +1208,24 @@ def simulate_review_triage(
     clean_rate = _validate_review_minutes(review_minutes_per_item)
     clean_name = _validate_input_name(input_name, "input_name")
     clean_shifts = normalize_shifts(shifts)
+    if type(include_policy_comparison) is not bool:
+        raise UsageError("include_policy_comparison must be a boolean")
     if input_sha256 is not None:
         input_sha256 = _validate_sha256_hex(input_sha256, "input_sha256")
     if input_bytes is not None and (type(input_bytes) is not int or input_bytes < 0):
         raise UsageError("input_bytes must be a non-negative integer")
+    if max_output_bytes is not None and (
+        type(max_output_bytes) is not int or max_output_bytes < 0
+    ):
+        raise UsageError("max_output_bytes must be a non-negative integer")
+
+    # Early fail-closed output-size guard before analyzing large graphs or 4 policies.
+    total_job_count = sum(len(sc["jobs"]) for sc in doc["scenarios"])
+    if max_output_bytes is not None and total_job_count * 260 > max_output_bytes:
+        raise OutputLimitError(
+            f"review triage output exceeds the {max_output_bytes}-byte output limit "
+            f"(estimated job outcomes alone exceed {max_output_bytes} bytes)"
+        )
 
     steady_state = queue_lifecycle.compute_steady_state_minute(doc)
     max_shift_end = max((int(s["end_minute"]) for s in clean_shifts), default=0)
@@ -1060,15 +1283,35 @@ def simulate_review_triage(
                 }
             )
 
+    queued_items = [item for item in all_jobs if item["ever_queued"]]
+    timeline = _build_triage_timeline(
+        queued_items=queued_items,
+        causal_models=causal_models,
+        horizon=resolved_horizon,
+    )
+
     primary = _run_single_policy_simulation(
         all_jobs=all_jobs,
         causal_models=causal_models,
+        timeline=timeline,
         shifts=clean_shifts,
         review_minutes_per_item=clean_rate,
         policy=clean_policy,
         horizon=resolved_horizon,
         audit_horizon_queues=audit_horizon_queues,
     )
+
+    if max_output_bytes is not None:
+        est_primary_bytes = (
+            total_job_count * 260
+            + len(primary["triage_schedule"]) * 480
+            + len(clean_shifts) * 200
+        )
+        if est_primary_bytes > max_output_bytes:
+            raise OutputLimitError(
+                f"review triage output exceeds the {max_output_bytes}-byte output limit "
+                f"(estimated schedule and job outcomes exceed {max_output_bytes} bytes)"
+            )
 
     policy_comparison: dict[str, Any] | None = None
     if include_policy_comparison:
@@ -1080,6 +1323,7 @@ def simulate_review_triage(
                 else _run_single_policy_simulation(
                     all_jobs=all_jobs,
                     causal_models=causal_models,
+                    timeline=timeline,
                     shifts=clean_shifts,
                     review_minutes_per_item=clean_rate,
                     policy=pol,
@@ -1106,6 +1350,14 @@ def simulate_review_triage(
                 "triaged_transient_churn_count": s["triaged_transient_churn_count"],
                 "untriaged_persistent_count": s["untriaged_persistent_count"],
             }
+
+    # Post-simulation non-mutation / non-auto-clear re-verification against unmodified audit.py.
+    post_audit_reports = audit.audit_document(doc, as_of=resolved_horizon)
+    post_audit_queues: dict[str, set[str]] = {
+        str(rep["scenario"]): set(rep["review_queue"]) for rep in post_audit_reports
+    }
+    if post_audit_queues != audit_horizon_queues:
+        raise ValidationError("post-simulation audit.py review queues drifted unexpectedly")
 
     if input_sha256 is None or input_bytes is None:
         raw_doc = canonical_json_bytes(doc)
@@ -1214,6 +1466,7 @@ def compare_handoff_documents(
     candidate_sha256: str | None = None,
     baseline_bytes: int | None = None,
     candidate_bytes: int | None = None,
+    max_output_bytes: int | None = None,
 ) -> dict[str, Any]:
     """Compare two ``synthetic-aerial-handoffs/1`` logs on a shared common horizon."""
     try:
@@ -1232,6 +1485,26 @@ def compare_handoff_documents(
         raise UsageError("baseline_bytes must be a non-negative integer")
     if candidate_bytes is not None and (type(candidate_bytes) is not int or candidate_bytes < 0):
         raise UsageError("candidate_bytes must be a non-negative integer")
+    if max_output_bytes is not None and (
+        type(max_output_bytes) is not int or max_output_bytes < 0
+    ):
+        raise UsageError("max_output_bytes must be a non-negative integer")
+
+    if max_output_bytes is not None:
+        union_keys: set[tuple[str, str]] = set()
+        for sc in baseline_doc["scenarios"]:
+            sc_id = str(sc["id"])
+            for job in sc["jobs"]:
+                union_keys.add((sc_id, str(job["id"])))
+        for sc in candidate_doc["scenarios"]:
+            sc_id = str(sc["id"])
+            for job in sc["jobs"]:
+                union_keys.add((sc_id, str(job["id"])))
+        if len(union_keys) * 500 > max_output_bytes:
+            raise OutputLimitError(
+                f"lifecycle comparison output exceeds the {max_output_bytes}-byte output limit "
+                f"(estimated job comparisons alone exceed {max_output_bytes} bytes)"
+            )
 
     base_ss = queue_lifecycle.compute_steady_state_minute(baseline_doc)
     cand_ss = queue_lifecycle.compute_steady_state_minute(candidate_doc)
@@ -1648,17 +1921,24 @@ def evaluate_check(repo_root: Path | str | None = None) -> dict[str, Any]:
                     safety_failures += len(s_errs)
                     errors.extend(s_errs)
 
-                # Verify append-shift monotonicity across all 4 policies.
+                # Verify append-shift monotonicity and cross-verify triaged slots across all 4 policies.
+                checked_rd_slots: set[tuple[str, int]] = set()
+                checked_rd_horizon_jobs: set[str] = set()
+                horizon_m = int(rep1["parameters"]["horizon_minute"])
                 for pol in POLICIES:
-                    r_base = simulate_review_triage(
-                        doc,
-                        shifts=base_shifts,
-                        review_minutes_per_item=10,
-                        policy=pol,
-                        include_policy_comparison=False,
-                        input_name=rel,
-                        input_sha256=sha_by_path[rel],
-                        input_bytes=len(raw_by_path[rel]),
+                    r_base = (
+                        rep1
+                        if pol == POLICY_AUDIT_QUEUE_ORDER
+                        else simulate_review_triage(
+                            doc,
+                            shifts=base_shifts,
+                            review_minutes_per_item=10,
+                            policy=pol,
+                            include_policy_comparison=False,
+                            input_name=rel,
+                            input_sha256=sha_by_path[rel],
+                            input_bytes=len(raw_by_path[rel]),
+                        )
                     )
                     r_ext = simulate_review_triage(
                         doc,
@@ -1691,44 +1971,50 @@ def evaluate_check(repo_root: Path | str | None = None) -> dict[str, Any]:
                         conservation_failures += 1
                         errors.append(f"{rel} ({pol}): invariant check failed")
 
-                # Cross-verify every triaged slot against unmodified frozen review_decision.py.
-                horizon_m = int(rep1["parameters"]["horizon_minute"])
-                for slot in rep1["triage_schedule"]:
-                    t_start = int(slot["triage_start_minute"])
-                    jid = str(slot["job_id"])
-                    rd_t = review_decision.build_review_decision(
-                        doc,
-                        queue_sha256=sha_by_path[rel],
-                        job_id=jid,
-                        decision="acknowledged_in_simulation",
-                        as_of=t_start,
-                    )
-                    if (
-                        rd_t["status"] != slot["audit_status_at_triage"]
-                        or rd_t["in_review_queue"] is not True
-                        or rd_t["resolves_human_gate"] is not False
-                        or rd_t["human_review_still_required"] is not True
-                        or rd_t["physical_operation_authorized"] is not False
-                    ):
-                        rd_failures += 1
-                        errors.append(
-                            f"{rel}: review_decision mismatch at triage minute {t_start} for {jid}"
-                        )
-                    rd_h = review_decision.build_review_decision(
-                        doc,
-                        queue_sha256=sha_by_path[rel],
-                        job_id=jid,
-                        decision="acknowledged_in_simulation",
-                        as_of=horizon_m,
-                    )
-                    if (
-                        rd_h["status"] != slot["audit_status_at_horizon"]
-                        or rd_h["in_review_queue"] != slot["audit_in_review_queue_at_horizon"]
-                    ):
-                        rd_failures += 1
-                        errors.append(
-                            f"{rel}: review_decision mismatch at horizon {horizon_m} for {jid}"
-                        )
+                    # Cross-verify every unique triaged slot across all 4 policies against frozen review_decision.py.
+                    for slot in r_base["triage_schedule"]:
+                        t_start = int(slot["triage_start_minute"])
+                        jid = str(slot["job_id"])
+                        if (jid, t_start) not in checked_rd_slots:
+                            checked_rd_slots.add((jid, t_start))
+                            rd_t = review_decision.build_review_decision(
+                                doc,
+                                queue_sha256=sha_by_path[rel],
+                                job_id=jid,
+                                decision="acknowledged_in_simulation",
+                                as_of=t_start,
+                            )
+                            if (
+                                rd_t["status"] != slot["audit_status_at_triage"]
+                                or rd_t["in_review_queue"] is not True
+                                or rd_t["resolves_human_gate"] is not False
+                                or rd_t["human_review_still_required"] is not True
+                                or rd_t["physical_operation_authorized"] is not False
+                            ):
+                                rd_failures += 1
+                                errors.append(
+                                    f"{rel} ({pol}): review_decision mismatch at triage minute "
+                                    f"{t_start} for {jid}"
+                                )
+                        if jid not in checked_rd_horizon_jobs:
+                            checked_rd_horizon_jobs.add(jid)
+                            rd_h = review_decision.build_review_decision(
+                                doc,
+                                queue_sha256=sha_by_path[rel],
+                                job_id=jid,
+                                decision="acknowledged_in_simulation",
+                                as_of=horizon_m,
+                            )
+                            if (
+                                rd_h["status"] != slot["audit_status_at_horizon"]
+                                or rd_h["in_review_queue"]
+                                != slot["audit_in_review_queue_at_horizon"]
+                            ):
+                                rd_failures += 1
+                                errors.append(
+                                    f"{rel} ({pol}): review_decision mismatch at horizon "
+                                    f"{horizon_m} for {jid}"
+                                )
 
                 fixture_summaries.append(
                     {
@@ -1771,7 +2057,9 @@ def evaluate_check(repo_root: Path | str | None = None) -> dict[str, Any]:
                 d3_morn_min = int(sh_map["d3-morning"]["triage_minutes"])
                 d3_eve_min = int(sh_map["d3-evening"]["triage_minutes"])
                 d3_total_min = d3_morn_min + d3_eve_min
+                d1_carryover_out = int(sh_map["d1-evening"]["active_untriaged_at_shift_end"])
                 d2_carryover_out = int(sh_map["d2-evening"]["active_untriaged_at_shift_end"])
+                d3_morn_carryover_out = int(sh_map["d3-morning"]["active_untriaged_at_shift_end"])
                 d3_carryover_out = int(sh_map["d3-evening"]["active_untriaged_at_shift_end"])
                 exp_days = s007_expected["day_by_day_recovery"]
 
@@ -1793,7 +2081,9 @@ def evaluate_check(repo_root: Path | str | None = None) -> dict[str, Any]:
                     or d3_morn_min != int(exp_days[2]["crew_review_minutes_morning"])
                     or d3_eve_min != int(exp_days[2]["crew_review_minutes_evening"])
                     or d3_total_min != int(s007_expected["peak_crew_review_minutes_per_day"])
+                    or d1_carryover_out != int(exp_days[0]["carryover_out_count"])
                     or d2_carryover_out != int(exp_days[1]["carryover_out_count"])
+                    or d3_morn_carryover_out != 0
                     or d3_carryover_out != int(exp_days[2]["carryover_out_count"])
                     or int(s007_sim["summary"]["total_triage_minutes"])
                     != int(s007_expected["total_crew_review_minutes_72h"])
@@ -1907,6 +2197,61 @@ def evaluate_check(repo_root: Path | str | None = None) -> dict[str, Any]:
                             errors.append(
                                 f"compare antisymmetry failed on {k} for {base_rel} vs {cand_rel}"
                             )
+                    # Verify scenario-level and job-level antisymmetry as well.
+                    presence_inv = {
+                        "shared": "shared",
+                        "added_in_candidate": "removed_in_candidate",
+                        "removed_in_candidate": "added_in_candidate",
+                    }
+                    sc_ab_map = {sc["scenario_id"]: sc for sc in c_ab["scenario_comparisons"]}
+                    sc_ba_map = {sc["scenario_id"]: sc for sc in c_ba["scenario_comparisons"]}
+                    if set(sc_ab_map) != set(sc_ba_map):
+                        compare_failures += 1
+                        errors.append(f"compare scenario set mismatch for {base_rel} vs {cand_rel}")
+                    else:
+                        for sc_id, sc_ab in sc_ab_map.items():
+                            sc_ba = sc_ba_map[sc_id]
+                            if presence_inv.get(sc_ab["presence"]) != sc_ba["presence"]:
+                                compare_failures += 1
+                                errors.append(
+                                    f"compare scenario presence antisymmetry failed on {sc_id}"
+                                )
+                            for sk, sv in sc_ab["deltas"].items():
+                                if sk == "dwell_by_reason":
+                                    for r, rv in sv.items():
+                                        if rv != -sc_ba["deltas"]["dwell_by_reason"][r]:
+                                            compare_failures += 1
+                                            errors.append(
+                                                f"compare scenario dwell antisymmetry failed on {sc_id}.{r}"
+                                            )
+                                elif sv != -sc_ba["deltas"][sk]:
+                                    compare_failures += 1
+                                    errors.append(
+                                        f"compare scenario antisymmetry failed on {sc_id}.{sk}"
+                                    )
+                            j_ab_map = {j["job_id"]: j for j in sc_ab["job_comparisons"]}
+                            j_ba_map = {j["job_id"]: j for j in sc_ba["job_comparisons"]}
+                            for jid, jab in j_ab_map.items():
+                                jba = j_ba_map.get(jid)
+                                if (
+                                    jba is None
+                                    or presence_inv.get(jab["presence"]) != jba["presence"]
+                                    or jab["changed"] != jba["changed"]
+                                    or jab["delta_queued_minutes"] != -jba["delta_queued_minutes"]
+                                    or jab["delta_own_cause_queued_minutes"]
+                                    != -jba["delta_own_cause_queued_minutes"]
+                                    or jab["delta_cascade_only_queued_minutes"]
+                                    != -jba["delta_cascade_only_queued_minutes"]
+                                    or any(
+                                        jab["delta_dwell_by_reason"][r]
+                                        != -jba["delta_dwell_by_reason"][r]
+                                        for r in queue_lifecycle.DWELL_REASONS
+                                    )
+                                ):
+                                    compare_failures += 1
+                                    errors.append(
+                                        f"compare job antisymmetry failed on {sc_id}/{jid}"
+                                    )
                     s_errs = _verify_fail_closed_report(c_ab, f"compare:{base_rel}->{cand_rel}")
                     if s_errs:
                         safety_failures += len(s_errs)
@@ -2010,6 +2355,7 @@ def _cmd_simulate(args: argparse.Namespace) -> int:
             input_name=Path(os.fspath(args.log)).name,
             input_sha256=digest,
             input_bytes=len(raw),
+            max_output_bytes=MAX_SIMULATE_OUTPUT_BYTES,
         )
         payload = canonical_json_bytes(report)
         _check_output_byte_limit(
@@ -2070,6 +2416,7 @@ def _cmd_compare(args: argparse.Namespace) -> int:
             candidate_sha256=cand_sha,
             baseline_bytes=len(base_raw),
             candidate_bytes=len(cand_raw),
+            max_output_bytes=MAX_COMPARE_OUTPUT_BYTES,
         )
         payload = canonical_json_bytes(report)
         _check_output_byte_limit(

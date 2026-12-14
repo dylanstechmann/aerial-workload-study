@@ -635,13 +635,13 @@ def _collect_settlement_ledger() -> dict[str, Any]:
     }
 
 
-def _build_queue_lifecycle_section() -> dict[str, Any]:
+def _build_queue_lifecycle_section(
+    loaded_fixtures: dict[str, tuple[dict[str, Any], bytes, str]],
+) -> dict[str, Any]:
     """Collect deterministic Wave 4 queue-lifecycle, cascade, and receipt-latency analytics."""
     fixture_reports: list[dict[str, Any]] = []
     for fid, title, rel_path, _ in FIXTURE_SPECS:
-        path = REPO_ROOT / rel_path
-        doc, raw = read_json_file(path, f"fixture {rel_path}", MAX_JSON_BYTES)
-        digest = hashlib.sha256(raw).hexdigest()
+        doc, raw, digest = loaded_fixtures[rel_path]
         analyzed = queue_lifecycle.analyze_document(
             doc,
             input_name=rel_path,
@@ -803,27 +803,30 @@ def _build_queue_lifecycle_section() -> dict[str, Any]:
     }
 
 
-def _build_review_triage_section() -> dict[str, Any]:
+def _build_review_triage_section(
+    loaded_fixtures: dict[str, tuple[dict[str, Any], bytes, str]],
+) -> dict[str, Any]:
     """Collect deterministic Wave 5 S3 crew-review triage simulations & baseline diff."""
-    base_doc, base_raw = read_json_file(REPO_ROOT / "handoffs.json", "handoffs.json", MAX_JSON_BYTES)
-    deps_doc, deps_raw = read_json_file(
-        REPO_ROOT / "handoffs-with-dependencies.json",
-        "handoffs-with-dependencies.json",
-        MAX_JSON_BYTES,
-    )
-    delayed_doc, delayed_raw = read_json_file(
-        REPO_ROOT / "handoffs-with-delayed-evidence.json",
-        "handoffs-with-delayed-evidence.json",
-        MAX_JSON_BYTES,
-    )
-    ret_doc, ret_raw = read_json_file(
-        REPO_ROOT / "examples/multi-job-retrieval-handoffs.json",
-        "examples/multi-job-retrieval-handoffs.json",
-        MAX_JSON_BYTES,
-    )
+    base_doc, base_raw, base_sha = loaded_fixtures["handoffs.json"]
+    deps_doc, deps_raw, deps_sha = loaded_fixtures["handoffs-with-dependencies.json"]
+    delayed_doc, delayed_raw, delayed_sha = loaded_fixtures["handoffs-with-delayed-evidence.json"]
+    ret_doc, ret_raw, ret_sha = loaded_fixtures["examples/multi-job-retrieval-handoffs.json"]
     doc_72h, _ = s007_audit._build_72h_multiday_handoffs_document(base_doc)
 
-    case_specs: tuple[tuple[str, str, str, dict[str, Any], tuple[tuple[str, int, int], ...], int, int | None], ...] = (
+    case_specs: tuple[
+        tuple[
+            str,
+            str,
+            str,
+            dict[str, Any],
+            tuple[tuple[str, int, int], ...],
+            int,
+            int | None,
+            str | None,
+            int | None,
+        ],
+        ...,
+    ] = (
         (
             "deps-tight",
             "Dependencies — Tight Shift [55, 75) (Policy-Sensitive)",
@@ -832,15 +835,19 @@ def _build_review_triage_section() -> dict[str, Any]:
             (("tight", 55, 75),),
             10,
             None,
+            deps_sha,
+            len(deps_raw),
         ),
         (
             "s007-72h",
             "Settlement-007 — 72h 3-Day Carryover Parity (4 Shifts)",
-            "Exact parity with settlement-007 (30 / 10 / 50 min/d, 2 Day-2 carryover, 0 Day-3 carryover, 90 min total, 3 transient late jobs organically cleared, 0 auto-cleared).",
+            "Day-by-day aggregate parity with settlement-007 (30 / 10 / 50 min/d, 2 Day-2 carryover, 0 Day-3 carryover, 90 min total, 3 transient late jobs organically cleared, 0 storm overlap, 0 auto-cleared).",
             doc_72h,
             review_triage.S007_REVIEW_SHIFTS,
             10,
             4320,
+            None,
+            None,
         ),
         (
             "delayed-early",
@@ -850,6 +857,8 @@ def _build_review_triage_section() -> dict[str, Any]:
             (("early-churn", 30, 50),),
             10,
             None,
+            delayed_sha,
+            len(delayed_raw),
         ),
         (
             "delayed-post",
@@ -859,6 +868,8 @@ def _build_review_triage_section() -> dict[str, Any]:
             (("post-receipt", 45, 75),),
             10,
             None,
+            delayed_sha,
+            len(delayed_raw),
         ),
         (
             "retrieval-partial",
@@ -868,11 +879,13 @@ def _build_review_triage_section() -> dict[str, Any]:
             (("partial-chain", 15, 35),),
             10,
             None,
+            ret_sha,
+            len(ret_raw),
         ),
     )
 
     cases: list[dict[str, Any]] = []
-    for cid, title, description, doc, shifts, rate, horizon in case_specs:
+    for cid, title, description, doc, shifts, rate, horizon, in_sha, in_bytes in case_specs:
         by_policy: dict[str, Any] = {}
         policy_matrix: dict[str, Any] = {}
         params_snapshot: dict[str, Any] | None = None
@@ -885,6 +898,8 @@ def _build_review_triage_section() -> dict[str, Any]:
                 horizon=horizon,
                 include_policy_comparison=False,
                 input_name=f"{cid}.json",
+                input_sha256=in_sha,
+                input_bytes=in_bytes,
             )
             if params_snapshot is None:
                 params_snapshot = {
@@ -957,8 +972,8 @@ def _build_review_triage_section() -> dict[str, Any]:
         deps_doc,
         baseline_name="handoffs.json",
         candidate_name="handoffs-with-dependencies.json",
-        baseline_sha256=hashlib.sha256(base_raw).hexdigest(),
-        candidate_sha256=hashlib.sha256(deps_raw).hexdigest(),
+        baseline_sha256=base_sha,
+        candidate_sha256=deps_sha,
         baseline_bytes=len(base_raw),
         candidate_bytes=len(deps_raw),
     )
@@ -984,9 +999,6 @@ def _build_review_triage_section() -> dict[str, Any]:
                 "scenario_id": str(sc_cmp["scenario_id"]),
             })
 
-    # Silence unused raw hashes cleanly by verifying digests match canonical bytes.
-    _ = (len(delayed_raw), len(ret_raw))
-
     return {
         "cases": cases,
         "compare_schema": review_triage.COMPARE_SCHEMA,
@@ -1006,9 +1018,12 @@ def _build_review_triage_section() -> dict[str, Any]:
 def collect_explorer_payload() -> dict[str, Any]:
     """Collect deterministic, validated synthetic data to embed into ``docs/index.html``."""
     fixtures: list[dict[str, Any]] = []
+    loaded_fixtures: dict[str, tuple[dict[str, Any], bytes, str]] = {}
     for fid, title, rel_path, presets in FIXTURE_SPECS:
         path = REPO_ROOT / rel_path
         doc, raw = read_json_file(path, f"fixture {rel_path}", MAX_JSON_BYTES)
+        digest = hashlib.sha256(raw).hexdigest()
+        loaded_fixtures[rel_path] = (doc, raw, digest)
         audit.validate_document(doc)
         max_minute = 0
         for sc in doc["scenarios"]:
@@ -1027,7 +1042,7 @@ def collect_explorer_payload() -> dict[str, Any]:
                 for label, compare_from, as_of in presets
             ],
             "scenarios": doc["scenarios"],
-            "sha256_short": hashlib.sha256(raw).hexdigest()[:12],
+            "sha256_short": digest[:12],
             "title": title,
         })
 
@@ -1038,8 +1053,8 @@ def collect_explorer_payload() -> dict[str, Any]:
     rollup_v2, gap_contrast = _build_domain_rollup_v2_preview()
     preflight_ledger = _collect_preflight_and_provenance_ledger()
     settlement_ledger = _collect_settlement_ledger()
-    lifecycle_section = _build_queue_lifecycle_section()
-    triage_section = _build_review_triage_section()
+    lifecycle_section = _build_queue_lifecycle_section(loaded_fixtures)
+    triage_section = _build_review_triage_section(loaded_fixtures)
 
     payload = {
         "boundaries": {
@@ -1283,7 +1298,8 @@ def render_explorer_html(payload: dict[str, Any] | None = None) -> str:
     tbody th {{ text-transform: none; letter-spacing: 0; font-size: 0.82rem; color: var(--text); background: var(--surface); }}
     tbody th.mono {{ white-space: nowrap; }}
     td.wrap-cell {{ white-space: normal; overflow-wrap: anywhere; min-width: 170px; }}
-    td.wrap-compact {{ white-space: normal; overflow-wrap: anywhere; }}
+    td.wrap-compact, tbody th.wrap-compact {{ white-space: normal; overflow-wrap: break-word; }}
+    @media (max-width: 720px) {{ td.wrap-compact, tbody th.wrap-compact {{ min-width: 150px; }} }}
     .badge-stack {{ display: flex; flex-wrap: wrap; gap: 4px; }}
     .sub-heading {{ margin: 18px 0 6px; font-size: 0.98rem; }}
     tr:last-child td {{ border-bottom: none; }}
@@ -1692,7 +1708,8 @@ def render_explorer_html(payload: dict[str, Any] | None = None) -> str:
           </table>
         </div>
 
-        <h3 class="sub-heading">C. Shared-Horizon Receipt-Latency Sensitivity Sweep (<code>+0..+60 min</code>)</h3>
+        <h3 class="sub-heading">C. Document-Wide Receipt-Latency Sensitivity Sweep (<code>+0..+60 min</code>)</h3>
+        <p class="sub" id="lifecycleSweepNote"></p>
         <div class="badge-row" id="lifecycleSweepBadges" style="margin-bottom:10px;"></div>
         <div class="table-wrap" tabindex="0" role="region" aria-label="Receipt-latency sensitivity sweep matrix">
           <table>
@@ -2835,13 +2852,18 @@ def render_explorer_html(payload: dict[str, Any] | None = None) -> str:
 
           const kpiHost = document.getElementById("lifecycleKpis");
           kpiHost.textContent = "";
+          const fmtJobs = function (n) {{ return n === 1 ? "1 job" : String(n) + " jobs"; }};
+          const fmtSigned = function (n) {{ return n >= 0 ? "+" + n : String(n); }};
+          const horizonLabel = sc.horizon_minute === sc.summary.scenario_steady_state_minute
+            ? ("m=" + sc.horizon_minute + " (" + sc.summary.observed_snapshot_minutes + " obs min)")
+            : ("m=" + sc.horizon_minute + " (steady m=" + sc.summary.scenario_steady_state_minute + ")");
           const kpis = [
-            ["Steady-State Horizon", "m=" + sc.summary.scenario_steady_state_minute + " (" + sc.summary.observed_snapshot_minutes + " obs min)"],
+            ["Horizon / Steady-State", horizonLabel],
             ["Total Queue Job-Min", String(sc.summary.total_queue_job_minutes)],
             ["Own / Cascade-Only", sc.summary.total_own_cause_queue_minutes + " / " + sc.summary.total_cascade_only_queue_minutes],
             ["Peak Queue Depth", String(sc.summary.peak_review_queue_depth)],
-            ["Persistent @ Horizon", String(sc.summary.persistent_queued_jobs_at_horizon.length) + " jobs"],
-            ["Irreversible Violations", String(sc.cascade_analysis.irreversible_order_violation_jobs.length) + " jobs"]
+            ["Persistent @ Horizon", fmtJobs(sc.summary.persistent_queued_jobs_at_horizon.length)],
+            ["Irreversible Violations", fmtJobs(sc.cascade_analysis.irreversible_order_violation_jobs.length)]
           ];
           for (const pair of kpis) {{
             const box = el("div", {{ class: "kpi" }});
@@ -2901,6 +2923,10 @@ def render_explorer_html(payload: dict[str, Any] | None = None) -> str:
           }}
 
           const sw = fx.sweeps[activeScope];
+          document.getElementById("lifecycleSweepNote").textContent =
+            "Aggregated across all " + fx.scenarios.length + " scenario" + (fx.scenarios.length === 1 ? "" : "s") +
+            " in " + fx.path + " on common extended sweep horizon m=" + sw.sweep_horizon_minute +
+            " (scope: " + activeScope + ").";
           const bRow = document.getElementById("lifecycleSweepBadges");
           bRow.textContent = "";
           const inv = sw.invariants_verified;
@@ -2923,8 +2949,8 @@ def render_explorer_html(payload: dict[str, Any] | None = None) -> str:
             tr.appendChild(el("td", {{ class: "mono" }}, r.shifted_handoff_count + " / " + r.eligible_handoff_count));
             tr.appendChild(el("td", {{ class: "mono" }}, r.total_queue_job_minutes));
             const exCls = r.extra_queue_job_minutes_vs_baseline > 0 ? "cell-warn" : "cell-ok";
-            tr.appendChild(el("td", {{ class: "mono " + exCls }}, "+" + r.extra_queue_job_minutes_vs_baseline));
-            tr.appendChild(el("td", {{ class: "mono" }}, "+" + r.extra_own_cause_queue_minutes_vs_baseline + " / +" + r.extra_cascade_only_queue_minutes_vs_baseline));
+            tr.appendChild(el("td", {{ class: "mono " + exCls }}, fmtSigned(r.extra_queue_job_minutes_vs_baseline)));
+            tr.appendChild(el("td", {{ class: "mono" }}, fmtSigned(r.extra_own_cause_queue_minutes_vs_baseline) + " / " + fmtSigned(r.extra_cascade_only_queue_minutes_vs_baseline)));
             tr.appendChild(el("td", {{ class: "mono" }}, r.peak_review_queue_depth_max));
             tr.appendChild(el("td", {{ class: "mono" }}, r.persistent_queued_count_at_horizon));
             swBody.appendChild(tr);
@@ -2977,38 +3003,127 @@ def render_explorer_html(payload: dict[str, Any] | None = None) -> str:
           const frame = document.getElementById("triageSvgFrame");
           frame.textContent = "";
           const W = 940;
-          const H = 185;
-          const padL = 86;
+          const padL = 94;
           const padR = 24;
           const chartW = W - padL - padR;
           const horizon = Math.max(c.parameters.horizon_minute, 1);
           const sx = function (m) {{ return padL + (m / horizon) * chartW; }};
+          const minLinearShiftW = c.parameters.shifts.length
+            ? Math.min.apply(null, c.parameters.shifts.map(function (sh) {{
+                return ((sh.end_minute - sh.start_minute) / horizon) * chartW;
+              }}))
+            : chartW;
+          const useZoomedPanels = c.parameters.shifts.length > 0 && minLinearShiftW < 36;
+          const H = useZoomedPanels ? 248 : 185;
           const svg = svgEl("svg", {{ viewBox: "0 0 " + W + " " + H, role: "img", "aria-label": "Shift capacity windows and simulated S3 crew triage schedule for " + c.title }});
 
           svg.appendChild(svgEl("text", {{ x: padL, y: 16, fill: "var(--muted)", "font-size": "11", "font-weight": "700" }}, "Policy: " + activePolicy));
           svg.appendChild(svgEl("text", {{ x: W - padR, y: 16, "text-anchor": "end", fill: "var(--muted)", "font-size": "11", "font-family": "var(--mono)" }}, "triaged=" + sim.summary.total_triaged_items + " | carryover=" + sim.summary.untriaged_persistent_count + " | churn=" + sim.summary.triaged_transient_churn_count));
 
-          // X-axis ticks (72h day-hh:mm for s007, else 5 ticks)
-          if (horizon === 4320) {{
-            for (let h = 0; h <= 72; h += 12) {{
-              const m = h * 60;
-              const x = sx(m);
-              svg.appendChild(svgEl("line", {{ x1: x, y1: 26, x2: x, y2: 142, stroke: "var(--border)", "stroke-dasharray": "3 3" }}));
-              const day = Math.floor(h / 24) + 1;
-              const remH = h % 24;
-              const lbl = h === 72 ? "D3 24:00" : ("D" + day + " " + String(remH).padStart(2, "0") + ":00");
-              const anchor = h === 0 ? "start" : (h === 72 ? "end" : "middle");
-              svg.appendChild(svgEl("text", {{ x: x, y: 156, "text-anchor": anchor, fill: "var(--muted)", "font-size": "10.5", "font-family": "var(--mono)" }}, lbl));
+          const compactSlotLabel = function (jobId, maxChars) {{
+            let s = jobId.replace("-restoration-photos", "").replace("-stockpile-photos", "");
+            if (s.length > maxChars) {{
+              s = s.replace("parcel-", "p").replace("bw-0", "bw").replace("retrieval-", "r");
             }}
-          }} else {{
-            const ticks = 4;
-            for (let i = 0; i <= ticks; i++) {{
-              const m = Math.round((horizon * i) / ticks);
-              const x = sx(m);
-              svg.appendChild(svgEl("line", {{ x1: x, y1: 26, x2: x, y2: 142, stroke: "var(--border)", "stroke-dasharray": "3 3" }}));
-              const anchor = i === 0 ? "start" : (i === ticks ? "end" : "middle");
-              svg.appendChild(svgEl("text", {{ x: x, y: 156, "text-anchor": anchor, fill: "var(--muted)", "font-size": "10.5", "font-family": "var(--mono)" }}, "m=" + m));
+            return s.length > maxChars ? s.slice(0, Math.max(1, maxChars - 1)) + "…" : s;
+          }};
+
+          if (useZoomedPanels) {{
+            // Tier 1: Macro horizon overview bar (shift locations across full horizon)
+            svg.appendChild(svgEl("text", {{ x: 6, y: 49, fill: "var(--muted)", "font-size": "11" }}, horizon === 4320 ? "72h Axis" : "Horizon"));
+            svg.appendChild(svgEl("rect", {{ x: padL, y: 34, width: chartW, height: 22, rx: 4, fill: "var(--surface)", stroke: "var(--border)" }}));
+            if (horizon === 4320) {{
+              for (let h = 0; h <= 72; h += 12) {{
+                const x = sx(h * 60);
+                svg.appendChild(svgEl("line", {{ x1: x, y1: 30, x2: x, y2: 60, stroke: "var(--border)", "stroke-dasharray": "2 2" }}));
+                const day = Math.floor(h / 24) + 1;
+                const remH = h % 24;
+                const lbl = h === 72 ? "D3 24:00" : ("D" + day + " " + String(remH).padStart(2, "0") + ":00");
+                const anchor = h === 0 ? "start" : (h === 72 ? "end" : "middle");
+                svg.appendChild(svgEl("text", {{ x: x, y: 74, "text-anchor": anchor, fill: "var(--muted)", "font-size": "10", "font-family": "var(--mono)" }}, lbl));
+              }}
             }}
+            for (const sh of c.parameters.shifts) {{
+              const mx = sx(sh.start_minute);
+              const mw = Math.max(7, sx(sh.end_minute) - mx);
+              const mRect = svgEl("rect", {{ x: mx, y: 36, width: mw, height: 18, rx: 3, fill: "var(--accent)", opacity: "0.85" }});
+              mRect.appendChild(svgEl("title", null, sh.label + " [" + sh.start_minute + ", " + sh.end_minute + ") (" + sh.duration_minutes + " min)"));
+              svg.appendChild(mRect);
+            }}
+
+            // Tier 2: Zoomed per-shift triage panels (non-overlapping individual slots)
+            svg.appendChild(svgEl("text", {{ x: 6, y: 154, fill: "var(--muted)", "font-size": "11" }}, "Shift Detail"));
+            const shifts = c.parameters.shifts;
+            const gap = 12;
+            const availW = chartW - gap * Math.max(shifts.length - 1, 0);
+            const totalDur = shifts.reduce(function (acc, sh) {{ return acc + Math.max(sh.duration_minutes, 1); }}, 0);
+            const minPanelW = Math.min(168, availW / shifts.length);
+            const rawWidths = shifts.map(function (sh) {{
+              return Math.max(minPanelW, (Math.max(sh.duration_minutes, 1) / totalDur) * availW);
+            }});
+            const sumRawW = rawWidths.reduce(function (a, b) {{ return a + b; }}, 0);
+            const panelWidths = rawWidths.map(function (w) {{ return (w / sumRawW) * availW; }});
+
+            const slotsByShift = new Map();
+            for (const slot of sim.triage_schedule) {{
+              if (!slotsByShift.has(slot.shift_label)) slotsByShift.set(slot.shift_label, []);
+              slotsByShift.get(slot.shift_label).push(slot);
+            }}
+            const shRepByLabel = new Map();
+            for (const sr of sim.shift_reports) {{
+              shRepByLabel.set(sr.label, sr);
+            }}
+
+            let curX = padL;
+            for (let i = 0; i < shifts.length; i++) {{
+              const sh = shifts[i];
+              const pw = panelWidths[i];
+              const sr = shRepByLabel.get(sh.label);
+              svg.appendChild(svgEl("rect", {{ x: curX, y: 92, width: pw, height: 124, rx: 6, fill: "var(--surface)", stroke: "var(--border)", "data-panel": sh.label }}));
+              svg.appendChild(svgEl("text", {{ x: curX + 8, y: 107, fill: "var(--text)", "font-size": "10.5", "font-weight": "700", "font-family": "var(--mono)" }}, sh.label));
+              svg.appendChild(svgEl("text", {{ x: curX + 8, y: 120, fill: "var(--muted)", "font-size": "9.5", "font-family": "var(--mono)" }}, "[" + sh.start_minute + ", " + sh.end_minute + ") (" + sh.duration_minutes + "m)"));
+
+              const innerX = curX + 8;
+              const innerW = Math.max(20, pw - 16);
+              const capRect = svgEl("rect", {{ x: innerX, y: 128, width: innerW, height: 16, rx: 3, fill: "var(--accent-soft)", stroke: "var(--accent)", "stroke-width": "1.2" }});
+              capRect.appendChild(svgEl("title", null, sh.label + " capacity: " + sh.duration_minutes + " min"));
+              svg.appendChild(capRect);
+
+              const shSlots = slotsByShift.get(sh.label) || [];
+              const shDur = Math.max(sh.end_minute - sh.start_minute, 1);
+              for (const slot of shSlots) {{
+                const sx0 = innerX + ((slot.triage_start_minute - sh.start_minute) / shDur) * innerW + 1;
+                const sx1 = innerX + ((slot.triage_end_minute - sh.start_minute) / shDur) * innerW - 1;
+                const sw = Math.max(8, sx1 - sx0);
+                const fill = slot.outcome === "triaged_persistent" ? "var(--ok)" : "var(--warn)";
+                const sRect = svgEl("rect", {{ x: sx0, y: 152, width: sw, height: 32, rx: 3, fill: fill }});
+                sRect.appendChild(svgEl("title", null, slot.scenario_id + "/" + slot.job_id + " [" + slot.triage_start_minute + ", " + slot.triage_end_minute + ") wait=" + slot.wait_minutes + "m (" + slot.outcome + ")"));
+                svg.appendChild(sRect);
+                if (sw >= 48) {{
+                  const maxChars = Math.max(5, Math.floor((sw - 6) / 5.8));
+                  const lblTxt = compactSlotLabel(slot.job_id, maxChars);
+                  svg.appendChild(svgEl("text", {{ x: sx0 + sw / 2, y: 171, "text-anchor": "middle", fill: "#ffffff", "font-size": "9.2", "font-weight": "700", "font-family": "var(--mono)" }}, lblTxt));
+                }}
+              }}
+              const footTxt = sr
+                ? (sr.triaged_count + "x" + c.parameters.review_minutes_per_item + "m" + (sr.active_untriaged_at_shift_end > 0 ? " | " + sr.active_untriaged_at_shift_end + " carry" : " | 0 carry"))
+                : (sh.duration_minutes + "m");
+              svg.appendChild(svgEl("text", {{ x: curX + 8, y: 204, fill: "var(--muted)", "font-size": "9.5", "font-family": "var(--mono)" }}, footTxt));
+              curX += pw + gap;
+            }}
+            svg.appendChild(svgEl("text", {{ x: padL, y: 236, fill: "var(--muted)", "font-size": "10", "font-family": "var(--mono)" }}, "Macro axis shows true 72h timestamps; bottom panels zoom each shift proportionally with zero slot overlap."));
+            frame.appendChild(svg);
+            return;
+          }}
+
+          // Standard linear timeline for short-horizon cases
+          const ticks = 4;
+          for (let i = 0; i <= ticks; i++) {{
+            const m = Math.round((horizon * i) / ticks);
+            const x = sx(m);
+            svg.appendChild(svgEl("line", {{ x1: x, y1: 26, x2: x, y2: 142, stroke: "var(--border)", "stroke-dasharray": "3 3" }}));
+            const anchor = i === 0 ? "start" : (i === ticks ? "end" : "middle");
+            svg.appendChild(svgEl("text", {{ x: x, y: 156, "text-anchor": anchor, fill: "var(--muted)", "font-size": "10.5", "font-family": "var(--mono)" }}, "m=" + m));
           }}
 
           // Row 1: Shift capacity windows
@@ -3027,12 +3142,18 @@ def render_explorer_html(payload: dict[str, Any] | None = None) -> str:
             svg.appendChild(svgEl("text", {{ x: padL + 8, y: 120, fill: "var(--muted)", "font-size": "11", "font-family": "var(--mono)" }}, "(0 triage slots scheduled — all queued items cleared organically or zero capacity)"));
           }} else {{
             for (const slot of sim.triage_schedule) {{
-              const x = sx(slot.triage_start_minute);
-              const w = Math.max(5, sx(slot.triage_end_minute) - x);
+              const x0 = sx(slot.triage_start_minute) + 1;
+              const x1 = sx(slot.triage_end_minute) - 1;
+              const w = Math.max(4, x1 - x0);
               const fill = slot.outcome === "triaged_persistent" ? "var(--ok)" : "var(--warn)";
-              const rect = svgEl("rect", {{ x: x, y: 100, width: w, height: 28, rx: 3, fill: fill, stroke: "var(--surface)", "stroke-width": "1" }});
+              const rect = svgEl("rect", {{ x: x0, y: 100, width: w, height: 28, rx: 3, fill: fill }});
               rect.appendChild(svgEl("title", null, slot.scenario_id + "/" + slot.job_id + " [" + slot.triage_start_minute + ", " + slot.triage_end_minute + ") wait=" + slot.wait_minutes + "m (" + slot.outcome + ")"));
               svg.appendChild(rect);
+              if (w >= 72) {{
+                const maxChars = Math.max(6, Math.floor((w - 10) / 6.2));
+                const lblTxt = compactSlotLabel(slot.job_id, maxChars);
+                svg.appendChild(svgEl("text", {{ x: x0 + w / 2, y: 118, "text-anchor": "middle", fill: "#ffffff", "font-size": "10", "font-weight": "700", "font-family": "var(--mono)" }}, lblTxt));
+              }}
             }}
           }}
 
@@ -3085,7 +3206,7 @@ def render_explorer_html(payload: dict[str, Any] | None = None) -> str:
             const waitTxt = pm.mean_wait_minutes === null ? "—" : (pm.mean_wait_minutes.toFixed(1) + "m / " + pm.max_wait_minutes + "m");
             tr.appendChild(el("td", {{ class: "mono" }}, waitTxt));
             const orderTxt = pm.triage_order.length
-              ? (pm.triage_order.length <= 4 ? pm.triage_order.join(" -> ") : pm.triage_order.slice(0, 3).join(" -> ") + " -> ... (" + pm.triage_order.length + " total)")
+              ? (pm.triage_order.length <= 4 ? pm.triage_order.join(" \u2192 ") : pm.triage_order.slice(0, 3).join(" \u2192 ") + " \u2192 \u2026 (" + pm.triage_order.length + " total)")
               : "none";
             tr.appendChild(el("td", {{ class: "mono wrap-compact" }}, orderTxt));
             pBody.appendChild(tr);
@@ -3106,10 +3227,13 @@ def render_explorer_html(payload: dict[str, Any] | None = None) -> str:
               tr.appendChild(el("td", {{ class: "mono" }}, slot.wait_minutes + "m"));
               tr.appendChild(el("td", {{ class: "mono wrap-compact" }}, slot.active_reasons_at_triage.join(", ")));
               const tdOut = el("td");
-              tdOut.appendChild(el("span", {{ class: "badge " + (slot.outcome === "triaged_persistent" ? "ok" : "warn") }}, slot.outcome));
+              tdOut.appendChild(el("span", {{ class: "badge nowrap " + (slot.outcome === "triaged_persistent" ? "ok" : "warn") }}, slot.outcome));
               tr.appendChild(tdOut);
-              const tdAud = el("td", {{ class: "mono wrap-compact" }});
-              tdAud.appendChild(el("span", {{ class: "badge " + (slot.audit_in_review_queue_at_horizon ? "danger" : "info") }}, slot.audit_status_at_horizon + " (in_queue=" + String(slot.audit_in_review_queue_at_horizon) + ")"));
+              const tdAud = el("td");
+              const stack = el("div", {{ class: "badge-stack" }});
+              stack.appendChild(el("span", {{ class: "badge nowrap " + statusBadgeClass(slot.audit_status_at_horizon) }}, slot.audit_status_at_horizon));
+              stack.appendChild(el("span", {{ class: "badge nowrap " + (slot.audit_in_review_queue_at_horizon ? "danger" : "info") }}, "in_queue=" + String(slot.audit_in_review_queue_at_horizon)));
+              tdAud.appendChild(stack);
               tr.appendChild(tdAud);
               sBody.appendChild(tr);
             }}
@@ -3153,7 +3277,7 @@ def render_explorer_html(payload: dict[str, Any] | None = None) -> str:
           const dCls = row.delta_queued > 0 ? "cell-warn" : (row.delta_queued < 0 ? "cell-ok" : "");
           tr.appendChild(el("td", {{ class: "mono " + dCls }}, fmtSign(row.delta_queued) + "m"));
           tr.appendChild(el("td", {{ class: "mono" }}, fmtSign(row.delta_own_cause) + " / " + fmtSign(row.delta_cascade_only)));
-          tr.appendChild(el("td", {{ class: "mono wrap-compact" }}, row.baseline_status + " -> " + row.candidate_status));
+          tr.appendChild(el("td", {{ class: "mono wrap-compact" }}, row.baseline_status + " \u2192 " + row.candidate_status));
           const tdB = el("td");
           if (row.candidate_irreversible) {{
             tdB.appendChild(el("span", {{ class: "badge danger" }}, "irreversible order"));
@@ -3240,13 +3364,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
     try:
-        rendered = render_explorer_html()
-        rendered_bytes = rendered.encode("utf-8")
         if args.check:
             existing = _read_existing_html_file(args.out)
             if existing is None:
                 print(f"explorer check FAILED: missing {args.out}", file=sys.stderr)
                 return 1
+            rendered_bytes = render_explorer_html().encode("utf-8")
             if existing != rendered_bytes:
                 print(
                     f"explorer check FAILED: {args.out} is stale "
@@ -3258,6 +3381,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             digest = hashlib.sha256(rendered_bytes).hexdigest()
             print(f"explorer check OK: {args.out} ({len(rendered_bytes)} bytes, sha256={digest})")
             return 0
+        rendered = render_explorer_html()
         written = _write_html_file(args.out, rendered)
         digest = hashlib.sha256(written).hexdigest()
         print(f"wrote {args.out} ({len(written)} bytes, sha256={digest})")

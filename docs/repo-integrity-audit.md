@@ -19,7 +19,8 @@ write primitives carrying a structured `SafeOutputError.kind` taxonomy:
   for regenerable artifacts (`settlement_operations_contribution.py`,
   `settlement_006_contribution.py`, `settlement_007_contribution.py`,
   `settlement_006_dispatch_audit.py`, `settlement_007_dispatch_audit.py`,
-  `build_explorer.py`, `repo_integrity_audit.py`). Enforces path sanity (no
+  `build_explorer.py`, `repo_integrity_audit.py`, `queue_lifecycle.py check`,
+  `review_triage.py check`). Enforces path sanity (no
   empty, `.`, `..`, trailing-slash, or NUL paths), payload byte caps before any
   directory creation, top-down `os.lstat` parent validation (rejecting symlinks,
   non-directories, and `..` traversal after missing directories), safe
@@ -30,7 +31,8 @@ write primitives carrying a structured `SafeOutputError.kind` taxonomy:
   atomic `os.replace`, temp cleanup on any exception, and parent-directory
   `os.fsync`.
 - `write_exclusive_new_bytes(path, payload, *, max_bytes, label, fsync=True)`:
-  for create-new-only outputs (`domain_rollup_v2.py`, `sensitivity_sweep.py`).
+  for create-new-only outputs (`domain_rollup_v2.py`, `sensitivity_sweep.py`,
+  `queue_lifecycle.py`, `review_triage.py`).
   Validates all existing parent directories via `os.lstat`, refuses any
   existing, symlinked, or non-regular target, creates exclusively via
   `O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_NONBLOCK`, calls `os.fsync` on

@@ -299,50 +299,58 @@ without mutating any of the 83 frozen files or 65/65 JSON files:
   `docs/review-triage.md` and tested in `tests/test_review_triage.py`) builds
   strictly on unmodified frozen `audit.py`, frozen `review_decision.py`,
   `queue_lifecycle.py`, `strict_inputs.py`, and `safe_outputs.py`:
-  - `simulate` schedules strictly causal simulation-only S3 triage over
-    declared disjoint half-open shift windows `[start, end)` under four causal
-    policies (`audit_queue_order`, `root_cause_first`, `irreversible_first`,
-    `oldest_entry_first`; zero future peeking), certifies exact 4-way job
-    conservation (`triaged_persistent + triaged_transient_churn +
-    untriaged_persistent + organically_cleared_without_triage ==
-    ever_queued_job_count`), exact shift-minute conservation, shift-bound peak
-    depth consistency, and zero `audit.py` auto-clearing (cross-verified
-    against frozen `review_decision.py`), while exposing policy divergence on
+  - `simulate` schedules strictly causal simulation-only S3 triage in
+    `O((N + E) log(N + E))` event-driven priority-queue time with early
+    `max_output_bytes` fail-closed guards over declared disjoint half-open shift
+    windows `[start, end)` under four causal policies (`audit_queue_order`,
+    `root_cause_first`, `irreversible_first`, `oldest_entry_first`; zero future
+    peeking), certifies exact 4-way job conservation (`triaged_persistent +
+    triaged_transient_churn + untriaged_persistent +
+    organically_cleared_without_triage == ever_queued_job_count`), exact
+    shift-minute conservation, shift-bound peak depth consistency, and zero
+    `audit.py` auto-clearing (re-verified post-simulation against
+    `audit.audit_document()` and cross-verified across all 4 policies against
+    frozen `review_decision.py`), while exposing policy divergence on
     `handoffs-with-dependencies.json` (`[55, 75)`), avoidable transient churn
     on `handoffs-with-delayed-evidence.json` (`20 min` early vs `0 min`
     post-receipt), and Graham's discrete non-preemptive scheduling anomaly vs
     provable append-shift monotonicity.
   - `compare` diffs any two `synthetic-aerial-handoffs/1` logs on a shared
-    common horizon with exact document-, scenario-, and job-level deltas across
-    all 5 dwell causes while satisfying exact identity and antisymmetry laws.
+    common horizon (with early `max_output_bytes` fail-closed guards) with exact
+    document-, scenario-, and job-level deltas across all 5 dwell causes while
+    satisfying exact identity and antisymmetry laws.
   - `check` verifies 7 pinned files (`audit.py`, `review_decision.py`, all 4
     canonical handoff fixtures, and
     `examples/settlement-007/multiday-recovery-and-16orbit-leo-audit.json`),
-    proves exact `settlement-007` 72h 3-day carryover parity (`30 / 10 / 50
-    min/d`, `2` Day-2 carryover, `0` Day-3 carryover, `90 min` total, `3`
-    organically cleared transient jobs, `0` storm overlap, `0` auto-cleared),
-    verifies comparison algebra and byte-exact determinism; wired as the **13th
-    CLI gate** in `repo_integrity_audit.py` and in `.github/workflows/tests.yml`.
-- Upgraded `build_explorer.py` and regenerated `docs/index.html` (`297,556`
+    proves exact day-by-day aggregate `settlement-007` 72h 3-day carryover
+    parity (`30 / 10 / 50 min/d`, `0` Day-1 / `2` Day-2 / `0` Day-3-morning /
+    `0` Day-3 carryover, `90 min` total, `3` organically cleared transient jobs,
+    `0` storm overlap, `0` auto-cleared), verifies document-, scenario-, and
+    job-level comparison algebra and byte-exact determinism; wired as the
+    **13th CLI gate** in `repo_integrity_audit.py` and in
+    `.github/workflows/tests.yml`.
+- Upgraded `build_explorer.py` and regenerated `docs/index.html` (`305,349`
   bytes,
-  `sha256=2fac325fa7cf96cfe0858f7afaf794ed9a3b0942aa8188659b074457bd1fc74b`,
+  `sha256=4c072c7915f2d8812a9f7722fc5f3e37661aad646ff82ec66bccb221a57b6861`,
   strict `default-src 'none'` CSP, zero external URLs/CDNs) to Explorer v3
   across 9 sections, adding Section 8 (interactive `queue_lifecycle.py`
   step-function depth SVG, 5-cause overlap dwell table, root-cause edge
-  attribution, and dual-scope receipt-latency sweep) and Section 9 (interactive
-  `review_triage.py` 5-case × 4-policy S3 triage timeline SVG, 4-policy matrix,
+  attribution, and document-wide dual-scope receipt-latency sweep) and Section 9
+  (interactive `review_triage.py` 5-case × 4-policy S3 triage timeline SVG with
+  macro + zoomed per-shift panels on 72h horizons, 4-policy matrix,
   non-auto-clear schedule table, and `handoffs.json` ->
   `handoffs-with-dependencies.json` differential comparison).
-- Offline headless Chromium check (Chromium 1247) against
-  `file://.../docs/index.html` at `1280x900` desktop and `390x844` mobile in
-  auto/light/dark modes verified `0` console errors, `0` page errors, `0`
-  non-`file://` requests, `0` duplicate IDs, `0` unlabeled selects or broken
-  `label[for]` targets, `0` SVG text overlaps or viewBox clips across every
-  interactive state of all 9 sections, `0 px` viewport horizontal overflow at
-  both viewports, and `0 px` horizontal overflow across all 16 data tables on
-  desktop.
+- Offline headless Chromium check (Chromium 1247) and visual PNG screenshot
+  review against `file://.../docs/index.html` at `1280x900` desktop and
+  `390x844` mobile in auto/light/dark modes verified `0` console errors, `0`
+  page errors, `0` non-`file://` requests, `0` duplicate IDs, `0` unlabeled
+  selects or broken `label[for]` targets, `0` SVG text overlaps/clips/panel
+  overflows and `0` triage-slot rect overlaps across every interactive state of
+  all 9 sections, `0` `+-` sign-formatting errors, `0 px` viewport horizontal
+  overflow at both viewports, and `0 px` horizontal overflow across all 16 data
+  tables on desktop.
 - Full verification across Python `3.9.18`, `3.11.18`, `3.12.16`, and `3.13.18`
-  passed **472/472 unit tests** (`unittest discover`), `py_compile`,
+  passed **475/475 unit tests** (`unittest discover`), `py_compile`,
   `review_triage.py check` (`pins=7/7 | fixtures=4/4 | s007_parity=pass |
   compare=pass`), `repo_integrity_audit.py check` (82/82 immutable files, 83/83
   frozen files, 65/65 JSONs, 59/59 Python files 3.9 AST clean, 0 hygiene

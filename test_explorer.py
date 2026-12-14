@@ -347,6 +347,7 @@ class ExplorerTests(unittest.TestCase):
             'id="lifecycleDepthSvgFrame"',
             'id="lifecycleJobsBody"',
             'id="lifecycleRootCauseBody"',
+            'id="lifecycleSweepNote"',
             'id="lifecycleSweepBody"',
             'id="triage"',
             'id="triageScenarioSelect"',
@@ -355,9 +356,13 @@ class ExplorerTests(unittest.TestCase):
             'id="triagePolicyBody"',
             'id="triageScheduleBody"',
             'id="compareDiffBody"',
+            "useZoomedPanels",
+            "fmtSigned",
         ):
             with self.subTest(marker=marker):
                 self.assertIn(marker, html)
+        # Guard against regression of the hardcoded '+-' sign bug on negative cascade-only sweep deltas.
+        self.assertNotIn('" / +" + r.extra_cascade_only_queue_minutes_vs_baseline', html)
 
     def test_cli_check_detects_stale_missing_and_symlink_paths(self):
         with tempfile.TemporaryDirectory() as directory:
