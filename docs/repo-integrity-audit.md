@@ -1,19 +1,30 @@
 # Additive repository integrity audit & hardened shared output layer
 
-An AI-assisted, agent-run, owner-review-pending additive layer consisting of two
-pure-standard-library Python 3.9-3.13 modules —
-[safe_outputs.py](../safe_outputs.py) and
-[repo_integrity_audit.py](../repo_integrity_audit.py) — that closes the last
-direct-CLI strict I/O gaps across all unpinned settlement contribution emitters
+An AI-assisted, agent-run, owner-review-pending additive layer consisting of
+three pure-standard-library Python 3.9-3.13 modules —
+[safe_outputs.py](../safe_outputs.py),
+[cli_hygiene.py](../cli_hygiene.py), and
+[repo_integrity_audit.py](../repo_integrity_audit.py) — that closes the
+direct-CLI strict I/O and hygiene gaps across unpinned emitters and analyzers
 and provides a single offline verifier for the repository's 83 frozen files (82
 immutable files plus `strict_inputs.py`), 65/65 JSON inventory, Python 3.9 AST
 portability, fail-closed hygiene/privacy boundaries, and all 13 CLI check gates.
 
-## Shared hardened output layer (`safe_outputs.py`)
+## Shared hardened output layer (`safe_outputs.py`) & CLI hygiene (`cli_hygiene.py`)
 
 `safe_outputs.py` is an additive companion to frozen `strict_inputs.py` (leaving
 `strict_inputs.py` and all 82 immutable files byte-identical). It exposes two
-write primitives carrying a structured `SafeOutputError.kind` taxonomy:
+non-creating target preflight validators (`preflight_atomic_target`,
+`preflight_exclusive_target`) and two write primitives carrying a structured
+`SafeOutputError.kind` taxonomy:
+
+- `preflight_atomic_target(path, *, label="output", create_parents=True)` and
+  `preflight_exclusive_target(path, *, label="output")`: validate output paths
+  early — rejecting trailing `/`, `/.`, `..`, symlinks, symlinked parents,
+  missing-dir-then-`..`, FIFOs, directories, and (for exclusive) existing
+  files — without creating any directories or temporary files. Used ahead of
+  rendering/evaluation in `build_explorer.py`, `queue_lifecycle.py`,
+  `review_triage.py`, and `repo_integrity_audit.py`.
 
 - `write_atomic_bytes(path, payload, *, max_bytes, label, create_parents=True, fsync=True)`:
   for regenerable artifacts (`settlement_operations_contribution.py`,
@@ -45,6 +56,16 @@ All three remaining unpinned settlement contribution CLIs
 `strict_inputs.py` (with zero double-read TOCTOU in `load_pinned_scenario` for
 003, 006, and 007) and every `--out` write through `safe_outputs.py`.
 
+`cli_hygiene.py` centralizes `FAIL_CLOSED_FLAGS`, `HOST_PATH_PATTERNS` /
+`find_host_path_leak` / sibling-safe `redact_host_paths`, parent-`lstat`
+`resolve_repo_root` (catching `TypeError` on broken `os.PathLike` objects and
+auditing ancestor parents even when `--repo-root` is omitted),
+`validate_input_name` (rejecting ASCII control characters, `\`, `..`, absolute
+paths, and embedded host-path markers), `dedupe_and_bound_errors`,
+`canonical_json_bytes`, `check_output_byte_limit`, and strict
+`generator_sha256_with_kind` across `queue_lifecycle.py`, `review_triage.py`,
+`repo_integrity_audit.py`, and `build_explorer.py`.
+
 ## Unified repository integrity auditor (`repo_integrity_audit.py`)
 
 `repo_integrity_audit.py` enforces six fast static offline checks plus optional
@@ -71,7 +92,9 @@ python3 -B repo_integrity_audit.py static-check --json --out /tmp/repo-integrity
 - Output JSON schema: `synthetic-aerial-repo-integrity/1` (sorted keys, 2-space
   indent, `allow_nan=False`, trailing LF, no timestamps, no host paths, portable
   `repo_root` marker, `authorizes: []`, and all fail-closed non-authorization
-  flags).
+  flags). Enforces `MAX_REPORT_BYTES` (`262,144` bytes) uniformly on both
+  stdout `--json` and `--out` writes, and preflights `--out` via
+  `safe_outputs.preflight_atomic_target()` before running repository checks.
 - Exit codes:
   - `0`: all checks in the requested scope passed (`valid: true`).
   - `1`: one or more integrity, pin, AST, hygiene, or CLI gate checks failed.

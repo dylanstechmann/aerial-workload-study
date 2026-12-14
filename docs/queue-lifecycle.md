@@ -3,9 +3,10 @@
 An AI-assisted, agent-run, owner-review-pending additive pure-standard-library
 module ([queue_lifecycle.py](../queue_lifecycle.py), Python 3.9–3.13
 compatible) built strictly on unmodified frozen [audit.py](../audit.py),
-[strict_inputs.py](../strict_inputs.py), and [safe_outputs.py](../safe_outputs.py).
-It leaves all **83 frozen files** (82 immutable files plus `strict_inputs.py`),
-all **65/65 JSON files**, and `docs/index.html` byte-identical.
+[strict_inputs.py](../strict_inputs.py), [safe_outputs.py](../safe_outputs.py),
+and [cli_hygiene.py](../cli_hygiene.py). It leaves all **83 frozen files** (82
+immutable files plus `strict_inputs.py`) and all **65/65 JSON files**
+byte-identical.
 
 ## Purpose & capabilities
 
@@ -50,8 +51,12 @@ subcommands:
      `handoff_before_prerequisite`.
    - Enforces uniform bounded output (`2,097,152` bytes for `analyze`,
      `4,194,304` bytes for `strict-audit`, `262,144` bytes for `check`) on both
-     stdout and `--out` with an early DAG/transition memory guard so large
-     adversarial graphs fail closed fast without split-brain output.
+     stdout and `--out`, preflights `--out` early via `safe_outputs.py` before
+     analysis/checks, routes host-path redaction, `--repo-root` validation
+     (including TOCTOU `UsageError` handling in `check` using the active
+     `repo_root`), and `input_name` sanitization through `cli_hygiene.py`, and
+     uses an early DAG/transition memory guard so large adversarial graphs fail
+     closed fast without split-brain output.
 2. **`strict-audit` (`synthetic-aerial-strict-audit/1`):**
    - Drop-in strict-I/O CLI wrapper fronting frozen `audit.py` for any
      caller-supplied `synthetic-aerial-handoffs/1` file, closing the Python 3.9

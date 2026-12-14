@@ -5,8 +5,9 @@ module ([review_triage.py](../review_triage.py), Python 3.9–3.13 compatible)
 built strictly on unmodified frozen [audit.py](../audit.py), frozen
 [review_decision.py](../review_decision.py),
 [queue_lifecycle.py](../queue_lifecycle.py),
-[strict_inputs.py](../strict_inputs.py), and
-[safe_outputs.py](../safe_outputs.py). It leaves all **83 frozen files** (82
+[strict_inputs.py](../strict_inputs.py),
+[safe_outputs.py](../safe_outputs.py), and
+[cli_hygiene.py](../cli_hygiene.py). It leaves all **83 frozen files** (82
 immutable files plus `strict_inputs.py`) and all **65/65 JSON files**
 byte-identical.
 
@@ -25,8 +26,10 @@ through three subcommands:
      `--shift LABEL=START:END`, repeatable; or explicit `--zero-capacity`) with
      configurable `--review-minutes-per-item` (`1..1440`, default `10`),
      optional `--horizon` (default `max(steady_state_minute, max_shift_end)`),
-     and early `max_output_bytes` fail-closed size guards before serializing
-     large graphs.
+     early `--out` preflight via `safe_outputs.preflight_exclusive_target()`
+     (and `preflight_atomic_target()` for `check`), shared `cli_hygiene.py`
+     host-path redaction and input/root validation, and early
+     `max_output_bytes` fail-closed size guards before serializing large graphs.
    - Supports four **strictly causal** triage priority policies evaluated only
      from unmodified `audit.py` state visible at `triage_start_minute` (zero
      future peeking):
