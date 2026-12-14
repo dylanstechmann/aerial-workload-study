@@ -7,7 +7,7 @@ pure-standard-library Python 3.9-3.13 modules —
 direct-CLI strict I/O gaps across all unpinned settlement contribution emitters
 and provides a single offline verifier for the repository's 83 frozen files (82
 immutable files plus `strict_inputs.py`), 65/65 JSON inventory, Python 3.9 AST
-portability, fail-closed hygiene/privacy boundaries, and all 12 CLI check gates.
+portability, fail-closed hygiene/privacy boundaries, and all 13 CLI check gates.
 
 ## Shared hardened output layer (`safe_outputs.py`)
 
@@ -19,7 +19,8 @@ write primitives carrying a structured `SafeOutputError.kind` taxonomy:
   for regenerable artifacts (`settlement_operations_contribution.py`,
   `settlement_006_contribution.py`, `settlement_007_contribution.py`,
   `settlement_006_dispatch_audit.py`, `settlement_007_dispatch_audit.py`,
-  `build_explorer.py`, `repo_integrity_audit.py`). Enforces path sanity (no
+  `build_explorer.py`, `repo_integrity_audit.py`, `queue_lifecycle.py check`,
+  `review_triage.py check`). Enforces path sanity (no
   empty, `.`, `..`, trailing-slash, or NUL paths), payload byte caps before any
   directory creation, top-down `os.lstat` parent validation (rejecting symlinks,
   non-directories, and `..` traversal after missing directories), safe
@@ -30,7 +31,8 @@ write primitives carrying a structured `SafeOutputError.kind` taxonomy:
   atomic `os.replace`, temp cleanup on any exception, and parent-directory
   `os.fsync`.
 - `write_exclusive_new_bytes(path, payload, *, max_bytes, label, fsync=True)`:
-  for create-new-only outputs (`domain_rollup_v2.py`, `sensitivity_sweep.py`).
+  for create-new-only outputs (`domain_rollup_v2.py`, `sensitivity_sweep.py`,
+  `queue_lifecycle.py`, `review_triage.py`).
   Validates all existing parent directories via `os.lstat`, refuses any
   existing, symlinked, or non-regular target, creates exclusively via
   `O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_NONBLOCK`, calls `os.fsync` on
@@ -46,7 +48,7 @@ All three remaining unpinned settlement contribution CLIs
 ## Unified repository integrity auditor (`repo_integrity_audit.py`)
 
 `repo_integrity_audit.py` enforces six fast static offline checks plus optional
-execution of all 12 deterministic CLI check gates:
+execution of all 13 deterministic CLI check gates:
 
 | Check | Scope | Enforces |
 | --- | --- | --- |
@@ -56,7 +58,7 @@ execution of all 12 deterministic CLI check gates:
 | `json_inventory_complete` | static & full | Non-symlink repository walk (skipping only a real top-level `.git` entry and regular `.pyc` files inside real `__pycache__` dirs) discovers the exact set of **65/65 registered immutable regular `.json` files** case-insensitively (zero missing fixtures, zero uncatalogued/case-variant/non-regular/directory JSON entries) |
 | `python39_ast_portability` | static & full | Every `.py` file parses with `ast.parse(..., feature_version=(3, 9))` and passes a 2-pass AST audit catching Python 3.10+ runtime hazards (PEP 604 `\|` unions in `isinstance`/`issubclass`, un-future-annotated annotations, or runtime type expressions, `zip(..., strict=...)`, `bisect*(..., key=...)`, `dataclass(..., slots=/kw_only=/match_args=)`, `datetime.UTC`, `tomllib`, `itertools.pairwise`/`batched`, `contextlib.chdir`/`aclosing`, `inspect.get_annotations`, 3.10+ `typing`/`sys`/`os` symbols, `ExceptionGroup`/`aiter`/`anext`, `.bit_count()`/`.is_junction()`) |
 | `hygiene_and_privacy` | static & full | Zero host workspace or user-home path leaks across JSON, Markdown, HTML, YAML, and unpinned runtime Python files; HTML-parsed `docs/index.html` verification enforcing a real `<meta>` `default-src 'none'` CSP without permissive sources, zero external URLs/protocol-relative links/embed tags/network primitives, and all 8 fail-closed boundary badges; zero forbidden coordinate/GPS/PII keys across all 65/65 JSON files |
-| `cli_gates` | full only | Runs all 12 deterministic repository CLI gates (`settlement_preflight.py check`, `settlement_preflight_coverage.py check`, `evidence_preflight.py check`, `settlement_operations_contribution.py check`, `settlement_004..007_contribution.py check`, `settlement_006..007_dispatch_audit.py check`, `build_explorer.py --check`, `queue_lifecycle.py check`) |
+| `cli_gates` | full only | Runs all 13 deterministic repository CLI gates (`settlement_preflight.py check`, `settlement_preflight_coverage.py check`, `evidence_preflight.py check`, `settlement_operations_contribution.py check`, `settlement_004..007_contribution.py check`, `settlement_006..007_dispatch_audit.py check`, `build_explorer.py --check`, `queue_lifecycle.py check`, `review_triage.py check`) |
 
 ## CLI usage & exit codes
 
