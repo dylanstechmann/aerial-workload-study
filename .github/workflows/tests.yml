@@ -49,6 +49,8 @@ jobs:
         run: python -B queue_lifecycle.py check
       - name: Check S3 crew-review triage parity and differential comparison invariants
         run: python -B review_triage.py check
+      - name: Check staffing-envelope frontiers, wait parity, and settlement-007 72h envelope
+        run: python -B staffing_envelope.py check
       - name: Check repository integrity, 83 frozen pins, Python 3.9 AST, and hygiene
         run: python -B repo_integrity_audit.py static-check
       - name: Run the test suite
