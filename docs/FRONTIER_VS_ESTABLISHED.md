@@ -530,6 +530,94 @@ never approves any site, never validates real crew workload or shift fatigue,
 never auto-clears unconfirmed or overdue jobs, and never resolves any
 `BG-001..015` gate; owner review remains pending.
 
+## Update 2026-12-17 (Wave 8): Explorer v5 Section 11 read-only Staffing Envelope view
+
+On wave branch `agy/explorer-v5-staffing-001` (stacked on
+`agy/staffing-envelope-001` `ca60ada`; `origin/main` untouched), agent-run
+offline checks established only that the 11-section offline HTML Explorer v5
+reproduces deterministically across Python 3.9–3.13, Node.js, and offline
+Chromium without mutating any of the 83 frozen files, 65/65 JSON files,
+`staffing_envelope.py`, or `repo_integrity_audit.py`:
+
+- Upgraded `build_explorer.py` and regenerated `docs/index.html` (`441,140`
+  bytes,
+  `sha256=5a3c0d17044388ae33f437657290f347ededca8fb44e5f5e888df14cfeff7cb1`,
+  strict `default-src 'none'` CSP, zero external URLs/CDNs/network APIs, zero
+  `innerHTML` or DOM HTML sinks) to Explorer v5 across 11 sections, adding
+  Section 11 (`#staffing`, **Staffing Envelope — Inverse Capacity, Zero-Churn &
+  Policy Anomalies**):
+  - Precomputes the compact Section 11 payload (`20,824` UTF-8 bytes, well under
+    the `120,000`-byte cap) strictly via `staffing_envelope.py`'s public
+    `sweep_document()` and `evaluate_settlement_007_envelope()` API over
+    `build_explorer.STAFFING_ENVELOPE_GRIDS` (shared with `test_explorer.py`;
+    zero JavaScript port of the analyzer; integers/booleans/strings/`null` only
+    with zero floats, zero `generator` digest, zero full 64-hex input digests,
+    zero `shift_utilization_ratio`, and zero host-path leaks).
+  - Provides interactive read-only filters across all 4 canonical handoff
+    fixtures (`handoffs.json` 72 cells / 3 policy divergences,
+    `handoffs-with-dependencies.json` 72 cells / 6 divergences,
+    `handoffs-with-delayed-evidence.json` 96 cells / 8 duration-extension and
+    16 review-rate Graham anomalies, and
+    `examples/multi-job-retrieval-handoffs.json` 32 cells / receipt-delta
+    invariant) with receipt-delay, review-time (clamped on fixture switch),
+    4-policy, and SLA highlight controls, plus 7 summary KPIs
+    (`audit.py auto-cleared = 0`).
+  - Renders (A) a shift-start × shift-duration heat-map SVG whose SLA failures
+    carry diagonal hatching, dashed inner outlines, and corner `×` marks in
+    addition to color, paired with an exact accessible mirror table; (B) a
+    zero-carryover minimum-duration frontier SVG using distinct per-policy
+    shapes and hollow top-line `infeasible in grid` markers, paired with a
+    frontier table including SLA minimum durations and earliest zero-churn
+    start/duration; (C) duration-extension and review-rate Graham-anomaly
+    callouts plus full policy-divergence tables (surfacing `handoffs.json`
+    `[58, 88)` `irreversible_first` 3-metric dominance and
+    `handoffs-with-dependencies.json` `[55, 85)` `20` vs `29 min` SLA wait);
+    and (D) the `settlement-007` 72h multi-day recovery envelope matrix (`96`
+    cells across 4 policies × 4 review rates × 6 daily capacities) with
+    baseline parity chips (`30 / 10 / 50 min`, `90 min` total, `0 / 2 / 0`
+    carryover, `1184 min` max wait, `0 min` storm overlap, `0` auto-cleared,
+    `4 / 4` policies verified) and highlighted minimum zero-carryover daily
+    capacities (`30 / 30 / 50 / 60 min/day`; max wait `439 / 444 / 449 / 459
+    min`).
+- Expanded `test_explorer.py` (**17/17 tests**) with 4 Explorer v5 Section 11
+  tests verifying version/DOM/accessibility/non-claim markers and absence of
+  HTML sinks, grid cap compliance against `staffing_envelope.MAX_GRID_CELLS`
+  and `MAX_SCENARIO_CELLS`, exact field-by-field payload parity against fresh
+  `staffing_envelope.sweep_document()` and `evaluate_settlement_007_envelope()`
+  plus float-free/digest/host-path hygiene, and Node.js `v24.18.1` parity of
+  the pure `staffingSlaSatisfied()` helper (inside `// BEGIN_AUDIT_ENGINE` ..
+  `// END_AUDIT_ENGINE`) across all `272` embedded fixture rows plus `8`
+  explicit boundary cases (`280` cases total).
+- Offline headless Chromium check (Chromium 1247) and visual PNG screenshot
+  review against `file://.../docs/index.html` across `8` viewport/theme
+  configurations (`1280x900` desktop and `390x844` mobile in `auto` [light and
+  dark color schemes], `light`, and `dark` modes) driving `1,696` interactions
+  across every Section 11 control (all 4 fixtures with delta/rate clamping on
+  fixture switch, every receipt-delay / review-rate / policy / SLA-toggle
+  state, and all 4 `settlement-007` matrix policies) verified `0` console
+  errors/warnings, `0` page errors, `0` non-`file://` requests, `0` duplicate
+  IDs, `0` unlabeled controls, `0` literal `null`/`NaN`/`undefined` strings,
+  `0` SVG text overlaps/clips/marker collisions, `0 px` viewport horizontal
+  overflow at both viewports, and `0 px` desktop table overflow.
+- Full verification across Python `3.9.18`, `3.11.18`, `3.12.16`, and `3.13.18`
+  passed **526/526 unit tests** (`unittest discover`), `py_compile`,
+  byte-identical `build_explorer.py --check` (`441,140` bytes,
+  `sha256=5a3c0d17044388ae33f437657290f347ededca8fb44e5f5e888df14cfeff7cb1`),
+  `staffing_envelope.py check` (`pins=7/7 | fixtures=4/4 | s007_envelope=pass |
+  frontiers=pass`), and `repo_integrity_audit.py check` (`immutable=82/82 |
+  frozen=83/83 | jsons=65/65 | py39_ast=63 files (0 violations) | hygiene=0
+  violations | cli_gates=14/14`). All **83 frozen files**, all **65/65 JSON
+  files**, `staffing_envelope.py` (`f9f37423...`), and
+  `repo_integrity_audit.py` (`35a5b3ab...`) remained byte-identical.
+
+This remains synthetic offline bookkeeping. The frontier below is unchanged:
+Explorer v5 Section 11 is not a staffing recommendation, crew schedule, roster,
+or forecast; "infeasible" means infeasible within the swept grid only; and it
+never flies hardware, never establishes survey control, never approves any
+site, never validates real crew workload or shift fatigue, never auto-clears
+unconfirmed or overdue jobs, and never resolves any `BG-001..015` gate; owner
+review remains pending.
+
 ## Frontier / not established
 
 - **Flight, hardware, and physical operations:** No aircraft, drone, free-flyer, battery pack, ground control station, or robot is controlled, built, flown, or physically validated (`controls_flight: false`, `controls_robot: false`, `physical_flight_ready: false`, `physical_operation_authorized: false`).
