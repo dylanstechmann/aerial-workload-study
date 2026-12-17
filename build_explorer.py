@@ -2675,7 +2675,10 @@ _AUDIT_ENGINE_JS = r"""      // BEGIN_AUDIT_ENGINE
       // Pure mirror of staffing_envelope._build_cell_record's SLA predicate (Section 11).
       function staffingSlaSatisfied(untriaged, maxWait, slaMaxWait) {
         if (slaMaxWait === null || slaMaxWait === undefined) return null;
-        return untriaged === 0 && maxWait !== null && maxWait !== undefined && maxWait <= slaMaxWait;
+        if (!Number.isSafeInteger(slaMaxWait) || slaMaxWait < 0) return false;
+        if (!Number.isSafeInteger(untriaged) || untriaged !== 0) return false;
+        if (!Number.isSafeInteger(maxWait) || maxWait < 0) return false;
+        return maxWait <= slaMaxWait;
       }
       // END_AUDIT_ENGINE"""
 
@@ -3210,14 +3213,8 @@ _STAFFING_UI_JS = r"""      // Section 11: Staffing Envelope (precomputed read-o
         function waitText(wait, untriaged) {
           return wait === null ? INF + " (carry " + untriaged + ")" : wait + " min";
         }
-        function waitPlain(wait) {
-          return wait === null ? INF : String(wait);
-        }
         function durText(dur) {
           return dur === null ? "none in grid" : dur + " min";
-        }
-        function startText(start) {
-          return start === null ? "none in grid" : "m=" + start;
         }
         function slaText(sat) {
           return sat === null ? "n/a" : (sat ? "pass" : "FAIL");
@@ -3310,9 +3307,9 @@ _STAFFING_UI_JS = r"""      // Section 11: Staffing Envelope (precomputed read-o
             ? "m=" + fr[FC.zero_churn_start] + ", \u2265 " + fr[FC.zero_churn_min_duration] + " min"
             : "none in grid";
           appendKpi(host, "Grid cells (fixture)", String(fx.summary.grid_cell_count));
-          appendKpi(host, "Policy divergences", String(fx.summary.divergence_count));
-          appendKpi(host, "Graham anomalies", fx.summary.graham_count + " duration / " + fx.summary.review_rate_graham_count + " review-rate");
-          appendKpi(host, "Earliest zero-churn start", zcText);
+          appendKpi(host, "Policy divergences (fixture)", String(fx.summary.divergence_count));
+          appendKpi(host, "Graham anomalies (fixture)", fx.summary.graham_count + " duration / " + fx.summary.review_rate_graham_count + " review-rate");
+          appendKpi(host, "Earliest zero-churn start (selection)", zcText);
           appendKpi(host, "SLA max wait", sla === null ? "not set" : "\u2264 " + sla + " min");
           appendKpi(host, "SLA cells passing (selection)", sla === null ? "n/a" : passing + " / " + total);
           appendKpi(host, "audit.py auto-cleared", String(fx.summary.audit_py_auto_cleared_total));
@@ -3369,28 +3366,31 @@ _STAFFING_UI_JS = r"""      // Section 11: Staffing Envelope (precomputed read-o
               const g = svgEl("g");
               const tip = "Shift [" + start + ", " + (start + dur) + "): " + cellStateText(row) + "; untriaged " + u + ", churn " + row[C.triaged_transient_churn] +
                 ", triage " + row[C.total_triage_minutes] + " of " + dur + " min, max wait " + waitText(w, u) +
-                (sla === null ? "" : ", SLA \u2264 " + sla + " min: " + slaText(sat) + (failsSla ? " (hatched, dashed outline and \u00d7 mark)" : ""));
+                (sla === null ? "" : ", SLA \u2264 " + sla + " min: " + slaText(sat) + (failsSla ? " (hatched, dashed outline and " + TIMES + " mark)" : ""));
               g.appendChild(svgEl("title", {}, tip));
-              g.appendChild(svgEl("rect", { x: x + 1, y: y + 1, width: cw - 2, height: ch - 2, rx: 4, fill: "var(--" + st + "-soft)", stroke: "var(--" + st + ")", "stroke-width": 1.5 }));
+              const rectW = Math.max(1, cw - 2);
+              g.appendChild(svgEl("rect", { x: x + 1, y: y + 1, width: rectW, height: ch - 2, rx: 4, fill: "var(--" + st + "-soft)", stroke: "var(--" + st + ")", "stroke-width": 1.5 }));
               if (failsSla) {
-                g.appendChild(svgEl("rect", { x: x + 1, y: y + 1, width: cw - 2, height: ch - 2, rx: 4, fill: "url(#staffingHatch)", "pointer-events": "none" }));
+                g.appendChild(svgEl("rect", { x: x + 1, y: y + 1, width: rectW, height: ch - 2, rx: 4, fill: "url(#staffingHatch)", "pointer-events": "none" }));
                 g.appendChild(svgEl("rect", { x: x + 5, y: y + 5, width: Math.max(1, cw - 10), height: ch - 10, rx: 3, fill: "none", stroke: "var(--text)", "stroke-width": 1.5, "stroke-dasharray": "6 3", "pointer-events": "none" }));
-                const mx = x + cw - 18;
-                const my = y + 9;
-                g.appendChild(svgEl("line", { x1: mx, y1: my, x2: mx + 9, y2: my + 9, stroke: "var(--text)", "stroke-width": 2.2, "stroke-linecap": "round" }));
-                g.appendChild(svgEl("line", { x1: mx + 9, y1: my, x2: mx, y2: my + 9, stroke: "var(--text)", "stroke-width": 2.2, "stroke-linecap": "round" }));
+                if (cw >= 26) {
+                  const mx = x + cw - 18;
+                  const my = y + 9;
+                  g.appendChild(svgEl("line", { x1: mx, y1: my, x2: mx + 9, y2: my + 9, stroke: "var(--text)", "stroke-width": 2.2, "stroke-linecap": "round" }));
+                  g.appendChild(svgEl("line", { x1: mx + 9, y1: my, x2: mx, y2: my + 9, stroke: "var(--text)", "stroke-width": 2.2, "stroke-linecap": "round" }));
+                }
               }
               const lines = [];
               if (u > 0) {
                 lines.push(["carry " + u, 12, "700"]);
                 lines.push(["wait " + INF, 12, "400"]);
               } else {
-                lines.push(["wait " + w + "m", 12, "700"]);
+                lines.push([w === null ? "wait " + INF : "wait " + w + "m", 12, "700"]);
                 lines.push(["churn " + row[C.triaged_transient_churn], 12, "400"]);
               }
               if (showSla) lines.push([sat ? "SLA ok" : "SLA fail", 11, "400"]);
               lines.forEach(function (ln, k) {
-                if (!textFits(ln[0], cw)) return;
+                if (!textFits(ln[0], failsSla && k === 0 ? cw - 36 : cw)) return;
                 g.appendChild(svgEl("text", { x: x + cw / 2, y: y + 28 + k * 16, "text-anchor": "middle", fill: "var(--text)", "font-size": ln[1], "font-weight": ln[2], "font-family": "var(--mono)", "pointer-events": "none" }, ln[0]));
               });
               svg.appendChild(g);
@@ -3463,7 +3463,7 @@ _STAFFING_UI_JS = r"""      // Section 11: Staffing Envelope (precomputed read-o
           const svg = svgEl("svg", {
             viewBox: "0 0 " + W + " " + H,
             role: "img",
-            "aria-label": "Minimum shift duration reaching zero carryover by shift start for four policies, receipt delay " + deltaLabel(state.delta) + ", review " + state.rate + " min per item. Hollow markers on the top line mean infeasible within the swept grid. Exact values are in the table below."
+            "aria-label": "Minimum shift duration reaching zero carryover by shift start for " + fx.title + ", four policies, receipt delay " + deltaLabel(state.delta) + ", review " + state.rate + " min per item. Hollow markers on the top line mean infeasible within the swept grid. Exact values are in the table below."
           });
           const levelY = function (i) { return padT + (levels - 1 - i) * rowH; };
           for (let i = 0; i < levels; i++) {
@@ -3483,6 +3483,7 @@ _STAFFING_UI_JS = r"""      // Section 11: Staffing Envelope (precomputed read-o
               if (!fr) return;
               const dur = fr[FC.min_duration_zero_by_start][si];
               const lvl = dur === null ? levels - 1 : durs.indexOf(dur);
+              if (lvl < 0) return;
               const x = cx + (p - (SE.policies.length - 1) / 2) * spread;
               const tip = pname + ", shift start m=" + start + ": " + (dur === null ? "infeasible in grid (no swept duration reaches zero carryover)" : "min duration " + dur + " min for zero carryover");
               appendMarker(svg, POLICY_SHAPES[p], x, levelY(lvl), POLICY_COLORS[p], dur === null, tip);
@@ -3501,7 +3502,10 @@ _STAFFING_UI_JS = r"""      // Section 11: Staffing Envelope (precomputed read-o
             span.appendChild(document.createTextNode(" " + pname));
             legend.appendChild(span);
           });
-          legend.appendChild(el("span", {}, "\u25cb hollow marker on the dashed top line = infeasible in grid"));
+          const hollowSpan = el("span");
+          hollowSpan.appendChild(el("b", { "aria-hidden": "true" }, "\u25cb"));
+          hollowSpan.appendChild(document.createTextNode(" hollow marker on the dashed top line = infeasible in grid"));
+          legend.appendChild(hollowSpan);
         }
 
         function renderFrontierTable(fx) {
@@ -3526,7 +3530,7 @@ _STAFFING_UI_JS = r"""      // Section 11: Staffing Envelope (precomputed read-o
         }
 
         function metricValueText(idx, value) {
-          if (idx === 0) return waitPlain(value);
+          if (SE.metric_names[idx] === "max_triage_wait_minutes") return value === null ? INF : value + " min";
           return String(value);
         }
         function describeAnomaly(worsenedIdx, small, large, smallLabel, largeLabel) {
@@ -3623,7 +3627,6 @@ _STAFFING_UI_JS = r"""      // Section 11: Staffing Envelope (precomputed read-o
           renderGridTable(fx);
           drawFrontier(fx);
           renderFrontierTable(fx);
-          renderCallouts(fx);
         }
 
         function rebuildGroups(fx) {
@@ -3644,13 +3647,15 @@ _STAFFING_UI_JS = r"""      // Section 11: Staffing Envelope (precomputed read-o
         }
 
         function applyFixture(idx) {
-          state.fx = Math.max(0, Math.min(idx, SE.fixtures.length - 1));
+          state.fx = Math.max(0, Math.min(Number.isFinite(idx) ? Math.trunc(idx) : 0, SE.fixtures.length - 1));
+          fixtureSelect.value = String(state.fx);
           const fx = currentFixture();
           state.delta = nearestValue(fx.params.receipt_deltas, state.delta);
           state.rate = nearestValue(fx.params.review_minutes, state.rate);
           indexFixture(fx);
           rebuildGroups(fx);
           renderAll();
+          renderCallouts(fx);
         }
 
         SE.fixtures.forEach(function (fx, idx) {
@@ -3680,9 +3685,9 @@ _STAFFING_UI_JS = r"""      // Section 11: Staffing Envelope (precomputed read-o
             ["Day 1 / 2 / 3 review", bp.day1_review_minutes + " / " + bp.day2_review_minutes + " / " + bp.day3_review_minutes + " min", "info"],
             ["72h total", bp.total_review_minutes_72h + " min", "info"],
             ["Carryover out D1 / D2 / D3", bp.day1_carryover_out + " / " + bp.day2_carryover_out + " / " + bp.day3_carryover_out, "info"],
-            ["Storm overlap", bp.storm_overlap_minutes + " min", "ok"],
-            ["audit.py auto-cleared", String(bp.audit_py_auto_cleared_count), "ok"],
-            ["Max wait", bp.max_triage_wait_minutes + " min", "info"],
+            ["Storm overlap", bp.storm_overlap_minutes + " min", bp.storm_overlap_minutes === 0 ? "ok" : "danger"],
+            ["audit.py auto-cleared", String(bp.audit_py_auto_cleared_count), bp.audit_py_auto_cleared_count === 0 ? "ok" : "danger"],
+            ["Max wait", bp.max_triage_wait_minutes === null ? INF : bp.max_triage_wait_minutes + " min", "info"],
             ["Parity verified", bp.policy_parity_verified.filter(Boolean).length + " / " + SE.policies.length + " policies", bp.all_policies_parity_verified ? "ok" : "danger"]
           ];
           for (const chip of chips) strip.appendChild(el("span", { class: "badge " + chip[2] }, chip[0] + ": " + chip[1]));
@@ -3707,6 +3712,7 @@ _STAFFING_UI_JS = r"""      // Section 11: Staffing Envelope (precomputed read-o
             tr.appendChild(el("th", { scope: "row", class: "mono" }, rate + " min"));
             for (const cap of s7.params.daily_capacities) {
               const r = rowMap.get(rate + "|" + cap + "|" + state.s007Pol);
+              if (!r) continue;
               const d1 = r[S7C.day1_carryover];
               const d2 = r[S7C.day2_carryover];
               const d3 = r[S7C.day3_carryover];
@@ -3727,13 +3733,15 @@ _STAFFING_UI_JS = r"""      // Section 11: Staffing Envelope (precomputed read-o
           renderS007();
         });
 
-        applyFixture(0);
+        applyFixture(Number(fixtureSelect.value) || 0);
         renderS007();
       })();"""
 
 
 _STAFFING_CSS = r"""    .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+    .svg-frame:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
     .preset-btn:disabled { opacity: 0.55; cursor: not-allowed; }
+    .preset-btn:disabled:hover { border-color: var(--border); background: var(--surface-alt); color: var(--text); }
     .swatch.hatch { background: repeating-linear-gradient(45deg, var(--text) 0 2px, transparent 2px 6px); border: 1.5px dashed var(--text); }
     .callout-list { margin: 6px 0 0; padding-left: 18px; font-size: 0.82rem; }
     .callout-list li { margin-bottom: 4px; overflow-wrap: anywhere; }
@@ -4643,7 +4651,7 @@ def render_explorer_html(payload: dict[str, Any] | None = None) -> str:
           <div class="control-label" id="staffingS007PolicyLabel">Causal triage policy (matrix)</div>
           <div class="preset-row" id="staffingS007PolicyBtns" role="group" aria-labelledby="staffingS007PolicyLabel" style="margin-bottom:0;"></div>
         </div>
-        <div class="badge-row" id="staffingS007Baseline" aria-label="Canonical settlement-007 baseline parity" style="margin-bottom:12px;"></div>
+        <div class="badge-row" id="staffingS007Baseline" role="group" aria-label="Canonical settlement-007 baseline parity" style="margin-bottom:12px;"></div>
         <div class="table-wrap" tabindex="0" role="region" aria-label="settlement-007 72h recovery envelope matrix">
           <table>
             <caption class="sr-only">Carryover per day for each review time and daily capacity, with the minimum zero-carryover capacity highlighted</caption>

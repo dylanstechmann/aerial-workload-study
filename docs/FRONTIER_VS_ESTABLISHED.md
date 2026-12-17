@@ -539,9 +539,9 @@ reproduces deterministically across Python 3.9–3.13, Node.js, and offline
 Chromium without mutating any of the 83 frozen files, 65/65 JSON files,
 `staffing_envelope.py`, or `repo_integrity_audit.py`:
 
-- Upgraded `build_explorer.py` and regenerated `docs/index.html` (`441,140`
+- Upgraded `build_explorer.py` and regenerated `docs/index.html` (`442,095`
   bytes,
-  `sha256=5a3c0d17044388ae33f437657290f347ededca8fb44e5f5e888df14cfeff7cb1`,
+  `sha256=fa0beeceed01009a234b3c11a6b70cfd65a4124071a2574578de17defceb7d54`,
   strict `default-src 'none'` CSP, zero external URLs/CDNs/network APIs, zero
   `innerHTML` or DOM HTML sinks) to Explorer v5 across 11 sections, adding
   Section 11 (`#staffing`, **Staffing Envelope — Inverse Capacity, Zero-Churn &
@@ -579,15 +579,19 @@ Chromium without mutating any of the 83 frozen files, 65/65 JSON files,
     `4 / 4` policies verified) and highlighted minimum zero-carryover daily
     capacities (`30 / 30 / 50 / 60 min/day`; max wait `439 / 444 / 449 / 459
     min`).
-- Expanded `test_explorer.py` (**17/17 tests**) with 4 Explorer v5 Section 11
-  tests verifying version/DOM/accessibility/non-claim markers and absence of
-  HTML sinks, grid cap compliance against `staffing_envelope.MAX_GRID_CELLS`
-  and `MAX_SCENARIO_CELLS`, exact field-by-field payload parity against fresh
-  `staffing_envelope.sweep_document()` and `evaluate_settlement_007_envelope()`
-  plus float-free/digest/host-path hygiene, and Node.js `v24.18.1` parity of
-  the pure `staffingSlaSatisfied()` helper (inside `// BEGIN_AUDIT_ENGINE` ..
-  `// END_AUDIT_ENGINE`) across all `272` embedded fixture rows plus `8`
-  explicit boundary cases (`280` cases total).
+- Expanded `test_explorer.py` (**18/18 tests**) with 5 Explorer v5 Section 11
+  tests verifying version/DOM/accessibility/CSS/non-claim markers, absence of
+  HTML sinks, fixture-only `aria-live` callout updates, defensive SVG/table
+  guards, grid cap compliance against `staffing_envelope.MAX_GRID_CELLS` and
+  `MAX_SCENARIO_CELLS` (using each fixture's actual scenario count), nested
+  float rejection in `_assert_no_floats()`, exact field-by-field payload parity
+  (including `notes`) against fresh `staffing_envelope.sweep_document()` and
+  `evaluate_settlement_007_envelope()` plus float-free/digest/host-path hygiene,
+  and Node.js `v24.18.1` parity of the fail-closed `staffingSlaSatisfied()`
+  helper (inside `// BEGIN_AUDIT_ENGINE` .. `// END_AUDIT_ENGINE`, enforcing
+  non-negative `Number.isSafeInteger` checks) across all `272` embedded fixture
+  rows plus `39` explicit boundary and adversarial non-integer/bool/string/
+  negative/fractional/`NaN`/`Infinity`/`undefined` cases (`311` cases total).
 - Offline headless Chromium check (Chromium 1247) and visual PNG screenshot
   review against `file://.../docs/index.html` across `8` viewport/theme
   configurations (`1280x900` desktop and `390x844` mobile in `auto` [light and
@@ -600,9 +604,9 @@ Chromium without mutating any of the 83 frozen files, 65/65 JSON files,
   `0` SVG text overlaps/clips/marker collisions, `0 px` viewport horizontal
   overflow at both viewports, and `0 px` desktop table overflow.
 - Full verification across Python `3.9.18`, `3.11.18`, `3.12.16`, and `3.13.18`
-  passed **526/526 unit tests** (`unittest discover`), `py_compile`,
-  byte-identical `build_explorer.py --check` (`441,140` bytes,
-  `sha256=5a3c0d17044388ae33f437657290f347ededca8fb44e5f5e888df14cfeff7cb1`),
+  passed **527/527 unit tests** (`unittest discover`), `py_compile`,
+  byte-identical `build_explorer.py --check` (`442,095` bytes,
+  `sha256=fa0beeceed01009a234b3c11a6b70cfd65a4124071a2574578de17defceb7d54`),
   `staffing_envelope.py check` (`pins=7/7 | fixtures=4/4 | s007_envelope=pass |
   frontiers=pass`), and `repo_integrity_audit.py check` (`immutable=82/82 |
   frozen=83/83 | jsons=65/65 | py39_ast=63 files (0 violations) | hygiene=0

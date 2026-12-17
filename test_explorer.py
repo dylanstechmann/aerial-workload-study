@@ -1441,9 +1441,11 @@ class ExplorerTests(unittest.TestCase):
             'id="staffingGrahamHost"',
             'id="staffingDivergenceBody"',
             'id="staffingS007PolicyBtns"',
-            'id="staffingS007Baseline"',
+            'id="staffingS007Baseline" role="group"',
             'id="staffingS007Body"',
             "function staffingSlaSatisfied(untriaged, maxWait, slaMaxWait)",
+            ".svg-frame:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }",
+            ".preset-btn:disabled:hover { border-color: var(--border); background: var(--surface-alt); color: var(--text); }",
         ):
             with self.subTest(marker=marker):
                 self.assertIn(marker, html)
@@ -1454,6 +1456,41 @@ class ExplorerTests(unittest.TestCase):
         # staffingSlaSatisfied is a pure helper inside the audit-engine block.
         engine_js = _extract_audit_engine_js(html)
         self.assertIn("function staffingSlaSatisfied(untriaged, maxWait, slaMaxWait)", engine_js)
+
+        # Hardening invariants in Section 11 UI JS (I2, M1-M7).
+        staffing_js = html[html.index("// Section 11: Staffing Envelope"):]
+        render_all_match = re.search(r"function renderAll\(\)\s*\{(.*?)\n        \}", staffing_js, re.S)
+        apply_fx_match = re.search(r"function applyFixture\(idx\)\s*\{(.*?)\n        \}", staffing_js, re.S)
+        self.assertIsNotNone(render_all_match)
+        self.assertIsNotNone(apply_fx_match)
+        self.assertNotIn("renderCallouts(fx)", render_all_match.group(1))
+        self.assertIn("renderCallouts(fx);", apply_fx_match.group(1))
+        for js_needle in (
+            'w === null ? "wait " + INF : "wait " + w + "m"',
+            'bp.storm_overlap_minutes === 0 ? "ok" : "danger"',
+            'bp.audit_py_auto_cleared_count === 0 ? "ok" : "danger"',
+            'bp.max_triage_wait_minutes === null ? INF : bp.max_triage_wait_minutes + " min"',
+            "if (!r) continue;",
+            "Math.max(1, cw - 2)",
+            "if (cw >= 26)",
+            "failsSla && k === 0 ? cw - 36 : cw",
+            'shift start for " + fx.title + ", ',
+            "if (lvl < 0) return;",
+            'el("b", { "aria-hidden": "true" }, "\\u25cb")',
+            "Number.isFinite(idx) ? Math.trunc(idx) : 0",
+            "fixtureSelect.value = String(state.fx);",
+            "applyFixture(Number(fixtureSelect.value) || 0);",
+            '"Policy divergences (fixture)"',
+            '"Graham anomalies (fixture)"',
+            '"Earliest zero-churn start (selection)"',
+            'SE.metric_names[idx] === "max_triage_wait_minutes"',
+            'value + " min"',
+            'and " + TIMES + " mark)"',
+        ):
+            with self.subTest(js_needle=js_needle):
+                self.assertIn(js_needle, staffing_js)
+        self.assertNotIn("function startText(", staffing_js)
+        self.assertNotIn("function waitPlain(", staffing_js)
 
         section = html[html.index('<section id="staffing"'):html.index("</section>", html.index('<section id="staffing"'))]
         self.assertIn('class="local-notice"', section)
@@ -1485,6 +1522,7 @@ class ExplorerTests(unittest.TestCase):
 
     def test_explorer_v5_section_11_grids_stay_inside_analyzer_caps(self):
         import staffing_envelope as se
+        from oce_evidence import MAX_JSON_BYTES, read_json_file
 
         self.assertEqual(
             list(be.STAFFING_ENVELOPE_GRIDS),
@@ -1499,6 +1537,9 @@ class ExplorerTests(unittest.TestCase):
         for rel_path, grid in be.STAFFING_ENVELOPE_GRIDS.items():
             with self.subTest(fixture=rel_path):
                 self.assertIn(rel_path, known_paths)
+                doc, _ = read_json_file(ROOT / rel_path, rel_path, MAX_JSON_BYTES)
+                scenario_count = len(doc["scenarios"])
+                self.assertGreaterEqual(scenario_count, 1)
                 cells = (
                     len(grid["receipt_deltas"])
                     * len(grid["review_minutes"])
@@ -1507,7 +1548,23 @@ class ExplorerTests(unittest.TestCase):
                     * len(se.review_triage.POLICIES)
                 )
                 self.assertLessEqual(cells, se.MAX_GRID_CELLS)
-                self.assertLessEqual(cells * 2, se.MAX_SCENARIO_CELLS)
+                self.assertLessEqual(cells * scenario_count, se.MAX_SCENARIO_CELLS)
+
+    def test_explorer_v5_assert_no_floats_rejects_nested_float(self):
+        be._assert_no_floats(
+            {"ok": [0, 1, True, False, None, "x", (2, {"k": 3})]},
+            "root",
+        )
+        for bad in (
+            1.5,
+            0.0,
+            {"nested": {"ratio": 0.75}},
+            {"rows": [[0, 10, 2.5]]},
+            {"tuple_nested": (1, [float("nan")])},
+        ):
+            with self.subTest(bad=bad):
+                with self.assertRaisesRegex(ValueError, "float-free"):
+                    be._assert_no_floats(bad, "staffing_envelope")
 
     def test_explorer_v5_section_11_payload_parity_and_hygiene(self):
         import review_triage
@@ -1539,6 +1596,7 @@ class ExplorerTests(unittest.TestCase):
         walk(sec)
 
         self.assertEqual(sec["schema"], se.SCHEMA_ENVELOPE)
+        self.assertEqual(sec["notes"], list(se.NOTES))
         self.assertEqual(sec["policies"], list(review_triage.POLICIES))
         self.assertEqual(
             sec["metric_names"],
@@ -1578,12 +1636,10 @@ class ExplorerTests(unittest.TestCase):
         def snap(values):
             return [values[name] for name in sec["metric_names"]]
 
-        fresh_by_path = {}
         for fx, (rel_path, grid) in zip(sec["fixtures"], be.STAFFING_ENVELOPE_GRIDS.items()):
             with self.subTest(fixture=rel_path):
                 doc, raw = read_json_file(ROOT / rel_path, rel_path, MAX_JSON_BYTES)
                 fresh = se.sweep_document(doc, **grid)
-                fresh_by_path[rel_path] = fresh
                 d = fresh["document"]
                 self.assertEqual(fx["path"], rel_path)
                 self.assertEqual(fx["title"], titles_by_path[rel_path])
@@ -1853,7 +1909,7 @@ class ExplorerTests(unittest.TestCase):
             sla = fx["params"]["sla_max_wait"]
             for row in fx["rows"]:
                 cases.append([row[5], row[10], sla, row[11]])
-        # Explicit edge cases mirroring staffing_envelope._build_cell_record.
+        # Explicit edge cases mirroring staffing_envelope._build_cell_record plus fail-closed non-int inputs.
         cases.extend([
             [0, 0, 0, True],
             [0, 35, 35, True],
@@ -1863,13 +1919,47 @@ class ExplorerTests(unittest.TestCase):
             [0, None, 35, False],
             [0, 10, None, None],
             [0, None, None, None],
+            # Fail-closed on booleans, strings, negatives, fractionals, and non-numeric objects.
+            [False, 0, 35, False],
+            [True, 0, 35, False],
+            [0, False, 35, False],
+            [0, True, 35, False],
+            [0, 0, False, False],
+            [0, 0, True, False],
+            ["0", 10, 35, False],
+            [0, "", 35, False],
+            [0, "10", 35, False],
+            [0, 10, "35", False],
+            [-1, 0, 35, False],
+            [0, -1, 35, False],
+            [0, 0, -1, False],
+            [0.5, 0, 35, False],
+            [0, 10.5, 35, False],
+            [0, 10, 35.5, False],
+            [[], 0, 35, False],
+            [0, {}, 35, False],
         ])
-        self.assertGreater(len(cases), 250)
+        self.assertGreater(len(cases), 290)
         js_harness = (
             engine_js
             + "\nconst input = JSON.parse(require('fs').readFileSync(0, 'utf8'));\n"
             + "const out = input.map(c => staffingSlaSatisfied(c[0], c[1], c[2]));\n"
-            + "process.stdout.write(JSON.stringify(out));\n"
+            + "const jsSpecial = [\n"
+            + "  [0, NaN, 35, false],\n"
+            + "  [NaN, 0, 35, false],\n"
+            + "  [0, 0, NaN, false],\n"
+            + "  [0, Infinity, 35, false],\n"
+            + "  [0, -Infinity, 35, false],\n"
+            + "  [0, 0, Infinity, false],\n"
+            + "  [0, 0, -Infinity, false],\n"
+            + "  [Infinity, 0, 35, false],\n"
+            + "  [0, undefined, 35, false],\n"
+            + "  [undefined, 0, 35, false],\n"
+            + "  [0, 10, undefined, null],\n"
+            + "  [0, 0, 9007199254740992, false],\n"
+            + "  [0, 9007199254740992, 9007199254740992, false],\n"
+            + "].map(c => ({ got: staffingSlaSatisfied(c[0], c[1], c[2]), want: c[3] }));\n"
+            + "process.stdout.write(JSON.stringify({ out, jsSpecial }));\n"
         )
         proc = subprocess.run(
             ["node", "-e", js_harness],
@@ -1879,12 +1969,17 @@ class ExplorerTests(unittest.TestCase):
             check=False,
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        js_results = json.loads(proc.stdout)
+        payload = json.loads(proc.stdout)
+        js_results = payload["out"]
         self.assertEqual(len(js_results), len(cases))
         for case, got in zip(cases, js_results):
             with self.subTest(case=case):
                 self.assertEqual(got, case[3])
                 self.assertIs(type(got), type(case[3]))
+        for idx, item in enumerate(payload["jsSpecial"]):
+            with self.subTest(js_special_idx=idx, item=item):
+                self.assertEqual(item["got"], item["want"])
+                self.assertIs(type(item["got"]), type(item["want"]))
 
 
 if __name__ == "__main__":
