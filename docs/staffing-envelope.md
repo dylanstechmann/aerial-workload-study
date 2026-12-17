@@ -120,6 +120,20 @@ and a pure-stdlib programmatic API:
 | `examples/multi-job-retrieval-handoffs.json` | `starts=15,31`, `durs=20,40`, `R=10`, `deltas=0,10`, `sla=20` | `100%` invariant under `delta=+10` (all 4 jobs have `evidence_recorded: false`, zero fabricated receipts); early start `15` satisfies `sla=20` (`wait=14`) whereas steady-state start `31` violates it (`wait=30`) |
 | `settlement-007` 72h recovery envelope | `R=5,10,15,20` × `C=30,40,50,60,70,80 min/d` × 4 policies | Baseline 4-shift parity verified (`30/10/50 min/d`, `90 min`, `2` Day-2 carryover, `1184 min` max wait); uniform storm-free daily capacities on the swept `30..80 min/day` (`10`-min step) grid eliminating Day-2 & Day-3 carryover are **`30 / 30 / 50 / 60 min/day`** for `R = 5 / 10 / 15 / 20 min/item` (continuous 3-item/day minimum: `15 / 30 / 45 / 60 min/day`), slashing `R=10` max wait by `740 min` (`1184 -> 444 min`) with `0` storm overlap and `0` auto-cleared |
 
+## Explorer v5 Section 11 (read-only consumer)
+
+Wave 8 Explorer v5 (`docs/index.html` Section 11, `#staffing`) consumes this
+module's public API **read-only**: `build_explorer.py` calls only
+`sweep_document()` and `evaluate_settlement_007_envelope()` (plus the public
+`SCHEMA_ENVELOPE`, `NOTES`, and `S007_STORM_WINDOWS` constants) over
+`build_explorer.STAFFING_ENVELOPE_GRIDS`, and embeds a compact
+integer/boolean/string/`null` payload with no floats, no `generator` digest, no
+full input digest, and no `shift_utilization_ratio`. No Wave 7 contract,
+schema, pin, or CLI gate changes; `staffing_envelope.py` is byte-identical.
+The browser only filters and draws precomputed rows (no JavaScript port of the
+analyzer); the pure `staffingSlaSatisfied()` helper is checked against the
+Python `sla_satisfied` field for every embedded cell under Node.js.
+
 ## CLI usage & exit codes
 
 ```bash

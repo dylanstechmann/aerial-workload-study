@@ -37,6 +37,7 @@ import review_triage
 import safe_outputs
 import sensitivity_sweep
 import settlement_007_dispatch_audit as s007_audit
+import staffing_envelope
 import strict_inputs
 
 
@@ -86,6 +87,45 @@ FIXTURE_SPECS: tuple[tuple[str, str, str, tuple[tuple[str, int, int], ...]], ...
         ),
     ),
 )
+
+# Section 11 (Explorer v5) staffing-envelope grids. Single source of truth shared with
+# test_explorer.py. Each grid stays far below staffing_envelope.MAX_GRID_CELLS (512) and
+# MAX_SCENARIO_CELLS (4096). They are sized so that every canonical finding of
+# staffing_envelope.evaluate_check stays visible: handoffs.json +10 min receipt-delay
+# irreversible_first dominance and zero-churn start 58 -> 60; dependencies [55, 85) delta=0
+# SLA wait 20 vs 29; delayed-evidence 8 duration-extension Graham anomalies and zero-churn
+# start 42 -> 52; retrieval-chain receipt-delta invariance.
+STAFFING_ENVELOPE_GRIDS: dict[str, dict[str, Any]] = {
+    "handoffs.json": {
+        "shift_starts": (46, 58, 60),
+        "shift_durations": (20, 30, 40),
+        "review_minutes": (10,),
+        "receipt_deltas": (0, 10),
+        "sla_max_wait": 35,
+    },
+    "handoffs-with-dependencies.json": {
+        "shift_starts": (46, 55, 60),
+        "shift_durations": (10, 20, 30),
+        "review_minutes": (10,),
+        "receipt_deltas": (0, 10),
+        "sla_max_wait": 20,
+    },
+    "handoffs-with-delayed-evidence.json": {
+        "shift_starts": (30, 42, 52),
+        "shift_durations": (10, 20),
+        "review_minutes": (5, 10),
+        "receipt_deltas": (0, 10),
+        "sla_max_wait": 10,
+    },
+    "examples/multi-job-retrieval-handoffs.json": {
+        "shift_starts": (15, 31),
+        "shift_durations": (20, 40),
+        "review_minutes": (10,),
+        "receipt_deltas": (0, 10),
+        "sla_max_wait": 20,
+    },
+}
+MAX_STAFFING_SECTION_BYTES = 120_000
 
 S007_AUDIT_PATH = (
     REPO_ROOT / "examples" / "settlement-007" / "multiday-recovery-and-16orbit-leo-audit.json"
@@ -1016,6 +1056,287 @@ def _build_review_triage_section(
     }
 
 
+def _assert_no_floats(node: Any, path: str) -> None:
+    if isinstance(node, float):
+        raise ValueError(f"staffing envelope payload must be float-free ({path})")
+    if isinstance(node, dict):
+        for key, value in node.items():
+            _assert_no_floats(value, f"{path}.{key}")
+    elif isinstance(node, (list, tuple)):
+        for idx, value in enumerate(node):
+            _assert_no_floats(value, f"{path}[{idx}]")
+
+
+def _build_staffing_envelope_section(
+    loaded_fixtures: dict[str, tuple[dict[str, Any], bytes, str]],
+    s007_doc: dict[str, Any],
+) -> dict[str, Any]:
+    """Precompute the compact Section 11 payload via the public ``staffing_envelope`` API only.
+
+    Emits integers, booleans, strings, and ``None`` only: no floats, no analyzer
+    ``generator`` digest, no full input digest, and no ``shift_utilization_ratio``.
+    """
+    policies = list(review_triage.POLICIES)
+    pol_idx = {name: idx for idx, name in enumerate(policies)}
+    metric_names = [
+        "max_triage_wait_minutes",
+        "triaged_transient_churn_count",
+        "untriaged_persistent_count",
+    ]
+    metric_idx = {name: idx for idx, name in enumerate(metric_names)}
+    specs_by_path = {spec[2]: spec for spec in FIXTURE_SPECS}
+
+    def snap(values: dict[str, Any]) -> list[int | None]:
+        return [None if values[n] is None else int(values[n]) for n in metric_names]
+
+    def opt_int(value: Any) -> int | None:
+        return None if value is None else int(value)
+
+    fixtures_out: list[dict[str, Any]] = []
+    auto_cleared_total = 0
+    conservation_exact = True
+    for rel_path, grid in STAFFING_ENVELOPE_GRIDS.items():
+        fid, title = specs_by_path[rel_path][0], specs_by_path[rel_path][1]
+        doc, raw, digest = loaded_fixtures[rel_path]
+        report = staffing_envelope.sweep_document(
+            doc,
+            input_name=Path(rel_path).name,
+            input_sha256=digest,
+            input_bytes=len(raw),
+            **grid,
+        )
+        starts = list(report["parameters"]["shift_starts"])
+        d = report["document"]
+        inv = report["invariants"]
+        auto_cleared_total += int(report["summary"]["audit_py_auto_cleared_total"])
+        conservation_exact = conservation_exact and bool(
+            inv["all_cells_four_way_job_conservation_exact"]
+        )
+
+        rows = [
+            [
+                int(c["receipt_delta"]),
+                int(c["review_minutes_per_item"]),
+                int(c["shift_start"]),
+                int(c["shift_duration"]),
+                pol_idx[c["policy"]],
+                int(c["untriaged_persistent_count"]),
+                int(c["triaged_persistent_count"]),
+                int(c["triaged_transient_churn_count"]),
+                int(c["organically_cleared_without_triage_count"]),
+                int(c["total_triage_minutes"]),
+                opt_int(c["max_triage_wait_minutes"]),
+                c["sla_satisfied"],
+            ]
+            for c in d["cells"]
+        ]
+        frontiers = []
+        graham = []
+        for f in d["frontiers"]:
+            sla_by_start = f["min_shift_duration_for_sla_by_start"]
+            frontiers.append([
+                int(f["receipt_delta"]),
+                int(f["review_minutes_per_item"]),
+                pol_idx[f["policy"]],
+                opt_int(f["earliest_zero_churn_shift_start"]),
+                opt_int(f["earliest_zero_churn_min_shift_duration"]),
+                [
+                    opt_int(f["min_shift_duration_for_zero_carryover_by_start"][str(s)])
+                    for s in starts
+                ],
+                None if sla_by_start is None else [opt_int(sla_by_start[str(s)]) for s in starts],
+            ])
+            for g in f["graham_anomalies"]:
+                graham.append([
+                    int(f["receipt_delta"]),
+                    int(f["review_minutes_per_item"]),
+                    pol_idx[f["policy"]],
+                    int(g["shift_start"]),
+                    int(g["dur_small"]),
+                    int(g["dur_large"]),
+                    [metric_idx[m] for m in g["metrics_worsened"]],
+                    snap(g["values_at_dur_small"]),
+                    snap(g["values_at_dur_large"]),
+                ])
+        rate_graham = [
+            [
+                int(a["receipt_delta"]),
+                pol_idx[a["policy"]],
+                int(a["shift_start"]),
+                int(a["shift_duration"]),
+                int(a["review_minutes_small"]),
+                int(a["review_minutes_large"]),
+                [metric_idx[m] for m in a["metrics_worsened"]],
+                snap(a["values_at_review_minutes_small"]),
+                snap(a["values_at_review_minutes_large"]),
+            ]
+            for a in d["review_rate_graham_anomalies"]
+        ]
+        divergence = []
+        for cell in d["policy_dominance"]["policy_divergence_cells"]:
+            by_pol = cell["metrics_by_policy"]
+            best = cell["best_policies_by_metric"]
+            divergence.append([
+                int(cell["receipt_delta"]),
+                int(cell["review_minutes_per_item"]),
+                int(cell["shift_start"]),
+                int(cell["shift_duration"]),
+                [metric_idx[m] for m in cell["diverging_metrics"]],
+                [int(by_pol[p]["untriaged_persistent_count"]) for p in policies],
+                [int(by_pol[p]["triaged_transient_churn_count"]) for p in policies],
+                [opt_int(by_pol[p]["max_triage_wait_minutes"]) for p in policies],
+                [by_pol[p]["sla_satisfied"] for p in policies],
+                [pol_idx[p] for p in best["untriaged_persistent_count"]],
+                [pol_idx[p] for p in best["triaged_transient_churn_count"]],
+                [pol_idx[p] for p in best["max_triage_wait_minutes"]],
+            ])
+        fixtures_out.append({
+            "divergence": divergence,
+            "frontiers": frontiers,
+            "graham": graham,
+            "id": fid,
+            "params": {
+                "horizon_minute": int(report["parameters"]["horizon_minute"]),
+                "receipt_deltas": list(report["parameters"]["receipt_deltas"]),
+                "review_minutes": list(report["parameters"]["review_minutes"]),
+                "shift_durations": list(report["parameters"]["shift_durations"]),
+                "shift_starts": starts,
+                "sla_max_wait": report["parameters"]["sla_max_wait"],
+            },
+            "path": rel_path,
+            "rate_graham": rate_graham,
+            "rows": rows,
+            "sha256_short": digest[:12],
+            "summary": {
+                "audit_py_auto_cleared_total": int(report["summary"]["audit_py_auto_cleared_total"]),
+                "divergence_count": len(divergence),
+                "graham_count": len(graham),
+                "grid_cell_count": int(report["parameters"]["grid_cell_count"]),
+                "review_rate_graham_count": len(rate_graham),
+            },
+            "title": title,
+        })
+
+    base_doc = loaded_fixtures["handoffs.json"][0]
+    env7 = staffing_envelope.evaluate_settlement_007_envelope(base_doc, s007_doc)
+    bp = env7["baseline_parity"]
+    s007_rows = [
+        [
+            int(c["review_minutes_per_item"]),
+            int(c["daily_capacity_minutes"]),
+            pol_idx[c["policy"]],
+            int(c["day1_carryover_out"]),
+            int(c["day2_carryover_out"]),
+            int(c["day3_carryover_out"]),
+            int(c["untriaged_persistent_count"]),
+            int(c["total_triage_minutes"]),
+            opt_int(c["max_triage_wait_minutes"]),
+            int(c["storm_overlap_minutes"]),
+        ]
+        for c in env7["cells"]
+    ]
+    s007_frontiers = [
+        [
+            int(f["review_minutes_per_item"]),
+            pol_idx[f["policy"]],
+            opt_int(f["min_daily_capacity_for_zero_day2_and_day3_carryover"]),
+            opt_int(f["min_daily_capacity_for_zero_horizon_carryover"]),
+            opt_int(f["max_triage_wait_at_min_zero_carryover_capacity"]),
+        ]
+        for f in env7["frontiers"]
+    ]
+    s007_inv = env7["invariants"]
+    section: dict[str, Any] = {
+        "columns": [
+            "receipt_delta", "review_minutes", "shift_start", "shift_duration",
+            "policy_idx", "untriaged_persistent", "triaged_persistent",
+            "triaged_transient_churn", "organically_cleared",
+            "total_triage_minutes", "max_triage_wait", "sla_satisfied",
+        ],
+        "divergence_columns": [
+            "receipt_delta", "review_minutes", "shift_start", "shift_duration",
+            "diverging_metric_idx", "untriaged_by_policy", "churn_by_policy",
+            "wait_by_policy", "sla_by_policy", "best_untriaged_policy_idx",
+            "best_churn_policy_idx", "best_wait_policy_idx",
+        ],
+        "fixtures": fixtures_out,
+        "frontier_columns": [
+            "receipt_delta", "review_minutes", "policy_idx", "zero_churn_start",
+            "zero_churn_min_duration", "min_duration_zero_by_start",
+            "min_duration_sla_by_start",
+        ],
+        "graham_columns": [
+            "receipt_delta", "review_minutes", "policy_idx", "shift_start",
+            "duration_small", "duration_large", "worsened_metric_idx",
+            "values_small", "values_large",
+        ],
+        "invariants": {
+            "all_cells_conservation_exact": bool(
+                conservation_exact and s007_inv["all_cells_four_way_job_conservation_exact"]
+            ),
+            "audit_py_auto_cleared_zero": bool(
+                auto_cleared_total == 0
+                and int(env7["summary"]["audit_py_auto_cleared_total"]) == 0
+                and s007_inv["all_cells_zero_audit_py_auto_clear"]
+            ),
+            "s007_baseline_all_policies_verified": bool(s007_inv["baseline_parity_verified"]),
+            "s007_storm_overlap_zero": bool(s007_inv["all_cells_zero_storm_overlap"]),
+        },
+        "metric_names": metric_names,
+        "notes": list(staffing_envelope.NOTES),
+        "policies": policies,
+        "rate_graham_columns": [
+            "receipt_delta", "policy_idx", "shift_start", "shift_duration",
+            "review_small", "review_large", "worsened_metric_idx",
+            "values_small", "values_large",
+        ],
+        "s007": {
+            "baseline_parity": {
+                "all_policies_parity_verified": bool(bp["all_policies_parity_verified"]),
+                "audit_py_auto_cleared_count": int(bp["audit_py_auto_cleared_count"]),
+                "day1_carryover_out": int(bp["day1_carryover_out"]),
+                "day1_review_minutes": int(bp["day1_review_minutes"]),
+                "day2_carryover_out": int(bp["day2_carryover_out"]),
+                "day2_review_minutes": int(bp["day2_review_minutes"]),
+                "day3_carryover_out": int(bp["day3_carryover_out"]),
+                "day3_review_minutes": int(bp["day3_review_minutes"]),
+                "max_triage_wait_minutes": opt_int(bp["max_triage_wait_minutes"]),
+                "policy_parity_verified": [
+                    bool(bp["by_policy"][p]["parity_verified"]) for p in policies
+                ],
+                "storm_overlap_minutes": int(bp["storm_overlap_minutes"]),
+                "total_review_minutes_72h": int(bp["total_review_minutes_72h"]),
+            },
+            "columns": [
+                "review_minutes", "daily_capacity", "policy_idx", "day1_carryover",
+                "day2_carryover", "day3_carryover", "untriaged_persistent",
+                "total_triage_minutes", "max_triage_wait", "storm_overlap_minutes",
+            ],
+            "frontier_columns": [
+                "review_minutes", "policy_idx", "min_capacity_zero_carryover",
+                "min_capacity_zero_horizon", "max_wait_at_min_capacity",
+            ],
+            "frontiers": s007_frontiers,
+            "params": {
+                "daily_capacities": list(env7["parameters"]["daily_capacities_minutes"]),
+                "evening_starts": [
+                    int(e["start_minute"]) for e in env7["parameters"]["evening_shift_starts"]
+                ],
+                "horizon_minute": int(env7["parameters"]["horizon_minute"]),
+                "review_minutes": list(env7["parameters"]["review_minutes"]),
+                "storm_windows": [list(w) for w in staffing_envelope.S007_STORM_WINDOWS],
+            },
+            "rows": s007_rows,
+        },
+        "schema": staffing_envelope.SCHEMA_ENVELOPE,
+    }
+    _assert_no_floats(section, "staffing_envelope")
+    compact = json.dumps(section, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    if len(compact.encode("utf-8")) >= MAX_STAFFING_SECTION_BYTES:
+        raise ValueError("staffing envelope payload exceeds the Section 11 size cap")
+    return section
+
+
 def collect_explorer_payload() -> dict[str, Any]:
     """Collect deterministic, validated synthetic data to embed into ``docs/index.html``."""
     fixtures: list[dict[str, Any]] = []
@@ -1056,6 +1377,7 @@ def collect_explorer_payload() -> dict[str, Any]:
     settlement_ledger = _collect_settlement_ledger()
     lifecycle_section = _build_queue_lifecycle_section(loaded_fixtures)
     triage_section = _build_review_triage_section(loaded_fixtures)
+    staffing_section = _build_staffing_envelope_section(loaded_fixtures, s007_doc)
 
     payload = {
         "boundaries": {
@@ -1124,6 +1446,7 @@ def collect_explorer_payload() -> dict[str, Any]:
             "summary": sweep["summary"],
         },
         "settlement_ledger": settlement_ledger,
+        "staffing_envelope": staffing_section,
         "storm_72h": {
             "checkpoints": recovery["checkpoints"],
             "crew_review_minutes_per_s3_item_assumption": recovery[
@@ -2348,6 +2671,15 @@ _AUDIT_ENGINE_JS = r"""      // BEGIN_AUDIT_ENGINE
           root_cause_prerequisites: rootCauses
         };
       }
+
+      // Pure mirror of staffing_envelope._build_cell_record's SLA predicate (Section 11).
+      function staffingSlaSatisfied(untriaged, maxWait, slaMaxWait) {
+        if (slaMaxWait === null || slaMaxWait === undefined) return null;
+        if (!Number.isSafeInteger(slaMaxWait) || slaMaxWait < 0) return false;
+        if (!Number.isSafeInteger(untriaged) || untriaged !== 0) return false;
+        if (!Number.isSafeInteger(maxWait) || maxWait < 0) return false;
+        return maxWait <= slaMaxWait;
+      }
       // END_AUDIT_ENGINE"""
 
 
@@ -2839,6 +3171,585 @@ _INSPECTOR_UI_JS = r"""      // Section 10: Offline Local Handoff File Inspector
       })();"""
 
 
+_STAFFING_UI_JS = r"""      // Section 11: Staffing Envelope (precomputed read-only by staffing_envelope.py; browser only filters and draws)
+      (function renderStaffingEnvelope() {
+        const SE = DATA.staffing_envelope;
+        const INF = "\u221e";
+        const TIMES = "\u00d7";
+        const ARROW = "\u2192";
+        const METRIC_LABELS = {
+          max_triage_wait_minutes: "max wait",
+          triaged_transient_churn_count: "transient churn",
+          untriaged_persistent_count: "untriaged carryover"
+        };
+        const POLICY_COLORS = ["var(--accent)", "var(--ok)", "var(--warn)", "var(--text)"];
+        const POLICY_SHAPES = ["circle", "square", "diamond", "triangle"];
+        const POLICY_GLYPHS = ["\u25cf", "\u25a0", "\u25c6", "\u25b2"];
+
+        function indexMap(names) {
+          const map = {};
+          names.forEach(function (name, i) { map[name] = i; });
+          return map;
+        }
+        const C = indexMap(SE.columns);
+        const FC = indexMap(SE.frontier_columns);
+        const GC = indexMap(SE.graham_columns);
+        const RC = indexMap(SE.rate_graham_columns);
+        const DC = indexMap(SE.divergence_columns);
+        const S7C = indexMap(SE.s007.columns);
+        const S7F = indexMap(SE.s007.frontier_columns);
+
+        const fixtureSelect = document.getElementById("staffingFixtureSelect");
+        const deltaHost = document.getElementById("staffingDeltaBtns");
+        const rateHost = document.getElementById("staffingRateBtns");
+        const policyHost = document.getElementById("staffingPolicyBtns");
+        const slaToggle = document.getElementById("staffingSlaToggle");
+        const s007PolicyHost = document.getElementById("staffingS007PolicyBtns");
+
+        const state = { fx: 0, delta: 0, rate: 10, pol: 0, sla: true, s007Pol: 0 };
+        let cellMap = new Map();
+        let frontierMap = new Map();
+
+        function waitText(wait, untriaged) {
+          return wait === null ? INF + " (carry " + untriaged + ")" : wait + " min";
+        }
+        function durText(dur) {
+          return dur === null ? "none in grid" : dur + " min";
+        }
+        function slaText(sat) {
+          return sat === null ? "n/a" : (sat ? "pass" : "FAIL");
+        }
+        function deltaLabel(delta) {
+          return delta === 0 ? "no delay" : "+" + delta + " min";
+        }
+        function nearestValue(values, wanted) {
+          if (values.indexOf(wanted) >= 0) return wanted;
+          let best = values[0];
+          for (const v of values) {
+            const dv = Math.abs(v - wanted);
+            const db = Math.abs(best - wanted);
+            if (dv < db || (dv === db && v < best)) best = v;
+          }
+          return best;
+        }
+        function textFits(text, width) {
+          return width >= 42 && text.length * 7.4 + 8 <= width;
+        }
+        function cellKey(delta, rate, start, dur, pol) {
+          return delta + "|" + rate + "|" + start + "|" + dur + "|" + pol;
+        }
+        function currentFixture() {
+          return SE.fixtures[state.fx];
+        }
+        function indexFixture(fx) {
+          cellMap = new Map();
+          for (const row of fx.rows) {
+            cellMap.set(cellKey(row[C.receipt_delta], row[C.review_minutes], row[C.shift_start], row[C.shift_duration], row[C.policy_idx]), row);
+          }
+          frontierMap = new Map();
+          for (const row of fx.frontiers) {
+            frontierMap.set(row[FC.receipt_delta] + "|" + row[FC.review_minutes] + "|" + row[FC.policy_idx], row);
+          }
+        }
+        function cellState(row) {
+          if (row[C.untriaged_persistent] > 0) return "danger";
+          if (row[C.triaged_transient_churn] > 0) return "warn";
+          return "ok";
+        }
+        function cellStateText(row) {
+          if (row[C.untriaged_persistent] > 0) return "untriaged carryover";
+          if (row[C.triaged_transient_churn] > 0) return "zero carryover, transient churn";
+          return "zero carryover, zero churn";
+        }
+        function cellSla(row, fx) {
+          return staffingSlaSatisfied(row[C.untriaged_persistent], row[C.max_triage_wait], fx.params.sla_max_wait);
+        }
+
+        function makeButtons(host, items, isActive, onPick) {
+          host.textContent = "";
+          for (const item of items) {
+            const btn = el("button", { type: "button", class: "preset-btn", "data-value": String(item.value), "aria-pressed": isActive(item.value) ? "true" : "false" }, item.label);
+            btn.addEventListener("click", function () {
+              onPick(item.value);
+              refreshPressed(host, isActive);
+            });
+            host.appendChild(btn);
+          }
+        }
+        function refreshPressed(host, isActive) {
+          for (const btn of host.children) {
+            btn.setAttribute("aria-pressed", isActive(Number(btn.getAttribute("data-value"))) ? "true" : "false");
+          }
+        }
+
+        function appendKpi(host, label, value, cls) {
+          const box = el("div", { class: "kpi" });
+          box.appendChild(el("div", { class: "k-label" }, label));
+          box.appendChild(el("div", { class: "k-val" + (cls ? " " + cls : "") }, value));
+          host.appendChild(box);
+        }
+
+        function renderKpis(fx) {
+          const host = document.getElementById("staffingKpis");
+          host.textContent = "";
+          const sla = fx.params.sla_max_wait;
+          let passing = 0;
+          let total = 0;
+          for (const dur of fx.params.shift_durations) {
+            for (const start of fx.params.shift_starts) {
+              const row = cellMap.get(cellKey(state.delta, state.rate, start, dur, state.pol));
+              total += 1;
+              if (row && cellSla(row, fx) === true) passing += 1;
+            }
+          }
+          const fr = frontierMap.get(state.delta + "|" + state.rate + "|" + state.pol);
+          const zcText = fr && fr[FC.zero_churn_start] !== null
+            ? "m=" + fr[FC.zero_churn_start] + ", \u2265 " + fr[FC.zero_churn_min_duration] + " min"
+            : "none in grid";
+          appendKpi(host, "Grid cells (fixture)", String(fx.summary.grid_cell_count));
+          appendKpi(host, "Policy divergences (fixture)", String(fx.summary.divergence_count));
+          appendKpi(host, "Graham anomalies (fixture)", fx.summary.graham_count + " duration / " + fx.summary.review_rate_graham_count + " review-rate");
+          appendKpi(host, "Earliest zero-churn start (selection)", zcText);
+          appendKpi(host, "SLA max wait", sla === null ? "not set" : "\u2264 " + sla + " min");
+          appendKpi(host, "SLA cells passing (selection)", sla === null ? "n/a" : passing + " / " + total);
+          appendKpi(host, "audit.py auto-cleared", String(fx.summary.audit_py_auto_cleared_total));
+        }
+
+        function drawHeatmap(fx) {
+          const frame = document.getElementById("staffingHeatmapFrame");
+          frame.textContent = "";
+          const starts = fx.params.shift_starts;
+          const durs = fx.params.shift_durations;
+          const sla = fx.params.sla_max_wait;
+          const showSla = state.sla && sla !== null;
+          const W = 940;
+          const padL = 96;
+          const padR = 16;
+          const padT = 40;
+          const padB = 14;
+          const cw = (W - padL - padR) / starts.length;
+          const ch = 70;
+          const H = padT + durs.length * ch + padB;
+          const polName = SE.policies[state.pol];
+          const svg = svgEl("svg", {
+            viewBox: "0 0 " + W + " " + H,
+            role: "img",
+            "aria-label": "Heat-map of shift start versus shift duration for " + fx.title + ", receipt delay " + deltaLabel(state.delta) + ", review " + state.rate + " min per item, policy " + polName + ". Exact values are in the table below."
+          });
+          const defs = svgEl("defs");
+          const pat = svgEl("pattern", { id: "staffingHatch", width: 7, height: 7, patternUnits: "userSpaceOnUse", patternTransform: "rotate(45)" });
+          pat.appendChild(svgEl("line", { x1: 0, y1: 0, x2: 0, y2: 7, stroke: "var(--text)", "stroke-width": 2, opacity: 0.35 }));
+          defs.appendChild(pat);
+          svg.appendChild(defs);
+
+          svg.appendChild(svgEl("text", { x: 6, y: padT - 14, fill: "var(--muted)", "font-size": 11 }, "dur \u2193 / start " + ARROW));
+          const stride = Math.max(1, Math.ceil(42 / cw));
+          starts.forEach(function (start, i) {
+            if (i % stride !== 0) return;
+            svg.appendChild(svgEl("text", { x: padL + i * cw + cw / 2, y: padT - 14, "text-anchor": "middle", fill: "var(--muted)", "font-size": 12, "font-family": "var(--mono)" }, "m=" + start));
+          });
+          durs.forEach(function (dur, j) {
+            svg.appendChild(svgEl("text", { x: padL - 8, y: padT + j * ch + ch / 2 + 4, "text-anchor": "end", fill: "var(--muted)", "font-size": 12, "font-family": "var(--mono)" }, dur + " min"));
+          });
+
+          durs.forEach(function (dur, j) {
+            starts.forEach(function (start, i) {
+              const row = cellMap.get(cellKey(state.delta, state.rate, start, dur, state.pol));
+              if (!row) return;
+              const x = padL + i * cw;
+              const y = padT + j * ch;
+              const st = cellState(row);
+              const sat = cellSla(row, fx);
+              const failsSla = showSla && sat === false;
+              const u = row[C.untriaged_persistent];
+              const w = row[C.max_triage_wait];
+              const g = svgEl("g");
+              const tip = "Shift [" + start + ", " + (start + dur) + "): " + cellStateText(row) + "; untriaged " + u + ", churn " + row[C.triaged_transient_churn] +
+                ", triage " + row[C.total_triage_minutes] + " of " + dur + " min, max wait " + waitText(w, u) +
+                (sla === null ? "" : ", SLA \u2264 " + sla + " min: " + slaText(sat) + (failsSla ? " (hatched, dashed outline and " + TIMES + " mark)" : ""));
+              g.appendChild(svgEl("title", {}, tip));
+              const rectW = Math.max(1, cw - 2);
+              g.appendChild(svgEl("rect", { x: x + 1, y: y + 1, width: rectW, height: ch - 2, rx: 4, fill: "var(--" + st + "-soft)", stroke: "var(--" + st + ")", "stroke-width": 1.5 }));
+              if (failsSla) {
+                g.appendChild(svgEl("rect", { x: x + 1, y: y + 1, width: rectW, height: ch - 2, rx: 4, fill: "url(#staffingHatch)", "pointer-events": "none" }));
+                g.appendChild(svgEl("rect", { x: x + 5, y: y + 5, width: Math.max(1, cw - 10), height: ch - 10, rx: 3, fill: "none", stroke: "var(--text)", "stroke-width": 1.5, "stroke-dasharray": "6 3", "pointer-events": "none" }));
+                if (cw >= 26) {
+                  const mx = x + cw - 18;
+                  const my = y + 9;
+                  g.appendChild(svgEl("line", { x1: mx, y1: my, x2: mx + 9, y2: my + 9, stroke: "var(--text)", "stroke-width": 2.2, "stroke-linecap": "round" }));
+                  g.appendChild(svgEl("line", { x1: mx + 9, y1: my, x2: mx, y2: my + 9, stroke: "var(--text)", "stroke-width": 2.2, "stroke-linecap": "round" }));
+                }
+              }
+              const lines = [];
+              if (u > 0) {
+                lines.push(["carry " + u, 12, "700"]);
+                lines.push(["wait " + INF, 12, "400"]);
+              } else {
+                lines.push([w === null ? "wait " + INF : "wait " + w + "m", 12, "700"]);
+                lines.push(["churn " + row[C.triaged_transient_churn], 12, "400"]);
+              }
+              if (showSla) lines.push([sat ? "SLA ok" : "SLA fail", 11, "400"]);
+              lines.forEach(function (ln, k) {
+                if (!textFits(ln[0], failsSla && k === 0 ? cw - 36 : cw)) return;
+                g.appendChild(svgEl("text", { x: x + cw / 2, y: y + 28 + k * 16, "text-anchor": "middle", fill: "var(--text)", "font-size": ln[1], "font-weight": ln[2], "font-family": "var(--mono)", "pointer-events": "none" }, ln[0]));
+              });
+              svg.appendChild(g);
+            });
+          });
+          frame.appendChild(svg);
+        }
+
+        function renderGridTable(fx) {
+          const body = document.getElementById("staffingGridBody");
+          body.textContent = "";
+          const sla = fx.params.sla_max_wait;
+          for (const dur of fx.params.shift_durations) {
+            for (const start of fx.params.shift_starts) {
+              const row = cellMap.get(cellKey(state.delta, state.rate, start, dur, state.pol));
+              if (!row) continue;
+              const u = row[C.untriaged_persistent];
+              const sat = cellSla(row, fx);
+              const tr = el("tr");
+              tr.appendChild(el("th", { scope: "row", class: "mono" }, "[" + start + ", " + (start + dur) + ")"));
+              tr.appendChild(el("td", { class: "mono" }, String(u)));
+              tr.appendChild(el("td", { class: "mono" }, String(row[C.triaged_persistent])));
+              tr.appendChild(el("td", { class: "mono" }, String(row[C.triaged_transient_churn])));
+              tr.appendChild(el("td", { class: "mono" }, String(row[C.organically_cleared])));
+              tr.appendChild(el("td", { class: "mono" }, row[C.total_triage_minutes] + " / " + dur + " min (" + Math.round(100 * row[C.total_triage_minutes] / dur) + "%)"));
+              tr.appendChild(el("td", { class: "mono" }, waitText(row[C.max_triage_wait], u)));
+              const slaTd = el("td");
+              slaTd.appendChild(el("span", { class: "badge " + (sat === null ? "" : (sat ? "ok" : "danger")) }, slaText(sat) + (sla === null ? "" : " (\u2264 " + sla + ")")));
+              tr.appendChild(slaTd);
+              const stTd = el("td");
+              const st = cellState(row);
+              stTd.appendChild(el("span", { class: "badge " + (st === "ok" ? "ok" : (st === "warn" ? "warn" : "danger")) }, cellStateText(row)));
+              tr.appendChild(stTd);
+              body.appendChild(tr);
+            }
+          }
+        }
+
+        function appendMarker(svg, shape, x, y, color, hollow, tip) {
+          const g = svgEl("g");
+          g.appendChild(svgEl("title", {}, tip));
+          const fill = hollow ? "var(--surface)" : color;
+          const common = { fill: fill, stroke: color, "stroke-width": hollow ? 2.2 : 1.2 };
+          if (shape === "circle") {
+            g.appendChild(svgEl("circle", Object.assign({ cx: x, cy: y, r: 5.5 }, common)));
+          } else if (shape === "square") {
+            g.appendChild(svgEl("rect", Object.assign({ x: x - 5, y: y - 5, width: 10, height: 10 }, common)));
+          } else if (shape === "diamond") {
+            g.appendChild(svgEl("polygon", Object.assign({ points: [x, y - 7, x + 7, y, x, y + 7, x - 7, y].join(" ") }, common)));
+          } else {
+            g.appendChild(svgEl("polygon", Object.assign({ points: [x, y - 6.5, x + 6.5, y + 5, x - 6.5, y + 5].join(" ") }, common)));
+          }
+          svg.appendChild(g);
+        }
+
+        function drawFrontier(fx) {
+          const frame = document.getElementById("staffingFrontierFrame");
+          frame.textContent = "";
+          const starts = fx.params.shift_starts;
+          const durs = fx.params.shift_durations;
+          const levels = durs.length + 1;
+          const W = 940;
+          const padL = 124;
+          const padR = 20;
+          const padT = 22;
+          const rowH = 38;
+          const padB = 50;
+          const H = padT + (levels - 1) * rowH + padB;
+          const cwid = (W - padL - padR) / starts.length;
+          const svg = svgEl("svg", {
+            viewBox: "0 0 " + W + " " + H,
+            role: "img",
+            "aria-label": "Minimum shift duration reaching zero carryover by shift start for " + fx.title + ", four policies, receipt delay " + deltaLabel(state.delta) + ", review " + state.rate + " min per item. Hollow markers on the top line mean infeasible within the swept grid. Exact values are in the table below."
+          });
+          const levelY = function (i) { return padT + (levels - 1 - i) * rowH; };
+          for (let i = 0; i < levels; i++) {
+            const ceiling = i === levels - 1;
+            svg.appendChild(svgEl("line", { x1: padL, y1: levelY(i), x2: W - padR, y2: levelY(i), stroke: ceiling ? "var(--danger)" : "var(--border)", "stroke-dasharray": ceiling ? "6 3" : "3 3" }));
+            svg.appendChild(svgEl("text", { x: padL - 10, y: levelY(i) + 4, "text-anchor": "end", fill: ceiling ? "var(--danger)" : "var(--muted)", "font-size": 12, "font-family": "var(--mono)" }, ceiling ? "none in grid" : durs[i] + " min"));
+          }
+          const stride = Math.max(1, Math.ceil(42 / cwid));
+          const spread = Math.min(16, cwid / (SE.policies.length + 1));
+          starts.forEach(function (start, si) {
+            const cx = padL + si * cwid + cwid / 2;
+            if (si % stride === 0) {
+              svg.appendChild(svgEl("text", { x: cx, y: H - 26, "text-anchor": "middle", fill: "var(--muted)", "font-size": 12, "font-family": "var(--mono)" }, "m=" + start));
+            }
+            SE.policies.forEach(function (pname, p) {
+              const fr = frontierMap.get(state.delta + "|" + state.rate + "|" + p);
+              if (!fr) return;
+              const dur = fr[FC.min_duration_zero_by_start][si];
+              const lvl = dur === null ? levels - 1 : durs.indexOf(dur);
+              if (lvl < 0) return;
+              const x = cx + (p - (SE.policies.length - 1) / 2) * spread;
+              const tip = pname + ", shift start m=" + start + ": " + (dur === null ? "infeasible in grid (no swept duration reaches zero carryover)" : "min duration " + dur + " min for zero carryover");
+              appendMarker(svg, POLICY_SHAPES[p], x, levelY(lvl), POLICY_COLORS[p], dur === null, tip);
+            });
+          });
+          svg.appendChild(svgEl("text", { x: padL + (W - padL - padR) / 2, y: H - 6, "text-anchor": "middle", fill: "var(--muted)", "font-size": 11 }, "shift start (minute) " + ARROW));
+          frame.appendChild(svg);
+
+          const legend = document.getElementById("staffingFrontierLegend");
+          legend.textContent = "";
+          SE.policies.forEach(function (pname, p) {
+            const span = el("span");
+            const glyph = el("b", { "aria-hidden": "true" }, POLICY_GLYPHS[p]);
+            glyph.style.color = POLICY_COLORS[p];
+            span.appendChild(glyph);
+            span.appendChild(document.createTextNode(" " + pname));
+            legend.appendChild(span);
+          });
+          const hollowSpan = el("span");
+          hollowSpan.appendChild(el("b", { "aria-hidden": "true" }, "\u25cb"));
+          hollowSpan.appendChild(document.createTextNode(" hollow marker on the dashed top line = infeasible in grid"));
+          legend.appendChild(hollowSpan);
+        }
+
+        function renderFrontierTable(fx) {
+          const body = document.getElementById("staffingFrontierBody");
+          body.textContent = "";
+          const slaNull = fx.params.sla_max_wait === null;
+          SE.policies.forEach(function (pname, p) {
+            const fr = frontierMap.get(state.delta + "|" + state.rate + "|" + p);
+            if (!fr) return;
+            fx.params.shift_starts.forEach(function (start, si) {
+              const tr = el("tr", p === state.pol ? { class: "row-active" } : {});
+              tr.appendChild(el("th", { scope: "row", class: "mono" }, pname));
+              tr.appendChild(el("td", { class: "mono" }, "m=" + start));
+              tr.appendChild(el("td", { class: "mono" }, durText(fr[FC.min_duration_zero_by_start][si])));
+              const slaList = fr[FC.min_duration_sla_by_start];
+              tr.appendChild(el("td", { class: "mono" }, slaNull || slaList === null ? "n/a" : durText(slaList[si])));
+              const zc = fr[FC.zero_churn_start] === null ? "none in grid" : "m=" + fr[FC.zero_churn_start] + " / " + fr[FC.zero_churn_min_duration] + " min";
+              tr.appendChild(el("td", { class: "mono" }, zc));
+              body.appendChild(tr);
+            });
+          });
+        }
+
+        function metricValueText(idx, value) {
+          if (SE.metric_names[idx] === "max_triage_wait_minutes") return value === null ? INF : value + " min";
+          return String(value);
+        }
+        function describeAnomaly(worsenedIdx, small, large, smallLabel, largeLabel) {
+          const parts = worsenedIdx.map(function (mi) {
+            const name = METRIC_LABELS[SE.metric_names[mi]];
+            return name + " " + metricValueText(mi, small[mi]) + " " + ARROW + " " + metricValueText(mi, large[mi]);
+          });
+          return smallLabel + " " + ARROW + " " + largeLabel + " worsens " + parts.join("; ");
+        }
+        function anomalyBox(title, items, emptyText) {
+          const box = el("div", { class: "delta-box" });
+          const head = el("h3", {}, title + " ");
+          head.appendChild(el("span", { class: "badge " + (items.length ? "warn" : "ok") }, items.length ? String(items.length) : emptyText));
+          box.appendChild(head);
+          if (items.length) {
+            const ul = el("ul", { class: "callout-list" });
+            for (const text of items) ul.appendChild(el("li", {}, text));
+            box.appendChild(ul);
+          }
+          return box;
+        }
+
+        function renderCallouts(fx) {
+          const host = document.getElementById("staffingGrahamHost");
+          host.textContent = "";
+          const dur = fx.graham.map(function (g) {
+            return SE.policies[g[GC.policy_idx]] + ", receipt delay " + deltaLabel(g[GC.receipt_delta]) + ", review " + g[GC.review_minutes] + " min, start m=" + g[GC.shift_start] + ": duration " +
+              describeAnomaly(g[GC.worsened_metric_idx], g[GC.values_small], g[GC.values_large], g[GC.duration_small] + " min", g[GC.duration_large] + " min");
+          });
+          const rate = fx.rate_graham.map(function (g) {
+            return SE.policies[g[RC.policy_idx]] + ", receipt delay " + deltaLabel(g[RC.receipt_delta]) + ", shift [" + g[RC.shift_start] + ", " + (g[RC.shift_start] + g[RC.shift_duration]) + "): " +
+              "reviewing faster (" + g[RC.review_small] + " min/item) is worse than slower (" + g[RC.review_large] + " min/item): " + g[RC.worsened_metric_idx].map(function (mi) {
+                return METRIC_LABELS[SE.metric_names[mi]] + " " + metricValueText(mi, g[RC.values_small][mi]) + " vs " + metricValueText(mi, g[RC.values_large][mi]);
+              }).join("; ");
+          });
+          host.appendChild(anomalyBox("Duration-extension Graham anomalies", dur, "0 in this grid"));
+          host.appendChild(anomalyBox("Review-rate anomalies", rate, "0 in this grid"));
+
+          const note = document.getElementById("staffingDivergenceNote");
+          note.textContent = fx.divergence.length
+            ? fx.divergence.length + " policy-divergence cell(s) in this grid (policies disagree on at least one metric)."
+            : "0 in this grid: all four policies agree on every cell.";
+          const body = document.getElementById("staffingDivergenceBody");
+          body.textContent = "";
+          if (!fx.divergence.length) {
+            const tr = el("tr");
+            const td = el("td", { colspan: "6" });
+            td.appendChild(el("span", { class: "badge ok" }, "0 in this grid"));
+            tr.appendChild(td);
+            body.appendChild(tr);
+            return;
+          }
+          for (const d of fx.divergence) {
+            const tr = el("tr");
+            tr.appendChild(el("td", { class: "mono" }, deltaLabel(d[DC.receipt_delta])));
+            tr.appendChild(el("td", { class: "mono" }, d[DC.review_minutes] + " min"));
+            tr.appendChild(el("td", { class: "mono" }, "[" + d[DC.shift_start] + ", " + (d[DC.shift_start] + d[DC.shift_duration]) + ")"));
+            const metricTd = el("td", { class: "wrap-cell" });
+            const metricStack = el("div", { class: "badge-stack" });
+            for (const mi of d[DC.diverging_metric_idx]) metricStack.appendChild(el("span", { class: "badge info" }, METRIC_LABELS[SE.metric_names[mi]]));
+            metricTd.appendChild(metricStack);
+            tr.appendChild(metricTd);
+            const polTd = el("td", { class: "wrap-cell" });
+            const polStack = el("div", { class: "badge-stack" });
+            SE.policies.forEach(function (pname, p) {
+              const sat = d[DC.sla_by_policy][p];
+              const text = pname + ": untriaged " + d[DC.untriaged_by_policy][p] + ", churn " + d[DC.churn_by_policy][p] + ", wait " + waitText(d[DC.wait_by_policy][p], d[DC.untriaged_by_policy][p]) +
+                (fx.params.sla_max_wait === null ? "" : ", SLA " + slaText(sat));
+              polStack.appendChild(el("span", { class: "badge " + (sat === false ? "danger" : (sat === true ? "ok" : "")) }, text));
+            });
+            polTd.appendChild(polStack);
+            tr.appendChild(polTd);
+            const bestTd = el("td", { class: "wrap-cell" });
+            const bestStack = el("div", { class: "badge-stack" });
+            const bestSets = [
+              ["untriaged", d[DC.best_untriaged_policy_idx]],
+              ["churn", d[DC.best_churn_policy_idx]],
+              ["wait", d[DC.best_wait_policy_idx]]
+            ];
+            for (const bs of bestSets) {
+              const names = bs[1].length === SE.policies.length ? "all tie" : (bs[1].length ? bs[1].map(function (pi) { return SE.policies[pi]; }).join(", ") : "none feasible");
+              bestStack.appendChild(el("span", { class: "badge" }, "best " + bs[0] + ": " + names));
+            }
+            bestTd.appendChild(bestStack);
+            tr.appendChild(bestTd);
+            body.appendChild(tr);
+          }
+        }
+
+        function renderAll() {
+          const fx = currentFixture();
+          renderKpis(fx);
+          drawHeatmap(fx);
+          renderGridTable(fx);
+          drawFrontier(fx);
+          renderFrontierTable(fx);
+        }
+
+        function rebuildGroups(fx) {
+          const isDelta = function (v) { return v === state.delta; };
+          const isRate = function (v) { return v === state.rate; };
+          makeButtons(deltaHost, fx.params.receipt_deltas.map(function (v) { return { value: v, label: deltaLabel(v) }; }), isDelta, function (v) {
+            state.delta = v;
+            renderAll();
+          });
+          makeButtons(rateHost, fx.params.review_minutes.map(function (v) { return { value: v, label: v + " min/item" }; }), isRate, function (v) {
+            state.rate = v;
+            renderAll();
+          });
+          const sla = fx.params.sla_max_wait;
+          slaToggle.textContent = sla === null ? "SLA highlight unavailable (no SLA set)" : "Highlight SLA failures (max wait \u2264 " + sla + " min)";
+          slaToggle.disabled = sla === null;
+          slaToggle.setAttribute("aria-pressed", state.sla && sla !== null ? "true" : "false");
+        }
+
+        function applyFixture(idx) {
+          state.fx = Math.max(0, Math.min(Number.isFinite(idx) ? Math.trunc(idx) : 0, SE.fixtures.length - 1));
+          fixtureSelect.value = String(state.fx);
+          const fx = currentFixture();
+          state.delta = nearestValue(fx.params.receipt_deltas, state.delta);
+          state.rate = nearestValue(fx.params.review_minutes, state.rate);
+          indexFixture(fx);
+          rebuildGroups(fx);
+          renderAll();
+          renderCallouts(fx);
+        }
+
+        SE.fixtures.forEach(function (fx, idx) {
+          fixtureSelect.appendChild(el("option", { value: String(idx) }, fx.title + " (" + fx.path + ", sha256 " + fx.sha256_short + ")"));
+        });
+        fixtureSelect.addEventListener("change", function () {
+          applyFixture(Number(fixtureSelect.value) || 0);
+        });
+        makeButtons(policyHost, SE.policies.map(function (name, i) { return { value: i, label: name }; }), function (v) { return v === state.pol; }, function (v) {
+          state.pol = v;
+          renderAll();
+        });
+        slaToggle.addEventListener("click", function () {
+          if (slaToggle.disabled) return;
+          state.sla = !state.sla;
+          slaToggle.setAttribute("aria-pressed", state.sla ? "true" : "false");
+          renderAll();
+        });
+
+        // settlement-007 72h multi-day recovery envelope matrix
+        function renderS007() {
+          const s7 = SE.s007;
+          const bp = s7.baseline_parity;
+          const strip = document.getElementById("staffingS007Baseline");
+          strip.textContent = "";
+          const chips = [
+            ["Day 1 / 2 / 3 review", bp.day1_review_minutes + " / " + bp.day2_review_minutes + " / " + bp.day3_review_minutes + " min", "info"],
+            ["72h total", bp.total_review_minutes_72h + " min", "info"],
+            ["Carryover out D1 / D2 / D3", bp.day1_carryover_out + " / " + bp.day2_carryover_out + " / " + bp.day3_carryover_out, "info"],
+            ["Storm overlap", bp.storm_overlap_minutes + " min", bp.storm_overlap_minutes === 0 ? "ok" : "danger"],
+            ["audit.py auto-cleared", String(bp.audit_py_auto_cleared_count), bp.audit_py_auto_cleared_count === 0 ? "ok" : "danger"],
+            ["Max wait", bp.max_triage_wait_minutes === null ? INF : bp.max_triage_wait_minutes + " min", "info"],
+            ["Parity verified", bp.policy_parity_verified.filter(Boolean).length + " / " + SE.policies.length + " policies", bp.all_policies_parity_verified ? "ok" : "danger"]
+          ];
+          for (const chip of chips) strip.appendChild(el("span", { class: "badge " + chip[2] }, chip[0] + ": " + chip[1]));
+
+          const head = document.getElementById("staffingS007Head");
+          head.textContent = "";
+          const hr = el("tr");
+          hr.appendChild(el("th", { scope: "col" }, "Review min / item"));
+          for (const cap of s7.params.daily_capacities) hr.appendChild(el("th", { scope: "col" }, cap + " min/day (D1 / D2 / D3 carryover)"));
+          hr.appendChild(el("th", { scope: "col" }, "Min zero-carryover capacity"));
+          hr.appendChild(el("th", { scope: "col" }, "Max wait at that capacity"));
+          head.appendChild(hr);
+
+          const rowMap = new Map();
+          for (const r of s7.rows) rowMap.set(r[S7C.review_minutes] + "|" + r[S7C.daily_capacity] + "|" + r[S7C.policy_idx], r);
+          const body = document.getElementById("staffingS007Body");
+          body.textContent = "";
+          for (const rate of s7.params.review_minutes) {
+            const fr = s7.frontiers.find(function (f) { return f[S7F.review_minutes] === rate && f[S7F.policy_idx] === state.s007Pol; });
+            const minCap = fr ? fr[S7F.min_capacity_zero_carryover] : null;
+            const tr = el("tr");
+            tr.appendChild(el("th", { scope: "row", class: "mono" }, rate + " min"));
+            for (const cap of s7.params.daily_capacities) {
+              const r = rowMap.get(rate + "|" + cap + "|" + state.s007Pol);
+              if (!r) continue;
+              const d1 = r[S7C.day1_carryover];
+              const d2 = r[S7C.day2_carryover];
+              const d3 = r[S7C.day3_carryover];
+              const u = r[S7C.untriaged_persistent];
+              const clean = d1 === 0 && d2 === 0 && d3 === 0 && u === 0;
+              const cls = "mono " + (clean ? "cell-ok" : (u > 0 ? "cell-danger" : "cell-warn")) + (cap === minCap ? " cell-base" : "");
+              const text = d1 + " / " + d2 + " / " + d3 + (u > 0 ? " (carry " + u + ")" : "");
+              const td = el("td", { class: cls, title: "Review " + rate + " min/item, " + cap + " min/day: carryover D1 " + d1 + ", D2 " + d2 + ", D3 " + d3 + ", untriaged at horizon " + u + ", max wait " + waitText(r[S7C.max_triage_wait], u) + (cap === minCap ? " (minimum zero-carryover capacity in the swept grid)" : "") }, text);
+              tr.appendChild(td);
+            }
+            tr.appendChild(el("td", { class: "mono" }, minCap === null ? "none in grid" : minCap + " min/day"));
+            tr.appendChild(el("td", { class: "mono" }, fr && fr[S7F.max_wait_at_min_capacity] !== null ? fr[S7F.max_wait_at_min_capacity] + " min" : "n/a"));
+            body.appendChild(tr);
+          }
+        }
+        makeButtons(s007PolicyHost, SE.policies.map(function (name, i) { return { value: i, label: name }; }), function (v) { return v === state.s007Pol; }, function (v) {
+          state.s007Pol = v;
+          renderS007();
+        });
+
+        applyFixture(Number(fixtureSelect.value) || 0);
+        renderS007();
+      })();"""
+
+
+_STAFFING_CSS = r"""    .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+    .svg-frame:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    .preset-btn:disabled { opacity: 0.55; cursor: not-allowed; }
+    .preset-btn:disabled:hover { border-color: var(--border); background: var(--surface-alt); color: var(--text); }
+    .swatch.hatch { background: repeating-linear-gradient(45deg, var(--text) 0 2px, transparent 2px 6px); border: 1.5px dashed var(--text); }
+    .callout-list { margin: 6px 0 0; padding-left: 18px; font-size: 0.82rem; }
+    .callout-list li { margin-bottom: 4px; overflow-wrap: anywhere; }
+    .delta-box h3 .badge { margin-left: 4px; text-transform: none; letter-spacing: 0; }
+    #staffingFrontierLegend b { font-size: 0.95rem; }
+    @media (max-width: 720px) { #staffingHeatmapFrame svg, #staffingFrontierFrame svg { min-width: 760px; } }"""
+
+
 def render_explorer_html(payload: dict[str, Any] | None = None) -> str:
     """Render deterministic, self-contained HTML with zero external network dependencies."""
     data = collect_explorer_payload() if payload is None else payload
@@ -3017,6 +3928,7 @@ def render_explorer_html(payload: dict[str, Any] | None = None) -> str:
     .hidden {{ display: none !important; }}
     footer {{ text-align: center; color: var(--muted); font-size: 0.8rem; padding: 12px 0 24px; }}
     code {{ font-family: var(--mono); font-size: 0.85em; }}
+{_STAFFING_CSS}
   </style>
 </head>
 <body>
@@ -3025,8 +3937,8 @@ def render_explorer_html(payload: dict[str, Any] | None = None) -> str:
     <header class="hero">
       <div class="hero-top">
         <div>
-          <h1>Civilian Aerial Workload Study — Offline Audit Explorer (v4)</h1>
-          <p>AI-assisted personal hobby and learning prototype (agent-run; owner review pending). Self-contained static view of deterministic <code>audit.py</code> snapshots, <code>settlement-007</code> 72-hour post-storm carryover &amp; 16-orbit LEO schedules, <code>sensitivity_sweep.py</code> matrices, <code>domain_rollup_v2.py</code> &amp; gap-distribution boundaries, 16 canonical strict preflight receipts &amp; <code>PROVENANCE.md</code> inventory, the <code>settlement-001..007</code> cross-generation ledger, <code>queue_lifecycle.py</code> cascade &amp; receipt-latency analytics, <code>review_triage.py</code> bounded S3 crew-review triage &amp; differential log comparisons, and Section 10's 100%-offline local handoff file inspector. Zero external network requests.</p>
+          <h1>Civilian Aerial Workload Study — Offline Audit Explorer (v5)</h1>
+          <p>AI-assisted personal hobby and learning prototype (agent-run; owner review pending). Self-contained static view of deterministic <code>audit.py</code> snapshots, <code>settlement-007</code> 72-hour post-storm carryover &amp; 16-orbit LEO schedules, <code>sensitivity_sweep.py</code> matrices, <code>domain_rollup_v2.py</code> &amp; gap-distribution boundaries, 16 canonical strict preflight receipts &amp; <code>PROVENANCE.md</code> inventory, the <code>settlement-001..007</code> cross-generation ledger, <code>queue_lifecycle.py</code> cascade &amp; receipt-latency analytics, <code>review_triage.py</code> bounded S3 crew-review triage &amp; differential log comparisons, Section 10's 100%-offline local handoff file inspector, and Section 11's precomputed <code>staffing_envelope.py</code> inverse-capacity heat-maps, zero-churn frontiers &amp; policy anomalies. Zero external network requests.</p>
         </div>
         <button id="themeToggle" class="theme-btn" type="button" aria-label="Toggle color theme">Theme: Auto</button>
       </div>
@@ -3056,6 +3968,7 @@ def render_explorer_html(payload: dict[str, Any] | None = None) -> str:
       <a href="#lifecycle">8. Queue Lifecycle &amp; Receipt Latency</a>
       <a href="#triage">9. S3 Crew Triage &amp; Log Diff</a>
       <a href="#inspector">10. Offline Local Handoff Inspector</a>
+      <a href="#staffing">11. Staffing Envelope &amp; Zero-Churn Frontiers</a>
     </nav>
 
     <main id="main">
@@ -3629,10 +4542,128 @@ def render_explorer_html(payload: dict[str, Any] | None = None) -> str:
           <pre id="inspectorReceiptPre" class="receipt-pre"></pre>
         </div>
       </section>
+
+      <section id="staffing" class="card" aria-labelledby="h-staffing">
+        <h2 id="h-staffing">11. Staffing Envelope — Inverse Capacity, Zero-Churn &amp; Policy Anomalies (<code>staffing_envelope.py</code>)</h2>
+        <div class="local-notice" role="region" aria-label="Staffing envelope non-claims">
+          <strong>Synthetic offline bookkeeping only.</strong> These grids sweep four small synthetic handoff fixtures plus the <code>settlement-007</code> 72h replay with one declared shift window and a constant review time per item. They are not a staffing recommendation, crew schedule, roster, or forecast. &ldquo;Infeasible&rdquo; means infeasible within the swept grid only, never in general. <code>audit.py</code> auto-clears nothing in any cell (auto-cleared = 0). <code>BG-001..015</code> remain UNRESOLVED. AI-assisted personal hobby and learning prototype, agent-run, owner review pending. Every number is precomputed in Python through the public API of <code>staffing_envelope.py</code> and embedded read-only; the browser only filters and draws it.
+        </div>
+
+        <div class="controls">
+          <div class="control">
+            <label for="staffingFixtureSelect">Fixture (swept grid)</label>
+            <select id="staffingFixtureSelect"></select>
+          </div>
+          <div class="control">
+            <div class="control-label" id="staffingDeltaLabel">Receipt delay (evidence receipts shifted later)</div>
+            <div class="preset-row" id="staffingDeltaBtns" role="group" aria-labelledby="staffingDeltaLabel" style="margin-bottom:0;"></div>
+          </div>
+          <div class="control">
+            <div class="control-label" id="staffingRateLabel">Review time per item</div>
+            <div class="preset-row" id="staffingRateBtns" role="group" aria-labelledby="staffingRateLabel" style="margin-bottom:0;"></div>
+          </div>
+          <div class="control">
+            <div class="control-label" id="staffingPolicyLabel">Causal triage policy</div>
+            <div class="preset-row" id="staffingPolicyBtns" role="group" aria-labelledby="staffingPolicyLabel" style="margin-bottom:0;"></div>
+          </div>
+          <div class="control">
+            <div class="control-label" id="staffingSlaLabel">SLA overlay</div>
+            <div class="preset-row" role="group" aria-labelledby="staffingSlaLabel" style="margin-bottom:0;">
+              <button id="staffingSlaToggle" class="preset-btn" type="button" aria-pressed="true">Highlight SLA failures</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="kpi-grid" id="staffingKpis"></div>
+
+        <h3 class="sub-heading">A. Shift Capacity Heat-Map (shift start &times; shift duration)</h3>
+        <div class="legend" aria-label="Heat-map legend">
+          <span><i class="swatch" style="background:var(--ok-soft);border-color:var(--ok)"></i>Zero carryover and zero churn</span>
+          <span><i class="swatch" style="background:var(--warn-soft);border-color:var(--warn)"></i>Zero carryover, transient churn</span>
+          <span><i class="swatch" style="background:var(--danger-soft);border-color:var(--danger)"></i>Untriaged carryover (wait is &infin;)</span>
+          <span><i class="swatch hatch"></i>Hatch + dashed outline + &times; mark = SLA max wait not met (colour is never the only cue)</span>
+        </div>
+        <div class="svg-frame" id="staffingHeatmapFrame" tabindex="0" role="region" aria-label="Shift capacity heat-map"></div>
+        <div class="table-wrap" tabindex="0" role="region" aria-label="Exact heat-map values as a table">
+          <table id="staffingGridTable">
+            <caption class="sr-only">Exact values behind the shift capacity heat-map for the selected fixture, receipt delay, review time, and policy</caption>
+            <thead>
+              <tr>
+                <th scope="col">Shift [start, end)</th>
+                <th scope="col">Untriaged carryover</th>
+                <th scope="col">Triaged persistent</th>
+                <th scope="col">Transient churn</th>
+                <th scope="col">Organically cleared</th>
+                <th scope="col">Triage minutes / shift</th>
+                <th scope="col">Max wait</th>
+                <th scope="col">SLA</th>
+                <th scope="col">Cell state</th>
+              </tr>
+            </thead>
+            <tbody id="staffingGridBody"></tbody>
+          </table>
+        </div>
+
+        <h3 class="sub-heading">B. Zero-Carryover Minimum-Duration Frontier</h3>
+        <p class="sub">For each shift start, the shortest swept shift duration that leaves zero untriaged persistent carryover, per policy. Hollow markers on the dashed top line mean no swept duration works (infeasible in grid).</p>
+        <div class="legend" id="staffingFrontierLegend" aria-label="Frontier legend"></div>
+        <div class="svg-frame" id="staffingFrontierFrame" tabindex="0" role="region" aria-label="Zero-carryover minimum shift duration frontier"></div>
+        <div class="table-wrap" tabindex="0" role="region" aria-label="Frontier values as a table">
+          <table>
+            <caption class="sr-only">Minimum shift durations per policy and shift start for the selected receipt delay and review time</caption>
+            <thead>
+              <tr>
+                <th scope="col">Policy</th>
+                <th scope="col">Shift start</th>
+                <th scope="col">Min duration, zero carryover</th>
+                <th scope="col">Min duration, SLA met</th>
+                <th scope="col">Earliest zero-churn (start / min duration)</th>
+              </tr>
+            </thead>
+            <tbody id="staffingFrontierBody"></tbody>
+          </table>
+        </div>
+
+        <h3 class="sub-heading">C. Graham Anomalies &amp; Policy Divergence</h3>
+        <p class="sub">A Graham anomaly is a discrete non-preemptive scheduling effect: giving a shift more minutes, or reviewing faster, can make a metric worse. Both are reported for the whole fixture grid rather than hidden.</p>
+        <div class="delta-grid" id="staffingGrahamHost" aria-live="polite"></div>
+        <p class="sub" id="staffingDivergenceNote"></p>
+        <div class="table-wrap" tabindex="0" role="region" aria-label="Policy divergence cells">
+          <table>
+            <caption class="sr-only">Grid cells where the four causal triage policies disagree on at least one metric</caption>
+            <thead>
+              <tr>
+                <th scope="col">Receipt delay</th>
+                <th scope="col">Review time</th>
+                <th scope="col">Shift [start, end)</th>
+                <th scope="col">Diverging metrics</th>
+                <th scope="col">Per-policy outcome</th>
+                <th scope="col">Best policies</th>
+              </tr>
+            </thead>
+            <tbody id="staffingDivergenceBody"></tbody>
+          </table>
+        </div>
+
+        <h3 class="sub-heading">D. <code>settlement-007</code> 72h Multi-Day Recovery Envelope</h3>
+        <p class="sub">Uniform storm-free evening shift (19:30 start on each of the three days) swept over daily capacity and review time. Carryover is shown as Day 1 / Day 2 / Day 3 items still queued at the end of each evening shift. With 9 persistent items over 3 days the continuous floor is 3 items per day, i.e. 15 / 30 / 45 / 60 min per day at 5 / 10 / 15 / 20 min per item; the grid steps of 10 min per day round those up to 30 / 30 / 50 / 60.</p>
+        <div class="control" style="margin-bottom:10px;">
+          <div class="control-label" id="staffingS007PolicyLabel">Causal triage policy (matrix)</div>
+          <div class="preset-row" id="staffingS007PolicyBtns" role="group" aria-labelledby="staffingS007PolicyLabel" style="margin-bottom:0;"></div>
+        </div>
+        <div class="badge-row" id="staffingS007Baseline" role="group" aria-label="Canonical settlement-007 baseline parity" style="margin-bottom:12px;"></div>
+        <div class="table-wrap" tabindex="0" role="region" aria-label="settlement-007 72h recovery envelope matrix">
+          <table>
+            <caption class="sr-only">Carryover per day for each review time and daily capacity, with the minimum zero-carryover capacity highlighted</caption>
+            <thead id="staffingS007Head"></thead>
+            <tbody id="staffingS007Body"></tbody>
+          </table>
+        </div>
+      </section>
     </main>
 
     <footer>
-      Explorer v4 — Generated deterministically by <code>build_explorer.py</code> from local synthetic repository fixtures. No telemetry, cookies, external scripts, uploads, or network requests.
+      Explorer v5 — Generated deterministically by <code>build_explorer.py</code> from local synthetic repository fixtures. No telemetry, cookies, external scripts, uploads, or network requests.
     </footer>
   </div>
 
@@ -5024,6 +6055,8 @@ def render_explorer_html(payload: dict[str, Any] | None = None) -> str:
       }})();
 
 {_INSPECTOR_UI_JS}
+
+{_STAFFING_UI_JS}
     }})();
   </script>
 </body>
