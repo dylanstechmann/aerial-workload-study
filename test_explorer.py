@@ -1418,6 +1418,474 @@ class ExplorerTests(unittest.TestCase):
         self.assertNotIn("alice", stderr_text)
         self.assertIsNone(cli_hygiene.find_host_path_leak(stderr_text), stderr_text)
 
+    def test_explorer_v5_section_11_markers_and_version(self):
+        html = INDEX_HTML.read_text(encoding="utf-8")
+        self.assertIn("Offline Audit Explorer (v5)", html)
+        self.assertIn("Explorer v5 \u2014 Generated deterministically", html)
+        self.assertNotIn("Explorer (v4)", html)
+        self.assertNotIn("Explorer v4 \u2014", html)
+        self.assertIn('<a href="#staffing">11. Staffing Envelope', html)
+        for marker in (
+            '<section id="staffing" class="card" aria-labelledby="h-staffing">',
+            'id="h-staffing"',
+            'id="staffingFixtureSelect"',
+            'id="staffingDeltaBtns"',
+            'id="staffingRateBtns"',
+            'id="staffingPolicyBtns"',
+            'id="staffingSlaToggle"',
+            'id="staffingKpis"',
+            'id="staffingHeatmapFrame"',
+            'id="staffingGridTable"',
+            'id="staffingFrontierFrame"',
+            'id="staffingFrontierBody"',
+            'id="staffingGrahamHost"',
+            'id="staffingDivergenceBody"',
+            'id="staffingS007PolicyBtns"',
+            'id="staffingS007Baseline"',
+            'id="staffingS007Body"',
+            "function staffingSlaSatisfied(untriaged, maxWait, slaMaxWait)",
+        ):
+            with self.subTest(marker=marker):
+                self.assertIn(marker, html)
+
+        # Section ordering: Section 11 follows Section 10 and stays inside <main>.
+        self.assertLess(html.index('<section id="inspector"'), html.index('<section id="staffing"'))
+        self.assertLess(html.index('<section id="staffing"'), html.index("</main>"))
+        # staffingSlaSatisfied is a pure helper inside the audit-engine block.
+        engine_js = _extract_audit_engine_js(html)
+        self.assertIn("function staffingSlaSatisfied(untriaged, maxWait, slaMaxWait)", engine_js)
+
+        section = html[html.index('<section id="staffing"'):html.index("</section>", html.index('<section id="staffing"'))]
+        self.assertIn('class="local-notice"', section)
+        for phrase in (
+            "not a staffing recommendation",
+            "infeasible within the swept grid",
+            "BG-001..015",
+            "owner review pending",
+        ):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, section)
+        self.assertGreaterEqual(section.count("aria-pressed"), 1)
+
+        # No DOM HTML sinks or network primitives anywhere in the page.
+        for forbidden in (
+            "innerHTML",
+            "outerHTML",
+            "insertAdjacentHTML",
+            "document.write",
+            "EventSource",
+            "sendBeacon",
+            "@import",
+        ):
+            with self.subTest(forbidden=forbidden):
+                self.assertNotIn(forbidden, html)
+        # Section 11 never prints literal null/NaN text in static markup.
+        self.assertNotIn(">null<", section)
+        self.assertNotIn(">NaN<", section)
+
+    def test_explorer_v5_section_11_grids_stay_inside_analyzer_caps(self):
+        import staffing_envelope as se
+
+        self.assertEqual(
+            list(be.STAFFING_ENVELOPE_GRIDS),
+            [
+                "handoffs.json",
+                "handoffs-with-dependencies.json",
+                "handoffs-with-delayed-evidence.json",
+                "examples/multi-job-retrieval-handoffs.json",
+            ],
+        )
+        known_paths = {spec[2] for spec in be.FIXTURE_SPECS}
+        for rel_path, grid in be.STAFFING_ENVELOPE_GRIDS.items():
+            with self.subTest(fixture=rel_path):
+                self.assertIn(rel_path, known_paths)
+                cells = (
+                    len(grid["receipt_deltas"])
+                    * len(grid["review_minutes"])
+                    * len(grid["shift_starts"])
+                    * len(grid["shift_durations"])
+                    * len(se.review_triage.POLICIES)
+                )
+                self.assertLessEqual(cells, se.MAX_GRID_CELLS)
+                self.assertLessEqual(cells * 2, se.MAX_SCENARIO_CELLS)
+
+    def test_explorer_v5_section_11_payload_parity_and_hygiene(self):
+        import review_triage
+        import staffing_envelope as se
+        from oce_evidence import MAX_JSON_BYTES, read_json_file
+
+        html = INDEX_HTML.read_text(encoding="utf-8")
+        data = _extract_embedded_json(html)
+        sec = data["staffing_envelope"]
+        compact = json.dumps(sec, sort_keys=True, separators=(",", ":"), allow_nan=False)
+
+        # Hygiene: no generator coupling, no full digests, no floats, no host paths, size cap.
+        self.assertLess(len(compact.encode("utf-8")), 120_000)
+        self.assertIsNone(cli_hygiene.find_host_path_leak(compact))
+        self.assertNotIn("generator", compact)
+        self.assertNotIn("shift_utilization_ratio", compact)
+        self.assertIsNone(re.search(r"[0-9a-f]{64}", compact), "full sha256 must not be embedded")
+
+        def walk(node, path="staffing_envelope"):
+            self.assertNotIsInstance(node, float, path)
+            if isinstance(node, dict):
+                for key, value in node.items():
+                    self.assertNotIn(key, ("generator", "shift_utilization_ratio", "sha256", "input"))
+                    walk(value, path + "." + key)
+            elif isinstance(node, list):
+                for idx, value in enumerate(node):
+                    walk(value, f"{path}[{idx}]")
+
+        walk(sec)
+
+        self.assertEqual(sec["schema"], se.SCHEMA_ENVELOPE)
+        self.assertEqual(sec["policies"], list(review_triage.POLICIES))
+        self.assertEqual(
+            sec["metric_names"],
+            ["max_triage_wait_minutes", "triaged_transient_churn_count", "untriaged_persistent_count"],
+        )
+        self.assertEqual(
+            sec["columns"],
+            [
+                "receipt_delta", "review_minutes", "shift_start", "shift_duration",
+                "policy_idx", "untriaged_persistent", "triaged_persistent",
+                "triaged_transient_churn", "organically_cleared",
+                "total_triage_minutes", "max_triage_wait", "sla_satisfied",
+            ],
+        )
+        for inv_key, inv_val in sec["invariants"].items():
+            with self.subTest(invariant=inv_key):
+                self.assertIs(inv_val, True)
+        self.assertEqual(
+            sorted(sec["invariants"]),
+            [
+                "all_cells_conservation_exact",
+                "audit_py_auto_cleared_zero",
+                "s007_baseline_all_policies_verified",
+                "s007_storm_overlap_zero",
+            ],
+        )
+
+        pol_idx = {name: i for i, name in enumerate(sec["policies"])}
+        metric_idx = {name: i for i, name in enumerate(sec["metric_names"])}
+        fixture_ids_by_path = {spec[2]: spec[0] for spec in be.FIXTURE_SPECS}
+        titles_by_path = {spec[2]: spec[1] for spec in be.FIXTURE_SPECS}
+        self.assertEqual(
+            [fx["id"] for fx in sec["fixtures"]],
+            [fixture_ids_by_path[p] for p in be.STAFFING_ENVELOPE_GRIDS],
+        )
+
+        def snap(values):
+            return [values[name] for name in sec["metric_names"]]
+
+        fresh_by_path = {}
+        for fx, (rel_path, grid) in zip(sec["fixtures"], be.STAFFING_ENVELOPE_GRIDS.items()):
+            with self.subTest(fixture=rel_path):
+                doc, raw = read_json_file(ROOT / rel_path, rel_path, MAX_JSON_BYTES)
+                fresh = se.sweep_document(doc, **grid)
+                fresh_by_path[rel_path] = fresh
+                d = fresh["document"]
+                self.assertEqual(fx["path"], rel_path)
+                self.assertEqual(fx["title"], titles_by_path[rel_path])
+                self.assertEqual(fx["sha256_short"], hashlib.sha256(raw).hexdigest()[:12])
+                self.assertEqual(
+                    fx["params"],
+                    {
+                        "horizon_minute": fresh["parameters"]["horizon_minute"],
+                        "receipt_deltas": list(grid["receipt_deltas"]),
+                        "review_minutes": list(grid["review_minutes"]),
+                        "shift_durations": list(grid["shift_durations"]),
+                        "shift_starts": list(grid["shift_starts"]),
+                        "sla_max_wait": grid["sla_max_wait"],
+                    },
+                )
+                self.assertEqual(
+                    fx["summary"],
+                    {
+                        "audit_py_auto_cleared_total": 0,
+                        "divergence_count": d["policy_dominance"]["policy_divergence_cell_count"],
+                        "graham_count": sum(len(f["graham_anomalies"]) for f in d["frontiers"]),
+                        "grid_cell_count": fresh["parameters"]["grid_cell_count"],
+                        "review_rate_graham_count": len(d["review_rate_graham_anomalies"]),
+                    },
+                )
+                self.assertEqual(len(fx["rows"]), fresh["parameters"]["grid_cell_count"])
+                self.assertEqual(
+                    fx["rows"],
+                    [
+                        [
+                            c["receipt_delta"], c["review_minutes_per_item"], c["shift_start"],
+                            c["shift_duration"], pol_idx[c["policy"]],
+                            c["untriaged_persistent_count"], c["triaged_persistent_count"],
+                            c["triaged_transient_churn_count"],
+                            c["organically_cleared_without_triage_count"],
+                            c["total_triage_minutes"], c["max_triage_wait_minutes"],
+                            c["sla_satisfied"],
+                        ]
+                        for c in d["cells"]
+                    ],
+                )
+                starts = list(grid["shift_starts"])
+                self.assertEqual(
+                    sec["frontier_columns"],
+                    [
+                        "receipt_delta", "review_minutes", "policy_idx", "zero_churn_start",
+                        "zero_churn_min_duration", "min_duration_zero_by_start",
+                        "min_duration_sla_by_start",
+                    ],
+                )
+                self.assertEqual(
+                    fx["frontiers"],
+                    [
+                        [
+                            f["receipt_delta"], f["review_minutes_per_item"], pol_idx[f["policy"]],
+                            f["earliest_zero_churn_shift_start"],
+                            f["earliest_zero_churn_min_shift_duration"],
+                            [f["min_shift_duration_for_zero_carryover_by_start"][str(s)] for s in starts],
+                            None
+                            if f["min_shift_duration_for_sla_by_start"] is None
+                            else [f["min_shift_duration_for_sla_by_start"][str(s)] for s in starts],
+                        ]
+                        for f in d["frontiers"]
+                    ],
+                )
+                self.assertEqual(
+                    sec["graham_columns"],
+                    [
+                        "receipt_delta", "review_minutes", "policy_idx", "shift_start",
+                        "duration_small", "duration_large", "worsened_metric_idx",
+                        "values_small", "values_large",
+                    ],
+                )
+                self.assertEqual(
+                    fx["graham"],
+                    [
+                        [
+                            f["receipt_delta"], f["review_minutes_per_item"], pol_idx[f["policy"]],
+                            g["shift_start"], g["dur_small"], g["dur_large"],
+                            [metric_idx[m] for m in g["metrics_worsened"]],
+                            snap(g["values_at_dur_small"]), snap(g["values_at_dur_large"]),
+                        ]
+                        for f in d["frontiers"]
+                        for g in f["graham_anomalies"]
+                    ],
+                )
+                self.assertEqual(
+                    sec["rate_graham_columns"],
+                    [
+                        "receipt_delta", "policy_idx", "shift_start", "shift_duration",
+                        "review_small", "review_large", "worsened_metric_idx",
+                        "values_small", "values_large",
+                    ],
+                )
+                self.assertEqual(
+                    fx["rate_graham"],
+                    [
+                        [
+                            a["receipt_delta"], pol_idx[a["policy"]], a["shift_start"],
+                            a["shift_duration"], a["review_minutes_small"], a["review_minutes_large"],
+                            [metric_idx[m] for m in a["metrics_worsened"]],
+                            snap(a["values_at_review_minutes_small"]),
+                            snap(a["values_at_review_minutes_large"]),
+                        ]
+                        for a in d["review_rate_graham_anomalies"]
+                    ],
+                )
+                self.assertEqual(
+                    sec["divergence_columns"],
+                    [
+                        "receipt_delta", "review_minutes", "shift_start", "shift_duration",
+                        "diverging_metric_idx", "untriaged_by_policy", "churn_by_policy",
+                        "wait_by_policy", "sla_by_policy", "best_untriaged_policy_idx",
+                        "best_churn_policy_idx", "best_wait_policy_idx",
+                    ],
+                )
+                pols = sec["policies"]
+                self.assertEqual(
+                    fx["divergence"],
+                    [
+                        [
+                            c["receipt_delta"], c["review_minutes_per_item"], c["shift_start"],
+                            c["shift_duration"],
+                            [metric_idx[m] for m in c["diverging_metrics"]],
+                            [c["metrics_by_policy"][p]["untriaged_persistent_count"] for p in pols],
+                            [c["metrics_by_policy"][p]["triaged_transient_churn_count"] for p in pols],
+                            [c["metrics_by_policy"][p]["max_triage_wait_minutes"] for p in pols],
+                            [c["metrics_by_policy"][p]["sla_satisfied"] for p in pols],
+                            [pol_idx[p] for p in c["best_policies_by_metric"]["untriaged_persistent_count"]],
+                            [pol_idx[p] for p in c["best_policies_by_metric"]["triaged_transient_churn_count"]],
+                            [pol_idx[p] for p in c["best_policies_by_metric"]["max_triage_wait_minutes"]],
+                        ]
+                        for c in d["policy_dominance"]["policy_divergence_cells"]
+                    ],
+                )
+                self.assertEqual(
+                    len(fx["divergence"]), fx["summary"]["divergence_count"]
+                )
+
+        # Canonical staffing_envelope.evaluate_check findings are visible in the embedded grids.
+        by_id = {fx["id"]: fx for fx in sec["fixtures"]}
+        base = by_id["handoffs-base"]
+        self.assertEqual(base["params"]["sla_max_wait"], 35)
+        zc = {(f[0], f[1], f[2]): (f[3], f[4]) for f in base["frontiers"]}
+        self.assertEqual(zc[(0, 10, pol_idx["audit_queue_order"])], (58, 30))
+        self.assertEqual(zc[(10, 10, pol_idx["audit_queue_order"])], (60, 30))
+        self.assertEqual(zc[(10, 10, pol_idx["irreversible_first"])], (58, 30))
+        dom = [row for row in base["divergence"] if row[0] == 10 and row[2] == 58 and row[3] == 30]
+        self.assertEqual(len(dom), 1)
+        self.assertEqual(dom[0][5], [1, 1, 0, 1])  # irreversible_first alone leaves 0 untriaged
+        self.assertEqual(dom[0][9], [pol_idx["irreversible_first"]])
+
+        deps = by_id["handoffs-deps"]
+        deps_div = [row for row in deps["divergence"] if row[0] == 0 and row[2] == 55 and row[3] == 30]
+        self.assertEqual(len(deps_div), 1)
+        self.assertEqual(deps_div[0][7], [29, 29, 20, 20])
+        self.assertEqual(deps_div[0][8], [False, False, True, True])
+
+        delayed = by_id["handoffs-delayed"]
+        self.assertEqual(delayed["summary"]["graham_count"], 8)
+        self.assertEqual({row[3] for row in delayed["graham"]}, {30})
+        self.assertEqual({(row[4], row[5]) for row in delayed["graham"]}, {(10, 20)})
+        dz = {(f[0], f[1], f[2]): (f[3], f[4]) for f in delayed["frontiers"]}
+        self.assertEqual(dz[(0, 10, 0)], (42, 10))
+        self.assertEqual(dz[(10, 10, 0)], (52, 10))
+        self.assertGreater(delayed["summary"]["review_rate_graham_count"], 0)
+
+        retrieval = by_id["retrieval-chain"]
+        by_delta = {0: [], 10: []}
+        for row in retrieval["rows"]:
+            by_delta[row[0]].append(row[1:])
+        self.assertEqual(by_delta[0], by_delta[10])
+        self.assertEqual(retrieval["summary"]["divergence_count"], 0)
+        self.assertEqual(retrieval["divergence"], [])
+
+        # settlement-007 72h envelope parity against a fresh evaluation.
+        base_doc, _ = read_json_file(ROOT / "handoffs.json", "handoffs.json", MAX_JSON_BYTES)
+        s007_doc, _ = read_json_file(be.S007_AUDIT_PATH, "s007", MAX_JSON_BYTES)
+        fresh7 = se.evaluate_settlement_007_envelope(base_doc, s007_doc)
+        s7 = sec["s007"]
+        self.assertEqual(
+            s7["params"],
+            {
+                "daily_capacities": [30, 40, 50, 60, 70, 80],
+                "evening_starts": [1170, 2610, 4050],
+                "horizon_minute": fresh7["parameters"]["horizon_minute"],
+                "review_minutes": [5, 10, 15, 20],
+                "storm_windows": [[900, 1140], [2160, 2580], [3780, 4020]],
+            },
+        )
+        self.assertEqual(
+            s7["columns"],
+            [
+                "review_minutes", "daily_capacity", "policy_idx", "day1_carryover",
+                "day2_carryover", "day3_carryover", "untriaged_persistent",
+                "total_triage_minutes", "max_triage_wait", "storm_overlap_minutes",
+            ],
+        )
+        self.assertEqual(
+            s7["rows"],
+            [
+                [
+                    c["review_minutes_per_item"], c["daily_capacity_minutes"], pol_idx[c["policy"]],
+                    c["day1_carryover_out"], c["day2_carryover_out"], c["day3_carryover_out"],
+                    c["untriaged_persistent_count"], c["total_triage_minutes"],
+                    c["max_triage_wait_minutes"], c["storm_overlap_minutes"],
+                ]
+                for c in fresh7["cells"]
+            ],
+        )
+        self.assertEqual(
+            s7["frontier_columns"],
+            [
+                "review_minutes", "policy_idx", "min_capacity_zero_carryover",
+                "min_capacity_zero_horizon", "max_wait_at_min_capacity",
+            ],
+        )
+        self.assertEqual(
+            s7["frontiers"],
+            [
+                [
+                    f["review_minutes_per_item"], pol_idx[f["policy"]],
+                    f["min_daily_capacity_for_zero_day2_and_day3_carryover"],
+                    f["min_daily_capacity_for_zero_horizon_carryover"],
+                    f["max_triage_wait_at_min_zero_carryover_capacity"],
+                ]
+                for f in fresh7["frontiers"]
+            ],
+        )
+        for pol_i in range(len(sec["policies"])):
+            mins = [f[2] for f in s7["frontiers"] if f[1] == pol_i]
+            waits = [f[4] for f in s7["frontiers"] if f[1] == pol_i]
+            with self.subTest(policy_idx=pol_i):
+                self.assertEqual(mins, [30, 30, 50, 60])
+                self.assertEqual(waits, [439, 444, 449, 459])
+        bp = fresh7["baseline_parity"]
+        self.assertEqual(
+            s7["baseline_parity"],
+            {
+                "all_policies_parity_verified": True,
+                "audit_py_auto_cleared_count": 0,
+                "day1_carryover_out": bp["day1_carryover_out"],
+                "day1_review_minutes": 30,
+                "day2_carryover_out": bp["day2_carryover_out"],
+                "day2_review_minutes": 10,
+                "day3_carryover_out": 0,
+                "day3_review_minutes": 50,
+                "max_triage_wait_minutes": 1184,
+                "policy_parity_verified": [
+                    bp["by_policy"][p]["parity_verified"] for p in sec["policies"]
+                ],
+                "storm_overlap_minutes": 0,
+                "total_review_minutes_72h": 90,
+            },
+        )
+        self.assertEqual(bp["day2_carryover_out"], 2)
+        self.assertEqual(s7["baseline_parity"]["policy_parity_verified"], [True] * 4)
+
+    @unittest.skipUnless(shutil.which("node"), "node not available for JS SLA parity test")
+    def test_explorer_v5_js_sla_predicate_matches_python_every_cell(self):
+        html = INDEX_HTML.read_text(encoding="utf-8")
+        data = _extract_embedded_json(html)
+        sec = data["staffing_envelope"]
+        engine_js = _extract_audit_engine_js(html)
+        cases = []
+        for fx in sec["fixtures"]:
+            sla = fx["params"]["sla_max_wait"]
+            for row in fx["rows"]:
+                cases.append([row[5], row[10], sla, row[11]])
+        # Explicit edge cases mirroring staffing_envelope._build_cell_record.
+        cases.extend([
+            [0, 0, 0, True],
+            [0, 35, 35, True],
+            [0, 36, 35, False],
+            [1, 0, 35, False],
+            [1, None, 35, False],
+            [0, None, 35, False],
+            [0, 10, None, None],
+            [0, None, None, None],
+        ])
+        self.assertGreater(len(cases), 250)
+        js_harness = (
+            engine_js
+            + "\nconst input = JSON.parse(require('fs').readFileSync(0, 'utf8'));\n"
+            + "const out = input.map(c => staffingSlaSatisfied(c[0], c[1], c[2]));\n"
+            + "process.stdout.write(JSON.stringify(out));\n"
+        )
+        proc = subprocess.run(
+            ["node", "-e", js_harness],
+            input=json.dumps(cases),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        js_results = json.loads(proc.stdout)
+        self.assertEqual(len(js_results), len(cases))
+        for case, got in zip(cases, js_results):
+            with self.subTest(case=case):
+                self.assertEqual(got, case[3])
+                self.assertIs(type(got), type(case[3]))
+
 
 if __name__ == "__main__":
     unittest.main()
