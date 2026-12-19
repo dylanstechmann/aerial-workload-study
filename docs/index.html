@@ -173,7 +173,7 @@
     #staffingFrontierLegend b { font-size: 0.95rem; }
     @media (max-width: 720px) { #staffingHeatmapFrame svg, #staffingFrontierFrame svg { min-width: 760px; } }
     .bundle-panel { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--border); }
-    .checks-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap: 8px; margin-bottom: 12px; }
+    .checks-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 175px), 1fr)); gap: 8px; margin-bottom: 12px; }
     .check-card { padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface-alt); display: flex; flex-direction: column; gap: 4px; }
     .check-card .c-name { font-family: var(--mono); font-size: 0.74rem; color: var(--muted); overflow-wrap: anywhere; }
     .lineage-banner { padding: 10px 12px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface-alt); font-size: 0.84rem; margin-bottom: 12px; overflow-wrap: anywhere; }
@@ -188,7 +188,7 @@
     .report-detail { border: 1px solid var(--border); border-radius: 8px; padding: 12px; background: var(--surface); margin-bottom: 12px; }
     .replay-hint { padding: 10px 12px; border-radius: 8px; border: 1px dashed var(--border); background: var(--surface-alt); font-size: 0.82rem; color: var(--muted); overflow-wrap: anywhere; }
     .replay-hint code { display: block; margin-top: 6px; padding: 8px 10px; border-radius: 6px; background: var(--surface); border: 1px solid var(--border); color: var(--text); overflow-x: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
-    .kv-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 8px; margin-bottom: 10px; }
+    .kv-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: 8px; margin-bottom: 10px; }
     .kv-item { padding: 8px 10px; border-radius: 6px; border: 1px solid var(--border); background: var(--surface-alt); font-size: 0.82rem; overflow-wrap: anywhere; }
     .kv-item .kv-k { font-family: var(--mono); font-size: 0.72rem; color: var(--muted); display: block; }
     .kv-item .kv-v { font-family: var(--mono); font-size: 0.82rem; font-weight: 600; }
@@ -723,12 +723,12 @@
           <span id="inspectorSha256" class="badge">sha256: —</span>
         </div>
         <div id="inspectorErrorBox" class="inspector-error hidden" role="alert"></div>
-        <div id="inspectorBundlePanel" class="bundle-panel hidden" aria-live="polite">
+        <div id="inspectorBundlePanel" class="bundle-panel hidden">
           <h3 class="sub-heading" style="margin-top:0;">Offline Analytical Report &amp; Multi-File Bundle Verification (5 Read-Only Checks)</h3>
           <div id="inspectorChecksGrid" class="checks-grid"></div>
-          <div id="inspectorLineageBanner" class="lineage-banner"></div>
+          <div id="inspectorLineageBanner" class="lineage-banner" aria-live="polite"></div>
           <div id="inspectorBundleTray" class="bundle-tray" role="tablist" aria-label="Loaded analytical report artifacts"></div>
-          <div id="inspectorReportDetail" class="report-detail"></div>
+          <div id="inspectorReportDetail" class="report-detail" role="tabpanel"></div>
           <div id="inspectorReplayHint" class="replay-hint"></div>
         </div>
 
@@ -2274,7 +2274,7 @@ function _rFindHostPathLeak(text) {
   return null;
 }
 function _rRedactHostPaths(text) {
-  let out = String(text);
+  let out = _rSafeStr(text);
   for (const re of _R_HOST_GPATS) out = out.replace(re, "<host>");
   return out;
 }
@@ -2311,7 +2311,17 @@ function _rFindForbiddenPrivacyKeys(obj, maxHits) {
   return hits;
 }
 function _rCanonForScan(val) {
-  return JSON.stringify(val, function (_k, v) { return typeof v === "bigint" ? v.toString() : v; });
+  const s = JSON.stringify(val, function (_k, v) { return typeof v === "bigint" ? v.toString() : v; });
+  return typeof s === "string" ? s.replace(/[\u007f-\uffff]/g, function (ch) {
+    return "\\u" + ch.charCodeAt(0).toString(16).padStart(4, "0");
+  }) : String(s);
+}
+function _rSafeStr(v) {
+  if (v === null || v === undefined) return String(v);
+  if (typeof v === "object") {
+    try { return _rCanonForScan(v); } catch (_e) { return "[object]"; }
+  }
+  return String(v);
 }
 function _rObj(v) { return typeof v === "object" && v !== null && !Array.isArray(v); }
 function _rOwn(o, k) { return _hasOwn(o, k) ? o[k] : undefined; }
@@ -2506,7 +2516,7 @@ function _rValStrictAudit(art, lbl, fm) {
       }
       if (sumKeysOk) {
         let match = true;
-        validSt.forEach(function (k) { if (!_rIsNonneg(sum[k], rp + "/summary/" + _escapeJsonPointer(k), fm) || _rBig(sum[k]) !== BigInt(counts[k])) match = false; });
+        validSt.forEach(function (k) { if (!_rPyEqInt(sum[k], BigInt(counts[k]))) match = false; });
         if (!match) cErrs.push(lbl + "/" + scId + ": summary counts mismatch");
       }
       let issClean = [];
@@ -2596,7 +2606,10 @@ function _rValQueueLifecycle(art, lbl, fm) {
           continue;
         }
         const bq = _rBig(jl.queued_minutes), bo = _rBig(jl.own_cause_queued_minutes), bc = _rBig(jl.cascade_only_queued_minutes);
-        if (bq !== bo + bc) cErrs.push(lbl + "/" + scId + "/" + jl.job_id + ": queued != own + cascade");
+        if (bq !== bo + bc) {
+          const jLbl = typeof jl.job_id === "string" ? jl.job_id : _rSafeStr(jl.job_id);
+          cErrs.push(lbl + "/" + scId + "/" + jLbl + ": queued != own + cascade");
+        }
         jOwn += bo; jCas += bc; jTot += bq;
       }
       const sOwn = _rBig(s.total_own_cause_queue_minutes), sCas = _rBig(s.total_cascade_only_queue_minutes), sTot = _rBig(s.total_queue_job_minutes);
@@ -3055,7 +3068,7 @@ function _rValLocalReceipt(art, lbl, fm) {
 function _rBoundErrors(errors) {
   const seen = new Set(), uniq = [];
   for (const e of errors) {
-    let s = _rRedactHostPaths(String(e));
+    let s = _rRedactHostPaths(_rSafeStr(e));
     if (s.length > REPORT_MAX_ERROR_CHARS) s = s.slice(0, REPORT_MAX_ERROR_CHARS - 3) + "...";
     if (!seen.has(s)) { seen.add(s); uniq.push(s); }
   }
@@ -3076,7 +3089,8 @@ function _rBytes(b) {
 }
 
 function buildLocalInspectorReceipt(sourceName, byteLen, shaHex, scenarioId, lifecycle, asOfMin, cmpMin, curRep, delta) {
-  const cleanSrc = _rValName(sourceName, "source_name") === null ? sourceName : _rSafeDisplayName(sourceName);
+  let cleanSrc = _rValName(sourceName, "source_name") === null ? sourceName : _rSafeDisplayName(sourceName);
+  if (_rValName(cleanSrc, "source_name") !== null) cleanSrc = "local-handoffs.json";
   return {
     schema: REPORT_SCHEMA_LOCAL_INSPECTOR_RECEIPT,
     source_name: cleanSrc,
@@ -3142,7 +3156,7 @@ function verifyReportBundle(items, options) {
     } catch (e) {
       sawJsonErr = true;
       if (e && _R_UNSAFE_JSON.has(e.kind)) sawUnsafeJson = true;
-      errs.push(lbl + ": " + (e && e.message ? e.message : String(e)));
+      errs.push(lbl + ": " + (e && typeof e.message === "string" ? e.message : _rSafeStr(e)));
       continue;
     }
 
@@ -3185,7 +3199,8 @@ function verifyReportBundle(items, options) {
     if (pSha !== null && optHSha !== pSha) { linF += 1; errs.push("lineage: handoffs SHA-256 != expected SHA-256"); }
     else pSha = optHSha;
     if (optHBytes !== null) pBytes = optHBytes;
-  } else if (opts.handoffsFailed === true) linF += 1;
+  }
+  if (opts.handoffsFailed === true) linF += 1;
   if (opts.baselineFailed === true) linF += 1;
   if (opts.candidateFailed === true) linF += 1;
 
@@ -4624,16 +4639,21 @@ function verifyReportArtifactBytes(inputBytes, sourceName) {
   function resetBundleResults() {
     activeBundleState = null; selectedArtifactIdx = 0;
     for (const node of [checksGrid, lineageBanner, bundleTray, reportDetail, replayHint]) node.textContent = "";
+    reportDetail.removeAttribute("aria-labelledby");
     lineageBanner.className = "lineage-banner";
     bundlePanel.classList.add("hidden");
   }
   function resetInspectorResults() { resetHandoffResults(); resetBundleResults(); }
 
-  function setDiagnostic(statusText, badgeCls, byteLen, byteCap, shaHex, schemaText, errMsg) {
+  function setDiagnostic(statusText, badgeCls, byteLen, byteCap, shaHex, schemaText, errMsg, fileCount) {
     statusBadge.className = "badge " + badgeCls;
     statusBadge.textContent = statusText;
     const cap = byteCap || AUDIT_MAX_LOG_BYTES;
-    bytesEl.textContent = (byteLen === null ? "0" : byteLen.toLocaleString("en-US")) + " / " + cap.toLocaleString("en-US") + " bytes";
+    if (typeof fileCount === "number" && fileCount > 1) {
+      bytesEl.textContent = (byteLen === null ? "0" : byteLen.toLocaleString("en-US")) + " bytes across " + fileCount + " files (\u2264 " + cap.toLocaleString("en-US") + " B/file)";
+    } else {
+      bytesEl.textContent = (byteLen === null ? "0" : byteLen.toLocaleString("en-US")) + " / " + cap.toLocaleString("en-US") + " bytes";
+    }
     shaEl.textContent = shaHex ? ("sha256: " + shaHex) : "sha256: \u2014";
     if (schemaBadge) schemaBadge.textContent = schemaText || "schema: \u2014";
     errorBox.textContent = errMsg || "";
@@ -4744,9 +4764,9 @@ function verifyReportArtifactBytes(inputBytes, sourceName) {
     receiptPre.textContent = JSON.stringify(receipt, null, 2);
   }
 
-  function activateHandoffDoc(val, fm, bytes, sourceName, shaHex) {
+  function activateHandoffDoc(val, fm, bytes, sourceName, shaHex, isTemplateClone) {
     const lifecycles = val.scenarios.map(function (sc, i) { return analyzeLifecycleScenario(sc, null, fm, "/scenarios/" + i); });
-    activeState = { sourceName: sourceName, byteLen: bytes.byteLength, sha256: shaHex, doc: val, lifecycles: lifecycles };
+    activeState = { sourceName: sourceName, byteLen: bytes.byteLength, sha256: shaHex, doc: val, lifecycles: lifecycles, isTemplateClone: Boolean(isTemplateClone) };
     scenarioSelect.textContent = "";
     val.scenarios.forEach(function (sc, i) { scenarioSelect.appendChild(el("option", { value: String(i) }, sc.id + " (steady m=" + lifecycles[i].steady_state_minute + ")")); });
     const steady = lifecycles[0].steady_state_minute, maxS = String(Math.max(steady, 10));
@@ -4755,12 +4775,31 @@ function verifyReportArtifactBytes(inputBytes, sourceName) {
     renderInspectorScenario();
   }
 
+  function safeText(v) {
+    if (v === null || v === undefined) return "\u2014";
+    if (typeof v === "object") {
+      try { return _rCanonForScan(v); } catch (_e) { return "[object]"; }
+    }
+    return String(v);
+  }
+  function safeJoin(arr) { return Array.isArray(arr) && arr.length ? arr.map(safeText).join(", ") : "none"; }
+  function safeUnit(v, sfx) { return v === null || v === undefined ? "\u2014" : (safeText(v) + (sfx || "")); }
+  function fmtSign(n) {
+    if (typeof n === "bigint") return n > 0n ? "+" + n : String(n);
+    if (typeof n === "number" && Number.isFinite(n)) return n > 0 ? "+" + n : String(n);
+    return safeText(n);
+  }
+  function deltaClass(v) {
+    if (typeof v === "bigint") return v > 0n ? "cell-warn" : (v < 0n ? "cell-ok" : "");
+    if (typeof v === "number" && Number.isFinite(v)) return v > 0 ? "cell-warn" : (v < 0 ? "cell-ok" : "");
+    return "";
+  }
   function appendKpis(host, pairs) {
     const grid = el("div", { class: "kpi-grid" });
     for (const [k, v] of pairs) {
       const box = el("div", { class: "kpi" });
-      box.appendChild(el("div", { class: "k-label" }, k));
-      box.appendChild(el("div", { class: "k-val" }, String(v)));
+      box.appendChild(el("div", { class: "k-label" }, safeText(k)));
+      box.appendChild(el("div", { class: "k-val" }, safeText(v)));
       grid.appendChild(box);
     }
     host.appendChild(grid);
@@ -4769,8 +4808,8 @@ function verifyReportArtifactBytes(inputBytes, sourceName) {
     const grid = el("div", { class: "kv-grid" });
     for (const [k, v] of pairs) {
       const box = el("div", { class: "kv-item" });
-      box.appendChild(el("span", { class: "kv-k" }, k));
-      box.appendChild(el("span", { class: "kv-v" }, String(v)));
+      box.appendChild(el("span", { class: "kv-k" }, safeText(k)));
+      box.appendChild(el("span", { class: "kv-v" }, safeText(v)));
       grid.appendChild(box);
     }
     host.appendChild(grid);
@@ -4778,7 +4817,7 @@ function verifyReportArtifactBytes(inputBytes, sourceName) {
   function appendTable(host, ariaLabel, headers, rows) {
     const wrap = el("div", { class: "table-wrap", tabindex: "0", role: "region", "aria-label": ariaLabel });
     const tbl = el("table"), thead = el("thead"), htr = el("tr"), tbody = el("tbody");
-    for (const h of headers) htr.appendChild(el("th", { scope: "col" }, h));
+    for (const h of headers) htr.appendChild(el("th", { scope: "col" }, safeText(h)));
     thead.appendChild(htr); tbl.appendChild(thead);
     if (!rows.length) {
       const tr = el("tr"); tr.appendChild(el("td", { colspan: String(headers.length), class: "mono" }, "No rows.")); tbody.appendChild(tr);
@@ -4787,18 +4826,19 @@ function verifyReportArtifactBytes(inputBytes, sourceName) {
         const tr = el("tr");
         row.forEach(function (cell, c) {
           const tag = c === 0 ? "th" : "td";
-          if (cell && typeof cell === "object" && _hasOwn(cell, "badge")) {
+          const isUiCell = cell !== null && typeof cell === "object" && Object.getPrototypeOf(cell) === Object.prototype;
+          if (isUiCell && _hasOwn(cell, "badge")) {
             const td = el(tag, c === 0 ? { scope: "row" } : null);
-            td.appendChild(el("span", { class: "badge nowrap " + (cell.cls || "") }, String(cell.badge)));
+            td.appendChild(el("span", { class: "badge nowrap " + (typeof cell.cls === "string" ? cell.cls : "") }, safeText(cell.badge)));
             tr.appendChild(td);
-          } else if (cell && typeof cell === "object" && _hasOwn(cell, "text")) {
-            const attrs = { class: "mono wrap-compact " + (cell.cls || "") };
+          } else if (isUiCell && _hasOwn(cell, "text")) {
+            const attrs = { class: "mono wrap-compact " + (typeof cell.cls === "string" ? cell.cls : "") };
             if (c === 0) attrs.scope = "row";
-            tr.appendChild(el(tag, attrs, String(cell.text)));
+            tr.appendChild(el(tag, attrs, safeText(cell.text)));
           } else {
             const attrs = { class: "mono wrap-compact" };
             if (c === 0) attrs.scope = "row";
-            tr.appendChild(el(tag, attrs, cell === null || cell === undefined ? "\u2014" : String(cell)));
+            tr.appendChild(el(tag, attrs, safeText(cell)));
           }
         });
         tbody.appendChild(tr);
@@ -4806,17 +4846,16 @@ function verifyReportArtifactBytes(inputBytes, sourceName) {
     }
     tbl.appendChild(tbody); wrap.appendChild(tbl); host.appendChild(wrap);
   }
-  function fmtSign(n) { return typeof n === "bigint" ? (n > 0n ? "+" + n : String(n)) : (typeof n === "number" && n > 0 ? "+" + n : String(n)); }
 
   function renderReportDetail(artRec) {
     reportDetail.textContent = "";
     if (!artRec) return;
     const head = el("div", { class: "badge-row", style: "margin-bottom:10px;" });
     head.appendChild(el("span", { class: "badge " + (artRec.valid ? "ok" : "danger") }, artRec.valid ? "ARTIFACT VALID" : "ARTIFACT REJECTED"));
-    head.appendChild(el("span", { class: "badge info" }, artRec.schema || "unknown schema"));
-    head.appendChild(el("span", { class: "badge" }, artRec.name));
-    if (artRec.bytes !== null) head.appendChild(el("span", { class: "badge" }, artRec.bytes.toLocaleString("en-US") + " B"));
-    if (artRec.sha256) head.appendChild(el("span", { class: "badge" }, "sha256: " + artRec.sha256.slice(0, 16) + "\u2026"));
+    head.appendChild(el("span", { class: "badge info" }, safeText(artRec.schema || "unknown schema")));
+    head.appendChild(el("span", { class: "badge" }, safeText(artRec.name)));
+    if (typeof artRec.bytes === "number") head.appendChild(el("span", { class: "badge" }, artRec.bytes.toLocaleString("en-US") + " B"));
+    if (typeof artRec.sha256 === "string") head.appendChild(el("span", { class: "badge" }, "sha256: " + artRec.sha256.slice(0, 16) + "\u2026"));
     reportDetail.appendChild(head);
     const p = artRec.parsed;
     if (!_rObj(p) || !artRec.schema) {
@@ -4827,19 +4866,19 @@ function verifyReportArtifactBytes(inputBytes, sourceName) {
     if (artRec.schema === REPORT_SCHEMA_STRICT_AUDIT) {
       const audits = Array.isArray(p.audits) ? p.audits : [];
       appendKpis(reportDetail, [
-        ["Input Fixture", _rObj(p.input) ? p.input.name : "\u2014"], ["Scenarios", audits.length],
-        ["--as-of", _hasOwn(p, "as_of_minute") ? "m=" + p.as_of_minute : "full-log"],
-        ["--compare-from", _hasOwn(p, "compare_from_minute") ? "m=" + p.compare_from_minute : "\u2014"],
-        ["BG Gates", p.bg_gates_status || "\u2014"]
+        ["Input Fixture", _rObj(p.input) ? safeText(p.input.name) : "\u2014"], ["Scenarios", audits.length],
+        ["--as-of", _hasOwn(p, "as_of_minute") ? "m=" + safeText(p.as_of_minute) : "full-log"],
+        ["--compare-from", _hasOwn(p, "compare_from_minute") ? "m=" + safeText(p.compare_from_minute) : "\u2014"],
+        ["BG Gates", safeText(p.bg_gates_status)]
       ]);
       const scRows = [], jobRows = [];
       for (const a of audits) {
         if (!_rObj(a)) continue;
-        scRows.push([a.scenario, a.job_count, Array.isArray(a.review_queue) ? a.review_queue.length : "\u2014", Array.isArray(a.review_queue) ? (a.review_queue.join(", ") || "none") : "n/a", Array.isArray(a.dependency_issues) ? a.dependency_issues.length : 0]);
+        scRows.push([safeText(a.scenario), safeText(a.job_count), Array.isArray(a.review_queue) ? a.review_queue.length : "\u2014", Array.isArray(a.review_queue) ? safeJoin(a.review_queue) : "n/a", Array.isArray(a.dependency_issues) ? a.dependency_issues.length : 0]);
         if (Array.isArray(a.jobs)) {
           for (const jr of a.jobs) {
             if (!_rObj(jr)) continue;
-            jobRows.push([a.scenario + "/" + jr.job_id, jr.ready_minute, jr.due_minute, jr.completed_minute === null ? "\u2014" : jr.completed_minute, jr.delay_minutes === null ? "\u2014" : jr.delay_minutes, jr.evidence_recorded === null ? "null" : String(jr.evidence_recorded), { badge: jr.status, cls: statusBadgeClass(jr.status) }]);
+            jobRows.push([safeText(a.scenario) + "/" + safeText(jr.job_id), safeText(jr.ready_minute), safeText(jr.due_minute), safeText(jr.completed_minute), safeText(jr.delay_minutes), jr.evidence_recorded === null ? "null" : safeText(jr.evidence_recorded), { badge: safeText(jr.status), cls: typeof jr.status === "string" ? statusBadgeClass(jr.status) : "" }]);
           }
         }
       }
@@ -4850,76 +4889,76 @@ function verifyReportArtifactBytes(inputBytes, sourceName) {
     } else if (artRec.schema === REPORT_SCHEMA_QUEUE_LIFECYCLE) {
       const ds = _rObj(p.document_summary) ? p.document_summary : {};
       appendKpis(reportDetail, [
-        ["Horizon / Steady", "m=" + p.horizon_minute + " / m=" + p.document_steady_state_minute],
-        ["Scenarios / Jobs", ds.scenario_count + " / " + ds.total_jobs],
-        ["Peak Queue Depth", ds.peak_review_queue_depth_max],
-        ["Queue Job-Min (Own / Casc)", ds.total_queue_job_minutes + " (" + ds.total_own_cause_queue_minutes + " / " + ds.total_cascade_only_queue_minutes + ")"],
-        ["Persistent @ Horizon", ds.persistent_queued_job_count_at_horizon], ["Irreversible Order Jobs", ds.irreversible_order_violation_job_count]
+        ["Horizon / Steady", "m=" + safeText(p.horizon_minute) + " / m=" + safeText(p.document_steady_state_minute)],
+        ["Scenarios / Jobs", safeText(ds.scenario_count) + " / " + safeText(ds.total_jobs)],
+        ["Peak Queue Depth", safeText(ds.peak_review_queue_depth_max)],
+        ["Queue Job-Min (Own / Casc)", safeText(ds.total_queue_job_minutes) + " (" + safeText(ds.total_own_cause_queue_minutes) + " / " + safeText(ds.total_cascade_only_queue_minutes) + ")"],
+        ["Persistent @ Horizon", safeText(ds.persistent_queued_job_count_at_horizon)], ["Irreversible Order Jobs", safeText(ds.irreversible_order_violation_job_count)]
       ]);
-      const scRows = (Array.isArray(p.scenarios) ? p.scenarios : []).map(function (sc) {
-        const s = _rObj(sc) && _rObj(sc.summary) ? sc.summary : {};
-        return [sc.scenario, s.job_count, s.scenario_steady_state_minute, s.peak_review_queue_depth, s.total_queue_job_minutes + " (" + s.total_own_cause_queue_minutes + "/" + s.total_cascade_only_queue_minutes + ")", s.max_delay_minutes === null ? "\u2014" : s.max_delay_minutes, s.unconfirmed_or_missing_jobs_auto_cleared];
+      const scRows = (Array.isArray(p.scenarios) ? p.scenarios : []).filter(_rObj).map(function (sc) {
+        const s = _rObj(sc.summary) ? sc.summary : {};
+        return [safeText(sc.scenario), safeText(s.job_count), safeText(s.scenario_steady_state_minute), safeText(s.peak_review_queue_depth), safeText(s.total_queue_job_minutes) + " (" + safeText(s.total_own_cause_queue_minutes) + "/" + safeText(s.total_cascade_only_queue_minutes) + ")", safeText(s.max_delay_minutes), safeText(s.unconfirmed_or_missing_jobs_auto_cleared)];
       });
       reportDetail.appendChild(el("h4", { class: "sub-heading" }, "Scenario Lifecycles"));
       appendTable(reportDetail, "Queue lifecycle scenarios", ["Scenario", "Jobs", "Steady (m)", "Peak Depth", "Job-Min (Own/Casc)", "Max Delay", "Auto-Cleared"], scRows);
       if (_rObj(p.receipt_latency_sweep) && Array.isArray(p.receipt_latency_sweep.rows)) {
         const sw = p.receipt_latency_sweep;
-        const swRows = sw.rows.map(function (r) { return ["+" + r.delta_minutes + "m", r.total_queue_job_minutes, r.total_own_cause_queue_minutes + " / " + r.total_cascade_only_queue_minutes, fmtSign(r.extra_queue_job_minutes_vs_baseline), r.peak_review_queue_depth_max, r.net_queue_minutes_per_shifted_handoff_minute === null ? "\u2014" : r.net_queue_minutes_per_shifted_handoff_minute]; });
-        reportDetail.appendChild(el("h4", { class: "sub-heading" }, "Receipt-Latency Sweep (scope=" + sw.scope + ", horizon m=" + sw.sweep_horizon_minute + ")"));
+        const swRows = sw.rows.filter(_rObj).map(function (r) { return ["+" + safeText(r.delta_minutes) + "m", safeText(r.total_queue_job_minutes), safeText(r.total_own_cause_queue_minutes) + " / " + safeText(r.total_cascade_only_queue_minutes), fmtSign(r.extra_queue_job_minutes_vs_baseline), safeText(r.peak_review_queue_depth_max), safeText(r.net_queue_minutes_per_shifted_handoff_minute)]; });
+        reportDetail.appendChild(el("h4", { class: "sub-heading" }, "Receipt-Latency Sweep (scope=" + safeText(sw.scope) + ", horizon m=" + safeText(sw.sweep_horizon_minute) + ")"));
         appendTable(reportDetail, "Receipt latency sweep", ["Delta", "Total Job-Min", "Own / Casc", "Extra vs Base", "Peak Depth", "Net / Shifted Min"], swRows);
       }
     } else if (artRec.schema === REPORT_SCHEMA_REVIEW_DECISION) {
       appendKvGrid(reportDetail, [
-        ["scenario_id / job_id", p.scenario_id + " / " + p.job_id], ["decision", p.decision],
-        ["status @ m=" + p.as_of_minute, p.status], ["in_review_queue", p.in_review_queue],
-        ["evidence_recorded", p.evidence_recorded === null ? "null" : p.evidence_recorded], ["reviewer", p.reviewer],
-        ["queue_sha256", p.queue_sha256],
-        ["fail-closed flags", "synthetic=" + p.synthetic + ", human_review_still_required=" + p.human_review_still_required + ", physical_operation_authorized=" + p.physical_operation_authorized + ", resolves_human_gate=" + p.resolves_human_gate]
+        ["scenario_id / job_id", safeText(p.scenario_id) + " / " + safeText(p.job_id)], ["decision", safeText(p.decision)],
+        ["status @ m=" + safeText(p.as_of_minute), safeText(p.status)], ["in_review_queue", safeText(p.in_review_queue)],
+        ["evidence_recorded", p.evidence_recorded === null ? "null" : safeText(p.evidence_recorded)], ["reviewer", safeText(p.reviewer)],
+        ["queue_sha256", safeText(p.queue_sha256)],
+        ["fail-closed flags", "synthetic=" + safeText(p.synthetic) + ", human_review_still_required=" + safeText(p.human_review_still_required) + ", physical_operation_authorized=" + safeText(p.physical_operation_authorized) + ", resolves_human_gate=" + safeText(p.resolves_human_gate)]
       ]);
-      reportDetail.appendChild(el("p", { class: "mono" }, String(p.notice || "")));
+      reportDetail.appendChild(el("p", { class: "mono" }, p.notice !== undefined && p.notice !== null ? safeText(p.notice) : ""));
     } else if (artRec.schema === REPORT_SCHEMA_REVIEW_TRIAGE) {
       const par = _rObj(p.parameters) ? p.parameters : {}, s = _rObj(p.summary) ? p.summary : {};
       appendKpis(reportDetail, [
-        ["Policy", par.policy], ["Rate / Horizon", par.review_minutes_per_item + "m/item @ m=" + par.horizon_minute],
-        ["Triaged (Persist / Churn)", s.total_triaged_items + " (" + s.triaged_persistent_count + " / " + s.triaged_transient_churn_count + ")"],
-        ["Untriaged Persistent", s.untriaged_persistent_count],
-        ["Shift Utilization", s.shift_utilization_pct + "% (" + s.total_triage_minutes + "/" + s.total_shift_capacity_minutes + "m)"],
-        ["Wait (Mean / Max)", (s.mean_wait_minutes === null ? "\u2014" : s.mean_wait_minutes + "m") + " / " + (s.max_wait_minutes === null ? "\u2014" : s.max_wait_minutes + "m")]
+        ["Policy", safeText(par.policy)], ["Rate / Horizon", safeText(par.review_minutes_per_item) + "m/item @ m=" + safeText(par.horizon_minute)],
+        ["Triaged (Persist / Churn)", safeText(s.total_triaged_items) + " (" + safeText(s.triaged_persistent_count) + " / " + safeText(s.triaged_transient_churn_count) + ")"],
+        ["Untriaged Persistent", safeText(s.untriaged_persistent_count)],
+        ["Shift Utilization", safeText(s.shift_utilization_pct) + "% (" + safeText(s.total_triage_minutes) + "/" + safeText(s.total_shift_capacity_minutes) + "m)"],
+        ["Wait (Mean / Max)", safeUnit(s.mean_wait_minutes, "m") + " / " + safeUnit(s.max_wait_minutes, "m")]
       ]);
       if (_rObj(p.policy_comparison)) {
         const pRows = _R_POLICIES.filter(function (pol) { return _rObj(p.policy_comparison[pol]); }).map(function (pol) {
           const pm = p.policy_comparison[pol];
-          return [pol, pm.triaged_persistent_count, pm.triaged_transient_churn_count, pm.untriaged_persistent_count, pm.organically_cleared_without_triage_count, pm.total_triage_minutes];
+          return [pol, safeText(pm.triaged_persistent_count), safeText(pm.triaged_transient_churn_count), safeText(pm.untriaged_persistent_count), safeText(pm.organically_cleared_without_triage_count), safeText(pm.total_triage_minutes)];
         });
         reportDetail.appendChild(el("h4", { class: "sub-heading" }, "4-Policy Comparison"));
         appendTable(reportDetail, "Review triage 4-policy comparison", ["Policy", "Triaged Persist", "Transient Churn", "Untriaged Persist", "Organically Cleared", "Triage Min"], pRows);
       }
       if (Array.isArray(p.shift_reports)) {
-        const srRows = p.shift_reports.map(function (sr) { return [sr.label || ("shift-" + sr.shift_index), "[" + sr.start_minute + ", " + sr.end_minute + ")", sr.duration_minutes + "m", sr.triage_minutes + "m", sr.idle_minutes + "m", sr.triaged_count, sr.utilization_pct + "%"]; });
+        const srRows = p.shift_reports.filter(_rObj).map(function (sr) { return [sr.label ? safeText(sr.label) : ("shift-" + safeText(sr.shift_index)), "[" + safeText(sr.start_minute) + ", " + safeText(sr.end_minute) + ")", safeText(sr.duration_minutes) + "m", safeText(sr.triage_minutes) + "m", safeText(sr.idle_minutes) + "m", safeText(sr.triaged_count), safeText(sr.utilization_pct) + "%"]; });
         reportDetail.appendChild(el("h4", { class: "sub-heading" }, "Shift Reports"));
         appendTable(reportDetail, "Review triage shift reports", ["Shift", "Window", "Duration", "Triage", "Idle", "Items", "Util %"], srRows);
       }
       if (Array.isArray(p.triage_schedule)) {
-        const tsRows = p.triage_schedule.slice(0, 64).map(function (sl) { return [sl.shift_label, "[" + sl.triage_start_minute + ", " + sl.triage_end_minute + ")", sl.scenario_id + "/" + sl.job_id, sl.wait_minutes + "m", { badge: sl.outcome, cls: sl.outcome === "triaged_persistent" ? "ok" : "warn" }]; });
+        const tsRows = p.triage_schedule.slice(0, 64).filter(_rObj).map(function (sl) { return [safeText(sl.shift_label), "[" + safeText(sl.triage_start_minute) + ", " + safeText(sl.triage_end_minute) + ")", safeText(sl.scenario_id) + "/" + safeText(sl.job_id), safeText(sl.wait_minutes) + "m", { badge: safeText(sl.outcome), cls: sl.outcome === "triaged_persistent" ? "ok" : "warn" }]; });
         reportDetail.appendChild(el("h4", { class: "sub-heading" }, "Triage Schedule (" + p.triage_schedule.length + " slots)"));
         appendTable(reportDetail, "Review triage schedule", ["Shift", "Slot", "Scenario / Job", "Wait", "Outcome"], tsRows);
       }
     } else if (artRec.schema === REPORT_SCHEMA_LIFECYCLE_COMPARISON) {
       const dd = _rObj(p.document_deltas) ? p.document_deltas : {}, bt = _rObj(dd.baseline_totals) ? dd.baseline_totals : {}, ct = _rObj(dd.candidate_totals) ? dd.candidate_totals : {}, dl = _rObj(dd.deltas) ? dd.deltas : {};
       appendKpis(reportDetail, [
-        ["Baseline \u2192 Candidate", (_rObj(p.baseline) ? p.baseline.name : "\u2014") + " \u2192 " + (_rObj(p.candidate) ? p.candidate.name : "\u2014")],
-        ["Common Horizon", "m=" + p.common_horizon_minute], ["Changed Jobs", p.changed_job_count],
+        ["Baseline \u2192 Candidate", (_rObj(p.baseline) ? safeText(p.baseline.name) : "\u2014") + " \u2192 " + (_rObj(p.candidate) ? safeText(p.candidate.name) : "\u2014")],
+        ["Common Horizon", "m=" + safeText(p.common_horizon_minute)], ["Changed Jobs", safeText(p.changed_job_count)],
         ["Delta Queue Job-Min", fmtSign(dl.total_queue_job_minutes)],
         ["Delta Own / Cascade", fmtSign(dl.total_own_cause_queue_minutes) + " / " + fmtSign(dl.total_cascade_only_queue_minutes)],
         ["Delta Irreversible Jobs", fmtSign(dl.irreversible_order_violation_job_count)]
       ]);
-      const docRows = _R_CMP_DOC_KEYS.map(function (k) { return [k, bt[k], ct[k], { text: fmtSign(dl[k]), cls: dl[k] > 0 ? "cell-warn" : (dl[k] < 0 ? "cell-ok" : "") }]; });
+      const docRows = _R_CMP_DOC_KEYS.map(function (k) { return [k, safeText(bt[k]), safeText(ct[k]), { text: fmtSign(dl[k]), cls: deltaClass(dl[k]) }]; });
       reportDetail.appendChild(el("h4", { class: "sub-heading" }, "Document Totals & Deltas"));
       appendTable(reportDetail, "Lifecycle comparison document deltas", ["Metric", "Baseline", "Candidate", "Delta"], docRows);
       if (Array.isArray(p.scenario_comparisons)) {
-        const scRows = p.scenario_comparisons.map(function (sc) {
+        const scRows = p.scenario_comparisons.filter(_rObj).map(function (sc) {
           const sd = _rObj(sc.deltas) ? sc.deltas : {};
-          return [sc.scenario, fmtSign(sd.total_queue_job_minutes), fmtSign(sd.total_own_cause_queue_minutes) + " / " + fmtSign(sd.total_cascade_only_queue_minutes), fmtSign(sd.peak_review_queue_depth), fmtSign(sd.persistent_queued_job_count), Array.isArray(sc.job_comparisons) ? sc.job_comparisons.filter(function (j) { return j && j.changed === true; }).length : 0];
+          return [safeText(sc.scenario), fmtSign(sd.total_queue_job_minutes), fmtSign(sd.total_own_cause_queue_minutes) + " / " + fmtSign(sd.total_cascade_only_queue_minutes), fmtSign(sd.peak_review_queue_depth), fmtSign(sd.persistent_queued_job_count), Array.isArray(sc.job_comparisons) ? sc.job_comparisons.filter(function (j) { return _rObj(j) && j.changed === true; }).length : 0];
         });
         reportDetail.appendChild(el("h4", { class: "sub-heading" }, "Scenario Comparisons"));
         appendTable(reportDetail, "Lifecycle comparison scenarios", ["Scenario", "Delta Job-Min", "Delta Own / Casc", "Delta Peak", "Delta Persist", "Changed Jobs"], scRows);
@@ -4927,33 +4966,40 @@ function verifyReportArtifactBytes(inputBytes, sourceName) {
     } else if (artRec.schema === REPORT_SCHEMA_STAFFING_ENVELOPE) {
       const par = _rObj(p.parameters) ? p.parameters : {}, s = _rObj(p.summary) ? p.summary : {}, slaWait = _rOwnNull(par, "sla_max_wait");
       appendKpis(reportDetail, [
-        ["Grid Cells / Scenarios", s.grid_cell_count + " / " + s.scenario_count],
-        ["Horizon / SLA Max Wait", "m=" + par.horizon_minute + " / " + (slaWait === null ? "none" : slaWait + "m")],
-        ["Doc Graham Anomalies", s.document_graham_anomaly_count + " dur / " + s.document_review_rate_graham_anomaly_count + " rate"],
-        ["Policy Divergence Cells", s.document_policy_divergence_cell_count + " doc / " + s.scenario_policy_divergence_cell_count + " sc"],
-        ["audit.py Auto-Cleared", s.audit_py_auto_cleared_total]
+        ["Grid Cells / Scenarios", safeText(s.grid_cell_count) + " / " + safeText(s.scenario_count)],
+        ["Horizon / SLA Max Wait", "m=" + safeText(par.horizon_minute) + " / " + (slaWait === null ? "none" : safeText(slaWait) + "m")],
+        ["Doc Graham Anomalies", safeText(s.document_graham_anomaly_count) + " dur / " + safeText(s.document_review_rate_graham_anomaly_count) + " rate"],
+        ["Policy Divergence Cells", safeText(s.document_policy_divergence_cell_count) + " doc / " + safeText(s.scenario_policy_divergence_cell_count) + " sc"],
+        ["audit.py Auto-Cleared", safeText(s.audit_py_auto_cleared_total)]
       ]);
-      const docCells = _rObj(p.document) && Array.isArray(p.document.cells) ? p.document.cells : [], shown = docCells.slice(0, 128);
+      const docCells = _rObj(p.document) && Array.isArray(p.document.cells) ? p.document.cells : [], shown = docCells.slice(0, 128).filter(_rObj);
       const cellRows = shown.map(function (c) {
         const sla = staffingSlaSatisfied(c.untriaged_persistent_count, c.max_triage_wait_minutes, slaWait);
         const badge = sla === null ? { badge: "n/a", cls: "" } : (sla ? { badge: "SLA PASS", cls: "ok" } : { badge: "SLA FAIL", cls: "danger" });
-        return ["[" + c.shift_start + ", " + c.shift_end + ") +" + c.receipt_delta + "m", c.review_minutes_per_item + "m", c.policy, c.triaged_persistent_count + "/" + c.triaged_transient_churn_count + "/" + c.untriaged_persistent_count, c.max_triage_wait_minutes === null ? "\u221e" : c.max_triage_wait_minutes + "m", badge];
+        return ["[" + safeText(c.shift_start) + ", " + safeText(c.shift_end) + ") +" + safeText(c.receipt_delta) + "m", safeText(c.review_minutes_per_item) + "m", safeText(c.policy), safeText(c.triaged_persistent_count) + "/" + safeText(c.triaged_transient_churn_count) + "/" + safeText(c.untriaged_persistent_count), c.max_triage_wait_minutes === null ? "\u221e" : safeText(c.max_triage_wait_minutes) + "m", badge];
       });
       reportDetail.appendChild(el("h4", { class: "sub-heading" }, "Document Staffing Envelope Grid Cells (" + (docCells.length > shown.length ? ("first " + shown.length + " of " + docCells.length) : (docCells.length + " cells")) + ")"));
       appendTable(reportDetail, "Staffing envelope document cells", ["Shift & Delay", "Rate", "Policy", "Persist/Churn/Untriaged", "Max Wait", "SLA"], cellRows);
     } else if (artRec.schema === REPORT_SCHEMA_LOCAL_INSPECTOR_RECEIPT) {
-      const flagsTxt = "synthetic=" + p.synthetic + "; controls_flight=" + p.controls_flight + "; controls_robot=" + p.controls_robot + "; physical_operation_authorized=" + p.physical_operation_authorized + "; construction_authorized=" + (_hasOwn(p, "construction_authorized") ? p.construction_authorized : "(omitted/v4-v5)") + "; site_approved=" + (_hasOwn(p, "site_approved") ? p.site_approved : "(omitted/v4-v5)") + "; resolves_human_gate=" + p.resolves_human_gate + "; human_review_still_required=" + p.human_review_still_required + "; software_auto_clears_unconfirmed_or_overdue=" + p.software_auto_clears_unconfirmed_or_overdue;
+      const flagsTxt = "synthetic=" + safeText(p.synthetic) + "; controls_flight=" + safeText(p.controls_flight) + "; controls_robot=" + safeText(p.controls_robot) + "; physical_operation_authorized=" + safeText(p.physical_operation_authorized) + "; construction_authorized=" + (_hasOwn(p, "construction_authorized") ? safeText(p.construction_authorized) : "(omitted/v4-v5)") + "; site_approved=" + (_hasOwn(p, "site_approved") ? safeText(p.site_approved) : "(omitted/v4-v5)") + "; resolves_human_gate=" + safeText(p.resolves_human_gate) + "; human_review_still_required=" + safeText(p.human_review_still_required) + "; software_auto_clears_unconfirmed_or_overdue=" + safeText(p.software_auto_clears_unconfirmed_or_overdue);
       appendKvGrid(reportDetail, [
-        ["source_name / scenario", p.source_name + " / " + p.scenario], ["input_sha256", p.input_sha256], ["input_bytes", p.input_bytes],
-        ["window (compare \u2192 as_of / steady)", "m=" + p.compare_from_minute + " \u2192 m=" + p.as_of_minute + " (steady m=" + p.steady_state_minute + ")"],
-        ["peak depth / total job-min", p.max_queue_depth + " / " + p.total_queue_job_minutes],
-        ["review_queue", Array.isArray(p.review_queue) && p.review_queue.length ? p.review_queue.join(", ") : "none"],
+        ["source_name / scenario", safeText(p.source_name) + " / " + safeText(p.scenario)], ["input_sha256", safeText(p.input_sha256)], ["input_bytes", safeText(p.input_bytes)],
+        ["window (compare \u2192 as_of / steady)", "m=" + safeText(p.compare_from_minute) + " \u2192 m=" + safeText(p.as_of_minute) + " (steady m=" + safeText(p.steady_state_minute) + ")"],
+        ["peak depth / total job-min", safeText(p.max_queue_depth) + " / " + safeText(p.total_queue_job_minutes)],
+        ["review_queue", safeJoin(p.review_queue)],
         ["dependency_issues", Array.isArray(p.dependency_issues) ? p.dependency_issues.length : 0], ["fail-closed flags", flagsTxt]
       ]);
     }
   }
+  function renderReportDetailSafe(artRec) {
+    try { renderReportDetail(artRec); }
+    catch (_e) {
+      reportDetail.textContent = "";
+      reportDetail.appendChild(el("p", { class: "mono" }, "Artifact preview unavailable for malformed structure; see fail-closed diagnostic errors above."));
+    }
+  }
 
-  function renderBundleView(bundleRes, loadedHandoffs, reportItems) {
+  function renderBundleView(bundleRes, loadedHandoffs, reportItems, handoffRoles) {
     activeBundleState = { res: bundleRes, handoffs: loadedHandoffs || [], reportItems: reportItems || [] };
     bundlePanel.classList.remove("hidden");
     checksGrid.textContent = "";
@@ -4969,35 +5015,75 @@ function verifyReportArtifactBytes(inputBytes, sourceName) {
     lineageBanner.appendChild(el("strong", null, linFail ? "Lineage Mismatch / Missing: " : (linOk ? "Cross-Artifact SHA-256 Lineage Verified: " : "Lineage Not Evaluated: ")));
     const parts = [];
     if (lin.primary_handoffs_sha256) parts.push("primary handoffs sha256=" + lin.primary_handoffs_sha256 + (lin.primary_handoffs_bytes !== null ? " (" + lin.primary_handoffs_bytes + " B)" : ""));
-    if (loadedHandoffs && loadedHandoffs.length) parts.push("matched against loaded handoffs/1 (" + loadedHandoffs.map(function (h) { return h.name; }).join(", ") + ")");
+    if (loadedHandoffs && loadedHandoffs.length) parts.push((linOk ? "matched against loaded handoffs/1 (" : "checked against loaded handoffs/1 (") + loadedHandoffs.map(function (h) { return h.name; }).join(", ") + ")");
     if (lin.compare_artifact_count > 0) parts.push(lin.compare_artifact_count + " comparison artifact(s) linked");
     lineageBanner.appendChild(document.createTextNode(parts.length ? parts.join(" | ") : "no valid source lineage extracted"));
 
     bundleTray.textContent = "";
     if (selectedArtifactIdx >= bundleRes.artifacts.length) selectedArtifactIdx = 0;
+    function selectTab(nextIdx, moveFocus) {
+      if (!bundleRes.artifacts.length) return;
+      selectedArtifactIdx = ((nextIdx % bundleRes.artifacts.length) + bundleRes.artifacts.length) % bundleRes.artifacts.length;
+      bundleTray.querySelectorAll(".bundle-tab").forEach(function (tab, t) {
+        const active = t === selectedArtifactIdx;
+        tab.setAttribute("aria-selected", String(active));
+        tab.setAttribute("tabindex", active ? "0" : "-1");
+        if (active && moveFocus) tab.focus();
+      });
+      reportDetail.setAttribute("aria-labelledby", "inspectorBundleTab-" + selectedArtifactIdx);
+      renderReportDetailSafe(bundleRes.artifacts[selectedArtifactIdx]);
+    }
     bundleRes.artifacts.forEach(function (art, i) {
-      const btn = el("button", { class: "bundle-tab", type: "button", role: "tab", "aria-selected": String(i === selectedArtifactIdx) });
+      const active = i === selectedArtifactIdx;
+      const btn = el("button", { id: "inspectorBundleTab-" + i, class: "bundle-tab", type: "button", role: "tab", "aria-selected": String(active), "aria-controls": "inspectorReportDetail", tabindex: active ? "0" : "-1" });
       btn.appendChild(el("span", { class: "badge " + (art.valid ? "ok" : "danger") }, art.valid ? "PASS" : "FAIL"));
       btn.appendChild(el("span", { class: "mono" }, art.name));
       if (art.schema) btn.appendChild(el("span", { class: "badge info" }, art.schema.replace("synthetic-aerial-", "")));
-      btn.addEventListener("click", function () {
-        selectedArtifactIdx = i;
-        bundleTray.querySelectorAll(".bundle-tab").forEach(function (tab, t) { tab.setAttribute("aria-selected", String(t === selectedArtifactIdx)); });
-        renderReportDetail(bundleRes.artifacts[selectedArtifactIdx]);
+      btn.addEventListener("click", function () { selectTab(i, false); });
+      btn.addEventListener("keydown", function (ev) {
+        if (ev.key === "ArrowRight") { ev.preventDefault(); selectTab(i + 1, true); }
+        else if (ev.key === "ArrowLeft") { ev.preventDefault(); selectTab(i - 1, true); }
+        else if (ev.key === "Home") { ev.preventDefault(); selectTab(0, true); }
+        else if (ev.key === "End") { ev.preventDefault(); selectTab(bundleRes.artifacts.length - 1, true); }
       });
       bundleTray.appendChild(btn);
     });
-    if (bundleRes.artifacts.length) renderReportDetail(bundleRes.artifacts[selectedArtifactIdx]);
-    else reportDetail.textContent = "";
+    if (bundleRes.artifacts.length) {
+      reportDetail.setAttribute("aria-labelledby", "inspectorBundleTab-" + selectedArtifactIdx);
+      renderReportDetailSafe(bundleRes.artifacts[selectedArtifactIdx]);
+    } else {
+      reportDetail.removeAttribute("aria-labelledby");
+      reportDetail.textContent = "";
+    }
 
     replayHint.textContent = "";
     replayHint.appendChild(document.createTextNode("Read-only offline structural, fail-closed, hygiene, conservation, and SHA-256 lineage check only (matching artifact_bundle_verify.py non-replay checks; no analytical solver ported to JavaScript). For cryptographic deterministic --replay verification against unmodified Python engines, run locally:"));
+    const roles = handoffRoles || {};
     const rArgs = bundleRes.artifacts.map(function (a) { return a.name; }).join(" ") || "report.json";
-    const hArg = (loadedHandoffs && loadedHandoffs.length) ? (" --handoffs " + loadedHandoffs[0].name) : " --handoffs handoffs.json";
-    replayHint.appendChild(el("code", null, "python3 -B artifact_bundle_verify.py verify " + rArgs + hArg + " --replay"));
+    const cliParts = ["python3 -B artifact_bundle_verify.py verify", rArgs];
+    if (lin.single_source_artifact_count > 0 || (roles.primary && lin.compare_artifact_count === 0)) {
+      const hName = roles.primary ? roles.primary.name : (loadedHandoffs && loadedHandoffs.length ? loadedHandoffs[0].name : "handoffs.json");
+      cliParts.push("--handoffs " + hName);
+    }
+    if (lin.compare_artifact_count > 0) {
+      const bName = roles.baseline ? roles.baseline.name : (roles.primary ? roles.primary.name : "baseline.json");
+      const cName = roles.candidate ? roles.candidate.name : "candidate.json";
+      cliParts.push("--baseline " + bName + " --candidate " + cName);
+    }
+    cliParts.push("--replay");
+    replayHint.appendChild(el("code", null, cliParts.join(" ")));
   }
 
-  function inspectSingleBytes(bytes, sourceName) {
+  function extractSingleSha(p) {
+    if (!_rObj(p) || typeof p.schema !== "string" || !_R_SUPPORTED.has(p.schema) || p.schema === REPORT_SCHEMA_LIFECYCLE_COMPARISON) return null;
+    if (_rObj(p.input) && _rIsSha(p.input.sha256)) return p.input.sha256;
+    if (_rIsSha(p.queue_sha256)) return p.queue_sha256;
+    if (_rIsSha(p.input_sha256)) return p.input_sha256;
+    return null;
+  }
+
+  function inspectSingleBytes(bytes, sourceName, singleOpts) {
+    const isTpl = Boolean(singleOpts && singleOpts.isTemplateClone);
     const byteLen = bytes.byteLength;
     if (byteLen > REPORT_MAX_ARTIFACT_BYTES) {
       resetInspectorResults();
@@ -5009,7 +5095,7 @@ function verifyReportArtifactBytes(inputBytes, sourceName) {
     try { parsed = parseStrictJsonBytes(bytes, REPORT_MAX_ARTIFACT_BYTES); }
     catch (err) {
       resetInspectorResults();
-      setDiagnostic("REJECTED", "danger", byteLen, REPORT_MAX_ARTIFACT_BYTES, digest, "schema: \u2014", (err && err.kind ? "[" + err.kind + "] " : "") + (err && err.message ? err.message : String(err)));
+      setDiagnostic("REJECTED", "danger", byteLen, REPORT_MAX_ARTIFACT_BYTES, digest, "schema: \u2014", (err && err.kind ? "[" + err.kind + "] " : "") + (err && err.message ? err.message : _rSafeStr(err)));
       return;
     }
     const val = parsed.value, schema = _rObj(val) && typeof val.schema === "string" ? val.schema : null;
@@ -5021,30 +5107,49 @@ function verifyReportArtifactBytes(inputBytes, sourceName) {
       }
       try {
         validateDocument(val, parsed.floatMarkers);
-        const prior = (activeBundleState && Array.isArray(activeBundleState.reportItems) && activeBundleState.reportItems.length) ? activeBundleState.reportItems : null;
-        activateHandoffDoc(val, parsed.floatMarkers, bytes, sourceName, digest);
+        const prior = (!isTpl && activeBundleState && Array.isArray(activeBundleState.reportItems) && activeBundleState.reportItems.length) ? activeBundleState.reportItems : null;
+        activateHandoffDoc(val, parsed.floatMarkers, bytes, sourceName, digest, isTpl);
         if (prior) {
+          const hEnt = { name: _rSafeDisplayName(sourceName), sha256: digest, byteLen: byteLen };
           const linked = verifyReportBundle(prior, { handoffsSha256: digest, handoffsBytes: byteLen });
-          renderBundleView(linked, [{ name: _rSafeDisplayName(sourceName), sha256: digest, byteLen: byteLen }], prior);
           setDiagnostic(linked.valid ? "VALID" : "REJECTED", linked.valid ? "ok" : "danger", byteLen, AUDIT_MAX_LOG_BYTES, digest, "schema: " + AUDIT_SCHEMA_ID + " + " + prior.length + " report(s)", linked.valid ? null : linked.errors.join("\n"));
+          renderBundleView(linked, [hEnt], prior, { primary: hEnt, baseline: null, candidate: null });
         } else {
           resetBundleResults();
           setDiagnostic("VALID", "ok", byteLen, AUDIT_MAX_LOG_BYTES, digest, "schema: " + AUDIT_SCHEMA_ID, null);
         }
       } catch (err) {
         resetInspectorResults();
-        setDiagnostic("REJECTED", "danger", byteLen, AUDIT_MAX_LOG_BYTES, digest, "schema: " + AUDIT_SCHEMA_ID, (err && err.kind ? "[" + err.kind + "] " : "") + (err && err.message ? err.message : String(err)));
+        setDiagnostic("REJECTED", "danger", byteLen, AUDIT_MAX_LOG_BYTES, digest, "schema: " + AUDIT_SCHEMA_ID, (err && err.kind ? "[" + err.kind + "] " : "") + (err && err.message ? err.message : _rSafeStr(err)));
       }
       return;
     }
     if (schema && _R_SUPPORTED.has(schema)) {
       const singleItems = [{ name: sourceName, bytes: bytes }];
-      const linkedH = activeState ? [{ name: _rSafeDisplayName(activeState.sourceName), sha256: activeState.sha256, byteLen: activeState.byteLen }] : [];
-      const opts = activeState ? { handoffsSha256: activeState.sha256, handoffsBytes: activeState.byteLen } : {};
-      const res = verifyReportBundle(singleItems, opts);
+      let linkedH = [], roles = { primary: null, baseline: null, candidate: null }, res;
+      if (activeState && activeState.isTemplateClone) {
+        const probe = verifyReportBundle(singleItems, {});
+        const pSha = probe.lineage ? probe.lineage.primary_handoffs_sha256 : null;
+        const pBytes = probe.lineage ? probe.lineage.primary_handoffs_bytes : null;
+        const matchesClone = pSha === activeState.sha256 && (pBytes === null || _rBig(pBytes) === BigInt(activeState.byteLen));
+        if (matchesClone) {
+          const hEnt = { name: _rSafeDisplayName(activeState.sourceName), sha256: activeState.sha256, byteLen: activeState.byteLen };
+          linkedH = [hEnt]; roles.primary = hEnt;
+          res = verifyReportBundle(singleItems, { handoffsSha256: activeState.sha256, handoffsBytes: activeState.byteLen });
+        } else {
+          resetHandoffResults();
+          res = probe;
+        }
+      } else if (activeState) {
+        const hEnt = { name: _rSafeDisplayName(activeState.sourceName), sha256: activeState.sha256, byteLen: activeState.byteLen };
+        linkedH = [hEnt]; roles.primary = hEnt;
+        res = verifyReportBundle(singleItems, { handoffsSha256: activeState.sha256, handoffsBytes: activeState.byteLen });
+      } else {
+        res = verifyReportBundle(singleItems, {});
+      }
       selectedArtifactIdx = 0;
-      renderBundleView(res, linkedH, singleItems);
       setDiagnostic(res.valid ? "VALID" : "REJECTED", res.valid ? "ok" : "danger", byteLen, REPORT_MAX_ARTIFACT_BYTES, digest, "schema: " + schema, res.valid ? null : res.errors.join("\n"));
+      renderBundleView(res, linkedH, singleItems, roles);
       return;
     }
     resetInspectorResults();
@@ -5060,55 +5165,102 @@ function verifyReportArtifactBytes(inputBytes, sourceName) {
     const handoffValid = [], handoffErrors = [], reportItems = [];
     for (const entry of entries) {
       totalBytes += entry.bytes.byteLength;
+      const safeName = _rSafeDisplayName(entry.name);
       let sniff = null, sc = null;
       if (entry.bytes.byteLength <= REPORT_MAX_ARTIFACT_BYTES) {
         try { sniff = parseStrictJsonBytes(entry.bytes, REPORT_MAX_ARTIFACT_BYTES); if (_rObj(sniff.value) && typeof sniff.value.schema === "string") sc = sniff.value.schema; } catch (_e) { sniff = null; }
       }
       if (sc === AUDIT_SCHEMA_ID) {
         const hSha = sha256Hex(entry.bytes);
-        if (entry.bytes.byteLength > AUDIT_MAX_LOG_BYTES) handoffErrors.push(entry.name + ": handoffs input exceeds " + AUDIT_MAX_LOG_BYTES + "-byte limit");
+        if (entry.bytes.byteLength > AUDIT_MAX_LOG_BYTES) handoffErrors.push(safeName + ": handoffs input exceeds " + AUDIT_MAX_LOG_BYTES + "-byte limit");
         else {
           try {
             validateDocument(sniff.value, sniff.floatMarkers);
-            handoffValid.push({ name: _rSafeDisplayName(entry.name), bytes: entry.bytes, byteLen: entry.bytes.byteLength, sha256: hSha, doc: sniff.value, floatMarkers: sniff.floatMarkers });
-          } catch (err) { handoffErrors.push(entry.name + ": invalid handoffs document: " + (err && err.message ? err.message : String(err))); }
+            handoffValid.push({ name: safeName, bytes: entry.bytes, byteLen: entry.bytes.byteLength, sha256: hSha, doc: sniff.value, floatMarkers: sniff.floatMarkers });
+          } catch (err) { handoffErrors.push(safeName + ": invalid handoffs document: " + _rRedactHostPaths(err && typeof err.message === "string" ? err.message : _rSafeStr(err))); }
         }
-      } else reportItems.push({ name: entry.name, bytes: entry.bytes });
+      } else reportItems.push({ name: entry.name, bytes: entry.bytes, parsedSniff: sniff ? sniff.value : null });
     }
     if (!reportItems.length) {
       if (handoffValid.length === 1 && !handoffErrors.length) { inspectSingleBytes(handoffValid[0].bytes, handoffValid[0].name); return; }
-      setDiagnostic("REJECTED", "danger", totalBytes, REPORT_MAX_ARTIFACT_BYTES, null, "bundle: " + entries.length + " files", handoffErrors.length ? handoffErrors.join("\n") : "multiple handoffs/1 logs without analytical reports; select one handoffs log or add reports");
+      setDiagnostic("REJECTED", "danger", totalBytes, REPORT_MAX_ARTIFACT_BYTES, null, "bundle: " + entries.length + " files", handoffErrors.length ? handoffErrors.join("\n") : "multiple handoffs/1 logs without analytical reports; select one handoffs log or add reports", entries.length);
       return;
     }
-    const opts = {};
-    if (handoffErrors.length) opts.handoffsFailed = true;
-    if (handoffValid.length === 1) { opts.handoffsSha256 = handoffValid[0].sha256; opts.handoffsBytes = handoffValid[0].byteLen; }
-    else if (handoffValid.length > 1) {
-      let primary = handoffValid[0];
-      for (const ri of reportItems) {
-        try {
-          const p = parseStrictJsonBytes(ri.bytes, REPORT_MAX_ARTIFACT_BYTES).value;
-          if (_rObj(p) && p.schema === REPORT_SCHEMA_LIFECYCLE_COMPARISON) {
-            for (const h of handoffValid) {
-              if (_rObj(p.baseline) && h.sha256 === p.baseline.sha256) { opts.baselineSha256 = h.sha256; opts.baselineBytes = h.byteLen; }
-              if (_rObj(p.candidate) && h.sha256 === p.candidate.sha256) { opts.candidateSha256 = h.sha256; opts.candidateBytes = h.byteLen; }
-            }
-          } else if (_rObj(p) && _rObj(p.input) && typeof p.input.sha256 === "string") {
-            for (const h of handoffValid) if (h.sha256 === p.input.sha256) primary = h;
-          }
-        } catch (_e) {}
+    const singleShas = new Set(), baseShas = new Set(), candShas = new Set();
+    let hasCompare = false;
+    for (const ri of reportItems) {
+      const p = ri.parsedSniff;
+      if (!_rObj(p) || typeof p.schema !== "string") continue;
+      if (p.schema === REPORT_SCHEMA_LIFECYCLE_COMPARISON) {
+        hasCompare = true;
+        if (_rObj(p.baseline) && _rIsSha(p.baseline.sha256)) baseShas.add(p.baseline.sha256);
+        if (_rObj(p.candidate) && _rIsSha(p.candidate.sha256)) candShas.add(p.candidate.sha256);
+      } else {
+        const sSha = extractSingleSha(p);
+        if (sSha) singleShas.add(sSha);
       }
-      opts.handoffsSha256 = primary.sha256; opts.handoffsBytes = primary.byteLen;
     }
-    const res = verifyReportBundle(reportItems, opts);
+    const opts = {}, handoffRoles = { primary: null, baseline: null, candidate: null };
+    if (handoffErrors.length) opts.handoffsFailed = true;
+    if (handoffValid.length === 1) {
+      const h = handoffValid[0];
+      opts.handoffsSha256 = h.sha256; opts.handoffsBytes = h.byteLen;
+      handoffRoles.primary = h;
+      if (hasCompare) {
+        if (baseShas.has(h.sha256)) handoffRoles.baseline = h;
+        if (candShas.has(h.sha256)) handoffRoles.candidate = h;
+      }
+    } else if (handoffValid.length > 1) {
+      if (!hasCompare) {
+        handoffErrors.push("multiple handoffs/1 logs (" + handoffValid.length + ") loaded without a lifecycle-comparison/1 artifact; cannot bind extra handoffs logs");
+        opts.handoffsFailed = true;
+        const pm = handoffValid.filter(function (h) { return singleShas.has(h.sha256); });
+        if (pm.length === 1) { handoffRoles.primary = pm[0]; opts.handoffsSha256 = pm[0].sha256; opts.handoffsBytes = pm[0].byteLen; }
+      } else {
+        const primaryMatches = [], baseMatches = [], candMatches = [];
+        for (const h of handoffValid) {
+          let matched = false;
+          if (singleShas.has(h.sha256)) { primaryMatches.push(h); matched = true; }
+          if (baseShas.has(h.sha256)) { baseMatches.push(h); matched = true; }
+          if (candShas.has(h.sha256)) { candMatches.push(h); matched = true; }
+          if (!matched) {
+            handoffErrors.push(h.name + ": unmatched/extraneous handoffs/1 log not referenced by bundle reports");
+            opts.handoffsFailed = true;
+          }
+        }
+        if (primaryMatches.length > 1) {
+          handoffErrors.push("conflicting/duplicate primary handoffs/1 matches (" + primaryMatches.map(function (h) { return h.name; }).join(", ") + ")");
+          opts.handoffsFailed = true;
+        } else if (primaryMatches.length === 1) {
+          handoffRoles.primary = primaryMatches[0];
+          opts.handoffsSha256 = primaryMatches[0].sha256; opts.handoffsBytes = primaryMatches[0].byteLen;
+        }
+        if (baseMatches.length > 1) {
+          handoffErrors.push("conflicting/duplicate baseline handoffs/1 matches (" + baseMatches.map(function (h) { return h.name; }).join(", ") + ")");
+          opts.baselineFailed = true; opts.handoffsFailed = true;
+        } else if (baseMatches.length === 1) {
+          handoffRoles.baseline = baseMatches[0];
+          opts.baselineSha256 = baseMatches[0].sha256; opts.baselineBytes = baseMatches[0].byteLen;
+        }
+        if (candMatches.length > 1) {
+          handoffErrors.push("conflicting/duplicate candidate handoffs/1 matches (" + candMatches.map(function (h) { return h.name; }).join(", ") + ")");
+          opts.candidateFailed = true; opts.handoffsFailed = true;
+        } else if (candMatches.length === 1) {
+          handoffRoles.candidate = candMatches[0];
+          opts.candidateSha256 = candMatches[0].sha256; opts.candidateBytes = candMatches[0].byteLen;
+        }
+      }
+    }
+    const cleanItems = reportItems.map(function (ri) { return { name: ri.name, bytes: ri.bytes }; });
+    const res = verifyReportBundle(cleanItems, opts);
     const allErrors = handoffErrors.concat(res.errors), ok = res.valid && !handoffErrors.length;
     if (handoffValid.length) {
-      const ph = handoffValid.find(function (h) { return h.sha256 === opts.handoffsSha256; }) || handoffValid[0];
-      activateHandoffDoc(ph.doc, ph.floatMarkers, ph.bytes, ph.name, ph.sha256);
+      const ph = handoffRoles.primary || handoffRoles.baseline || handoffValid[0];
+      activateHandoffDoc(ph.doc, ph.floatMarkers, ph.bytes, ph.name, ph.sha256, false);
     }
     selectedArtifactIdx = 0;
-    renderBundleView(res, handoffValid, reportItems);
-    setDiagnostic(ok ? "VALID" : "REJECTED", ok ? "ok" : "danger", totalBytes, REPORT_MAX_ARTIFACT_BYTES, res.lineage.primary_handoffs_sha256 || (res.artifacts[0] ? res.artifacts[0].sha256 : null), "bundle: " + reportItems.length + " report(s)" + (handoffValid.length ? " + " + handoffValid.length + " handoffs" : ""), ok ? null : allErrors.join("\n"));
+    setDiagnostic(ok ? "VALID" : "REJECTED", ok ? "ok" : "danger", totalBytes, REPORT_MAX_ARTIFACT_BYTES, res.lineage.primary_handoffs_sha256 || (res.artifacts[0] ? res.artifacts[0].sha256 : null), "bundle: " + cleanItems.length + " report(s)" + (handoffValid.length ? " + " + handoffValid.length + " handoffs" : ""), ok ? null : allErrors.join("\n"), entries.length);
+    renderBundleView(res, handoffValid, cleanItems, handoffRoles);
   }
 
   function readFileToBytes(file) {
@@ -5160,7 +5312,8 @@ function verifyReportArtifactBytes(inputBytes, sourceName) {
     if (!fx) return;
     const text = JSON.stringify({ schema: AUDIT_SCHEMA_ID, scenarios: fx.scenarios }, null, 2) + "\n";
     jsonArea.value = text;
-    inspectSingleBytes(new TextEncoder().encode(text), fx.path);
+    resetInspectorResults();
+    inspectSingleBytes(new TextEncoder().encode(text), fx.path, { isTemplateClone: true });
   });
   validateBtn.addEventListener("click", function () { readSeq += 1; inspectSingleBytes(new TextEncoder().encode(jsonArea.value), "local-editor.json"); });
   clearBtn.addEventListener("click", function () {
@@ -5172,7 +5325,10 @@ function verifyReportArtifactBytes(inputBytes, sourceName) {
   dropzone.addEventListener("dragleave", function () { dropzone.classList.remove("drag-over"); });
   dropzone.addEventListener("drop", function (ev) {
     ev.preventDefault(); dropzone.classList.remove("drag-over");
-    if (ev.dataTransfer && ev.dataTransfer.files && ev.dataTransfer.files.length) readLocalFiles(ev.dataTransfer.files);
+    if (ev.dataTransfer && ev.dataTransfer.files && ev.dataTransfer.files.length) {
+      fileInput.value = "";
+      readLocalFiles(ev.dataTransfer.files);
+    }
   });
   scenarioSelect.addEventListener("change", function () {
     if (!activeState) return;

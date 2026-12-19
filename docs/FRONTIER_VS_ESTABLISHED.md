@@ -716,8 +716,8 @@ JSON files, `queue_lifecycle.py`, `review_triage.py`, `staffing_envelope.py`,
   stderr (`docs/index.html` instead of raw host paths). Emitted JSON schemas
   remain 100% unchanged (`evidence_preflight.py check` OK).
 - **Additive `explorer_report_inspector.py` & Explorer v6 (`docs/index.html`):**
-  Regenerated `docs/index.html` (`547,568` bytes,
-  `sha256=975a3efd582a00c4f849be1601dac8a29265044fe53cdebf28bf20decbd1ceb6`,
+  Regenerated `docs/index.html` (`556,984` bytes,
+  `sha256=dc7efeedb9fdf10de94d1ec3300248e48c1e7eecc1ad995f6aee5fc552a5a6d5`,
   strict `default-src 'none'` CSP, zero external URLs/network calls, zero
   `innerHTML`/`outerHTML`/`insertAdjacentHTML`/`document.write`, zero host-path
   leaks, all 8 fail-closed badges, all 19 existing Section 10 DOM IDs preserved)
@@ -740,16 +740,20 @@ JSON files, `queue_lifecycle.py`, `review_triage.py`, `staffing_envelope.py`,
   between JS `verifyReportBundle()` and Python
   `artifact_bundle_verify.verify_bundle(..., replay=False)` across a full
   13-artifact 7-schema bundle, empty-handoffs nullable `max_delay_minutes`, all
-  13 standalone reports, **46 adversarial cases + `>32`-file cap** (tampered
-  conservation, `sla_satisfied`, omitted nullable keys, float/bool spoofing,
+  13 standalone reports, **49 adversarial cases + `>32`-file cap** (tampered
+  conservation, null-prototype `job_id: {}`, float/bool summary counts,
+  `sla_satisfied`, omitted nullable keys, float/bool spoofing,
   `10**400` BigInt, unhashable enums, `>512` grid, overlapping/unsorted shifts,
   mixed-source & unlinked comparison lineage, privacy keys, host-path leaks
   including unicode escapes, strict-JSON failures, `>4 MiB` oversized payload),
-  and 9-flag receipt round-trip through Python `--replay`. Offline Chromium
-  `1247` verified `file://.../docs/index.html` across `1280x900` & `390x844` ×
-  light & dark (single template 9-flag receipt, 8-file 7-schema + handoffs
-  bundle with 5/5 PASS checks + lineage match + all 7 report tabs + `Clear Local
-  Data` wipe, and tampered/mixed-lineage fail-closed `REJECTED`) with `0`
+  `source_name` fallback & non-ASCII canonical scan parity, and 9-flag receipt
+  round-trip through Python `--replay`. Offline Chromium `1247` verified
+  `file://.../docs/index.html` across `1280x900` & `390x844` × light & dark
+  (single template 9-flag receipt & template-clone separation, 9-file 7-schema
+  + baseline/candidate handoffs bundle with 5/5 PASS checks + lineage match +
+  `--baseline`/`--candidate` CLI hint + roving `ArrowLeft`/`ArrowRight` ARIA
+  tabs + `Clear Local Data` wipe, and malformed null-prototype/null-element,
+  mismatched-lineage, and extraneous-handoffs fail-closed `REJECTED`) with `0`
   console/page/network errors and `0 px` horizontal overflow.
 - **4-Python matrix verification:** Full verification across Python `3.9.18`,
   `3.11.18`, `3.12.16`, and `3.13.18` passed **552/552 unit tests**

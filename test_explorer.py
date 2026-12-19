@@ -2035,12 +2035,17 @@ class ExplorerTests(unittest.TestCase):
             'id="inspectorBytes"',
             'id="inspectorSha256"',
             'id="inspectorErrorBox"',
-            'id="inspectorBundlePanel"',
+            'id="inspectorBundlePanel" class="bundle-panel hidden">',
             'id="inspectorChecksGrid"',
-            'id="inspectorLineageBanner"',
+            'id="inspectorLineageBanner" class="lineage-banner" aria-live="polite"',
             'id="inspectorBundleTray"',
-            'id="inspectorReportDetail"',
+            'id="inspectorReportDetail" class="report-detail" role="tabpanel"',
             'id="inspectorReplayHint"',
+            'minmax(min(100%, 175px), 1fr)',
+            'minmax(min(100%, 220px), 1fr)',
+            '"aria-controls": "inspectorReportDetail"',
+            'ev.key === "ArrowRight"',
+            'ev.key === "ArrowLeft"',
             'id="inspectorResults"',
             'id="inspectorScenarioSelect"',
             'id="inspectorCompareSlider"',
@@ -2410,10 +2415,23 @@ class ExplorerTests(unittest.TestCase):
         c["compare_from_minute"] = 55
         cases.append(("sa_cmp_gt_as_of", [("sa.json", to_bytes(c))]))
 
-        # 5-10: queue-lifecycle/1 adversarial
+        c = copy.deepcopy(reports["strict_audit_as_of"])
+        c["audits"][0]["summary"]["overdue"] = 0.0
+        cases.append(("sa_summary_float_zero", [("sa.json", to_bytes(c))]))
+
+        c = copy.deepcopy(reports["strict_audit_as_of"])
+        c["audits"][0]["summary"]["overdue"] = False
+        cases.append(("sa_summary_bool_false", [("sa.json", to_bytes(c))]))
+
+        # queue-lifecycle/1 adversarial
         c = copy.deepcopy(reports["queue_lifecycle_default"])
         c["scenarios"][0]["job_lifecycles"][0]["queued_minutes"] += 1
         cases.append(("ql_tampered_conservation", [("ql.json", to_bytes(c))]))
+
+        c = copy.deepcopy(reports["queue_lifecycle_default"])
+        c["scenarios"][0]["job_lifecycles"][0]["job_id"] = {}
+        c["scenarios"][0]["job_lifecycles"][0]["queued_minutes"] += 1
+        cases.append(("ql_job_id_obj", [("ql.json", to_bytes(c))]))
 
         c = copy.deepcopy(reports["queue_lifecycle_default"])
         del c["receipt_latency_sweep"]
@@ -2702,6 +2720,48 @@ class ExplorerTests(unittest.TestCase):
                     self.assertEqual(py_rep["checks"]["deterministic_replay"], abv.CHECK_PASS)
                     for ck in abv.VERIFY_REQUIRED_CHECK_KEYS:
                         self.assertEqual(py_rep["checks"][ck], abv.CHECK_PASS)
+
+            # M2: invalid/control-char/'..' source_name falls back cleanly to "local-handoffs.json",
+            # and M3: _rCanonForScan escapes non-ASCII (0x7f..0xffff) matching Python ensure_ascii=True.
+            h_path = ROOT / "handoffs.json"
+            raw = h_path.read_bytes()
+            for idx, (bad_src, expected_src) in enumerate((
+                ("..", "local-handoffs.json"),
+                ("\x01bad.json", "local-handoffs.json"),
+                ("/" + "home/alice/handoffs.json", "handoffs.json"),
+            )):
+                with self.subTest(bad_source_name=bad_src):
+                    proc = subprocess.run(
+                        ["node", "-e", js_harness],
+                        input=json.dumps({
+                            "source_name": bad_src,
+                            "b64": base64.b64encode(raw).decode("ascii"),
+                            "compare_from": 45,
+                            "as_of": 50,
+                        }),
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                    self.assertEqual(proc.returncode, 0, proc.stderr)
+                    receipt = json.loads(proc.stdout)
+                    self.assertEqual(receipt["source_name"], expected_src)
+                    receipt_path = tmp / f"receipt_fallback_{idx}.json"
+                    receipt_path.write_bytes(cli_hygiene.canonical_json_bytes(receipt))
+                    py_rep = abv.verify_bundle(artifact_paths=[receipt_path], handoffs_path=h_path, replay=True)
+                    self.assertTrue(py_rep["valid"], py_rep["errors"])
+
+            canon_probe = subprocess.run(
+                ["node", "-e", engine_js + "\nprocess.stdout.write(_rCanonForScan({a: '\\x7f\\u00e9\\u4e2d'}));\n"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(canon_probe.returncode, 0, canon_probe.stderr)
+            self.assertEqual(
+                canon_probe.stdout,
+                json.dumps({"a": "\x7f\u00e9\u4e2d"}, separators=(",", ":"), ensure_ascii=True),
+            )
 
 
 if __name__ == "__main__":
