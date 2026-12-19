@@ -1,5 +1,42 @@
 # Progress log
 
+## 2026-12-19 — offline multi-artifact provenance & deterministic replay verifier (`agy/artifact-bundle-verify-001`, Wave 9)
+
+### Plan
+
+1. Create Wave 9 branch `agy/artifact-bundle-verify-001` stacked on `agy/explorer-v5-staffing-001` (`268238d`), keeping `origin/main` untouched and preserving all 83 frozen files, all 65/65 JSON files, `docs/index.html`, `build_explorer.py`, `queue_lifecycle.py`, `review_triage.py`, and `staffing_envelope.py` byte-identically.
+2. Share canonical 13-key `FORBIDDEN_PRIVACY_KEYS` and iterative non-recursive `find_forbidden_privacy_keys()` in `cli_hygiene.py` (re-exported by `repo_integrity_audit.py`).
+3. Add pure-stdlib Python 3.9–3.13 `artifact_bundle_verify.py` (`verify` and `check` subcommands, 100% float-free fail-closed JSON output) supporting all 7 analytical schemas (`strict-audit/1`, `queue-lifecycle/1`, `review-decision/1`, `review-triage/1`, `lifecycle-comparison/1`, `staffing-envelope/1`, and Explorer v4/v5 `local-inspector-receipt/1`) with strict I/O, per-schema fail-closed/conservation checks, cross-file handoff SHA-256 lineage verification, allowlisted generator SHA-256 provenance, work-cap-guarded cryptographic `--replay` (including `queue-lifecycle/1` default vs explicit horizon disambiguation), and optional Explorer HTML integrity/determinism checks.
+4. Wire `("artifact-bundle-verify", "artifact_bundle_verify.py", ("check",))` as the 15th CLI gate in `repo_integrity_audit.py` and in `.github/workflows/tests.yml`; add exhaustive unit/adversarial tests in `tests/test_artifact_bundle_verify.py`, `tests/test_cli_hygiene.py`, and `tests/test_repo_integrity_audit.py`; document in `docs/artifact-bundle-verify.md`, `README.md`, `AGENTS.md`, `docs/repo-integrity-audit.md`, `docs/FRONTIER_VS_ESTABLISHED.md`, and `docs/progress.md` (syncing Waves 6–9); verify across Python 3.9, 3.11, 3.12, and 3.13 plus Node `test_explorer` parity.
+
+### Result
+
+- Centralized `FORBIDDEN_PRIVACY_KEYS` and iterative `find_forbidden_privacy_keys()` in `cli_hygiene.py` and re-exported in `repo_integrity_audit.py`.
+- Added `artifact_bundle_verify.py`, `tests/test_artifact_bundle_verify.py`, and `docs/artifact-bundle-verify.md`; wired `artifact-bundle-verify` as the 15th CLI gate in `repo_integrity_audit.py` and in `.github/workflows/tests.yml`; synced `README.md`, `AGENTS.md`, `docs/repo-integrity-audit.md`, `docs/FRONTIER_VS_ESTABLISHED.md`, and `docs/progress.md`.
+- Verified **537/537 unit tests** (`unittest discover`), `py_compile`, `artifact_bundle_verify.py check` (`pins=6/6 | schemas=7 | bundle_replay=pass | adversarial=4/4 | explorer=pass`), `build_explorer.py --check`, and `repo_integrity_audit.py check` (`immutable=82/82 | frozen=83/83 | jsons=65/65 | py39_ast=65 files (0 violations) | hygiene=0 violations | cli_gates=15/15`) across Python `3.9.18`, `3.11.18`, `3.12.16`, and `3.13.18`, plus Node `v24.18.1` `test_explorer` parity (`18/18` tests). All 83 frozen files, 65/65 JSONs, `docs/index.html`, `build_explorer.py`, `queue_lifecycle.py`, `review_triage.py`, and `staffing_envelope.py` remained byte-identical.
+- Agent-run; owner review pending. No authorization is claimed.
+
+## 2026-12-17 — Explorer v5 Section 11 read-only Staffing Envelope view (`agy/explorer-v5-staffing-001`, Wave 8)
+
+- Upgraded `build_explorer.py` and regenerated `docs/index.html` (`442,095` bytes, `sha256=fa0beeceed01009a234b3c11a6b70cfd65a4124071a2574578de17defceb7d54`, strict `default-src 'none'` CSP, zero external requests or HTML sinks) to Explorer v5 across 11 sections, adding Section 11 (`#staffing`) precomputed strictly from `staffing_envelope.sweep_document()` and `evaluate_settlement_007_envelope()` (`20,824`-byte float-free, generator-digest-free payload) with shift-start × duration heat-map + mirror table, zero-carryover frontier SVG + table, Graham-anomaly and policy-divergence callouts, and the `settlement-007` 72h recovery envelope matrix (`30 / 30 / 50 / 60 min/day`).
+- Expanded `test_explorer.py` (`18/18` tests, including Node `v24.18.1` `staffingSlaSatisfied()` parity across `311` embedded/boundary/adversarial cases) and verified `1,696` interactions across 8 desktop/mobile light/dark Chromium configurations with `0` errors and `0 px` overflow.
+- Verified **527/527 unit tests**, `build_explorer.py --check`, and `repo_integrity_audit.py check` (`14/14` CLI gates, `63` Python files 3.9 AST clean, `0` hygiene violations) across Python `3.9.18`, `3.11.18`, `3.12.16`, and `3.13.18`; all 83 frozen files, 65/65 JSONs, `staffing_envelope.py`, and `repo_integrity_audit.py` remained byte-identical.
+- Agent-run; owner review pending. No authorization is claimed.
+
+## 2026-12-14 — staffing-envelope, inverse capacity, SLA wait & Graham-anomaly analyzer (`agy/staffing-envelope-001`, Wave 7)
+
+- Added pure-stdlib `staffing_envelope.py`, `docs/staffing-envelope.md`, and `tests/test_staffing_envelope.py` built strictly on unmodified `audit.py`, `review_decision.py`, `queue_lifecycle.py`, `review_triage.py`, `settlement_007_dispatch_audit.py`, `strict_inputs.py`, `safe_outputs.py`, and `cli_hygiene.py`, enforcing `MAX_GRID_CELLS = 512` and `MAX_SCENARIO_CELLS = 4096`, lightweight `O(N + E)` precomputation, contiguous-spell SLA wait verification (`active_queue_entry_minute()`), inverse capacity and zero-churn shift-start frontiers, policy dominance, duration-extension and review-rate Graham anomalies, and the `settlement-007` 72h daily-capacity envelope (`30 / 30 / 50 / 60 min/day` on the swept grid).
+- Wired `staffing-envelope` (`staffing_envelope.py check`) as the 14th CLI gate in `repo_integrity_audit.py` and in `.github/workflows/tests.yml`.
+- Verified **522/522 unit tests**, `staffing_envelope.py check`, `build_explorer.py --check`, and `repo_integrity_audit.py check` (`14/14` CLI gates, `63` Python files 3.9 AST clean, `0` hygiene violations) across Python `3.9.18`, `3.11.18`, `3.12.16`, and `3.13.18`, leaving all 83 frozen files, 65/65 JSONs, and `docs/index.html` byte-identical.
+- Agent-run; owner review pending. No authorization is claimed.
+
+## 2026-12-14 — shared `cli_hygiene.py`, `safe_outputs.py` preflight & Explorer v4 Offline Local Handoff File Inspector (`agy/hygiene-explorer-v4-001`, Wave 6)
+
+- Added `cli_hygiene.py` (`tests/test_cli_hygiene.py`) and non-creating `preflight_atomic_target()` / `preflight_exclusive_target()` helpers in `safe_outputs.py` (`tests/test_safe_outputs.py`), migrating `queue_lifecycle.py`, `review_triage.py`, `repo_integrity_audit.py`, and `build_explorer.py` to close all residual Wave 4–5 CLI hygiene gaps.
+- Upgraded `build_explorer.py` and regenerated `docs/index.html` (`378,691` bytes, `sha256=e02900e852d160be9f26e144fca6c22a657fad2f9670c1dcdf96f96e118ef340`) to Explorer v4 (10 sections), adding Section 10 (**Offline Local Handoff File Inspector**, local browser memory only, zero uploads) with strict RFC 8259 JSON parsing, pure-JS SHA-256, `O((N + E) log N)` `audit.py` + `queue_lifecycle.py` parity verified via Node.js (`13` tests in `test_explorer.py`), copyable `local-inspector-receipt/1`, and **Clear Local Data**.
+- Verified **500/500 unit tests**, `build_explorer.py --check`, offline Chromium 1247 across desktop/mobile light/dark modes, and `repo_integrity_audit.py check` (`13/13` CLI gates, `61` Python files 3.9 AST clean, `0` hygiene violations) across Python `3.9.18`, `3.11.18`, `3.12.16`, and `3.13.18`, leaving all 83 frozen files and 65/65 JSONs byte-identical.
+- Agent-run; owner review pending. No authorization is claimed.
+
 ## 2026-12-14 — bounded S3 crew-review triage simulator, differential lifecycle comparator & offline Explorer v3 (`agy/review-triage-explorer-v3-001`)
 
 ### Plan

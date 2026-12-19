@@ -19,7 +19,7 @@ This repository is an AI-assisted personal hobby and learning prototype for offl
 
 - Keep all runtime tools and tests pure Python standard library (zero third-party runtime packages, zero outbound network calls).
 - File readers must enforce regular non-symlink files (`O_NOFOLLOW` + `S_ISREG`), explicit byte limits, duplicate JSON key rejection, and nonfinite number (`NaN`/`Infinity`/overflowing float) rejection. JSON writers must use `allow_nan=False` and avoid following symlinks.
-- Unpinned CLIs (`queue_lifecycle.py`, `review_triage.py`, `staffing_envelope.py`, `repo_integrity_audit.py`, `build_explorer.py`) should share `cli_hygiene.py` for host-path leak detection/redaction, parent-`lstat` `--repo-root` resolution, `input_name` validation, canonical JSON bytes, and uniform output byte-limit checks, and should preflight `--out` early via `safe_outputs.preflight_atomic_target()` / `safe_outputs.preflight_exclusive_target()` before expensive work.
+- Unpinned CLIs (`queue_lifecycle.py`, `review_triage.py`, `staffing_envelope.py`, `artifact_bundle_verify.py`, `repo_integrity_audit.py`, `build_explorer.py`) should share `cli_hygiene.py` for host-path leak detection/redaction, `FORBIDDEN_PRIVACY_KEYS` scanning, parent-`lstat` `--repo-root` resolution, `input_name` validation, canonical JSON bytes, and uniform output byte-limit checks, and should preflight `--out` early via `safe_outputs.preflight_atomic_target()` / `safe_outputs.preflight_exclusive_target()` before expensive work.
 - Never embed host-specific workspace paths in fixtures, docs, CLI examples, or generated artifacts; use relative paths and vendored copies with exact byte counts and SHA-256 digests documented in [examples/PROVENANCE.md](examples/PROVENANCE.md).
 
 ## Pin-preservation invariants (hard)
@@ -72,10 +72,11 @@ python3 -B evidence_preflight.py check
 python3 -B queue_lifecycle.py check
 python3 -B review_triage.py check
 python3 -B staffing_envelope.py check
+python3 -B artifact_bundle_verify.py check
 python3 -B repo_integrity_audit.py static-check
 ```
 
-- For a single-command offline audit that verifies all 82 immutable files plus `strict_inputs.py` (83 frozen files, 65/65 JSONs), Python 3.9 AST portability, fail-closed hygiene/privacy, and all 14 CLI check gates together, run `python3 -B repo_integrity_audit.py check`.
+- For a single-command offline audit that verifies all 82 immutable files plus `strict_inputs.py` (83 frozen files, 65/65 JSONs), Python 3.9 AST portability, fail-closed hygiene/privacy, and all 15 CLI check gates together, run `python3 -B repo_integrity_audit.py check`.
 - When changing fixtures or `build_explorer.py`, regenerate `docs/index.html` with `python3 -B build_explorer.py` and re-run `python3 -B build_explorer.py --check`.
 - Explorer v5 Section 11 (`#staffing`) is precomputed from `staffing_envelope.py`'s public `sweep_document()` and `evaluate_settlement_007_envelope()` API only, over `build_explorer.STAFFING_ENVELOPE_GRIDS` (shared with `test_explorer.py`). Keep that payload integer/boolean/string/`null` only (no floats, no analyzer `generator` digest, no full input digest, no `shift_utilization_ratio`) and under `120,000` bytes; do not port the analyzer to JavaScript and do not edit `staffing_envelope.py` or `repo_integrity_audit.py` for UI work. `staffingSlaSatisfied()` lives inside the `BEGIN_AUDIT_ENGINE` .. `END_AUDIT_ENGINE` block so tests can verify it against Python.
 - Keep `origin/main` untouched as a revert baseline unless the owner explicitly asks to update it.

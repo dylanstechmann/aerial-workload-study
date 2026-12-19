@@ -622,6 +622,78 @@ site, never validates real crew workload or shift fatigue, never auto-clears
 unconfirmed or overdue jobs, and never resolves any `BG-001..015` gate; owner
 review remains pending.
 
+## Update 2026-12-19 (Wave 9): offline multi-artifact provenance, structural conservation & deterministic replay verifier (`artifact_bundle_verify.py`)
+
+On wave branch `agy/artifact-bundle-verify-001` (stacked on
+`agy/explorer-v5-staffing-001` `268238d`; `origin/main` untouched), agent-run
+offline checks established only that multi-artifact provenance verification,
+cross-file handoff SHA-256 lineage checking, internal conservation auditing,
+optional generator SHA-256 provenance, optional Explorer HTML auditing, and
+cryptographic `--replay` reproduction across all 7 analytical schemas reproduce
+deterministically across Python 3.9–3.13 without mutating any of the 83 frozen
+files, 65/65 JSON files, `docs/index.html`, `build_explorer.py`,
+`queue_lifecycle.py`, `review_triage.py`, or `staffing_envelope.py`:
+
+- Shared canonical `FORBIDDEN_PRIVACY_KEYS` (13 keys) and iterative
+  non-recursive `find_forbidden_privacy_keys()` (case-insensitive RFC 6901 JSON
+  Pointer scanner) in `cli_hygiene.py`, re-exported by
+  `repo_integrity_audit.py` and tested in `tests/test_cli_hygiene.py`.
+- New pure-stdlib `artifact_bundle_verify.py`
+  (`synthetic-aerial-artifact-bundle-verify/1`,
+  `synthetic-aerial-artifact-bundle-verify-check/1`, documented in
+  `docs/artifact-bundle-verify.md` and tested in
+  `tests/test_artifact_bundle_verify.py`) verifies bundles of `1..32` reports
+  across all 7 schemas (`strict-audit/1`, `queue-lifecycle/1`,
+  `review-decision/1`, `review-triage/1`, `lifecycle-comparison/1`,
+  `staffing-envelope/1`, and Explorer v4/v5 `local-inspector-receipt/1`):
+  - Enforces `strict_inputs.py` bounded regular-file and strict JSON reading
+    (rejecting symlinks, symlinked parents, directories/FIFOs, duplicate keys,
+    non-finite numbers, portable Python 3.9 `>4300`-digit integers, and
+    work-cap breaches with `unsafe_io: true` and exit `2`).
+  - Validates exact per-schema fail-closed boolean flags (`9` flags on
+    generator reports, `4` on `review-decision/1`, `7` plus optional
+    `construction_authorized: false` / `site_approved: false` and zero unknown
+    keys on `local-inspector-receipt/1`), `authorizes: []`,
+    `bg_gates_status: "BG-001..015 UNRESOLVED"`, strict `type(v) is int`
+    non-spoofing, hygiene/privacy cleanliness, internal arithmetic/conservation
+    invariants (without requiring `--replay`), cross-artifact handoff SHA-256
+    and byte-length lineage consistency (including `lifecycle-comparison/1`
+    linkage), allowlisted generator SHA-256 provenance, and optional Explorer
+    HTML CSP/URL/badge/determinism checks.
+  - Under `--replay`, pre-validates all replay parameters and work caps
+    (`<= 512` staffing grid cells, `<= 4096` scenario cells, `<= 128` disjoint
+    shifts, `<= 64` latency deltas) BEFORE executing any computation,
+    disambiguates `queue-lifecycle/1` default `horizon=None`
+    (`sweep_horizon_minute > horizon_minute`) vs explicit `horizon=H`, strips
+    `generator`, and compares exact `cli_hygiene.canonical_json_bytes(...)`.
+  - Emits 100% float-free deterministic JSON, preflights `--out` before
+    evaluation (`preflight_exclusive_target` for `verify`,
+    `preflight_atomic_target` for `check`), enforces output byte caps uniformly
+    on both stdout and `--out`, and redacts host workspace and user-home paths
+    from both JSON reports and CLI stderr.
+  - Wired `("artifact-bundle-verify", "artifact_bundle_verify.py", ("check",))`
+    as the **15th CLI gate** in `repo_integrity_audit.py` and in
+    `.github/workflows/tests.yml`.
+- Full verification across Python `3.9.18`, `3.11.18`, `3.12.16`, and `3.13.18`
+  passed **537/537 unit tests** (`unittest discover`), `py_compile`,
+  `artifact_bundle_verify.py check` (`pins=6/6 | schemas=7 | bundle_replay=pass
+  | adversarial=4/4 | explorer=pass`), byte-identical `build_explorer.py
+  --check` (`442,095` bytes,
+  `sha256=fa0beeceed01009a234b3c11a6b70cfd65a4124071a2574578de17defceb7d54`),
+  `repo_integrity_audit.py check` (`immutable=82/82 | frozen=83/83 |
+  jsons=65/65 | py39_ast=65 files (0 violations) | hygiene=0 violations |
+  cli_gates=15/15`), and Node `v24.18.1` `test_explorer` parity (`18/18` tests).
+  All **83 frozen files**, all **65/65 JSON files**, `docs/index.html`,
+  `build_explorer.py`, `queue_lifecycle.py`, `review_triage.py`, and
+  `staffing_envelope.py` remained byte-identical.
+
+This remains synthetic offline bookkeeping. The frontier below is unchanged:
+`artifact_bundle_verify.py` verifies deterministic reproducibility and
+provenance invariants on synthetic JSON artifacts only; it never flies
+hardware, never establishes survey control, never approves any site, never
+authorizes staffing schedules, never auto-clears unconfirmed or overdue jobs,
+and never resolves any `BG-001..015` gate; owner review remains pending.
+
 ## Frontier / not established
 
 - **Flight, hardware, and physical operations:** No aircraft, drone, free-flyer, battery pack, ground control station, or robot is controlled, built, flown, or physically validated (`controls_flight: false`, `controls_robot: false`, `physical_flight_ready: false`, `physical_operation_authorized: false`).
