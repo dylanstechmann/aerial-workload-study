@@ -1035,7 +1035,6 @@ def _validate_queue_lifecycle(
                 "critical_minute_count",
                 "ever_queued_job_count",
                 "job_count",
-                "max_delay_minutes",
                 "observed_snapshot_minutes",
                 "peak_review_queue_depth",
                 "peak_review_queue_total_minutes",
@@ -1050,6 +1049,18 @@ def _validate_queue_lifecycle(
             for k in int_s_keys:
                 if not _is_nonneg_int(s.get(k)):
                     schema_errs.append(f"{label}/{sc_id}: summary.{k} must be a non-negative integer")
+                    bad_s = True
+            if "max_delay_minutes" not in s:
+                schema_errs.append(
+                    f"{label}/{sc_id}: missing required field 'summary.max_delay_minutes'"
+                )
+                bad_s = True
+            else:
+                max_delay = s["max_delay_minutes"]
+                if max_delay is not None and not _is_minute(max_delay):
+                    schema_errs.append(
+                        f"{label}/{sc_id}: summary.max_delay_minutes must be an integer 0..{audit.MAX_MINUTE} or null"
+                    )
                     bad_s = True
             pers = s.get("persistent_queued_jobs_at_horizon")
             cas_jobs = ca.get("cascade_only_jobs")
@@ -1273,6 +1284,9 @@ def _validate_review_decision(art: dict[str, Any], label: str) -> dict[str, Any]
     unknown = sorted(str(k) for k in set(art.keys()) - REVIEW_DECISION_ALLOWED_KEYS)
     if unknown:
         schema_errs.append(f"{label}: unknown fields in review-decision/1: {', '.join(unknown)}")
+    missing = sorted(REVIEW_DECISION_ALLOWED_KEYS - set(art.keys()))
+    if missing:
+        schema_errs.append(f"{label}: missing required fields in review-decision/1: {', '.join(missing)}")
     for flag, expected in REVIEW_DECISION_FAIL_CLOSED_FLAGS.items():
         if art.get(flag) is not expected:
             schema_errs.append(f"{label}: fail-closed flag {flag!r} must be {expected!r}")

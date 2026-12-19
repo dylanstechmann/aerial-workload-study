@@ -676,7 +676,7 @@ files, 65/65 JSON files, `docs/index.html`, `build_explorer.py`,
     as the **15th CLI gate** in `repo_integrity_audit.py` and in
     `.github/workflows/tests.yml`.
 - Full verification across Python `3.9.18`, `3.11.18`, `3.12.16`, and `3.13.18`
-  passed **544/544 unit tests** (`unittest discover`), `py_compile`,
+  passed **545/545 unit tests** (`unittest discover`), `py_compile`,
   `artifact_bundle_verify.py check` (`pins=7/7 | schemas=7 | bundle_replay=pass
   | adversarial=4/4 | explorer=pass`), byte-identical `build_explorer.py
   --check` (`442,095` bytes,

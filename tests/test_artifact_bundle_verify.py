@@ -203,7 +203,8 @@ def _copy_repo_for_isolation(dest: Path) -> Path:
 class ArtifactBundleVerifyCoreTests(unittest.TestCase):
     def test_seven_schema_bundle_passes_with_and_without_replay_and_is_float_free(self):
         with tempfile.TemporaryDirectory() as directory:
-            bundle = _generate_seven_schema_bundle(Path(directory))
+            tmp_dir = Path(directory).resolve()
+            bundle = _generate_seven_schema_bundle(tmp_dir)
 
             # 1. Structural/lineage verification without replay or optional checks.
             rep_basic = abv.verify_bundle(
@@ -270,7 +271,7 @@ class ArtifactBundleVerifyCoreTests(unittest.TestCase):
             self.assertIsNone(cli_hygiene.find_host_path_leak(serialized))
 
             # 3. CLI verify with --json and exclusive --out.
-            out_path = Path(directory) / "verify-out.json"
+            out_path = tmp_dir / "verify-out.json"
             proc = subprocess.run(
                 [
                     sys.executable,
@@ -306,7 +307,7 @@ class ArtifactBundleVerifyCoreTests(unittest.TestCase):
 
     def test_queue_lifecycle_horizon_disambiguation_default_vs_explicit(self):
         with tempfile.TemporaryDirectory() as directory:
-            tmp = Path(directory)
+            tmp = Path(directory).resolve()
             delayed_path = ROOT / "handoffs-with-delayed-evidence.json"
             doc, raw, sha = queue_lifecycle.read_handoffs_file(delayed_path)
 
@@ -387,7 +388,7 @@ class ArtifactBundleVerifyCoreTests(unittest.TestCase):
 class ArtifactBundleAdversarialTests(unittest.TestCase):
     def test_tampered_metrics_type_spoofing_and_conservation_failures(self):
         with tempfile.TemporaryDirectory() as directory:
-            tmp = Path(directory)
+            tmp = Path(directory).resolve()
             bundle = _generate_seven_schema_bundle(tmp)
             reports = bundle["reports"]
 
@@ -533,7 +534,7 @@ class ArtifactBundleAdversarialTests(unittest.TestCase):
 
     def test_lineage_mismatch_privacy_host_leak_flags_and_generator_traversal(self):
         with tempfile.TemporaryDirectory() as directory:
-            tmp = Path(directory)
+            tmp = Path(directory).resolve()
             bundle = _generate_seven_schema_bundle(tmp)
             reports = bundle["reports"]
 
@@ -668,7 +669,7 @@ class ArtifactBundleAdversarialTests(unittest.TestCase):
 
     def test_dos_caps_rejected_before_replay_execution(self):
         with tempfile.TemporaryDirectory() as directory:
-            tmp = Path(directory)
+            tmp = Path(directory).resolve()
             bundle = _generate_seven_schema_bundle(tmp)
             reports = bundle["reports"]
 
@@ -780,7 +781,7 @@ class ArtifactBundleAdversarialTests(unittest.TestCase):
 
     def test_unsafe_io_symlinks_fifo_dup_key_and_over_4300_digits_exit_2(self):
         with tempfile.TemporaryDirectory() as directory:
-            tmp = Path(directory)
+            tmp = Path(directory).resolve()
             bundle = _generate_seven_schema_bundle(tmp)
             valid_art = bundle["artifacts"]["review_decision"]
 
@@ -859,7 +860,7 @@ class ArtifactBundleAdversarialTests(unittest.TestCase):
 
     def test_explorer_html_checks_and_cli_hygiene_preflight_and_caps(self):
         with tempfile.TemporaryDirectory() as directory:
-            tmp = Path(directory)
+            tmp = Path(directory).resolve()
             bundle = _generate_seven_schema_bundle(tmp)
             valid_art = bundle["artifacts"]["review_decision"]
 
@@ -987,7 +988,7 @@ class ArtifactBundleSelfCheckTests(unittest.TestCase):
 
     def test_evaluate_check_fails_closed_on_isolated_repo_tamper(self):
         with tempfile.TemporaryDirectory() as directory:
-            iso = _copy_repo_for_isolation(Path(directory))
+            iso = _copy_repo_for_isolation(Path(directory).resolve())
             # Tamper pinned handoffs.json inside isolated copy.
             (iso / "handoffs.json").write_text("{}\n", encoding="utf-8")
             rep = abv.evaluate_check(iso)
@@ -1345,6 +1346,81 @@ class ArtifactBundleHardeningRegressionTests(unittest.TestCase):
             pin_names = [row[0] for row in abv.PINNED_CHECK_FILES]
             self.assertEqual(len(pin_names), 7)
             self.assertIn("strict_inputs.py", pin_names)
+
+    def test_r2_nullable_max_delay_and_missing_review_decision_evidence(self):
+        with tempfile.TemporaryDirectory() as directory:
+            tmp = Path(directory).resolve()
+
+            # I-R2-1: Valid handoffs=[] document produces summary.max_delay_minutes = None.
+            empty_handoffs_doc = {
+                "schema": audit.SCHEMA_ID,
+                "scenarios": [
+                    {
+                        "id": "no-handoffs-sc",
+                        "jobs": [{"id": "j-1", "ready_minute": 5, "due_minute": 20}],
+                        "handoffs": [],
+                    }
+                ],
+            }
+            p_doc = _write_json(tmp / "no-handoffs.json", empty_handoffs_doc)
+            raw_doc = p_doc.read_bytes()
+            sha_doc = hashlib.sha256(raw_doc).hexdigest()
+            ql_empty = queue_lifecycle.analyze_document(
+                empty_handoffs_doc,
+                input_name="no-handoffs.json",
+                input_sha256=sha_doc,
+                input_bytes=len(raw_doc),
+                include_latency_sweep=True,
+            )
+            self.assertIsNone(ql_empty["scenarios"][0]["summary"]["max_delay_minutes"])
+
+            p_ql_ok = _write_json(tmp / "ql-empty-ok.json", ql_empty)
+            res_ok = abv.verify_bundle(
+                artifact_paths=[p_ql_ok],
+                handoffs_path=p_doc,
+                replay=True,
+                repo_root=ROOT,
+            )
+            self.assertIs(res_ok["valid"], True, res_ok["errors"])
+            self.assertEqual(res_ok["checks"]["deterministic_replay"], abv.CHECK_PASS)
+
+            # Deleting max_delay_minutes or spoofing bool/float/out-of-range fails closed.
+            ql_del = copy.deepcopy(ql_empty)
+            del ql_del["scenarios"][0]["summary"]["max_delay_minutes"]
+            res_del = abv.verify_bundle(
+                artifact_paths=[_write_json(tmp / "ql-del-md.json", ql_del)], repo_root=ROOT
+            )
+            self.assertIs(res_del["valid"], False)
+            self.assertEqual(res_del["checks"]["schema_and_fail_closed"], abv.CHECK_FAIL)
+
+            for bad_label, bad_val in (("bool", False), ("float", 0.0), ("oob", 10081)):
+                with self.subTest(bad_max_delay=bad_label):
+                    ql_bad = copy.deepcopy(ql_empty)
+                    ql_bad["scenarios"][0]["summary"]["max_delay_minutes"] = bad_val
+                    res_bad = abv.verify_bundle(
+                        artifact_paths=[_write_json(tmp / f"ql-bad-md-{bad_label}.json", ql_bad)],
+                        repo_root=ROOT,
+                    )
+                    self.assertIs(res_bad["valid"], False)
+                    self.assertEqual(res_bad["checks"]["schema_and_fail_closed"], abv.CHECK_FAIL)
+
+            # M-R2-1: Deleting nullable evidence_recorded on overdue/pending review-decision/1 fails closed without replay.
+            rd_overdue = review_decision.build_review_decision(
+                empty_handoffs_doc,
+                queue_sha256=sha_doc,
+                job_id="j-1",
+                decision="deferred",
+                as_of=25,
+            )
+            self.assertEqual(rd_overdue["status"], "overdue")
+            self.assertIsNone(rd_overdue["evidence_recorded"])
+            del rd_overdue["evidence_recorded"]
+            res_rd_miss = abv.verify_bundle(
+                artifact_paths=[_write_json(tmp / "rd-miss-ev.json", rd_overdue)],
+                repo_root=ROOT,
+            )
+            self.assertIs(res_rd_miss["valid"], False)
+            self.assertEqual(res_rd_miss["checks"]["schema_and_fail_closed"], abv.CHECK_FAIL)
 
 
 if __name__ == "__main__":
