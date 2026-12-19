@@ -3,6 +3,7 @@
 
 Pure Python standard library (Python 3.9-3.13 compatible). Centralizes shared
 unpinned CLI hygiene logic across ``queue_lifecycle.py``, ``review_triage.py``,
+``staffing_envelope.py``, ``artifact_bundle_verify.py``,
 ``repo_integrity_audit.py``, and ``build_explorer.py`` while leaving all 83
 frozen files (82 immutable files + ``strict_inputs.py``) and the 65/65 JSON
 inventory byte-identical.

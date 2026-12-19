@@ -145,6 +145,22 @@ REVIEW_DECISION_FAIL_CLOSED_FLAGS: dict[str, bool] = {
     "physical_operation_authorized": False,
     "resolves_human_gate": False,
 }
+REVIEW_DECISION_ALLOWED_KEYS: frozenset[str] = frozenset(
+    {
+        "schema",
+        "job_id",
+        "scenario_id",
+        "queue_sha256",
+        "decision",
+        "as_of_minute",
+        "reviewer",
+        "evidence_recorded",
+        "status",
+        "in_review_queue",
+        "notice",
+    }
+    | set(REVIEW_DECISION_FAIL_CLOSED_FLAGS)
+)
 
 LOCAL_INSPECTOR_FAIL_CLOSED_FLAGS: dict[str, bool] = {
     "synthetic": True,
@@ -191,6 +207,11 @@ PINNED_CHECK_FILES: tuple[tuple[str, int, str], ...] = (
         "review_decision.py",
         6169,
         "eb3f316595886d786b7194241051a8cd7715a79fbc4ef2a0ac4d15abed6967a5",
+    ),
+    (
+        "strict_inputs.py",
+        13417,
+        "7780b011f8460e061713d4443e33f6dc0a02b6d5da0fda3199723d5f27797a4e",
     ),
     (
         "handoffs.json",
@@ -286,7 +307,7 @@ FORBIDDEN_HTML_SCRIPT_RE = re.compile(
     re.IGNORECASE,
 )
 _CSS_PROTO_REL_URL_RE = re.compile(r"url\s*\(\s*['\"]?\s*//", re.IGNORECASE)
-_URL_RE = re.compile(r"https?://[^\s'\"<>\\)]+", re.IGNORECASE)
+_URL_RE = re.compile(r"(?:https?|wss?|ftp)://[^\s'\"<>\\)]+", re.IGNORECASE)
 _EXTERNAL_ATTR_NAMES = frozenset(
     {"src", "href", "action", "poster", "srcset", "data", "xlink:href", "background"}
 )
@@ -336,7 +357,11 @@ def _is_minute(value: Any) -> bool:
 
 
 def _is_finite_number(value: Any) -> bool:
-    return (type(value) is int or type(value) is float) and math.isfinite(value)
+    if type(value) is int:
+        return True
+    if type(value) is float:
+        return math.isfinite(value)
+    return False
 
 
 def _is_sha256(value: Any) -> bool:
@@ -724,6 +749,7 @@ def _check_dependency_issues_list(
         if (
             not _is_identifier(item["job_id"])
             or not _is_identifier(item["prerequisite_id"])
+            or not isinstance(item["reason"], str)
             or item["reason"] not in _VALID_DEP_REASONS
         ):
             errs.append(f"{label}: dependency_issues[{idx}] has invalid fields")
@@ -801,6 +827,7 @@ def _validate_strict_audit(
             status_counts: dict[str, int] = {k: 0 for k in valid_statuses}
             due_by_job: dict[str, int] = {}
             status_by_job: dict[str, str] = {}
+            seen_jobs: set[str] = set()
             for j_idx, j_row in enumerate(jobs):
                 if not isinstance(j_row, dict):
                     schema_errs.append(f"{label}/{sc_id}: jobs[{j_idx}] must be an object")
@@ -816,21 +843,42 @@ def _validate_strict_audit(
                     not _is_identifier(jid)
                     or not _is_minute(ready)
                     or not _is_minute(due)
+                    or not isinstance(st, str)
                     or st not in valid_statuses
                 ):
                     schema_errs.append(f"{label}/{sc_id}: jobs[{j_idx}] has invalid core fields")
                     continue
+                if jid in seen_jobs:
+                    cons_errs.append(f"{label}/{sc_id}: duplicate job_id {jid!r} in jobs")
+                seen_jobs.add(jid)
                 if ready > due:
                     cons_errs.append(f"{label}/{sc_id}/{jid}: ready_minute > due_minute")
+                comp_valid = True
                 if comp is not None and not _is_minute(comp):
                     schema_errs.append(f"{label}/{sc_id}/{jid}: invalid completed_minute")
+                    comp_valid = False
                 elif comp is None and delay is not None:
                     cons_errs.append(f"{label}/{sc_id}/{jid}: delay_minutes must be null when uncompleted")
                 elif comp is not None:
+                    if comp < ready:
+                        cons_errs.append(f"{label}/{sc_id}/{jid}: completed_minute < ready_minute")
                     if not _is_nonneg_int(delay) or delay != max(comp - due, 0):
                         cons_errs.append(f"{label}/{sc_id}/{jid}: delay_minutes mismatch")
                 if ev is not None and type(ev) is not bool:
                     schema_errs.append(f"{label}/{sc_id}/{jid}: evidence_recorded must be bool or null")
+                elif comp_valid:
+                    if st == "confirmed_on_time":
+                        if comp is None or not _is_nonneg_int(delay) or delay != 0 or ev is not True:
+                            cons_errs.append(f"{label}/{sc_id}/{jid}: confirmed_on_time state mismatch")
+                    elif st == "confirmed_late":
+                        if comp is None or not _is_nonneg_int(delay) or delay <= 0 or ev is not True:
+                            cons_errs.append(f"{label}/{sc_id}/{jid}: confirmed_late state mismatch")
+                    elif st == "unconfirmed":
+                        if comp is None or ev is not False:
+                            cons_errs.append(f"{label}/{sc_id}/{jid}: unconfirmed state mismatch")
+                    else:
+                        if comp is not None or delay is not None or ev is not None:
+                            cons_errs.append(f"{label}/{sc_id}/{jid}: {st} state must have null completion/delay/evidence")
                 due_by_job[jid] = due
                 status_by_job[jid] = st
                 status_counts[st] += 1
@@ -948,6 +996,7 @@ def _validate_queue_lifecycle(
         sum_transitions = 0
         max_sc_ss = 0
         sc_ok = True
+        seen_sc_ids: set[str] = set()
         for idx, sc in enumerate(scenarios):
             if not isinstance(sc, dict):
                 schema_errs.append(f"{label}: scenarios[{idx}] must be an object")
@@ -958,7 +1007,15 @@ def _validate_queue_lifecycle(
                 schema_errs.append(f"{label}: scenarios[{idx}].scenario is invalid")
                 sc_ok = False
                 continue
-            if _is_minute(h_min) and sc.get("horizon_minute") != h_min:
+            if sc_id in seen_sc_ids:
+                cons_errs.append(f"{label}: duplicate scenario {sc_id!r} in scenarios")
+            seen_sc_ids.add(sc_id)
+            sc_h = sc.get("horizon_minute")
+            if not _is_minute(sc_h):
+                schema_errs.append(
+                    f"{label}/{sc_id}: scenario horizon_minute must be an integer minute 0..10080"
+                )
+            elif _is_minute(h_min) and sc_h != h_min:
                 cons_errs.append(f"{label}/{sc_id}: scenario horizon_minute mismatch")
             s = sc.get("summary")
             ca = sc.get("cascade_analysis")
@@ -1087,9 +1144,14 @@ def _validate_queue_lifecycle(
                     f"{label}: document_steady_state_minute ({doc_ss}) != max scenario steady state ({max_sc_ss})"
                 )
 
-    # Validate optional receipt_latency_sweep (including work cap before replay).
-    sweep = art.get("receipt_latency_sweep")
+    # Validate required nullable receipt_latency_sweep (including work cap before replay).
     sweep_ok_for_replay = True
+    if "receipt_latency_sweep" not in art:
+        schema_errs.append(f"{label}: missing required field 'receipt_latency_sweep'")
+        sweep_ok_for_replay = False
+        sweep = None
+    else:
+        sweep = art["receipt_latency_sweep"]
     if sweep is not None:
         if not isinstance(sweep, dict):
             schema_errs.append(f"{label}: receipt_latency_sweep must be an object or null")
@@ -1152,12 +1214,15 @@ def _validate_queue_lifecycle(
                     if not isinstance(row, dict):
                         schema_errs.append(f"{label}: sweep.rows[{r_idx}] must be an object")
                         break
-                    if row.get("delta_minutes") != deltas[r_idx]:
+                    r_delta = row.get("delta_minutes")
+                    if not _is_int(r_delta):
+                        schema_errs.append(f"{label}: sweep.rows[{r_idx}].delta_minutes must be an integer")
+                    elif r_delta != deltas[r_idx]:
                         cons_errs.append(f"{label}: sweep.rows[{r_idx}].delta_minutes mismatch")
                     net_val = row.get("net_queue_minutes_per_shifted_handoff_minute")
-                    if net_val is not None and not _is_finite_number(net_val):
+                    if net_val is not None and (not _is_finite_number(net_val) or net_val < 0):
                         schema_errs.append(
-                            f"{label}: sweep.rows[{r_idx}].net_queue_minutes_per_shifted_handoff_minute must be finite number or null"
+                            f"{label}: sweep.rows[{r_idx}].net_queue_minutes_per_shifted_handoff_minute must be non-negative finite number or null"
                         )
                     tq = row.get("total_queue_job_minutes")
                     to = row.get("total_own_cause_queue_minutes")
@@ -1173,6 +1238,10 @@ def _validate_queue_lifecycle(
                     ):
                         schema_errs.append(f"{label}: sweep.rows[{r_idx}] integer fields invalid")
                         continue
+                    if net_val is not None and _is_finite_number(net_val) and net_val > eq:
+                        cons_errs.append(
+                            f"{label}: sweep.rows[{r_idx}].net_queue_minutes_per_shifted_handoff_minute exceeds extra_queue_job_minutes_vs_baseline"
+                        )
                     if tq != to + tc:
                         cons_errs.append(f"{label}: sweep.rows[{r_idx}] total != own + cascade")
                     if eq != tq - base_q or eo != to - base_own or ec != tc - base_cas:
@@ -1201,10 +1270,14 @@ def _validate_queue_lifecycle(
 def _validate_review_decision(art: dict[str, Any], label: str) -> dict[str, Any]:
     schema_errs: list[str] = []
     cons_errs: list[str] = []
+    unknown = sorted(str(k) for k in set(art.keys()) - REVIEW_DECISION_ALLOWED_KEYS)
+    if unknown:
+        schema_errs.append(f"{label}: unknown fields in review-decision/1: {', '.join(unknown)}")
     for flag, expected in REVIEW_DECISION_FAIL_CLOSED_FLAGS.items():
         if art.get(flag) is not expected:
             schema_errs.append(f"{label}: fail-closed flag {flag!r} must be {expected!r}")
-    if art.get("decision") not in review_decision.DECISIONS:
+    decision = art.get("decision")
+    if not isinstance(decision, str) or decision not in review_decision.DECISIONS:
         schema_errs.append(f"{label}: decision must be one of {list(review_decision.DECISIONS)}")
     if art.get("reviewer") != review_decision.REVIEWER:
         schema_errs.append(f"{label}: reviewer must be {review_decision.REVIEWER!r}")
@@ -1227,7 +1300,7 @@ def _validate_review_decision(art: dict[str, Any], label: str) -> dict[str, Any]
     if type(in_rq) is not bool:
         schema_errs.append(f"{label}: in_review_queue must be a boolean")
     status = art.get("status")
-    if status not in _VALID_JOB_STATUSES_AS_OF:
+    if not isinstance(status, str) or status not in _VALID_JOB_STATUSES_AS_OF:
         schema_errs.append(f"{label}: status {status!r} is invalid")
     else:
         if status in ("confirmed_on_time", "confirmed_late") and ev is not True:
@@ -1395,15 +1468,21 @@ def _validate_review_triage(art: dict[str, Any], label: str) -> dict[str, Any]:
                 schema_errs.append(f"{label}: summary.{k} must be a non-negative integer")
                 summary_valid = False
         mw = summary.get("max_wait_minutes")
-        if mw is not None and not _is_nonneg_int(mw):
-            schema_errs.append(f"{label}: summary.max_wait_minutes must be non-negative int or null")
+        if mw is not None and not _is_minute(mw):
+            schema_errs.append(
+                f"{label}: summary.max_wait_minutes must be an integer 0..{audit.MAX_MINUTE} or null"
+            )
             summary_valid = False
         mean_w = summary.get("mean_wait_minutes")
-        if mean_w is not None and (not _is_finite_number(mean_w) or mean_w < 0):
-            schema_errs.append(f"{label}: summary.mean_wait_minutes must be non-negative finite number or null")
+        if mean_w is not None and (
+            not _is_finite_number(mean_w) or not 0 <= mean_w <= audit.MAX_MINUTE
+        ):
+            schema_errs.append(
+                f"{label}: summary.mean_wait_minutes must be finite number in 0..{audit.MAX_MINUTE} or null"
+            )
             summary_valid = False
         util_pct = summary.get("shift_utilization_pct")
-        if not _is_finite_number(util_pct) or not 0.0 <= float(util_pct) <= 100.0:
+        if not _is_finite_number(util_pct) or not 0 <= util_pct <= 100:
             schema_errs.append(f"{label}: summary.shift_utilization_pct must be finite number in 0..100")
             summary_valid = False
 
@@ -1445,7 +1524,11 @@ def _validate_review_triage(art: dict[str, Any], label: str) -> dict[str, Any]:
             oc_counts = {k: 0 for k in _VALID_TRIAGE_OUTCOMES}
             bad_outcome = False
             for j_idx, jo in enumerate(job_outcomes):
-                if not isinstance(jo, dict) or jo.get("outcome") not in _VALID_TRIAGE_OUTCOMES:
+                if (
+                    not isinstance(jo, dict)
+                    or not isinstance(jo.get("outcome"), str)
+                    or jo["outcome"] not in _VALID_TRIAGE_OUTCOMES
+                ):
                     schema_errs.append(f"{label}: job_outcomes[{j_idx}] has invalid outcome")
                     bad_outcome = True
                     break
@@ -1486,6 +1569,7 @@ def _validate_review_triage(art: dict[str, Any], label: str) -> dict[str, Any]:
                     and _is_nonneg_int(tc)
                     and isinstance(ti, list)
                     and _is_finite_number(su)
+                    and 0 <= su <= 100
                 ):
                     schema_errs.append(f"{label}: shift_reports[{s_idx}] has invalid fields")
                     sr_ok = False
@@ -1509,7 +1593,11 @@ def _validate_review_triage(art: dict[str, Any], label: str) -> dict[str, Any]:
                 if sr_idle_sum != summary["idle_shift_minutes"]:
                     cons_errs.append(f"{label}: shift_reports idle_minutes sum != idle_shift_minutes")
 
-    pc = art.get("policy_comparison")
+    if "policy_comparison" not in art:
+        schema_errs.append(f"{label}: missing required field 'policy_comparison'")
+        pc = None
+    else:
+        pc = art["policy_comparison"]
     if pc is not None:
         if not isinstance(pc, dict) or set(pc.keys()) != set(review_triage.POLICIES):
             schema_errs.append(f"{label}: policy_comparison must be null or keyed by all 4 policies")
@@ -1525,7 +1613,12 @@ def _validate_review_triage(art: dict[str, Any], label: str) -> dict[str, Any]:
                     "organically_cleared_without_triage_count",
                     "total_triage_minutes",
                 ):
-                    if prim_pc.get(k) != summary.get(k):
+                    pc_val = prim_pc.get(k)
+                    if not _is_nonneg_int(pc_val):
+                        schema_errs.append(
+                            f"{label}: policy_comparison[{policy!r}].{k} must be a non-negative integer"
+                        )
+                    elif pc_val != summary.get(k):
                         cons_errs.append(f"{label}: policy_comparison[{policy!r}].{k} != summary.{k}")
 
     return {
@@ -1692,6 +1785,9 @@ def _check_envelope_cell(
         if not _is_nonneg_int(cell.get(k)):
             schema_errs.append(f"{label}: cell.{k} must be a non-negative integer")
             return
+    c_pol = cell.get("policy")
+    if not isinstance(c_pol, str) or c_pol not in review_triage.POLICIES:
+        schema_errs.append(f"{label}: cell.policy is invalid")
     if cell.get("conservation_jobs_exact") is not True:
         cons_errs.append(f"{label}: cell.conservation_jobs_exact must be True")
     if cell["audit_py_auto_cleared_count"] != 0:
@@ -1707,15 +1803,27 @@ def _check_envelope_cell(
     eq = cell["ever_queued_job_count"]
     nq = cell["never_queued_job_count"]
     tj = cell["total_jobs"]
+    if cell["total_triage_minutes"] != (tp + tt) * cell["review_minutes_per_item"]:
+        cons_errs.append(
+            f"{label}: cell.total_triage_minutes != (triaged_persistent + triaged_transient_churn) * review_minutes_per_item"
+        )
     if tp + tt + up + oc != eq or eq + nq != tj:
         cons_errs.append(f"{label}: cell 4-way job conservation failed")
     util = cell.get("shift_utilization_ratio")
-    if not _is_finite_number(util) or not 0.0 <= float(util) <= 1.0:
+    if not _is_finite_number(util) or not 0 <= util <= 1:
         schema_errs.append(f"{label}: cell.shift_utilization_ratio must be finite number in 0..1")
     mw = cell.get("max_triage_wait_minutes")
     if mw is not None and not _is_nonneg_int(mw):
         schema_errs.append(f"{label}: cell.max_triage_wait_minutes must be non-negative int or null")
         return
+    if (up > 0) != (mw is None):
+        cons_errs.append(
+            f"{label}: cell.max_triage_wait_minutes must be null iff untriaged_persistent_count > 0"
+        )
+    elif up == 0 and tp + tt == 0 and mw != 0:
+        cons_errs.append(
+            f"{label}: cell.max_triage_wait_minutes must be 0 when zero items triaged and zero carryover"
+        )
     sla_sat = cell.get("sla_satisfied")
     if sla_max_wait is None:
         if sla_sat is not None:
@@ -1809,12 +1917,16 @@ def _validate_staffing_envelope(art: dict[str, Any], label: str) -> dict[str, An
         if not isinstance(r_scope, str) or r_scope not in queue_lifecycle.LATENCY_SCOPES:
             schema_errs.append(f"{label}: parameters.receipt_scope is invalid")
             params_valid = False
-        sla = params.get("sla_max_wait")
-        if sla is not None and not _is_minute(sla):
-            schema_errs.append(f"{label}: parameters.sla_max_wait must be null or integer 0..10080")
+        if "sla_max_wait" not in params:
+            schema_errs.append(f"{label}: missing required field 'parameters.sla_max_wait'")
             params_valid = False
         else:
-            sla_max_wait = sla
+            sla = params["sla_max_wait"]
+            if sla is not None and not _is_minute(sla):
+                schema_errs.append(f"{label}: parameters.sla_max_wait must be null or integer 0..10080")
+                params_valid = False
+            else:
+                sla_max_wait = sla
         hm = params.get("horizon_minute")
         mss = params.get("max_steady_state_minute")
         ht = params.get("horizon_truncates_events")
@@ -1823,12 +1935,14 @@ def _validate_staffing_envelope(art: dict[str, Any], label: str) -> dict[str, An
             params_valid = False
         elif ht is not (hm < mss):
             cons_errs.append(f"{label}: parameters.horizon_truncates_events mismatch")
-        if params.get("max_grid_cells") != staffing_envelope.MAX_GRID_CELLS:
+        mgc = params.get("max_grid_cells")
+        if not _is_int(mgc) or mgc != staffing_envelope.MAX_GRID_CELLS:
             schema_errs.append(
                 f"{label}: parameters.max_grid_cells must be {staffing_envelope.MAX_GRID_CELLS}"
             )
             params_valid = False
-        if params.get("max_scenario_cells") != staffing_envelope.MAX_SCENARIO_CELLS:
+        msc = params.get("max_scenario_cells")
+        if not _is_int(msc) or msc != staffing_envelope.MAX_SCENARIO_CELLS:
             schema_errs.append(
                 f"{label}: parameters.max_scenario_cells must be {staffing_envelope.MAX_SCENARIO_CELLS}"
             )
@@ -2050,6 +2164,7 @@ def _validate_local_inspector_receipt(art: dict[str, Any], label: str) -> dict[s
             and lineage is not None
             and _is_minute(as_of)
             and _is_minute(cmp_from)
+            and cmp_from <= as_of
         ),
     }
 
@@ -2132,6 +2247,8 @@ def _replay_one_artifact(
             review_triage.UsageError,
             review_triage.ValidationError,
             review_triage.OutputLimitError,
+            KeyError,
+            TypeError,
             ValueError,
         ) as exc:
             return [f"{label}: replay execution failed: {exc}"]
@@ -2149,6 +2266,7 @@ def _replay_one_artifact(
         as_of = art.get("as_of_minute")
         cmp_from = art.get("compare_from_minute")
         try:
+            input_name = art["input"]["name"]
             audits_rep = audit.audit_document(doc, as_of=as_of)
             if cmp_from is not None:
                 for sc, cur in zip(doc["scenarios"], audits_rep):
@@ -2166,7 +2284,7 @@ def _replay_one_artifact(
             "data_kind": "synthetic",
             "input": {
                 "bytes": len(raw),
-                "name": art["input"]["name"],
+                "name": input_name,
                 "sha256": digest,
             },
             "schema": SCHEMA_STRICT_AUDIT,
@@ -2181,26 +2299,26 @@ def _replay_one_artifact(
         return errs
 
     if schema == SCHEMA_QUEUE_LIFECYCLE:
-        h_min = art["horizon_minute"]
-        sweep = art["receipt_latency_sweep"]
-        doc_steady = queue_lifecycle.compute_steady_state_minute(doc)
-        if sweep is None:
-            replay_horizon: int | None = h_min
-            include_sweep = False
-            deltas: tuple[int, ...] = queue_lifecycle.DEFAULT_LATENCY_DELTAS
-            scope = queue_lifecycle.LATENCY_SCOPE_ALL_RECORDED
-        else:
-            include_sweep = True
-            deltas = tuple(sweep["deltas_minutes"])
-            scope = sweep["scope"]
-            # Disambiguate default horizon=None (where sweep_horizon_minute can exceed doc_steady)
-            # from explicit horizon=H (where sweep_horizon_minute == H).
-            replay_horizon = (
-                None
-                if (h_min == doc_steady and sweep["sweep_horizon_minute"] != h_min)
-                else h_min
-            )
         try:
+            h_min = art["horizon_minute"]
+            sweep = art["receipt_latency_sweep"]
+            doc_steady = queue_lifecycle.compute_steady_state_minute(doc)
+            if sweep is None:
+                replay_horizon: int | None = h_min
+                include_sweep = False
+                deltas: tuple[int, ...] = queue_lifecycle.DEFAULT_LATENCY_DELTAS
+                scope = queue_lifecycle.LATENCY_SCOPE_ALL_RECORDED
+            else:
+                include_sweep = True
+                deltas = tuple(sweep["deltas_minutes"])
+                scope = sweep["scope"]
+                # Disambiguate default horizon=None (where sweep_horizon_minute can exceed doc_steady)
+                # from explicit horizon=H (where sweep_horizon_minute == H).
+                replay_horizon = (
+                    None
+                    if (h_min == doc_steady and sweep["sweep_horizon_minute"] != h_min)
+                    else h_min
+                )
             expected = queue_lifecycle.analyze_document(
                 doc,
                 input_name=art["input"]["name"],
@@ -2216,6 +2334,8 @@ def _replay_one_artifact(
             queue_lifecycle.UsageError,
             queue_lifecycle.ValidationError,
             queue_lifecycle.OutputLimitError,
+            KeyError,
+            TypeError,
             ValueError,
         ) as exc:
             return [f"{label}: replay execution failed: {exc}"]
@@ -2241,11 +2361,11 @@ def _replay_one_artifact(
         return errs
 
     if schema == SCHEMA_REVIEW_TRIAGE:
-        params = art["parameters"]
-        shift_tuples = [
-            (s["label"], s["start_minute"], s["end_minute"]) for s in params["shifts"]
-        ]
         try:
+            params = art["parameters"]
+            shift_tuples = [
+                (s["label"], s["start_minute"], s["end_minute"]) for s in params["shifts"]
+            ]
             expected = review_triage.simulate_review_triage(
                 doc,
                 shifts=shift_tuples,
@@ -2262,6 +2382,8 @@ def _replay_one_artifact(
             review_triage.UsageError,
             review_triage.ValidationError,
             review_triage.OutputLimitError,
+            KeyError,
+            TypeError,
             ValueError,
         ) as exc:
             return [f"{label}: replay execution failed: {exc}"]
@@ -2272,24 +2394,24 @@ def _replay_one_artifact(
         return errs
 
     if schema == SCHEMA_STAFFING_ENVELOPE:
-        params = art["parameters"]
-        grid_cells = (
-            len(params["receipt_deltas"])
-            * len(params["review_minutes"])
-            * len(params["shift_starts"])
-            * len(params["shift_durations"])
-            * len(params["policies"])
-        )
-        if grid_cells > staffing_envelope.MAX_GRID_CELLS:
-            return [
-                f"{label}: replay blocked — grid_cell_count ({grid_cells}) exceeds MAX_GRID_CELLS ({staffing_envelope.MAX_GRID_CELLS})"
-            ]
-        sc_cells = grid_cells * len(doc["scenarios"])
-        if sc_cells > staffing_envelope.MAX_SCENARIO_CELLS:
-            return [
-                f"{label}: replay blocked — scenario cell count ({sc_cells}) exceeds MAX_SCENARIO_CELLS ({staffing_envelope.MAX_SCENARIO_CELLS})"
-            ]
         try:
+            params = art["parameters"]
+            grid_cells = (
+                len(params["receipt_deltas"])
+                * len(params["review_minutes"])
+                * len(params["shift_starts"])
+                * len(params["shift_durations"])
+                * len(params["policies"])
+            )
+            if grid_cells > staffing_envelope.MAX_GRID_CELLS:
+                return [
+                    f"{label}: replay blocked — grid_cell_count ({grid_cells}) exceeds MAX_GRID_CELLS ({staffing_envelope.MAX_GRID_CELLS})"
+                ]
+            sc_cells = grid_cells * len(doc["scenarios"])
+            if sc_cells > staffing_envelope.MAX_SCENARIO_CELLS:
+                return [
+                    f"{label}: replay blocked — scenario cell count ({sc_cells}) exceeds MAX_SCENARIO_CELLS ({staffing_envelope.MAX_SCENARIO_CELLS})"
+                ]
             expected = staffing_envelope.sweep_document(
                 doc,
                 shift_starts=params["shift_starts"],
@@ -2309,6 +2431,8 @@ def _replay_one_artifact(
             staffing_envelope.UsageError,
             staffing_envelope.ValidationError,
             staffing_envelope.OutputLimitError,
+            KeyError,
+            TypeError,
             ValueError,
         ) as exc:
             return [f"{label}: replay execution failed: {exc}"]
@@ -2319,12 +2443,12 @@ def _replay_one_artifact(
         return errs
 
     if schema == SCHEMA_LOCAL_INSPECTOR_RECEIPT:
-        sc_id = art["scenario"]
-        matching = [sc for sc in doc["scenarios"] if sc["id"] == sc_id]
-        if len(matching) != 1:
-            return [f"{label}: scenario {sc_id!r} not found in --handoffs document"]
-        sc = matching[0]
         try:
+            sc_id = art["scenario"]
+            matching = [sc for sc in doc["scenarios"] if sc["id"] == sc_id]
+            if len(matching) != 1:
+                return [f"{label}: scenario {sc_id!r} not found in --handoffs document"]
+            sc = matching[0]
             sc_steady = queue_lifecycle.compute_scenario_steady_state_minute(sc)
             sc_life = queue_lifecycle.analyze_scenario(
                 sc,
@@ -2448,6 +2572,7 @@ def verify_bundle(
     # 2. Read, parse, hygiene-scan, and structurally validate every artifact.
     schema_failures = 0
     hygiene_failures = 0
+    hygiene_scanned_count = 0
     conservation_failures = 0
     lineage_failures = 0
     gen_prov_failures = 0
@@ -2520,6 +2645,7 @@ def verify_bundle(
             art_hygiene_ok = False
             hygiene_failures += 1
             errors.append(f"{label}: {leak_label} leaked into artifact payload")
+        hygiene_scanned_count += 1
 
         if not isinstance(parsed, dict):
             schema_failures += 1
@@ -2833,7 +2959,12 @@ def verify_bundle(
     checks["hygiene_and_privacy"] = (
         CHECK_FAIL
         if hygiene_failures > 0
-        else (CHECK_PASS if io_flags["evaluated_any_json"] and not io_flags["saw_strict_json_error"] else CHECK_NOT_EVALUATED)
+        else (
+            CHECK_PASS
+            if hygiene_scanned_count == len(artifact_paths)
+            and not io_flags["saw_strict_json_error"]
+            else CHECK_NOT_EVALUATED
+        )
     )
     checks["internal_conservation"] = (
         CHECK_FAIL
@@ -2866,7 +2997,7 @@ def verify_bundle(
         elif replayed_count == len(artifact_paths) and all_loaded_and_parsed:
             checks["deterministic_replay"] = CHECK_PASS
         else:
-            checks["deterministic_replay"] = CHECK_FAIL
+            checks["deterministic_replay"] = CHECK_NOT_EVALUATED
 
     unsafe_io = bool(
         io_flags["saw_unsafe_file_io"]
@@ -2983,7 +3114,7 @@ def _contains_float(obj: Any) -> bool:
 
 
 def evaluate_check(repo_root: Path | str | None = None) -> dict[str, Any]:
-    """Run deterministic self-verification across 6 pins, 7-schema replay, adversarial cases, and Explorer HTML."""
+    """Run deterministic self-verification across 7 pins, 7-schema replay, adversarial cases, and Explorer HTML."""
     resolved_root = _resolve_repo_root(repo_root)
     anchored = resolved_root == REPO_ROOT.resolve()
     checks: dict[str, str] = {key: CHECK_NOT_EVALUATED for key in SELF_CHECK_KEYS}
@@ -3000,7 +3131,7 @@ def evaluate_check(repo_root: Path | str | None = None) -> dict[str, Any]:
             saw_symlink_parent = True
         errors.append(f"generator {GENERATOR_NAME}: unable to strictly read and hash self")
 
-    # 1. Verify 6 pinned files via strict_inputs.
+    # 1. Verify 7 pinned files via strict_inputs.
     pins_verified = 0
     pin_failures = 0
     loaded_docs: dict[str, tuple[dict[str, Any], bytes, str]] = {}
@@ -3098,7 +3229,7 @@ def evaluate_check(repo_root: Path | str | None = None) -> dict[str, Any]:
         del_doc, del_raw, del_sha = loaded_docs["handoffs-with-delayed-evidence.json"]
 
         with tempfile.TemporaryDirectory() as directory:
-            tmp = Path(directory)
+            tmp = Path(directory).resolve()
             dep_path = resolved_root / "handoffs-with-dependencies.json"
             base_path = resolved_root / "handoffs.json"
             del_path = resolved_root / "handoffs-with-delayed-evidence.json"

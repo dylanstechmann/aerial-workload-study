@@ -651,15 +651,16 @@ files, 65/65 JSON files, `docs/index.html`, `build_explorer.py`,
     non-finite numbers, portable Python 3.9 `>4300`-digit integers, and
     work-cap breaches with `unsafe_io: true` and exit `2`).
   - Validates exact per-schema fail-closed boolean flags (`9` flags on
-    generator reports, `4` on `review-decision/1`, `7` plus optional
-    `construction_authorized: false` / `site_approved: false` and zero unknown
-    keys on `local-inspector-receipt/1`), `authorizes: []`,
-    `bg_gates_status: "BG-001..015 UNRESOLVED"`, strict `type(v) is int`
-    non-spoofing, hygiene/privacy cleanliness, internal arithmetic/conservation
-    invariants (without requiring `--replay`), cross-artifact handoff SHA-256
-    and byte-length lineage consistency (including `lifecycle-comparison/1`
-    linkage), allowlisted generator SHA-256 provenance, and optional Explorer
-    HTML CSP/URL/badge/determinism checks.
+    generator reports, `4` plus exact 15-key allowlist on `review-decision/1`,
+    `7` plus optional `construction_authorized: false` / `site_approved: false`
+    and zero unknown keys on `local-inspector-receipt/1`), `authorizes: []`,
+    `bg_gates_status: "BG-001..015 UNRESOLVED"`, explicit required nullable keys,
+    strict `type(v) is int` non-spoofing, overflow-safe arbitrary-precision
+    numeric bounds, unhashable enum guards, hygiene/privacy cleanliness,
+    internal arithmetic/conservation invariants (without requiring `--replay`),
+    cross-artifact handoff SHA-256 and byte-length lineage consistency
+    (including `lifecycle-comparison/1` linkage), allowlisted generator SHA-256
+    provenance, and optional Explorer HTML CSP/URL/badge/determinism checks.
   - Under `--replay`, pre-validates all replay parameters and work caps
     (`<= 512` staffing grid cells, `<= 4096` scenario cells, `<= 128` disjoint
     shifts, `<= 64` latency deltas) BEFORE executing any computation,
@@ -675,8 +676,8 @@ files, 65/65 JSON files, `docs/index.html`, `build_explorer.py`,
     as the **15th CLI gate** in `repo_integrity_audit.py` and in
     `.github/workflows/tests.yml`.
 - Full verification across Python `3.9.18`, `3.11.18`, `3.12.16`, and `3.13.18`
-  passed **537/537 unit tests** (`unittest discover`), `py_compile`,
-  `artifact_bundle_verify.py check` (`pins=6/6 | schemas=7 | bundle_replay=pass
+  passed **544/544 unit tests** (`unittest discover`), `py_compile`,
+  `artifact_bundle_verify.py check` (`pins=7/7 | schemas=7 | bundle_replay=pass
   | adversarial=4/4 | explorer=pass`), byte-identical `build_explorer.py
   --check` (`442,095` bytes,
   `sha256=fa0beeceed01009a234b3c11a6b70cfd65a4124071a2574578de17defceb7d54`),

@@ -999,5 +999,353 @@ class ArtifactBundleSelfCheckTests(unittest.TestCase):
             self.assertIsNone(cli_hygiene.find_host_path_leak(serialized))
 
 
+class ArtifactBundleHardeningRegressionTests(unittest.TestCase):
+    def test_c1_omitted_nullable_required_keys_fail_closed_without_keyerror(self):
+        with tempfile.TemporaryDirectory() as directory:
+            tmp = Path(directory).resolve()
+            bundle = _generate_seven_schema_bundle(tmp)
+            reports = bundle["reports"]
+
+            cases = [
+                ("queue_lifecycle", "receipt_latency_sweep", None),
+                ("review_triage", "policy_comparison", None),
+                ("staffing_envelope", "sla_max_wait", "parameters"),
+            ]
+            for rep_key, field, container in cases:
+                with self.subTest(rep_key=rep_key, field=field):
+                    mut = copy.deepcopy(reports[rep_key])
+                    if container is None:
+                        del mut[field]
+                    else:
+                        del mut[container][field]
+                    p = _write_json(tmp / f"omit-{rep_key}-{field}.json", mut)
+                    for do_replay in (False, True):
+                        res = abv.verify_bundle(
+                            artifact_paths=[p],
+                            handoffs_path=bundle["handoffs_path"],
+                            replay=do_replay,
+                            repo_root=ROOT,
+                        )
+                        self.assertIs(res["valid"], False)
+                        self.assertEqual(res["checks"]["schema_and_fail_closed"], abv.CHECK_FAIL)
+
+    def test_c2_huge_int_10_pow_400_in_numeric_fields_rejected_without_overflow(self):
+        with tempfile.TemporaryDirectory() as directory:
+            tmp = Path(directory).resolve()
+            bundle = _generate_seven_schema_bundle(tmp)
+            reports = bundle["reports"]
+            huge = 10**400
+
+            # 1. queue-lifecycle net_queue_minutes_per_shifted_handoff_minute
+            ql = copy.deepcopy(reports["queue_lifecycle"])
+            ql["receipt_latency_sweep"]["rows"][1][
+                "net_queue_minutes_per_shifted_handoff_minute"
+            ] = huge
+            p_ql = _write_json(tmp / "huge-net.json", ql)
+            res_ql = abv.verify_bundle(artifact_paths=[p_ql], repo_root=ROOT)
+            self.assertIs(res_ql["valid"], False)
+
+            # 2. review-triage mean_wait_minutes, shift_utilization_pct, shift_reports.utilization_pct
+            for field_case in ("mean_wait", "shift_util", "sr_util"):
+                with self.subTest(field_case=field_case):
+                    rt = copy.deepcopy(reports["review_triage"])
+                    if field_case == "mean_wait":
+                        rt["summary"]["mean_wait_minutes"] = huge
+                    elif field_case == "shift_util":
+                        rt["summary"]["shift_utilization_pct"] = huge
+                    else:
+                        rt["shift_reports"][0]["utilization_pct"] = huge
+                    p_rt = _write_json(tmp / f"huge-{field_case}.json", rt)
+                    res_rt = abv.verify_bundle(artifact_paths=[p_rt], repo_root=ROOT)
+                    self.assertIs(res_rt["valid"], False)
+
+            # 3. staffing-envelope shift_utilization_ratio
+            env = copy.deepcopy(reports["staffing_envelope"])
+            env["document"]["cells"][0]["shift_utilization_ratio"] = huge
+            p_env = _write_json(tmp / "huge-ratio.json", env)
+            res_env = abv.verify_bundle(artifact_paths=[p_env], repo_root=ROOT)
+            self.assertIs(res_env["valid"], False)
+            self.assertEqual(res_env["checks"]["schema_and_fail_closed"], abv.CHECK_FAIL)
+
+    def test_c3_unhashable_list_or_dict_in_enum_fields_rejected_without_typeerror(self):
+        with tempfile.TemporaryDirectory() as directory:
+            tmp = Path(directory).resolve()
+            bundle = _generate_seven_schema_bundle(tmp)
+            reports = bundle["reports"]
+
+            for bad_val in ([], {}):
+                # dependency_issues[*].reason
+                ins = copy.deepcopy(reports["local_inspector"])
+                ins["dependency_issues"] = [
+                    {
+                        "job_id": "bw-016-restoration-photos",
+                        "prerequisite_id": "bw-009-stockpile-photos",
+                        "reason": bad_val,
+                    }
+                ]
+                res_ins = abv.verify_bundle(
+                    artifact_paths=[_write_json(tmp / f"unhash-reason-{type(bad_val).__name__}.json", ins)],
+                    repo_root=ROOT,
+                )
+                self.assertIs(res_ins["valid"], False)
+                self.assertEqual(res_ins["checks"]["schema_and_fail_closed"], abv.CHECK_FAIL)
+
+                # strict-audit jobs[*].status
+                sa = copy.deepcopy(reports["strict_audit"])
+                sa["audits"][0]["jobs"][0]["status"] = bad_val
+                res_sa = abv.verify_bundle(
+                    artifact_paths=[_write_json(tmp / f"unhash-sa-{type(bad_val).__name__}.json", sa)],
+                    repo_root=ROOT,
+                )
+                self.assertIs(res_sa["valid"], False)
+                self.assertEqual(res_sa["checks"]["schema_and_fail_closed"], abv.CHECK_FAIL)
+
+                # review-decision status
+                rd = copy.deepcopy(reports["review_decision"])
+                rd["status"] = bad_val
+                res_rd = abv.verify_bundle(
+                    artifact_paths=[_write_json(tmp / f"unhash-rd-{type(bad_val).__name__}.json", rd)],
+                    repo_root=ROOT,
+                )
+                self.assertIs(res_rd["valid"], False)
+                self.assertEqual(res_rd["checks"]["schema_and_fail_closed"], abv.CHECK_FAIL)
+
+                # review-triage job_outcomes[*].outcome
+                rt = copy.deepcopy(reports["review_triage"])
+                rt["job_outcomes"][0]["outcome"] = bad_val
+                res_rt = abv.verify_bundle(
+                    artifact_paths=[_write_json(tmp / f"unhash-rt-{type(bad_val).__name__}.json", rt)],
+                    repo_root=ROOT,
+                )
+                self.assertIs(res_rt["valid"], False)
+                self.assertEqual(res_rt["checks"]["schema_and_fail_closed"], abv.CHECK_FAIL)
+
+    def test_i1_non_replay_bool_float_type_spoofing_rejected(self):
+        with tempfile.TemporaryDirectory() as directory:
+            tmp = Path(directory).resolve()
+            bundle = _generate_seven_schema_bundle(tmp)
+            reports = bundle["reports"]
+
+            # 1. queue-lifecycle scenario horizon_minute = 55.0
+            ql_h = copy.deepcopy(reports["queue_lifecycle"])
+            ql_h["scenarios"][0]["horizon_minute"] = float(ql_h["scenarios"][0]["horizon_minute"])
+            res_h = abv.verify_bundle(
+                artifact_paths=[_write_json(tmp / "spoof-sc-h.json", ql_h)], repo_root=ROOT
+            )
+            self.assertIs(res_h["valid"], False)
+            self.assertEqual(res_h["checks"]["schema_and_fail_closed"], abv.CHECK_FAIL)
+
+            # 2. queue-lifecycle sweep row delta_minutes = False (== 0 in Python)
+            ql_d = copy.deepcopy(reports["queue_lifecycle"])
+            ql_d["receipt_latency_sweep"]["rows"][0]["delta_minutes"] = False
+            res_d = abv.verify_bundle(
+                artifact_paths=[_write_json(tmp / "spoof-delta.json", ql_d)], repo_root=ROOT
+            )
+            self.assertIs(res_d["valid"], False)
+            self.assertEqual(res_d["checks"]["schema_and_fail_closed"], abv.CHECK_FAIL)
+
+            # 3. review-triage policy_comparison integer field = True / False / float
+            rt_pc = copy.deepcopy(reports["review_triage"])
+            pol = rt_pc["parameters"]["policy"]
+            rt_pc["policy_comparison"][pol]["triaged_transient_churn_count"] = False
+            res_pc = abv.verify_bundle(
+                artifact_paths=[_write_json(tmp / "spoof-pc.json", rt_pc)], repo_root=ROOT
+            )
+            self.assertIs(res_pc["valid"], False)
+            self.assertEqual(res_pc["checks"]["schema_and_fail_closed"], abv.CHECK_FAIL)
+
+            # 4. staffing-envelope parameters.max_grid_cells = 512.0 & max_scenario_cells = 4096.0
+            for field in ("max_grid_cells", "max_scenario_cells"):
+                with self.subTest(field=field):
+                    env = copy.deepcopy(reports["staffing_envelope"])
+                    env["parameters"][field] = float(env["parameters"][field])
+                    res_e = abv.verify_bundle(
+                        artifact_paths=[_write_json(tmp / f"spoof-{field}.json", env)],
+                        repo_root=ROOT,
+                    )
+                    self.assertIs(res_e["valid"], False)
+                    self.assertEqual(res_e["checks"]["schema_and_fail_closed"], abv.CHECK_FAIL)
+
+    def test_i2_hygiene_and_replay_tristate_when_artifacts_fail_io(self):
+        with tempfile.TemporaryDirectory() as directory:
+            tmp = Path(directory).resolve()
+            bundle = _generate_seven_schema_bundle(tmp)
+            valid_art = bundle["artifacts"]["review_decision"]
+
+            # 1. [symlink_artifact] with valid --handoffs -> hygiene_and_privacy NOT pass, replay NOT fail.
+            sym = tmp / "sym.json"
+            os.symlink(valid_art, sym)
+            res_sym = abv.verify_bundle(
+                artifact_paths=[sym],
+                handoffs_path=bundle["handoffs_path"],
+                replay=True,
+                repo_root=ROOT,
+            )
+            self.assertIs(res_sym["valid"], False)
+            self.assertIs(res_sym["unsafe_io"], True)
+            self.assertEqual(res_sym["checks"]["hygiene_and_privacy"], abv.CHECK_NOT_EVALUATED)
+            self.assertEqual(res_sym["checks"]["deterministic_replay"], abv.CHECK_NOT_EVALUATED)
+
+            # 2. [valid_artifact, missing_artifact] -> hygiene_and_privacy NOT pass (subset scanned).
+            res_sub = abv.verify_bundle(
+                artifact_paths=[valid_art, tmp / "does-not-exist.json"],
+                repo_root=ROOT,
+            )
+            self.assertIs(res_sub["valid"], False)
+            self.assertIs(res_sub["unsafe_io"], True)
+            self.assertEqual(res_sub["checks"]["hygiene_and_privacy"], abv.CHECK_NOT_EVALUATED)
+
+    def test_i3_review_decision_unknown_keys_and_strict_audit_consistency_non_replay(self):
+        with tempfile.TemporaryDirectory() as directory:
+            tmp = Path(directory).resolve()
+            bundle = _generate_seven_schema_bundle(tmp)
+            reports = bundle["reports"]
+
+            # 1. Injected fail-closed/unknown fields on review-decision/1 rejected without replay.
+            for patch in (
+                {"controls_flight": True},
+                {"authorizes": ["flight"]},
+                {"bg_gates_status": "BG-001..015 RESOLVED"},
+            ):
+                rd = copy.deepcopy(reports["review_decision"])
+                rd.update(patch)
+                res_rd = abv.verify_bundle(
+                    artifact_paths=[_write_json(tmp / f"rd-extra-{list(patch)[0]}.json", rd)],
+                    repo_root=ROOT,
+                )
+                self.assertIs(res_rd["valid"], False)
+                self.assertEqual(res_rd["checks"]["schema_and_fail_closed"], abv.CHECK_FAIL)
+
+            # 2. Duplicate job_id in strict-audit/1 rejected without replay.
+            sa_dup = copy.deepcopy(reports["strict_audit"])
+            sa_dup["audits"][0]["jobs"].append(copy.deepcopy(sa_dup["audits"][0]["jobs"][0]))
+            sa_dup["audits"][0]["job_count"] += 1
+            st0 = sa_dup["audits"][0]["jobs"][0]["status"]
+            sa_dup["audits"][0]["summary"][st0] += 1
+            res_dup = abv.verify_bundle(
+                artifact_paths=[_write_json(tmp / "sa-dup-job.json", sa_dup)], repo_root=ROOT
+            )
+            self.assertIs(res_dup["valid"], False)
+            self.assertEqual(res_dup["checks"]["internal_conservation"], abv.CHECK_FAIL)
+
+            # 3. Inconsistent status vs evidence_recorded/completed_minute in strict-audit/1 rejected without replay.
+            mutated_unconfirmed = False
+            sa_inc = copy.deepcopy(reports["strict_audit"])
+            for aud in sa_inc["audits"]:
+                for j in aud["jobs"]:
+                    if j["status"] == "unconfirmed":
+                        j["evidence_recorded"] = True
+                        mutated_unconfirmed = True
+                        break
+                if mutated_unconfirmed:
+                    break
+            self.assertTrue(mutated_unconfirmed, "expected an unconfirmed job to mutate")
+            res_inc = abv.verify_bundle(
+                artifact_paths=[_write_json(tmp / "sa-inconsistent.json", sa_inc)], repo_root=ROOT
+            )
+            self.assertIs(res_inc["valid"], False)
+            self.assertEqual(res_inc["checks"]["internal_conservation"], abv.CHECK_FAIL)
+
+            # Also check confirmed_on_time with evidence_recorded=False.
+            mutated_conf = False
+            sa_conf = copy.deepcopy(reports["strict_audit"])
+            for aud in sa_conf["audits"]:
+                for j in aud["jobs"]:
+                    if j["status"] == "confirmed_on_time":
+                        j["evidence_recorded"] = False
+                        mutated_conf = True
+                        break
+                if mutated_conf:
+                    break
+            self.assertTrue(mutated_conf, "expected a confirmed_on_time job to mutate")
+            res_conf = abv.verify_bundle(
+                artifact_paths=[_write_json(tmp / "sa-conf-inc.json", sa_conf)], repo_root=ROOT
+            )
+            self.assertIs(res_conf["valid"], False)
+            self.assertEqual(res_conf["checks"]["internal_conservation"], abv.CHECK_FAIL)
+
+    def test_m1_m2_m3_url_schemes_envelope_cell_duplicate_scenario_and_seven_pins(self):
+        with tempfile.TemporaryDirectory() as directory:
+            tmp = Path(directory).resolve()
+            bundle = _generate_seven_schema_bundle(tmp)
+            reports = bundle["reports"]
+            valid_art = bundle["artifacts"]["review_decision"]
+
+            # M1: ftp:// and wss:// URLs in Explorer HTML rejected.
+            base_html = (ROOT / "docs" / "index.html").read_text(encoding="utf-8")
+            for scheme_url in ("ftp://evil.example/data", "wss://evil.example/stream"):
+                with self.subTest(url=scheme_url):
+                    bad_html = tmp / f"bad-{scheme_url.split(':')[0]}.html"
+                    bad_html.write_text(base_html + f"<!-- {scheme_url} -->", encoding="utf-8")
+                    res = abv.verify_bundle(
+                        artifact_paths=[valid_art], explorer_html_path=bad_html, repo_root=ROOT
+                    )
+                    self.assertIs(res["valid"], False)
+                    self.assertEqual(res["checks"]["explorer_html"], abv.CHECK_FAIL)
+
+            # M2a: duplicate scenario IDs in queue-lifecycle/1 rejected without replay.
+            ql_dup_sc = copy.deepcopy(reports["queue_lifecycle"])
+            ql_dup_sc["scenarios"].append(copy.deepcopy(ql_dup_sc["scenarios"][0]))
+            res_ql_dup = abv.verify_bundle(
+                artifact_paths=[_write_json(tmp / "ql-dup-sc.json", ql_dup_sc)], repo_root=ROOT
+            )
+            self.assertIs(res_ql_dup["valid"], False)
+            self.assertEqual(res_ql_dup["checks"]["internal_conservation"], abv.CHECK_FAIL)
+
+            # M2b: staffing-envelope cell invalid policy, triage-minute mismatch, and wait/carryover mismatch.
+            env_pol = copy.deepcopy(reports["staffing_envelope"])
+            env_pol["document"]["cells"][0]["policy"] = "bogus_policy"
+            res_ep = abv.verify_bundle(
+                artifact_paths=[_write_json(tmp / "env-bad-pol.json", env_pol)], repo_root=ROOT
+            )
+            self.assertIs(res_ep["valid"], False)
+            self.assertEqual(res_ep["checks"]["schema_and_fail_closed"], abv.CHECK_FAIL)
+
+            env_tm = copy.deepcopy(reports["staffing_envelope"])
+            env_tm["document"]["cells"][0]["total_triage_minutes"] = 1
+            res_etm = abv.verify_bundle(
+                artifact_paths=[_write_json(tmp / "env-bad-tm.json", env_tm)], repo_root=ROOT
+            )
+            self.assertIs(res_etm["valid"], False)
+            self.assertEqual(res_etm["checks"]["internal_conservation"], abv.CHECK_FAIL)
+
+            env_mw = copy.deepcopy(reports["staffing_envelope"])
+            # Flip max_triage_wait_minutes on a cell with untriaged_persistent_count > 0 or == 0.
+            cell0 = env_mw["document"]["cells"][0]
+            if cell0["untriaged_persistent_count"] > 0:
+                cell0["max_triage_wait_minutes"] = 5
+            else:
+                cell0["max_triage_wait_minutes"] = None
+                cell0["sla_satisfied"] = False
+            res_emw = abv.verify_bundle(
+                artifact_paths=[_write_json(tmp / "env-bad-mw.json", env_mw)], repo_root=ROOT
+            )
+            self.assertIs(res_emw["valid"], False)
+            self.assertEqual(res_emw["checks"]["internal_conservation"], abv.CHECK_FAIL)
+
+            # M2c: local-inspector-receipt/1 with compare_from_minute > as_of_minute must not pass replay_ready.
+            ins_rev = copy.deepcopy(reports["local_inspector"])
+            ins_rev["compare_from_minute"] = 55
+            ins_rev["as_of_minute"] = 46
+            p_ins_rev = _write_json(tmp / "ins-rev.json", ins_rev)
+            with mock.patch(
+                "queue_lifecycle.analyze_scenario",
+                side_effect=AssertionError("must not replay when compare_from > as_of"),
+            ):
+                res_ir = abv.verify_bundle(
+                    artifact_paths=[p_ins_rev],
+                    handoffs_path=bundle["handoffs_path"],
+                    replay=True,
+                    repo_root=ROOT,
+                )
+            self.assertIs(res_ir["valid"], False)
+            self.assertEqual(res_ir["checks"]["internal_conservation"], abv.CHECK_FAIL)
+
+            # M3: PINNED_CHECK_FILES includes all 7 pins (including strict_inputs.py).
+            pin_names = [row[0] for row in abv.PINNED_CHECK_FILES]
+            self.assertEqual(len(pin_names), 7)
+            self.assertIn("strict_inputs.py", pin_names)
+
+
 if __name__ == "__main__":
     unittest.main()
