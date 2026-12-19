@@ -12,10 +12,14 @@ import tempfile
 import unittest
 from unittest import mock
 
+import artifact_bundle_verify as abv
 import audit
 import build_explorer as be
 import cli_hygiene
 import queue_lifecycle as ql
+import review_decision
+import review_triage
+import staffing_envelope
 import strict_inputs
 
 
@@ -1443,10 +1447,12 @@ class ExplorerTests(unittest.TestCase):
 
     def test_explorer_v5_section_11_markers_and_version(self):
         html = INDEX_HTML.read_text(encoding="utf-8")
-        self.assertIn("Offline Audit Explorer (v5)", html)
-        self.assertIn("Explorer v5 \u2014 Generated deterministically", html)
+        self.assertIn("Offline Audit Explorer (v6)", html)
+        self.assertIn("Explorer v6 \u2014 Generated deterministically", html)
         self.assertNotIn("Explorer (v4)", html)
         self.assertNotIn("Explorer v4 \u2014", html)
+        self.assertNotIn("Explorer (v5)", html)
+        self.assertNotIn("Explorer v5 \u2014", html)
         self.assertIn('<a href="#staffing">11. Staffing Envelope', html)
         for marker in (
             '<section id="staffing" class="card" aria-labelledby="h-staffing">',
@@ -2003,6 +2009,699 @@ class ExplorerTests(unittest.TestCase):
             with self.subTest(js_special_idx=idx, item=item):
                 self.assertEqual(item["got"], item["want"])
                 self.assertIs(type(item["got"]), type(item["want"]))
+
+    def test_explorer_v6_section_10_markers_and_version(self):
+        html = INDEX_HTML.read_text(encoding="utf-8")
+        html_bytes = html.encode("utf-8")
+        self.assertLess(len(html_bytes), be.MAX_HTML_BYTES)
+        self.assertLess(len(html_bytes), 600_000)
+        self.assertIn("Offline Audit Explorer (v6)", html)
+        self.assertIn("Explorer v6 \u2014 Generated deterministically", html)
+        self.assertNotIn("Explorer (v5)", html)
+        self.assertNotIn("Explorer v5 \u2014", html)
+        self.assertIsNone(cli_hygiene.find_host_path_leak(html))
+        for bad_dom in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write"):
+            self.assertNotIn(bad_dom, html)
+        for marker in (
+            'id="inspector"',
+            'id="inspector-file"',
+            'accept=".json,application/json" multiple',
+            'id="inspector-template"',
+            'id="inspector-json"',
+            'id="inspectorValidateBtn"',
+            'id="inspectorClearBtn"',
+            'id="inspectorStatusBadge"',
+            'id="inspectorSchemaBadge"',
+            'id="inspectorBytes"',
+            'id="inspectorSha256"',
+            'id="inspectorErrorBox"',
+            'id="inspectorBundlePanel"',
+            'id="inspectorChecksGrid"',
+            'id="inspectorLineageBanner"',
+            'id="inspectorBundleTray"',
+            'id="inspectorReportDetail"',
+            'id="inspectorReplayHint"',
+            'id="inspectorResults"',
+            'id="inspectorScenarioSelect"',
+            'id="inspectorCompareSlider"',
+            'id="inspectorAsOfSlider"',
+            'id="inspectorSteadyBtn"',
+            'id="inspectorKpis"',
+            'id="inspectorQueueCurrent"',
+            'id="inspectorQueueEntered"',
+            'id="inspectorQueueCleared"',
+            'id="inspectorQueueStill"',
+            'id="inspectorDepthSvgFrame"',
+            'id="inspectorDwellBody"',
+            'id="inspectorIssuesBody"',
+            'id="inspectorReceiptPre"',
+            'id="inspectorCopyBtn"',
+        ):
+            with self.subTest(marker=marker):
+                self.assertIn(marker, html)
+        engine_js = _extract_audit_engine_js(html)
+        for symbol in (
+            "REPORT_MAX_ARTIFACT_BYTES",
+            "REPORT_MAX_ARTIFACTS",
+            "REPORT_SUPPORTED_SCHEMAS",
+            "function verifyReportBundle(",
+            "function verifyReportArtifactBytes(",
+            "function buildLocalInspectorReceipt(",
+        ):
+            with self.subTest(symbol=symbol):
+                self.assertIn(symbol, engine_js)
+
+    def _run_node_verify_bundles(self, engine_js: str, batch: list[dict]) -> list[dict]:
+        js_harness = (
+            engine_js
+            + "\nconst batch = JSON.parse(require('fs').readFileSync(0, 'utf8'));\n"
+            + "const results = batch.map(c => {\n"
+            + "  const items = c.items.map(it => ({ name: it.name, bytes: Uint8Array.from(Buffer.from(it.b64, 'base64')) }));\n"
+            + "  const res = verifyReportBundle(items, c.options || {});\n"
+            + "  const single = items.length === 1 ? verifyReportArtifactBytes(items[0].bytes, items[0].name) : null;\n"
+            + "  return {\n"
+            + "    label: c.label,\n"
+            + "    valid: res.valid,\n"
+            + "    unsafe_io: res.unsafe_io,\n"
+            + "    usage_error: Boolean(res.usage_error),\n"
+            + "    checks: res.checks,\n"
+            + "    artifacts: res.artifacts.map(a => ({ index: a.index, name: a.name, bytes: a.bytes, sha256: a.sha256, schema: a.schema, valid: a.valid })),\n"
+            + "    lineage: {\n"
+            + "      primary_handoffs_sha256: res.lineage.primary_handoffs_sha256,\n"
+            + "      primary_handoffs_bytes: typeof res.lineage.primary_handoffs_bytes === 'bigint' ? res.lineage.primary_handoffs_bytes.toString() : res.lineage.primary_handoffs_bytes,\n"
+            + "      baseline_sha256: res.lineage.baseline_sha256,\n"
+            + "      candidate_sha256: res.lineage.candidate_sha256,\n"
+            + "      single_source_artifact_count: res.lineage.single_source_artifact_count,\n"
+            + "      compare_artifact_count: res.lineage.compare_artifact_count,\n"
+            + "      comparison_links_len: res.lineage.comparison_links.length\n"
+            + "    },\n"
+            + "    single_valid: single ? single.valid : null,\n"
+            + "    single_unsafe_io: single ? single.unsafe_io : null,\n"
+            + "    errors: res.errors\n"
+            + "  };\n"
+            + "});\n"
+            + "process.stdout.write(JSON.stringify(results));\n"
+        )
+        proc = subprocess.run(
+            ["node", "-e", js_harness],
+            input=json.dumps(batch),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        return json.loads(proc.stdout)
+
+    def _build_all_7_reports(self, handoffs_path: Path, candidate_path: Path) -> dict[str, dict]:
+        raw_h = handoffs_path.read_bytes()
+        doc_h = json.loads(raw_h.decode("utf-8"))
+        sha_h = hashlib.sha256(raw_h).hexdigest()
+        raw_c = candidate_path.read_bytes()
+        doc_c = json.loads(raw_c.decode("utf-8"))
+        sha_c = hashlib.sha256(raw_c).hexdigest()
+
+        ql_sha = hashlib.sha256((ROOT / "queue_lifecycle.py").read_bytes()).hexdigest()
+        audits_as_of = audit.audit_document(doc_h, as_of=50)
+        for sc, cur in zip(doc_h["scenarios"], audits_as_of):
+            ear_q = audit.audit(sc, as_of=45)["review_queue"]
+            cur["review_queue_changes"] = audit.review_queue_changes(ear_q, cur["review_queue"])
+        strict_audit_as_of = {
+            "schema": ql.STRICT_AUDIT_SCHEMA,
+            "data_kind": "synthetic",
+            "audit_module_ref": "audit.py",
+            "as_of_minute": 50,
+            "compare_from_minute": 45,
+            "input": {"name": "handoffs.json", "sha256": sha_h, "bytes": len(raw_h)},
+            "generator": {"name": "queue_lifecycle.py", "version": ql.GENERATOR_VERSION, "sha256": ql_sha},
+            "audits": audits_as_of,
+            "authorizes": [],
+            "bg_gates_status": "BG-001..015 UNRESOLVED",
+            **cli_hygiene.FAIL_CLOSED_FLAGS,
+        }
+        strict_audit_full = {
+            "schema": ql.STRICT_AUDIT_SCHEMA,
+            "data_kind": "synthetic",
+            "audit_module_ref": "audit.py",
+            "input": {"name": "handoffs.json", "sha256": sha_h, "bytes": len(raw_h)},
+            "generator": {"name": "queue_lifecycle.py", "version": ql.GENERATOR_VERSION, "sha256": ql_sha},
+            "audits": audit.audit_document(doc_h),
+            "authorizes": [],
+            "bg_gates_status": "BG-001..015 UNRESOLVED",
+            **cli_hygiene.FAIL_CLOSED_FLAGS,
+        }
+        q_life_default = ql.analyze_document(
+            doc_h, input_name="handoffs.json", input_sha256=sha_h, input_bytes=len(raw_h),
+            horizon=None, include_latency_sweep=True,
+        )
+        q_life_explicit = ql.analyze_document(
+            doc_h, input_name="handoffs.json", input_sha256=sha_h, input_bytes=len(raw_h),
+            horizon=50, include_latency_sweep=True,
+        )
+        q_life_no_sweep = ql.analyze_document(
+            doc_h, input_name="handoffs.json", input_sha256=sha_h, input_bytes=len(raw_h),
+            horizon=None, include_latency_sweep=False,
+        )
+        rev_dec = review_decision.build_review_decision(
+            doc_h, queue_sha256=sha_h, job_id="parcel-02", decision="acknowledged_in_simulation", as_of=50
+        )
+        rev_triage = review_triage.simulate_review_triage(
+            doc_h, shifts=[("s1", 45, 55)], review_minutes_per_item=5, policy="audit_queue_order",
+            include_policy_comparison=True, input_name="handoffs.json", input_sha256=sha_h, input_bytes=len(raw_h),
+        )
+        rev_triage_no_cmp = review_triage.simulate_review_triage(
+            doc_h, shifts=[("s1", 45, 55)], review_minutes_per_item=5, policy="irreversible_first",
+            include_policy_comparison=False, input_name="handoffs.json", input_sha256=sha_h, input_bytes=len(raw_h),
+        )
+        life_cmp = review_triage.compare_handoff_documents(
+            doc_h, doc_c, baseline_name="handoffs.json", candidate_name="handoffs-with-dependencies.json",
+            baseline_sha256=sha_h, candidate_sha256=sha_c, baseline_bytes=len(raw_h), candidate_bytes=len(raw_c),
+        )
+        staff_env = staffing_envelope.sweep_document(
+            doc_h, shift_starts=(46, 58), shift_durations=(20,), review_minutes=(5,),
+            receipt_deltas=(0, 10), sla_max_wait=35, policies=("audit_queue_order", "irreversible_first"),
+            input_name="handoffs.json", input_sha256=sha_h, input_bytes=len(raw_h),
+        )
+        staff_env_no_sla = staffing_envelope.sweep_document(
+            doc_h, shift_starts=(46,), shift_durations=(20,), review_minutes=(5,),
+            receipt_deltas=(0,), sla_max_wait=None, policies=("audit_queue_order",),
+            input_name="handoffs.json", input_sha256=sha_h, input_bytes=len(raw_h),
+        )
+        sc0 = doc_h["scenarios"][0]
+        sc0_steady = ql.compute_scenario_steady_state_minute(sc0)
+        sc0_life = ql.analyze_scenario(sc0, horizon=sc0_steady, _include_transitions=False, _include_transitive_dag=False)
+        cur0 = audit.audit(sc0, as_of=50)
+        ear0 = audit.audit(sc0, as_of=45)
+        receipt_7flag = {
+            "schema": abv.SCHEMA_LOCAL_INSPECTOR_RECEIPT,
+            "source_name": "handoffs.json",
+            "input_bytes": len(raw_h),
+            "input_sha256": sha_h,
+            "scenario": sc0["id"],
+            "as_of_minute": 50,
+            "compare_from_minute": 45,
+            "steady_state_minute": sc0_steady,
+            "max_queue_depth": sc0_life["summary"]["peak_review_queue_depth"],
+            "total_queue_job_minutes": sc0_life["summary"]["total_queue_job_minutes"],
+            "review_queue": list(cur0["review_queue"]),
+            "review_queue_changes": audit.review_queue_changes(ear0["review_queue"], cur0["review_queue"]),
+            "dependency_issues": list(cur0.get("dependency_issues", [])),
+            "synthetic": True,
+            "controls_flight": False,
+            "controls_robot": False,
+            "physical_operation_authorized": False,
+            "resolves_human_gate": False,
+            "human_review_still_required": True,
+            "software_auto_clears_unconfirmed_or_overdue": False,
+            "bg_gates_status": "BG-001..015 UNRESOLVED",
+            "authorizes": [],
+        }
+        receipt_9flag = {
+            **receipt_7flag,
+            "construction_authorized": False,
+            "site_approved": False,
+        }
+        return {
+            "strict_audit_as_of": strict_audit_as_of,
+            "strict_audit_full": strict_audit_full,
+            "queue_lifecycle_default": q_life_default,
+            "queue_lifecycle_explicit": q_life_explicit,
+            "queue_lifecycle_no_sweep": q_life_no_sweep,
+            "review_decision": rev_dec,
+            "review_triage": rev_triage,
+            "review_triage_no_cmp": rev_triage_no_cmp,
+            "lifecycle_comparison": life_cmp,
+            "staffing_envelope": staff_env,
+            "staffing_envelope_no_sla": staff_env_no_sla,
+            "receipt_7flag": receipt_7flag,
+            "receipt_9flag": receipt_9flag,
+        }
+
+    @unittest.skipUnless(shutil.which("node"), "node not available for Explorer v6 7-schema parity")
+    def test_explorer_v6_js_7schema_valid_bundle_matches_python_oracle(self):
+        import base64
+
+        html = INDEX_HTML.read_text(encoding="utf-8")
+        engine_js = _extract_audit_engine_js(html)
+        handoffs_path = ROOT / "handoffs.json"
+        cand_path = ROOT / "handoffs-with-dependencies.json"
+        reports = self._build_all_7_reports(handoffs_path, cand_path)
+        raw_h = handoffs_path.read_bytes()
+        raw_c = cand_path.read_bytes()
+        sha_h = hashlib.sha256(raw_h).hexdigest()
+        sha_c = hashlib.sha256(raw_c).hexdigest()
+
+        # Also test empty-handoffs queue-lifecycle/1 (max_delay_minutes=None).
+        empty_doc = {
+            "schema": audit.SCHEMA_ID,
+            "scenarios": [{"id": "s-empty", "jobs": [{"id": "j1", "ready_minute": 5, "due_minute": 10}], "handoffs": []}],
+        }
+        empty_raw = cli_hygiene.canonical_json_bytes(empty_doc)
+        empty_sha = hashlib.sha256(empty_raw).hexdigest()
+        empty_ql = ql.analyze_document(
+            empty_doc, input_name="empty-handoffs.json", input_sha256=empty_sha, input_bytes=len(empty_raw),
+            horizon=None, include_latency_sweep=True,
+        )
+        self.assertIsNone(empty_ql["scenarios"][0]["summary"]["max_delay_minutes"])
+
+        check_keys = (
+            "strict_json",
+            "schema_and_fail_closed",
+            "hygiene_and_privacy",
+            "internal_conservation",
+            "lineage_consistency",
+        )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            written: dict[str, tuple[Path, bytes]] = {}
+            for name, obj in reports.items():
+                raw = cli_hygiene.canonical_json_bytes(obj)
+                p = tmp / f"{name}.json"
+                p.write_bytes(raw)
+                written[name] = (p, raw)
+            empty_ql_raw = cli_hygiene.canonical_json_bytes(empty_ql)
+            empty_ql_path = tmp / "empty_ql.json"
+            empty_ql_path.write_bytes(empty_ql_raw)
+            empty_h_path = tmp / "empty_h.json"
+            empty_h_path.write_bytes(empty_raw)
+
+            all_13_keys = list(reports.keys())
+            py_full = abv.verify_bundle(
+                artifact_paths=[written[k][0] for k in all_13_keys],
+                handoffs_path=handoffs_path,
+                baseline_path=handoffs_path,
+                candidate_path=cand_path,
+                replay=False,
+            )
+            self.assertTrue(py_full["valid"], py_full["errors"])
+
+            py_empty = abv.verify_bundle(
+                artifact_paths=[empty_ql_path],
+                handoffs_path=empty_h_path,
+                replay=False,
+            )
+            self.assertTrue(py_empty["valid"], py_empty["errors"])
+
+            batch = [
+                {
+                    "label": "full_13_artifact_7schema_bundle",
+                    "items": [
+                        {"name": f"{k}.json", "b64": base64.b64encode(written[k][1]).decode("ascii")}
+                        for k in all_13_keys
+                    ],
+                    "options": {
+                        "handoffsSha256": sha_h,
+                        "handoffsBytes": len(raw_h),
+                        "baselineSha256": sha_h,
+                        "baselineBytes": len(raw_h),
+                        "candidateSha256": sha_c,
+                        "candidateBytes": len(raw_c),
+                    },
+                },
+                {
+                    "label": "empty_handoffs_nullable_max_delay",
+                    "items": [{"name": "empty_ql.json", "b64": base64.b64encode(empty_ql_raw).decode("ascii")}],
+                    "options": {"handoffsSha256": empty_sha, "handoffsBytes": len(empty_raw)},
+                },
+            ]
+            # Also verify every one of the 13 individual artifacts standalone.
+            py_singles: dict[str, dict] = {}
+            for k in all_13_keys:
+                py_singles[k] = abv.verify_bundle(artifact_paths=[written[k][0]], replay=False)
+                self.assertTrue(py_singles[k]["valid"], py_singles[k]["errors"])
+                batch.append({
+                    "label": f"single_{k}",
+                    "items": [{"name": f"{k}.json", "b64": base64.b64encode(written[k][1]).decode("ascii")}],
+                    "options": {},
+                })
+
+            js_results = self._run_node_verify_bundles(engine_js, batch)
+            py_by_label = {
+                "full_13_artifact_7schema_bundle": py_full,
+                "empty_handoffs_nullable_max_delay": py_empty,
+                **{f"single_{k}": py_singles[k] for k in all_13_keys},
+            }
+            for js_res in js_results:
+                lbl = js_res["label"]
+                py_res = py_by_label[lbl]
+                with self.subTest(case=lbl):
+                    self.assertEqual(js_res["valid"], py_res["valid"], js_res["errors"])
+                    self.assertEqual(js_res["unsafe_io"], py_res["unsafe_io"])
+                    for ck in check_keys:
+                        self.assertEqual(js_res["checks"][ck], py_res["checks"][ck], f"{lbl}/{ck}")
+                    self.assertEqual(len(js_res["artifacts"]), len(py_res["artifacts"]))
+                    for ja, pa in zip(js_res["artifacts"], py_res["artifacts"]):
+                        self.assertEqual(ja["index"], pa["index"])
+                        self.assertEqual(ja["name"], pa["name"])
+                        self.assertEqual(ja["schema"], pa["schema"])
+                        self.assertEqual(ja["sha256"], pa["sha256"])
+                        self.assertEqual(ja["bytes"], pa["bytes"])
+                        self.assertEqual(ja["valid"], pa["valid"])
+                    for lk in (
+                        "primary_handoffs_sha256",
+                        "primary_handoffs_bytes",
+                        "baseline_sha256",
+                        "candidate_sha256",
+                        "single_source_artifact_count",
+                        "compare_artifact_count",
+                    ):
+                        self.assertEqual(js_res["lineage"][lk], py_res["lineage"][lk], f"{lbl}/lineage/{lk}")
+                    if len(js_res["artifacts"]) == 1 and not batch[js_results.index(js_res)]["options"]:
+                        self.assertEqual(js_res["single_valid"], py_res["valid"])
+                        self.assertEqual(js_res["single_unsafe_io"], py_res["unsafe_io"])
+
+    @unittest.skipUnless(shutil.which("node"), "node not available for Explorer v6 adversarial parity")
+    def test_explorer_v6_js_adversarial_parity_against_python_oracle(self):
+        import base64
+        import copy
+
+        html = INDEX_HTML.read_text(encoding="utf-8")
+        engine_js = _extract_audit_engine_js(html)
+        handoffs_path = ROOT / "handoffs.json"
+        cand_path = ROOT / "handoffs-with-dependencies.json"
+        delayed_path = ROOT / "handoffs-with-delayed-evidence.json"
+        reports = self._build_all_7_reports(handoffs_path, cand_path)
+        raw_d = delayed_path.read_bytes()
+        doc_d = json.loads(raw_d.decode("utf-8"))
+        sha_d = hashlib.sha256(raw_d).hexdigest()
+        other_ql = ql.analyze_document(
+            doc_d, input_name="handoffs-with-delayed-evidence.json", input_sha256=sha_d, input_bytes=len(raw_d)
+        )
+
+        def to_bytes(obj: dict) -> bytes:
+            return cli_hygiene.canonical_json_bytes(obj)
+
+        cases: list[tuple[str, list[tuple[str, bytes]]]] = []
+
+        # 1-4: strict-audit/1 adversarial
+        c = copy.deepcopy(reports["strict_audit_as_of"])
+        c["audits"][0]["summary"]["overdue"] += 1
+        cases.append(("sa_tampered_summary", [("sa.json", to_bytes(c))]))
+
+        c = copy.deepcopy(reports["strict_audit_as_of"])
+        c["audits"][0]["jobs"][0]["evidence_recorded"] = False
+        cases.append(("sa_status_evidence_mismatch", [("sa.json", to_bytes(c))]))
+
+        c = copy.deepcopy(reports["strict_audit_as_of"])
+        c["audits"][0]["jobs"].append(copy.deepcopy(c["audits"][0]["jobs"][0]))
+        c["audits"][0]["job_count"] += 1
+        cases.append(("sa_duplicate_job", [("sa.json", to_bytes(c))]))
+
+        c = copy.deepcopy(reports["strict_audit_as_of"])
+        c["compare_from_minute"] = 55
+        cases.append(("sa_cmp_gt_as_of", [("sa.json", to_bytes(c))]))
+
+        # 5-10: queue-lifecycle/1 adversarial
+        c = copy.deepcopy(reports["queue_lifecycle_default"])
+        c["scenarios"][0]["job_lifecycles"][0]["queued_minutes"] += 1
+        cases.append(("ql_tampered_conservation", [("ql.json", to_bytes(c))]))
+
+        c = copy.deepcopy(reports["queue_lifecycle_default"])
+        del c["receipt_latency_sweep"]
+        cases.append(("ql_omitted_sweep_key", [("ql.json", to_bytes(c))]))
+
+        c = copy.deepcopy(reports["queue_lifecycle_default"])
+        del c["scenarios"][0]["summary"]["max_delay_minutes"]
+        cases.append(("ql_omitted_max_delay", [("ql.json", to_bytes(c))]))
+
+        c = copy.deepcopy(reports["queue_lifecycle_default"])
+        c["horizon_minute"] = float(c["horizon_minute"])
+        cases.append(("ql_float_spoof_horizon", [("ql.json", to_bytes(c))]))
+
+        c = copy.deepcopy(reports["queue_lifecycle_default"])
+        c["scenarios"][0]["summary"]["unconfirmed_or_missing_jobs_auto_cleared"] = 1
+        cases.append(("ql_auto_cleared_nonzero", [("ql.json", to_bytes(c))]))
+
+        c = copy.deepcopy(reports["queue_lifecycle_default"])
+        if len(c["receipt_latency_sweep"]["rows"]) >= 2:
+            c["receipt_latency_sweep"]["rows"][1]["total_queue_job_minutes"] = 0
+        cases.append(("ql_nonmonotonic_sweep", [("ql.json", to_bytes(c))]))
+
+        # 11-15: review-decision/1 adversarial
+        c = copy.deepcopy(reports["review_decision"])
+        del c["evidence_recorded"]
+        cases.append(("rd_omitted_evidence_recorded", [("rd.json", to_bytes(c))]))
+
+        c = copy.deepcopy(reports["review_decision"])
+        c["injected_extra"] = True
+        cases.append(("rd_unknown_key", [("rd.json", to_bytes(c))]))
+
+        c = copy.deepcopy(reports["review_decision"])
+        c["as_of_minute"] = True
+        cases.append(("rd_bool_spoof_as_of", [("rd.json", to_bytes(c))]))
+
+        c = copy.deepcopy(reports["review_decision"])
+        c["decision"] = []
+        cases.append(("rd_unhashable_decision", [("rd.json", to_bytes(c))]))
+
+        c = copy.deepcopy(reports["review_decision"])
+        c["status"] = "overdue"
+        c["evidence_recorded"] = None
+        c["in_review_queue"] = False
+        cases.append(("rd_overdue_not_in_queue", [("rd.json", to_bytes(c))]))
+
+        # 16-21: review-triage/1 adversarial
+        c = copy.deepcopy(reports["review_triage"])
+        del c["policy_comparison"]
+        cases.append(("rt_omitted_policy_comparison", [("rt.json", to_bytes(c))]))
+
+        c = copy.deepcopy(reports["review_triage"])
+        c["summary"]["ever_queued_job_count"] += 1
+        cases.append(("rt_tampered_4way_conservation", [("rt.json", to_bytes(c))]))
+
+        c = copy.deepcopy(reports["review_triage"])
+        c["parameters"]["shifts"] = [
+            {"label": "s1", "start_minute": 45, "end_minute": 55, "duration_minutes": 10, "shift_index": 0},
+            {"label": "s2", "start_minute": 50, "end_minute": 60, "duration_minutes": 10, "shift_index": 1},
+        ]
+        cases.append(("rt_overlapping_shifts", [("rt.json", to_bytes(c))]))
+
+        c = copy.deepcopy(reports["review_triage"])
+        c["parameters"]["shifts"] = [
+            {"label": "s2", "start_minute": 60, "end_minute": 70, "duration_minutes": 10, "shift_index": 0},
+            {"label": "s1", "start_minute": 45, "end_minute": 55, "duration_minutes": 10, "shift_index": 1},
+        ]
+        cases.append(("rt_unsorted_shifts", [("rt.json", to_bytes(c))]))
+
+        c = copy.deepcopy(reports["review_triage"])
+        c["parameters"]["policy"] = {}
+        cases.append(("rt_unhashable_policy", [("rt.json", to_bytes(c))]))
+
+        c = copy.deepcopy(reports["review_triage"])
+        c["parameters"]["review_minutes_per_item"] = 5.0
+        cases.append(("rt_float_spoof_rate", [("rt.json", to_bytes(c))]))
+
+        # 22-24: lifecycle-comparison/1 adversarial
+        c = copy.deepcopy(reports["lifecycle_comparison"])
+        c["document_deltas"]["deltas"]["total_queue_job_minutes"] += 3
+        cases.append(("lc_tampered_delta", [("lc.json", to_bytes(c))]))
+
+        c = copy.deepcopy(reports["lifecycle_comparison"])
+        c["changed_job_count"] += 1
+        cases.append(("lc_tampered_changed_count", [("lc.json", to_bytes(c))]))
+
+        cases.append((
+            "lc_unlinked_to_primary_handoffs",
+            [("other_ql.json", to_bytes(other_ql)), ("lc.json", to_bytes(reports["lifecycle_comparison"]))],
+        ))
+
+        # 25-30: staffing-envelope/1 adversarial
+        c = copy.deepcopy(reports["staffing_envelope"])
+        c["document"]["cells"][0]["sla_satisfied"] = not c["document"]["cells"][0]["sla_satisfied"]
+        cases.append(("se_tampered_sla_satisfied", [("se.json", to_bytes(c))]))
+
+        c = copy.deepcopy(reports["staffing_envelope"])
+        del c["parameters"]["sla_max_wait"]
+        cases.append(("se_omitted_sla_max_wait", [("se.json", to_bytes(c))]))
+
+        c = copy.deepcopy(reports["staffing_envelope"])
+        c["parameters"]["max_grid_cells"] = 512.0
+        cases.append(("se_float_spoof_max_grid", [("se.json", to_bytes(c))]))
+
+        c = copy.deepcopy(reports["staffing_envelope"])
+        c["parameters"]["shift_starts"] = list(range(1, 300))
+        c["parameters"]["shift_durations"] = [1, 2]
+        c["parameters"]["grid_cell_count"] = 299 * 2 * 1 * 2 * 2
+        cases.append(("se_gt_512_grid", [("se.json", to_bytes(c))]))
+
+        c = copy.deepcopy(reports["staffing_envelope"])
+        c["summary"]["audit_py_auto_cleared_total"] = False
+        cases.append(("se_bool_spoof_auto_cleared", [("se.json", to_bytes(c))]))
+
+        c = copy.deepcopy(reports["staffing_envelope"])
+        c["input"]["bytes"] = 10**400
+        c["document"]["cells"][0]["total_jobs"] = 10**400
+        cases.append(("se_huge_bigint_10_400", [("se.json", to_bytes(c))]))
+
+        # 31-34: local-inspector-receipt/1 adversarial
+        c = copy.deepcopy(reports["receipt_9flag"])
+        c["physical_operation_authorized"] = True
+        cases.append(("li_flipped_physical_auth", [("li.json", to_bytes(c))]))
+
+        c = copy.deepcopy(reports["receipt_9flag"])
+        c["construction_authorized"] = True
+        cases.append(("li_flipped_construction_auth", [("li.json", to_bytes(c))]))
+
+        c = copy.deepcopy(reports["receipt_9flag"])
+        c["max_queue_depth"] = 500
+        c["total_queue_job_minutes"] = 1
+        cases.append(("li_tot_lt_max_depth", [("li.json", to_bytes(c))]))
+
+        c = copy.deepcopy(reports["receipt_9flag"])
+        c["source_name"] = "../escape.json"
+        cases.append(("li_dotdot_source_name", [("li.json", to_bytes(c))]))
+
+        # 35: mixed-source lineage
+        cases.append((
+            "mixed_source_sha256",
+            [("ql_a.json", to_bytes(reports["queue_lifecycle_default"])), ("ql_b.json", to_bytes(other_ql))],
+        ))
+
+        # 36-38: forbidden privacy keys (lat, LAT, gpx_path)
+        for p_lbl, p_key in (("priv_lat", "lat"), ("priv_LAT", "LAT"), ("priv_gpx_path", "gpx_path")):
+            c = copy.deepcopy(reports["queue_lifecycle_default"])
+            c["document_summary"][p_key] = 0
+            cases.append((p_lbl, [("priv.json", to_bytes(c))]))
+
+        # 39-41: host-path leaks (/home/alice, C:\Users\First Last, \u002fworkspace)
+        c = copy.deepcopy(reports["receipt_9flag"])
+        c["source_name"] = "/" + "home/alice/handoffs.json"
+        cases.append(("leak_home_alice", [("leak1.json", to_bytes(c))]))
+
+        c = copy.deepcopy(reports["queue_lifecycle_default"])
+        c["notes"] = ["C:\\" + "Users\\First Last\\handoffs.json"]
+        cases.append(("leak_win_users", [("leak2.json", to_bytes(c))]))
+
+        raw_uni = to_bytes(reports["queue_lifecycle_default"]).replace(
+            b'"handoffs.json"', b'"\\u002fwork' + b'space\\u002fhandoffs.json"'
+        )
+        cases.append(("leak_unicode_escaped_ws", [("leak3.json", raw_uni)]))
+
+        # 42-45: strict JSON failures (duplicate key, >4300 int digits, NaN, malformed)
+        cases.append(("json_dup_key", [("dup.json", b'{"schema": "a", "schema": "b"}')]))
+        cases.append(("json_4301_digits", [("big.json", b'{"n": ' + (b"9" * 4301) + b"}")]))
+        cases.append(("json_nan", [("nan.json", b'{"schema": NaN}')]))
+        cases.append(("json_malformed", [("bad.json", b'{"schema":')]))
+
+        # 46: oversized > 4,194,304 bytes
+        cases.append(("oversized_4mb_plus_1", [("huge.json", b" " * (abv.MAX_ARTIFACT_BYTES + 1))]))
+
+        self.assertGreaterEqual(len(cases), 45)
+        check_keys = (
+            "strict_json",
+            "schema_and_fail_closed",
+            "hygiene_and_privacy",
+            "internal_conservation",
+            "lineage_consistency",
+        )
+        py_results: dict[str, dict] = {}
+        node_batch: list[dict] = []
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            for idx, (label, file_specs) in enumerate(cases):
+                case_dir = tmp / f"case_{idx}"
+                case_dir.mkdir()
+                paths: list[Path] = []
+                js_items: list[dict] = []
+                for fname, raw in file_specs:
+                    p = case_dir / fname
+                    p.write_bytes(raw)
+                    paths.append(p)
+                    js_items.append({"name": fname, "b64": base64.b64encode(raw).decode("ascii")})
+                py_res = abv.verify_bundle(artifact_paths=paths, replay=False)
+                self.assertFalse(py_res["valid"], f"Python oracle unexpectedly accepted {label}")
+                py_results[label] = py_res
+                node_batch.append({"label": label, "items": js_items, "options": {}})
+
+            # Also verify >32 bundle files (33 files) fails closed in both Python and JS.
+            one_raw = to_bytes(reports["review_decision"])
+            one_p = tmp / "one_rd.json"
+            one_p.write_bytes(one_raw)
+            with self.assertRaises(abv.UsageError):
+                abv.verify_bundle(artifact_paths=[one_p] * (abv.MAX_ARTIFACTS + 1), replay=False)
+            node_batch.append({
+                "label": "gt_32_bundle_files",
+                "items": [{"name": f"r{i}.json", "b64": base64.b64encode(one_raw).decode("ascii")} for i in range(33)],
+                "options": {},
+            })
+
+        js_results = self._run_node_verify_bundles(engine_js, node_batch)
+        for js_res in js_results:
+            lbl = js_res["label"]
+            if lbl == "gt_32_bundle_files":
+                self.assertFalse(js_res["valid"])
+                self.assertTrue(js_res["usage_error"])
+                continue
+            py_res = py_results[lbl]
+            with self.subTest(adversarial=lbl):
+                self.assertEqual(js_res["valid"], py_res["valid"], lbl)
+                self.assertEqual(js_res["unsafe_io"], py_res["unsafe_io"], lbl)
+                for ck in check_keys:
+                    self.assertEqual(
+                        js_res["checks"][ck],
+                        py_res["checks"][ck],
+                        f"{lbl} check {ck}: js={js_res['checks'][ck]} py={py_res['checks'][ck]} js_errs={js_res['errors']} py_errs={py_res['errors']}",
+                    )
+
+    @unittest.skipUnless(shutil.which("node"), "node not available for 9-flag receipt replay test")
+    def test_explorer_v6_9flag_receipt_roundtrips_python_replay_verifier(self):
+        import base64
+
+        html = INDEX_HTML.read_text(encoding="utf-8")
+        engine_js = _extract_audit_engine_js(html)
+        js_harness = (
+            engine_js
+            + "\nconst req = JSON.parse(require('fs').readFileSync(0, 'utf8'));\n"
+            + "const raw = Uint8Array.from(Buffer.from(req.b64, 'base64'));\n"
+            + "const parsed = parseStrictJsonBytes(raw);\n"
+            + "validateDocument(parsed.value, parsed.floatMarkers);\n"
+            + "const sc = parsed.value.scenarios[0];\n"
+            + "const lc = analyzeLifecycleScenario(sc, null, parsed.floatMarkers, '/scenarios/0');\n"
+            + "const cur = auditScenario(sc, req.as_of);\n"
+            + "const ear = auditScenario(sc, req.compare_from);\n"
+            + "const delta = reviewQueueChanges(ear.review_queue, cur.review_queue);\n"
+            + "const receipt = buildLocalInspectorReceipt(req.source_name, raw.byteLength, sha256Hex(raw), sc.id, lc, req.as_of, req.compare_from, cur, delta);\n"
+            + "process.stdout.write(JSON.stringify(receipt));\n"
+        )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            for rel, cmp_from, as_of in (
+                ("handoffs.json", 45, 50),
+                ("handoffs-with-dependencies.json", 46, 55),
+            ):
+                with self.subTest(fixture=rel):
+                    h_path = ROOT / rel
+                    raw = h_path.read_bytes()
+                    proc = subprocess.run(
+                        ["node", "-e", js_harness],
+                        input=json.dumps({
+                            "source_name": rel,
+                            "b64": base64.b64encode(raw).decode("ascii"),
+                            "compare_from": cmp_from,
+                            "as_of": as_of,
+                        }),
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                    self.assertEqual(proc.returncode, 0, proc.stderr)
+                    receipt = json.loads(proc.stdout)
+                    # Verify all 9 FAIL_CLOSED_FLAGS are present with exact values.
+                    for flag, expected in cli_hygiene.FAIL_CLOSED_FLAGS.items():
+                        self.assertIn(flag, receipt)
+                        self.assertIs(receipt[flag], expected)
+                    self.assertIs(receipt["construction_authorized"], False)
+                    self.assertIs(receipt["site_approved"], False)
+                    receipt_path = tmp / f"receipt_{Path(rel).name}"
+                    receipt_path.write_bytes(cli_hygiene.canonical_json_bytes(receipt))
+                    py_rep = abv.verify_bundle(
+                        artifact_paths=[receipt_path],
+                        handoffs_path=h_path,
+                        replay=True,
+                    )
+                    self.assertTrue(py_rep["valid"], py_rep["errors"])
+                    self.assertEqual(py_rep["checks"]["deterministic_replay"], abv.CHECK_PASS)
+                    for ck in abv.VERIFY_REQUIRED_CHECK_KEYS:
+                        self.assertEqual(py_rep["checks"][ck], abv.CHECK_PASS)
 
 
 if __name__ == "__main__":
