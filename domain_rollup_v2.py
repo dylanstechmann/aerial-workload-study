@@ -12,15 +12,20 @@ This module reads caller-supplied JSON files only. It never resolves a human gat
 never authorizes physical operation, and never pools evidence into confirmations.
 """
 
+from __future__ import annotations
+
 import argparse
 import hashlib
-import json
 import math
 from pathlib import Path
 import re
 
+import cli_hygiene
 from oce_evidence import EVIDENCE_STATUSES, read_json_file
 import safe_outputs
+
+
+REPO_ROOT = Path(__file__).resolve().parent
 
 
 ROLLUP_SCHEMA = "synthetic-aerial-domain-rollup/2"
@@ -1138,16 +1143,21 @@ def build_rollup(receipts):
 
 def _write_new_json_file(path, payload_obj, *, label, maximum):
     """Write deterministic sorted JSON to a new regular non-symlink path only."""
-    encoded = (
-        json.dumps(payload_obj, indent=2, sort_keys=True, allow_nan=False) + "\n"
-    ).encode("utf-8")
+    encoded = cli_hygiene.canonical_json_bytes(payload_obj)
     return safe_outputs.write_exclusive_new_bytes(
         path, encoded, max_bytes=maximum, label=label, fsync=True
     )
 
 
+class _RedactingArgumentParser(argparse.ArgumentParser):
+    """ArgumentParser subclass that strips host paths from CLI error messages."""
+
+    def error(self, message: str) -> None:
+        super().error(cli_hygiene.redact_host_paths(message, REPO_ROOT))
+
+
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = _RedactingArgumentParser(description=__doc__)
     parser.add_argument(
         "--receipt",
         type=Path,
@@ -1163,6 +1173,9 @@ def main(argv=None):
     )
     args = parser.parse_args(argv)
     try:
+        safe_outputs.preflight_exclusive_target(
+            args.out, label="domain rollup output"
+        )
         if len(args.receipt) > MAX_RECEIPTS:
             raise ValueError(f"at most {MAX_RECEIPTS} receipts are supported")
         receipts = []
@@ -1172,12 +1185,22 @@ def main(argv=None):
             )
             receipts.append((document, hashlib.sha256(payload).hexdigest()))
         rollup = build_rollup(receipts)
-        _write_new_json_file(
-            args.out, rollup, label="domain rollup output", maximum=MAX_ROLLUP_BYTES,
+        payload_bytes = cli_hygiene.canonical_json_bytes(rollup)
+        cli_hygiene.check_output_byte_limit(
+            payload_bytes,
+            max_bytes=MAX_ROLLUP_BYTES,
+            label="domain rollup output",
+        )
+        safe_outputs.write_exclusive_new_bytes(
+            args.out,
+            payload_bytes,
+            max_bytes=MAX_ROLLUP_BYTES,
+            label="domain rollup output",
+            fsync=True,
         )
     except (OSError, KeyError, TypeError, ValueError) as exc:
         parser.error(str(exc))
-    print(json.dumps(rollup, indent=2, sort_keys=True, allow_nan=False))
+    print(payload_bytes.decode("utf-8"), end="")
 
 
 if __name__ == "__main__":

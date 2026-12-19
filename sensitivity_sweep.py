@@ -28,13 +28,13 @@ from __future__ import annotations
 import argparse
 from fractions import Fraction
 import hashlib
-import json
 import math
 import os
 from pathlib import Path
 from typing import Any, Sequence
 
 import audit
+import cli_hygiene
 from oce_evidence import MAX_JSON_BYTES, read_json_file
 import safe_outputs
 
@@ -645,16 +645,21 @@ def build_sensitivity_report(
 def _write_new_json_file(
     path: Path | str, payload_obj: dict[str, Any], *, label: str, maximum: int
 ) -> bytes:
-    encoded = (
-        json.dumps(payload_obj, indent=2, sort_keys=True, allow_nan=False) + "\n"
-    ).encode("utf-8")
+    encoded = cli_hygiene.canonical_json_bytes(payload_obj)
     return safe_outputs.write_exclusive_new_bytes(
         path, encoded, max_bytes=maximum, label=label, fsync=True
     )
 
 
+class _RedactingArgumentParser(argparse.ArgumentParser):
+    """ArgumentParser subclass that strips host paths from CLI error messages."""
+
+    def error(self, message: str) -> None:
+        super().error(cli_hygiene.redact_host_paths(message, REPO_ROOT))
+
+
 def main(argv: Sequence[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = _RedactingArgumentParser(description=__doc__)
     parser.add_argument(
         "--handoffs",
         type=Path,
@@ -701,6 +706,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
     try:
+        if args.out is not None:
+            safe_outputs.preflight_exclusive_target(
+                args.out, label="sensitivity sweep output"
+            )
         expected_sha = (
             PINNED_HANDOFFS_SHA256
             if os.path.abspath(args.handoffs) == os.path.abspath(DEFAULT_HANDOFFS_PATH)
@@ -715,16 +724,23 @@ def main(argv: Sequence[str] | None = None) -> int:
             orbits_per_day_values=args.leo_orbits,
             eclipse_fraction_values=args.leo_eclipse_fractions,
         )
+        payload = cli_hygiene.canonical_json_bytes(report)
+        cli_hygiene.check_output_byte_limit(
+            payload,
+            max_bytes=MAX_SWEEP_OUTPUT_BYTES,
+            label="sensitivity sweep output",
+        )
         if args.out is not None:
-            _write_new_json_file(
+            safe_outputs.write_exclusive_new_bytes(
                 args.out,
-                report,
+                payload,
+                max_bytes=MAX_SWEEP_OUTPUT_BYTES,
                 label="sensitivity sweep output",
-                maximum=MAX_SWEEP_OUTPUT_BYTES,
+                fsync=True,
             )
     except (OSError, KeyError, TypeError, ValueError) as exc:
         parser.error(str(exc))
-    print(json.dumps(report, indent=2, sort_keys=True, allow_nan=False))
+    print(payload.decode("utf-8"), end="")
     return 0
 
 

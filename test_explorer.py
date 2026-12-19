@@ -1418,6 +1418,29 @@ class ExplorerTests(unittest.TestCase):
         self.assertNotIn("alice", stderr_text)
         self.assertIsNone(cli_hygiene.find_host_path_leak(stderr_text), stderr_text)
 
+    def test_cli_check_and_write_stdout_redacts_host_paths(self):
+        out_buf: list[str] = []
+        err_buf: list[str] = []
+        with mock.patch("sys.stdout.write", side_effect=out_buf.append), mock.patch(
+            "sys.stderr.write", side_effect=err_buf.append
+        ):
+            rc = be.main(["--check"])
+        self.assertEqual(rc, 0)
+        stdout_text = "".join(out_buf)
+        self.assertIn("docs/index.html", stdout_text)
+        self.assertIsNone(cli_hygiene.find_host_path_leak(stdout_text), stdout_text)
+        self.assertEqual("".join(err_buf), "")
+
+        # Argparse errors also redact host paths.
+        err_buf = []
+        with mock.patch("sys.stderr.write", side_effect=err_buf.append):
+            with self.assertRaises(SystemExit) as exit_ctx:
+                be.main(["--bogus", "/" + "home/alice/secret.html"])
+        self.assertEqual(exit_ctx.exception.code, 2)
+        stderr_text = "".join(err_buf)
+        self.assertNotIn("alice", stderr_text)
+        self.assertIsNone(cli_hygiene.find_host_path_leak(stderr_text), stderr_text)
+
     def test_explorer_v5_section_11_markers_and_version(self):
         html = INDEX_HTML.read_text(encoding="utf-8")
         self.assertIn("Offline Audit Explorer (v5)", html)

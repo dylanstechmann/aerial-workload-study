@@ -7,7 +7,9 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
+import cli_hygiene
 import domain_rollup_v2
 from domain_rollup_v2 import (
     MAX_RECEIPT_BYTES,
@@ -723,6 +725,76 @@ class DomainRollupV2Tests(unittest.TestCase):
             with self.subTest(path=rel_path):
                 actual = hashlib.sha256((ROOT / rel_path).read_bytes()).hexdigest()
                 self.assertEqual(actual, expected_sha)
+
+    def test_cli_preflight_out_redaction_and_stdout_byte_limit(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            existing = root / "existing.json"
+            existing.write_text("{}", encoding="utf-8")
+            sym_target = root / "sym-out.json"
+            os.symlink(root / "real-out.json", sym_target)
+            real_dir = root / "real-dir"
+            real_dir.mkdir()
+            sym_parent = root / "sym-parent"
+            os.symlink(real_dir, sym_parent)
+
+            for bad_out in (existing, sym_target, sym_parent / "rollup.json"):
+                with self.subTest(bad_out=bad_out.name):
+                    err_buf = []
+                    with mock.patch(
+                        "domain_rollup_v2.read_json_file",
+                        side_effect=AssertionError("should preflight --out before reading"),
+                    ), mock.patch(
+                        "domain_rollup_v2.build_rollup",
+                        side_effect=AssertionError("should preflight --out before rollup"),
+                    ), mock.patch("sys.stderr.write", side_effect=err_buf.append):
+                        with self.assertRaises(SystemExit) as ctx:
+                            domain_rollup_v2.main([
+                                "--receipt", str(root / "does-not-matter.json"),
+                                "--out", str(bad_out),
+                            ])
+                    self.assertEqual(ctx.exception.code, 2)
+                    stderr_text = "".join(err_buf)
+                    self.assertIsNone(cli_hygiene.find_host_path_leak(stderr_text), stderr_text)
+
+            # Host paths in CLI errors and argparse errors are redacted.
+            for argv in (
+                [
+                    "--receipt", "/" + "home/alice/missing.json",
+                    "--out", str(root / "out-missing.json"),
+                ],
+                [
+                    "--unknown-flag", "/" + "home/alice/bad",
+                ],
+            ):
+                with self.subTest(argv=argv):
+                    err_buf = []
+                    with mock.patch("sys.stderr.write", side_effect=err_buf.append):
+                        with self.assertRaises(SystemExit) as ctx:
+                            domain_rollup_v2.main(argv)
+                    self.assertEqual(ctx.exception.code, 2)
+                    stderr_text = "".join(err_buf)
+                    self.assertNotIn("alice", stderr_text)
+                    self.assertIsNone(cli_hygiene.find_host_path_leak(stderr_text), stderr_text)
+
+            # Output byte limit enforced before writing or printing stdout.
+            receipt_path = root / "r0.json"
+            receipt_path.write_text(json.dumps(self.oce_report), encoding="utf-8")
+            capped_out = root / "capped-out.json"
+            out_buf = []
+            err_buf = []
+            with mock.patch.object(domain_rollup_v2, "MAX_ROLLUP_BYTES", 64), mock.patch(
+                "sys.stdout.write", side_effect=out_buf.append
+            ), mock.patch("sys.stderr.write", side_effect=err_buf.append):
+                with self.assertRaises(SystemExit) as ctx:
+                    domain_rollup_v2.main([
+                        "--receipt", str(receipt_path),
+                        "--out", str(capped_out),
+                    ])
+            self.assertEqual(ctx.exception.code, 2)
+            self.assertFalse(capped_out.exists())
+            self.assertEqual("".join(out_buf), "")
+            self.assertIn("output limit", "".join(err_buf))
 
 
 if __name__ == "__main__":
