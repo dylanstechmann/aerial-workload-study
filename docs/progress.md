@@ -1,5 +1,22 @@
 # Progress log
 
+## 2026-12-19 — Explorer v6 multi-kind offline bundle inspector & CLI hygiene parity (`agy/explorer-v6-bundle-inspector-001`, Wave 10)
+
+### Plan
+
+1. Create Wave 10 branch `agy/explorer-v6-bundle-inspector-001` stacked on `agy/artifact-bundle-verify-001` (`081976b`), keeping `origin/main` untouched and preserving all 83 frozen files, all 65/65 JSON files, `queue_lifecycle.py`, `review_triage.py`, `staffing_envelope.py`, `artifact_bundle_verify.py`, and `repo_integrity_audit.py` byte-identically.
+2. Complete residual CLI hygiene parity on `sensitivity_sweep.py`, `domain_rollup_v2.py`, and `build_explorer.py` (early `safe_outputs.preflight_exclusive_target()` before compute/reads, stdout byte-limit enforcement, and `_RedactingArgumentParser` + `cli_hygiene.redact_host_paths()` stdout/stderr redaction).
+3. Add pure-stdlib Python 3.9–3.13 `explorer_report_inspector.py` imported by `build_explorer.py` to upgrade Offline Audit Explorer to **v6** (`docs/index.html`), turning Section 10 into a read-only multi-kind offline report & bundle inspector (`<= 32` files, `<= 1,000,000` B handoffs, `<= 4,194,304` B per analytical report) across all 8 synthetic formats (`handoffs/1` + all 7 Wave 4–9 analytical schemas) matching `artifact_bundle_verify.verify_bundle(..., replay=False)` without porting any analytical solver to JavaScript, upgrading copyable `local-inspector-receipt/1` to all 9 `FAIL_CLOSED_FLAGS`, and directing cryptographic `--replay` to Python CLI.
+4. Expand `test_explorer.py`, `test_sensitivity_sweep.py`, and `test_domain_rollup_v2.py` with exhaustive Node.js JS-vs-Python 7-schema & adversarial parity tests and 9-flag receipt Python `--replay` round-trips; audit offline Chromium `1247` across `1280x900` & `390x844` light/dark; sync docs and verify across Python `3.9`, `3.11`, `3.12`, and `3.13`.
+
+### Result
+
+- Hardened `sensitivity_sweep.py`, `domain_rollup_v2.py`, and `build_explorer.py` with early `--out` preflight, stdout byte-limit checks, and host-path-redacted stdout/stderr while keeping emitted JSON schemas and `evidence_preflight.py check` unchanged.
+- Added `explorer_report_inspector.py`, wired Explorer v6 in `build_explorer.py`, and regenerated `docs/index.html` (`547,568` bytes, `sha256=975a3efd582a00c4f849be1601dac8a29265044fe53cdebf28bf20decbd1ceb6`, strict `default-src 'none'` CSP, zero external requests/HTML sinks/host-path leaks, all 8 badges and all 19 existing Section 10 DOM IDs preserved).
+- Verified Node `v24.18.1` `test_explorer.py` (`23/23` tests, including 13-artifact 7-schema bundle parity, empty-handoffs nullable `max_delay_minutes`, 46 adversarial cases + `>32`-file cap matching Python `artifact_bundle_verify.verify_bundle(..., replay=False)` on every check, and 9-flag Section 10 receipt round-trip through Python `--replay`), plus offline Chromium `1247` interactive & visual PNG audit across `1280x900` & `390x844` light/dark (`0` errors, `0 px` horizontal overflow, 5/5 PASS checks, clean `Clear Local Data` wipe, and fail-closed `REJECTED` on tampered/mixed-lineage bundles).
+- Verified **552/552 unit tests** (`unittest discover`), `py_compile`, `build_explorer.py --check`, `artifact_bundle_verify.py check`, `evidence_preflight.py check`, and `repo_integrity_audit.py check` (`immutable=82/82 | frozen=83/83 | jsons=65/65 | py39_ast=66 files (0 violations) | hygiene=0 violations | cli_gates=15/15`) across Python `3.9.18`, `3.11.18`, `3.12.16`, and `3.13.18`. All 83 frozen files, 65/65 JSONs, `queue_lifecycle.py`, `review_triage.py`, `staffing_envelope.py`, `artifact_bundle_verify.py`, and `repo_integrity_audit.py` remained byte-identical.
+- Agent-run; owner review pending. No authorization is claimed.
+
 ## 2026-12-19 — offline multi-artifact provenance & deterministic replay verifier (`agy/artifact-bundle-verify-001`, Wave 9)
 
 ### Plan
