@@ -8,7 +8,9 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
+import cli_hygiene
 import sensitivity_sweep as sw
 
 
@@ -313,6 +315,58 @@ class SensitivitySweepTests(unittest.TestCase):
 
         self.assertEqual(hashlib.sha256(S007_AUDIT_PATH.read_bytes()).hexdigest(), s007_before)
         self.assertEqual(hashlib.sha256(HANDOFFS_PATH.read_bytes()).hexdigest(), handoffs_before)
+
+    def test_cli_preflight_out_redaction_and_stdout_byte_limit(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            existing = tmp / "existing.json"
+            existing.write_text("{}", encoding="utf-8")
+            sym_target = tmp / "sym-out.json"
+            os.symlink(tmp / "real-out.json", sym_target)
+            real_dir = tmp / "real-dir"
+            real_dir.mkdir()
+            sym_parent = tmp / "sym-parent"
+            os.symlink(real_dir, sym_parent)
+
+            for bad_out in (existing, sym_target, sym_parent / "sweep.json"):
+                with self.subTest(bad_out=bad_out.name):
+                    err_buf = []
+                    with mock.patch(
+                        "sensitivity_sweep.build_sensitivity_report",
+                        side_effect=AssertionError("should preflight --out before computing"),
+                    ), mock.patch("sys.stderr.write", side_effect=err_buf.append):
+                        with self.assertRaises(SystemExit) as ctx:
+                            sw.main(["--out", str(bad_out)])
+                    self.assertEqual(ctx.exception.code, 2)
+                    stderr_text = "".join(err_buf)
+                    self.assertIsNone(cli_hygiene.find_host_path_leak(stderr_text), stderr_text)
+
+            # Host paths in CLI errors and argparse errors are redacted.
+            for argv in (
+                ["--handoffs", "/" + "home/alice/missing.json"],
+                ["--outage-hours", "/" + "home/alice/not-an-int"],
+            ):
+                with self.subTest(argv=argv):
+                    err_buf = []
+                    with mock.patch("sys.stderr.write", side_effect=err_buf.append):
+                        with self.assertRaises(SystemExit) as ctx:
+                            sw.main(argv)
+                    self.assertEqual(ctx.exception.code, 2)
+                    stderr_text = "".join(err_buf)
+                    self.assertNotIn("alice", stderr_text)
+                    self.assertIsNone(cli_hygiene.find_host_path_leak(stderr_text), stderr_text)
+
+            # Stdout enforces MAX_SWEEP_OUTPUT_BYTES even when --out is omitted.
+            out_buf = []
+            err_buf = []
+            with mock.patch.object(sw, "MAX_SWEEP_OUTPUT_BYTES", 64), mock.patch(
+                "sys.stdout.write", side_effect=out_buf.append
+            ), mock.patch("sys.stderr.write", side_effect=err_buf.append):
+                with self.assertRaises(SystemExit) as ctx:
+                    sw.main([])
+            self.assertEqual(ctx.exception.code, 2)
+            self.assertEqual("".join(out_buf), "")
+            self.assertIn("output limit", "".join(err_buf))
 
 
 if __name__ == "__main__":

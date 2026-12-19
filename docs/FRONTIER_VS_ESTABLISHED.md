@@ -695,6 +695,80 @@ hardware, never establishes survey control, never approves any site, never
 authorizes staffing schedules, never auto-clears unconfirmed or overdue jobs,
 and never resolves any `BG-001..015` gate; owner review remains pending.
 
+## Update 2026-12-19 (Wave 10): Explorer v6 multi-kind offline report & bundle inspector and residual CLI hygiene parity
+
+On wave branch `agy/explorer-v6-bundle-inspector-001` (stacked on
+`agy/artifact-bundle-verify-001` `081976b`; `origin/main` untouched), agent-run
+offline checks established only that the upgraded Section 10 multi-kind
+browser-only report & bundle inspector and residual CLI preflight/redaction
+hygiene reproduce deterministically across Python 3.9–3.13, Node `v24.18.1`,
+and offline Chromium `1247` without mutating any of the 83 frozen files, 65/65
+JSON files, `queue_lifecycle.py`, `review_triage.py`, `staffing_envelope.py`,
+`artifact_bundle_verify.py`, or `repo_integrity_audit.py`:
+
+- **Residual CLI hygiene parity:** `sensitivity_sweep.py` and
+  `domain_rollup_v2.py` now preflight `--out` via
+  `safe_outputs.preflight_exclusive_target()` BEFORE reading inputs or
+  computing reports, enforce `MAX_SWEEP_OUTPUT_BYTES` / `MAX_ROLLUP_BYTES`
+  uniformly on stdout as well as `--out`, and redact host paths from CLI
+  errors via `_RedactingArgumentParser` + `cli_hygiene.redact_host_paths()`;
+  `build_explorer.py` redacts host workspace/home paths on both stdout and
+  stderr (`docs/index.html` instead of raw host paths). Emitted JSON schemas
+  remain 100% unchanged (`evidence_preflight.py check` OK).
+- **Additive `explorer_report_inspector.py` & Explorer v6 (`docs/index.html`):**
+  Regenerated `docs/index.html` (`557,282` bytes,
+  `sha256=91bacc0af97413f0eeb5d9353dafa81fd077e072ffb35202b552ea64c59d1ec8`,
+  strict `default-src 'none'` CSP, zero external URLs/network calls, zero
+  `innerHTML`/`outerHTML`/`insertAdjacentHTML`/`document.write`, zero host-path
+  leaks, all 8 fail-closed badges, all 19 existing Section 10 DOM IDs preserved)
+  upgrades Section 10 (`#inspector`) to accept single or multi-file drops
+  (`<= 32` files) across all 8 synthetic schemas (`synthetic-aerial-handoffs/1`
+  `<= 1,000,000` B plus all 7 analytical report schemas `<= 4,194,304` B each).
+  - Performs strictly read-only verification (`verifyReportBundle`,
+    `verifyReportArtifactBytes`) embedded inside
+    `BEGIN_AUDIT_ENGINE..END_AUDIT_ENGINE` using split/escaped host-path
+    RegExps, iterative 13-key privacy scanning, RFC 6901 `floatMarkers`
+    integer-vs-float checks, `BigInt`-safe `10**400` arithmetic, and explicit
+    Python CLI `--replay` hints (zero analytical solvers ported to JavaScript).
+  - Upgrades Section 10's copyable `synthetic-aerial-local-inspector-receipt/1`
+    (`buildLocalInspectorReceipt`) to all 9 `cli_hygiene.FAIL_CLOSED_FLAGS`
+    (adding `construction_authorized: false` and `site_approved: false`),
+    round-tripping Python `artifact_bundle_verify.verify_bundle(...,
+    replay=True)` cleanly.
+- **Node.js oracle parity & offline Chromium audit:** `test_explorer.py`
+  (`23/23` tests under Node `v24.18.1`) verifies exact check-by-check agreement
+  between JS `verifyReportBundle()` and Python
+  `artifact_bundle_verify.verify_bundle(..., replay=False)` across a full
+  13-artifact 7-schema bundle, empty-handoffs nullable `max_delay_minutes`, all
+  13 standalone reports, **49 adversarial cases + `>32`-file cap** (tampered
+  conservation, null-prototype `job_id: {}`, float/bool summary counts,
+  `sla_satisfied`, omitted nullable keys, float/bool spoofing,
+  `10**400` BigInt, unhashable enums, `>512` grid, overlapping/unsorted shifts,
+  mixed-source & unlinked comparison lineage, privacy keys, host-path leaks
+  including unicode escapes, strict-JSON failures, `>4 MiB` oversized payload),
+  `source_name` fallback & non-ASCII canonical scan parity, and 9-flag receipt
+  round-trip through Python `--replay`. Offline Chromium `1247` verified
+  `file://.../docs/index.html` across `1280x900` & `390x844` × light & dark
+  (single template 9-flag receipt & template-clone separation, 9-file 7-schema
+  + baseline/candidate handoffs bundle with 5/5 PASS checks + lineage match +
+  `--baseline`/`--candidate` CLI hint + roving `ArrowLeft`/`ArrowRight` ARIA
+  tabs + `Clear Local Data` wipe, and malformed null-prototype/null-element,
+  mismatched-lineage, and extraneous-handoffs fail-closed `REJECTED`) with `0`
+  console/page/network errors and `0 px` horizontal overflow.
+- **4-Python matrix verification:** Full verification across Python `3.9.18`,
+  `3.11.18`, `3.12.16`, and `3.13.18` passed **552/552 unit tests**
+  (`unittest discover`), `py_compile`, `build_explorer.py --check`,
+  `artifact_bundle_verify.py check`, `evidence_preflight.py check`, and
+  `repo_integrity_audit.py check` (`immutable=82/82 | frozen=83/83 | jsons=65/65
+  | py39_ast=66 files (0 violations) | hygiene=0 violations | cli_gates=15/15`).
+
+This remains synthetic offline bookkeeping. The frontier below is unchanged:
+Explorer v6 Section 10 verifies structural, hygiene, conservation, and lineage
+invariants on synthetic JSON files only; it never runs hardware or flights,
+never establishes survey control, never approves sites or staffing schedules,
+never auto-clears unconfirmed or overdue jobs, and never resolves any
+`BG-001..015` gate; owner review remains pending.
+
 ## Frontier / not established
 
 - **Flight, hardware, and physical operations:** No aircraft, drone, free-flyer, battery pack, ground control station, or robot is controlled, built, flown, or physically validated (`controls_flight: false`, `controls_robot: false`, `physical_flight_ready: false`, `physical_operation_authorized: false`).

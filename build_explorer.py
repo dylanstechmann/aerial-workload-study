@@ -30,6 +30,7 @@ import cli_hygiene
 import domain_rollup_v2
 import domain_survey_evidence
 import evidence_preflight
+import explorer_report_inspector
 from oce_evidence import MAX_JSON_BYTES, read_json_file
 import queue_lifecycle
 import review_decision
@@ -1475,7 +1476,8 @@ def collect_explorer_payload() -> dict[str, Any]:
     return payload
 
 
-_AUDIT_ENGINE_JS = r"""      // BEGIN_AUDIT_ENGINE
+_AUDIT_ENGINE_JS = (
+    r"""      // BEGIN_AUDIT_ENGINE
       const AUDIT_SCHEMA_ID = "synthetic-aerial-handoffs/1";
       const AUDIT_MAX_MINUTE = 10080;
       const AUDIT_MAX_LOG_BYTES = 1000000;
@@ -1571,7 +1573,8 @@ _AUDIT_ENGINE_JS = r"""      // BEGIN_AUDIT_ENGINE
         }
       }
 
-      function parseStrictJsonBytes(inputBytes) {
+      function parseStrictJsonBytes(inputBytes, maxBytes) {
+        const limit = maxBytes === undefined ? AUDIT_MAX_LOG_BYTES : maxBytes;
         let bytes;
         if (inputBytes instanceof Uint8Array) {
           bytes = inputBytes;
@@ -1583,9 +1586,9 @@ _AUDIT_ENGINE_JS = r"""      // BEGIN_AUDIT_ENGINE
           throw new StrictJsonError("input must be a Uint8Array or ArrayBuffer", "invalid_json");
         }
 
-        if (bytes.byteLength > AUDIT_MAX_LOG_BYTES) {
+        if (bytes.byteLength > limit) {
           throw new StrictJsonError(
-            "input is " + bytes.byteLength + " bytes, above the " + AUDIT_MAX_LOG_BYTES + "-byte limit",
+            "input is " + bytes.byteLength + " bytes, above the " + limit + "-byte limit",
             "too_large"
           );
         }
@@ -2679,496 +2682,13 @@ _AUDIT_ENGINE_JS = r"""      // BEGIN_AUDIT_ENGINE
         if (!Number.isSafeInteger(untriaged) || untriaged !== 0) return false;
         if (!Number.isSafeInteger(maxWait) || maxWait < 0) return false;
         return maxWait <= slaMaxWait;
-      }
-      // END_AUDIT_ENGINE"""
+      }"""
+    + explorer_report_inspector.REPORT_VERIFY_JS
+    + r"""      // END_AUDIT_ENGINE"""
+)
 
 
-_INSPECTOR_UI_JS = r"""      // Section 10: Offline Local Handoff File Inspector (Local Browser Only)
-      (function renderLocalInspector() {
-        const fileInput = document.getElementById("inspector-file");
-        const dropzone = document.getElementById("inspectorDropzone");
-        const templateSelect = document.getElementById("inspector-template");
-        const jsonArea = document.getElementById("inspector-json");
-        const validateBtn = document.getElementById("inspectorValidateBtn");
-        const clearBtn = document.getElementById("inspectorClearBtn");
-        const statusBadge = document.getElementById("inspectorStatusBadge");
-        const bytesEl = document.getElementById("inspectorBytes");
-        const shaEl = document.getElementById("inspectorSha256");
-        const errorBox = document.getElementById("inspectorErrorBox");
-        const resultsWrap = document.getElementById("inspectorResults");
-        const scenarioSelect = document.getElementById("inspectorScenarioSelect");
-        const compareSlider = document.getElementById("inspectorCompareSlider");
-        const asOfSlider = document.getElementById("inspectorAsOfSlider");
-        const compareVal = document.getElementById("inspectorCompareVal");
-        const asOfVal = document.getElementById("inspectorAsOfVal");
-        const steadyBtn = document.getElementById("inspectorSteadyBtn");
-        const kpiHost = document.getElementById("inspectorKpis");
-        const qCur = document.getElementById("inspectorQueueCurrent");
-        const qEnt = document.getElementById("inspectorQueueEntered");
-        const qClr = document.getElementById("inspectorQueueCleared");
-        const qStl = document.getElementById("inspectorQueueStill");
-        const depthFrame = document.getElementById("inspectorDepthSvgFrame");
-        const dwellBody = document.getElementById("inspectorDwellBody");
-        const issuesBody = document.getElementById("inspectorIssuesBody");
-        const receiptPre = document.getElementById("inspectorReceiptPre");
-        const copyBtn = document.getElementById("inspectorCopyBtn");
-
-        let activeState = null;
-        let readSeq = 0;
-        let copyResetTimer = null;
-
-        templateSelect.appendChild(el("option", { value: "" }, "-- Load a canonical fixture template --"));
-        for (const fx of DATA.fixtures) {
-          templateSelect.appendChild(el("option", { value: fx.id }, fx.title + " (" + fx.path + ")"));
-        }
-
-        function resetInspectorResults() {
-          activeState = null;
-          scenarioSelect.textContent = "";
-          kpiHost.textContent = "";
-          qCur.textContent = "";
-          qEnt.textContent = "";
-          qClr.textContent = "";
-          qStl.textContent = "";
-          depthFrame.textContent = "";
-          dwellBody.textContent = "";
-          issuesBody.textContent = "";
-          receiptPre.textContent = "";
-          compareSlider.max = "0";
-          asOfSlider.max = "0";
-          compareSlider.value = "0";
-          asOfSlider.value = "0";
-          compareVal.textContent = "m=0";
-          asOfVal.textContent = "m=0";
-          if (copyResetTimer !== null) {
-            clearTimeout(copyResetTimer);
-            copyResetTimer = null;
-          }
-          copyBtn.textContent = "Copy JSON Receipt";
-          resultsWrap.classList.add("hidden");
-        }
-
-        function setDiagnostic(statusText, badgeCls, byteLen, shaHex, errMsg) {
-          statusBadge.className = "badge " + badgeCls;
-          statusBadge.textContent = statusText;
-          bytesEl.textContent = byteLen === null
-            ? "0 / 1,000,000 bytes"
-            : (byteLen.toLocaleString("en-US") + " / 1,000,000 bytes");
-          shaEl.textContent = shaHex ? ("sha256: " + shaHex) : "sha256: —";
-          if (errMsg) {
-            errorBox.textContent = errMsg;
-            errorBox.classList.remove("hidden");
-          } else {
-            errorBox.textContent = "";
-            errorBox.classList.add("hidden");
-          }
-        }
-
-        function drawInspectorDepthSvg(lifecycle, asOf, compareFrom) {
-          depthFrame.textContent = "";
-          const W = 940;
-          const H = 178;
-          const padL = 56;
-          const padR = 24;
-          const padT = 26;
-          const padB = 34;
-          const chartW = W - padL - padR;
-          const chartH = H - padT - padB;
-          const horizon = Math.max(lifecycle.steady_state_minute, 1);
-          const maxD = Math.max(lifecycle.max_queue_depth, 1);
-          const sx = function (m) { return padL + (Math.min(m, horizon) / horizon) * chartW; };
-          const sy = function (d) { return padT + chartH - (d / maxD) * chartH; };
-
-          const svg = svgEl("svg", {
-            viewBox: "0 0 " + W + " " + H,
-            role: "img",
-            "aria-label": "Local handoff review queue depth step function for " + lifecycle.scenario
-          });
-
-          const yStep = Math.max(1, Math.ceil(maxD / 6));
-          const yTicks = [];
-          for (let d = 0; d <= maxD; d += yStep) {
-            yTicks.push(d);
-          }
-          if (yTicks[yTicks.length - 1] !== maxD) {
-            const prevY = sy(yTicks[yTicks.length - 1]);
-            const topY = sy(maxD);
-            if (Math.abs(prevY - topY) >= 14) {
-              yTicks.push(maxD);
-            }
-          }
-          for (const d of yTicks) {
-            const y = sy(d);
-            svg.appendChild(svgEl("line", { x1: padL, y1: y, x2: W - padR, y2: y, stroke: "var(--border)", "stroke-dasharray": "3 3" }));
-            svg.appendChild(svgEl("text", { x: padL - 8, y: y + 4, "text-anchor": "end", fill: "var(--muted)", "font-size": "10.5", "font-family": "var(--mono)" }, String(d)));
-          }
-
-          const tickCount = Math.min(4, horizon);
-          const seenX = new Set();
-          for (let i = 0; i <= tickCount; i++) {
-            const m = Math.round((horizon * i) / Math.max(tickCount, 1));
-            if (seenX.has(m)) continue;
-            seenX.add(m);
-            const x = sx(m);
-            const anchor = m === 0 ? "start" : (m === horizon ? "end" : "middle");
-            svg.appendChild(svgEl("text", { x: x, y: H - 10, "text-anchor": anchor, fill: "var(--muted)", "font-size": "10.5", "font-family": "var(--mono)" }, "m=" + m));
-          }
-
-          if (lifecycle.timeline.length > 0) {
-            let lineD = "";
-            let areaD = "";
-            for (let i = 0; i < lifecycle.timeline.length; i++) {
-              const seg = lifecycle.timeline[i];
-              const x0 = sx(seg.start_minute);
-              const x1 = i + 1 < lifecycle.timeline.length ? sx(lifecycle.timeline[i + 1].start_minute) : sx(horizon);
-              const y = sy(seg.depth);
-              if (i === 0) {
-                lineD += "M " + x0 + " " + y + " L " + x1 + " " + y;
-                areaD += "M " + x0 + " " + sy(0) + " L " + x0 + " " + y + " L " + x1 + " " + y;
-              } else {
-                lineD += " L " + x0 + " " + y + " L " + x1 + " " + y;
-                areaD += " L " + x0 + " " + y + " L " + x1 + " " + y;
-              }
-            }
-            areaD += " L " + sx(horizon) + " " + sy(0) + " Z";
-            svg.appendChild(svgEl("path", { d: areaD, fill: "var(--accent-soft)", opacity: "0.75" }));
-            svg.appendChild(svgEl("path", { d: lineD, fill: "none", stroke: "var(--accent)", "stroke-width": "2.4" }));
-          }
-
-          const xCmp = sx(compareFrom);
-          const xAs = sx(asOf);
-          svg.appendChild(svgEl("line", { x1: xCmp, y1: padT - 4, x2: xCmp, y2: padT + chartH, stroke: "var(--warn)", "stroke-width": "1.8", "stroke-dasharray": "4 3" }));
-          svg.appendChild(svgEl("line", { x1: xAs, y1: padT - 4, x2: xAs, y2: padT + chartH, stroke: "var(--danger)", "stroke-width": "2" }));
-
-          svg.appendChild(svgEl("text", { x: padL, y: 15, fill: "var(--muted)", "font-size": "11", "font-weight": "700" }, "Local Queue Depth [0.." + lifecycle.steady_state_minute + "]"));
-          svg.appendChild(svgEl("text", { x: W - padR, y: 15, "text-anchor": "end", fill: "var(--muted)", "font-size": "11", "font-family": "var(--mono)" }, "peak=" + lifecycle.max_queue_depth + " | job-min=" + lifecycle.total_queue_job_minutes));
-          depthFrame.appendChild(svg);
-        }
-
-        function renderInspectorScenario() {
-          if (!activeState) return;
-          const idx = Math.max(0, Math.min(Number(scenarioSelect.value) || 0, activeState.doc.scenarios.length - 1));
-          const scenario = activeState.doc.scenarios[idx];
-          const lifecycle = activeState.lifecycles[idx];
-          const maxSlider = Math.max(lifecycle.steady_state_minute, 10);
-          compareSlider.max = String(maxSlider);
-          asOfSlider.max = String(maxSlider);
-          if (Number(asOfSlider.value) > maxSlider) asOfSlider.value = String(maxSlider);
-          if (Number(compareSlider.value) > Number(asOfSlider.value)) compareSlider.value = asOfSlider.value;
-
-          const cmpMin = Number(compareSlider.value);
-          const asOfMin = Number(asOfSlider.value);
-          compareVal.textContent = "m=" + cmpMin;
-          asOfVal.textContent = "m=" + asOfMin;
-
-          const curRep = auditScenario(scenario, asOfMin);
-          const earRep = auditScenario(scenario, cmpMin);
-          const delta = reviewQueueChanges(earRep.review_queue, curRep.review_queue);
-
-          kpiHost.textContent = "";
-          const kpis = [
-            ["Scenarios", String(activeState.doc.scenarios.length)],
-            ["Scenario Jobs", String(scenario.jobs.length)],
-            ["Steady State", "m=" + lifecycle.steady_state_minute],
-            ["Peak Queue Depth", String(lifecycle.max_queue_depth)],
-            ["Total Queue Job-Min", lifecycle.total_queue_job_minutes + " (" + lifecycle.total_own_cause_queue_minutes + " own / " + lifecycle.total_cascade_only_queue_minutes + " casc)"],
-            ["Queued @ m=" + asOfMin, String(curRep.review_queue.length)]
-          ];
-          for (const pair of kpis) {
-            const box = el("div", { class: "kpi" });
-            box.appendChild(el("div", { class: "k-label" }, pair[0]));
-            box.appendChild(el("div", { class: "k-val" }, pair[1]));
-            kpiHost.appendChild(box);
-          }
-
-          renderChips(qCur, curRep.review_queue, "danger");
-          renderChips(qEnt, delta.entered, "warn");
-          renderChips(qClr, delta.cleared, "ok");
-          renderChips(qStl, delta.still_queued, "info");
-
-          drawInspectorDepthSvg(lifecycle, asOfMin, cmpMin);
-
-          dwellBody.textContent = "";
-          for (const jd of lifecycle.jobs_dwell) {
-            const tr = el("tr");
-            tr.appendChild(el("th", { scope: "row", class: "mono" }, jd.job_id));
-            const tdSt = el("td");
-            tdSt.appendChild(el("span", { class: "badge nowrap " + statusBadgeClass(jd.status_at_horizon) }, jd.status_at_horizon));
-            tr.appendChild(tdSt);
-            tr.appendChild(el("td", { class: "mono" }, jd.queued_minutes));
-            tr.appendChild(el("td", { class: "mono" }, jd.own_cause_queued_minutes + " / " + jd.cascade_only_queued_minutes));
-            const dbr = jd.dwell_by_reason;
-            tr.appendChild(el("td", { class: "mono" }, dbr.overdue));
-            tr.appendChild(el("td", { class: "mono" }, dbr.unconfirmed));
-            tr.appendChild(el("td", { class: "mono" }, dbr.missing_prerequisite_handoff));
-            tr.appendChild(el("td", { class: "mono " + (dbr.handoff_before_prerequisite > 0 ? "cell-danger" : "") }, dbr.handoff_before_prerequisite));
-            tr.appendChild(el("td", { class: "mono" }, dbr.unconfirmed_prerequisite));
-            dwellBody.appendChild(tr);
-          }
-
-          issuesBody.textContent = "";
-          if (!curRep.dependency_issues.length) {
-            const tr = el("tr");
-            tr.appendChild(el("td", { colspan: "3", class: "mono" }, "No dependency issues visible at m=" + asOfMin + "."));
-            issuesBody.appendChild(tr);
-          } else {
-            for (const iss of curRep.dependency_issues) {
-              const tr = el("tr");
-              tr.appendChild(el("th", { scope: "row", class: "mono" }, iss.job_id));
-              tr.appendChild(el("td", { class: "mono" }, iss.prerequisite_id));
-              const tdR = el("td");
-              tdR.appendChild(el("span", { class: "badge " + (iss.reason === "handoff_before_prerequisite" ? "danger" : "warn") }, iss.reason));
-              tr.appendChild(tdR);
-              issuesBody.appendChild(tr);
-            }
-          }
-
-          const receipt = {
-            schema: "synthetic-aerial-local-inspector-receipt/1",
-            source_name: activeState.sourceName,
-            input_bytes: activeState.byteLen,
-            input_sha256: activeState.sha256,
-            scenario: scenario.id,
-            as_of_minute: asOfMin,
-            compare_from_minute: cmpMin,
-            steady_state_minute: lifecycle.steady_state_minute,
-            max_queue_depth: lifecycle.max_queue_depth,
-            total_queue_job_minutes: lifecycle.total_queue_job_minutes,
-            review_queue: curRep.review_queue,
-            review_queue_changes: delta,
-            dependency_issues: curRep.dependency_issues,
-            synthetic: true,
-            controls_flight: false,
-            controls_robot: false,
-            physical_operation_authorized: false,
-            resolves_human_gate: false,
-            human_review_still_required: true,
-            software_auto_clears_unconfirmed_or_overdue: false,
-            bg_gates_status: "BG-001..015 UNRESOLVED",
-            authorizes: []
-          };
-          receiptPre.textContent = JSON.stringify(receipt, null, 2);
-        }
-
-        function inspectBytes(uint8Array, sourceName) {
-          const byteLen = uint8Array.byteLength;
-          let digest = null;
-          if (byteLen <= AUDIT_MAX_LOG_BYTES) {
-            digest = sha256Hex(uint8Array);
-          }
-          try {
-            const parsed = parseStrictJsonBytes(uint8Array);
-            validateDocument(parsed.value, parsed.floatMarkers);
-            const lifecycles = [];
-            for (let i = 0; i < parsed.value.scenarios.length; i++) {
-              lifecycles.push(
-                analyzeLifecycleScenario(parsed.value.scenarios[i], null, parsed.floatMarkers, "/scenarios/" + i)
-              );
-            }
-            activeState = {
-              sourceName: sourceName,
-              byteLen: byteLen,
-              sha256: digest,
-              doc: parsed.value,
-              lifecycles: lifecycles
-            };
-            setDiagnostic("VALID", "ok", byteLen, digest, null);
-            scenarioSelect.textContent = "";
-            for (let i = 0; i < parsed.value.scenarios.length; i++) {
-              const sc = parsed.value.scenarios[i];
-              scenarioSelect.appendChild(
-                el("option", { value: String(i) }, sc.id + " (steady m=" + lifecycles[i].steady_state_minute + ")")
-              );
-            }
-            const firstSteady = lifecycles[0].steady_state_minute;
-            const firstMax = String(Math.max(firstSteady, 10));
-            compareSlider.max = firstMax;
-            asOfSlider.max = firstMax;
-            compareSlider.value = "0";
-            asOfSlider.value = String(firstSteady);
-            resultsWrap.classList.remove("hidden");
-            renderInspectorScenario();
-          } catch (err) {
-            resetInspectorResults();
-            const kindPrefix = err && err.kind ? ("[" + err.kind + "] ") : "";
-            setDiagnostic("REJECTED", "danger", byteLen, digest, kindPrefix + (err && err.message ? err.message : String(err)));
-          }
-        }
-
-        function readLocalFile(file) {
-          if (!file) return;
-          const token = ++readSeq;
-          templateSelect.value = "";
-          if (typeof file.size === "number" && file.size > AUDIT_MAX_LOG_BYTES) {
-            jsonArea.value = "";
-            resetInspectorResults();
-            setDiagnostic(
-              "REJECTED",
-              "danger",
-              file.size,
-              null,
-              "[too_large] input is " + file.size + " bytes, above the " + AUDIT_MAX_LOG_BYTES + "-byte limit"
-            );
-            return;
-          }
-          const handleBuffer = function (buf) {
-            if (token !== readSeq) return;
-            const bytes = new Uint8Array(buf);
-            if (bytes.byteLength <= AUDIT_MAX_LOG_BYTES) {
-              try {
-                jsonArea.value = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
-              } catch (_e) {
-                jsonArea.value = "";
-              }
-            } else {
-              jsonArea.value = "";
-            }
-            inspectBytes(bytes, file.name || "local-file.json");
-          };
-          const handleReadError = function () {
-            if (token !== readSeq) return;
-            jsonArea.value = "";
-            resetInspectorResults();
-            setDiagnostic("REJECTED", "danger", 0, null, "could not read local file bytes");
-          };
-          if (typeof file.arrayBuffer === "function") {
-            file.arrayBuffer().then(handleBuffer).catch(handleReadError);
-          } else {
-            const reader = new FileReader();
-            reader.onload = function () { handleBuffer(reader.result); };
-            reader.onerror = handleReadError;
-            reader.readAsArrayBuffer(file);
-          }
-        }
-
-        templateSelect.addEventListener("change", function () {
-          readSeq += 1;
-          if (!templateSelect.value) return;
-          fileInput.value = "";
-          const fx = DATA.fixtures.find(function (f) { return f.id === templateSelect.value; });
-          if (!fx) return;
-          const doc = { schema: AUDIT_SCHEMA_ID, scenarios: fx.scenarios };
-          const text = JSON.stringify(doc, null, 2) + "\n";
-          jsonArea.value = text;
-          inspectBytes(new TextEncoder().encode(text), fx.path);
-        });
-
-        validateBtn.addEventListener("click", function () {
-          readSeq += 1;
-          const text = jsonArea.value;
-          const bytes = new TextEncoder().encode(text);
-          inspectBytes(bytes, "local-editor.json");
-        });
-
-        clearBtn.addEventListener("click", function () {
-          readSeq += 1;
-          fileInput.value = "";
-          templateSelect.value = "";
-          jsonArea.value = "";
-          resetInspectorResults();
-          setDiagnostic("IDLE", "info", null, null, null);
-        });
-
-        fileInput.addEventListener("change", function () {
-          if (fileInput.files && fileInput.files[0]) {
-            readLocalFile(fileInput.files[0]);
-          }
-        });
-
-        dropzone.addEventListener("dragover", function (ev) {
-          ev.preventDefault();
-          dropzone.classList.add("drag-over");
-        });
-        dropzone.addEventListener("dragleave", function () {
-          dropzone.classList.remove("drag-over");
-        });
-        dropzone.addEventListener("drop", function (ev) {
-          ev.preventDefault();
-          dropzone.classList.remove("drag-over");
-          if (ev.dataTransfer && ev.dataTransfer.files && ev.dataTransfer.files[0]) {
-            readLocalFile(ev.dataTransfer.files[0]);
-          }
-        });
-
-        scenarioSelect.addEventListener("change", function () {
-          if (!activeState) return;
-          const idx = Math.max(0, Math.min(Number(scenarioSelect.value) || 0, activeState.lifecycles.length - 1));
-          const steady = activeState.lifecycles[idx].steady_state_minute;
-          const maxSlider = String(Math.max(steady, 10));
-          compareSlider.max = maxSlider;
-          asOfSlider.max = maxSlider;
-          compareSlider.value = "0";
-          asOfSlider.value = String(steady);
-          renderInspectorScenario();
-        });
-        compareSlider.addEventListener("input", function () {
-          if (Number(compareSlider.value) > Number(asOfSlider.value)) {
-            asOfSlider.value = compareSlider.value;
-          }
-          renderInspectorScenario();
-        });
-        asOfSlider.addEventListener("input", function () {
-          if (Number(asOfSlider.value) < Number(compareSlider.value)) {
-            compareSlider.value = asOfSlider.value;
-          }
-          renderInspectorScenario();
-        });
-        steadyBtn.addEventListener("click", function () {
-          if (!activeState) return;
-          const idx = Math.max(0, Math.min(Number(scenarioSelect.value) || 0, activeState.lifecycles.length - 1));
-          const steady = activeState.lifecycles[idx].steady_state_minute;
-          asOfSlider.max = String(Math.max(steady, 10));
-          asOfSlider.value = String(steady);
-          renderInspectorScenario();
-        });
-
-        function setCopyLabel(label) {
-          copyBtn.textContent = label;
-          if (copyResetTimer !== null) {
-            clearTimeout(copyResetTimer);
-            copyResetTimer = null;
-          }
-          copyResetTimer = setTimeout(function () {
-            copyBtn.textContent = "Copy JSON Receipt";
-            copyResetTimer = null;
-          }, 1400);
-        }
-
-        function fallbackCopy(text) {
-          const ta = document.createElement("textarea");
-          ta.value = text;
-          ta.setAttribute("readonly", "");
-          ta.style.position = "fixed";
-          ta.style.left = "-9999px";
-          document.body.appendChild(ta);
-          ta.select();
-          let ok = false;
-          try {
-            ok = Boolean(document.execCommand("copy"));
-          } catch (_e) {
-            ok = false;
-          }
-          document.body.removeChild(ta);
-          setCopyLabel(ok ? "Copied Receipt" : "Copy unavailable");
-        }
-
-        copyBtn.addEventListener("click", function () {
-          const text = receiptPre.textContent || "";
-          if (!text) return;
-          if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
-            navigator.clipboard.writeText(text).then(function () {
-              setCopyLabel("Copied Receipt");
-            }).catch(function () {
-              fallbackCopy(text);
-            });
-          } else {
-            fallbackCopy(text);
-          }
-        });
-
-        resetInspectorResults();
-        setDiagnostic("IDLE", "info", null, null, null);
-      })();"""
+_INSPECTOR_UI_JS = explorer_report_inspector.REPORT_INSPECTOR_UI_JS
 
 
 _STAFFING_UI_JS = r"""      // Section 11: Staffing Envelope (precomputed read-only by staffing_envelope.py; browser only filters and draws)
@@ -3929,6 +3449,7 @@ def render_explorer_html(payload: dict[str, Any] | None = None) -> str:
     footer {{ text-align: center; color: var(--muted); font-size: 0.8rem; padding: 12px 0 24px; }}
     code {{ font-family: var(--mono); font-size: 0.85em; }}
 {_STAFFING_CSS}
+{explorer_report_inspector.REPORT_INSPECTOR_CSS}
   </style>
 </head>
 <body>
@@ -3937,8 +3458,8 @@ def render_explorer_html(payload: dict[str, Any] | None = None) -> str:
     <header class="hero">
       <div class="hero-top">
         <div>
-          <h1>Civilian Aerial Workload Study — Offline Audit Explorer (v5)</h1>
-          <p>AI-assisted personal hobby and learning prototype (agent-run; owner review pending). Self-contained static view of deterministic <code>audit.py</code> snapshots, <code>settlement-007</code> 72-hour post-storm carryover &amp; 16-orbit LEO schedules, <code>sensitivity_sweep.py</code> matrices, <code>domain_rollup_v2.py</code> &amp; gap-distribution boundaries, 16 canonical strict preflight receipts &amp; <code>PROVENANCE.md</code> inventory, the <code>settlement-001..007</code> cross-generation ledger, <code>queue_lifecycle.py</code> cascade &amp; receipt-latency analytics, <code>review_triage.py</code> bounded S3 crew-review triage &amp; differential log comparisons, Section 10's 100%-offline local handoff file inspector, and Section 11's precomputed <code>staffing_envelope.py</code> inverse-capacity heat-maps, zero-churn frontiers &amp; policy anomalies. Zero external network requests.</p>
+          <h1>Civilian Aerial Workload Study — Offline Audit Explorer (v6)</h1>
+          <p>AI-assisted personal hobby and learning prototype (agent-run; owner review pending). Self-contained static view of deterministic <code>audit.py</code> snapshots, <code>settlement-007</code> 72-hour post-storm carryover &amp; 16-orbit LEO schedules, <code>sensitivity_sweep.py</code> matrices, <code>domain_rollup_v2.py</code> &amp; gap-distribution boundaries, 16 canonical strict preflight receipts &amp; <code>PROVENANCE.md</code> inventory, the <code>settlement-001..007</code> cross-generation ledger, <code>queue_lifecycle.py</code> cascade &amp; receipt-latency analytics, <code>review_triage.py</code> bounded S3 crew-review triage &amp; differential log comparisons, Section 10's 100%-offline multi-kind local handoff &amp; analytical report bundle inspector across all 8 synthetic schemas (with 9-flag receipts and cross-file SHA-256 lineage), and Section 11's precomputed <code>staffing_envelope.py</code> inverse-capacity heat-maps, zero-churn frontiers &amp; policy anomalies. Zero external network requests.</p>
         </div>
         <button id="themeToggle" class="theme-btn" type="button" aria-label="Toggle color theme">Theme: Auto</button>
       </div>
@@ -3967,7 +3488,7 @@ def render_explorer_html(payload: dict[str, Any] | None = None) -> str:
       <a href="#settlements">7. Settlement 001..007 Ledger</a>
       <a href="#lifecycle">8. Queue Lifecycle &amp; Receipt Latency</a>
       <a href="#triage">9. S3 Crew Triage &amp; Log Diff</a>
-      <a href="#inspector">10. Offline Local Handoff Inspector</a>
+      <a href="#inspector">10. Offline Local Handoff &amp; Bundle Inspector</a>
       <a href="#staffing">11. Staffing Envelope &amp; Zero-Churn Frontiers</a>
     </nav>
 
@@ -4424,16 +3945,16 @@ def render_explorer_html(payload: dict[str, Any] | None = None) -> str:
       </section>
 
       <section id="inspector" class="card" aria-labelledby="h-inspector">
-        <h2 id="h-inspector">10. Offline Local Handoff File Inspector (Local Browser Only)</h2>
+        <h2 id="h-inspector">10. Offline Local Handoff &amp; Analytical Report Bundle Inspector (Local Browser Only)</h2>
         <div class="local-notice" role="region" aria-label="Local browser privacy and non-authorization boundary">
-          <strong>Local-only offline sandbox:</strong> Runs 100% in local browser memory — zero uploads, zero network requests. Enforces strict bounded RFC 8259 JSON parsing (<code>&lt;= 1,000,000</code> UTF-8 bytes, duplicate-key rejection, strict float-vs-integer minute checking, cycle detection) and computes pure-JS SHA-256 locally. Synthetic offline bookkeeping only; does not auto-clear jobs or resolve <code>BG-001..015</code>.
+          <strong>Local-only offline sandbox:</strong> Runs 100% in local browser memory — zero uploads, zero network requests. Inspects single or multi-file bundles (<code>&lt;= 32</code> files) across all 8 synthetic schemas: <code>synthetic-aerial-handoffs/1</code> (<code>&lt;= 1,000,000</code> UTF-8 bytes) plus all 7 read-only analytical report schemas (<code>&lt;= 4,194,304</code> UTF-8 bytes each). Mirrors <code>artifact_bundle_verify.py</code> non-replay checks (strict RFC 8259 JSON, fail-closed flags, privacy/host-path hygiene, internal conservation, and cross-file SHA-256 lineage); cryptographic <code>--replay</code> runs in Python CLI. Synthetic offline bookkeeping only; does not auto-clear jobs or resolve <code>BG-001..015</code>.
         </div>
 
         <div id="inspectorDropzone" class="dropzone">
           <div class="dropzone-row">
             <div class="control" style="flex:1 1 240px;">
-              <label for="inspector-file">Load or Drop Local <code>synthetic-aerial-handoffs/1</code> JSON File</label>
-              <input id="inspector-file" class="inspector-file-input" type="file" accept=".json,application/json">
+              <label for="inspector-file">Load or Drop Local Handoff / Report JSON File(s) (1&ndash;32 files)</label>
+              <input id="inspector-file" class="inspector-file-input" type="file" accept=".json,application/json" multiple>
             </div>
             <div class="control" style="flex:1 1 240px;">
               <label for="inspector-template">Or Clone Embedded Canonical Fixture Template</label>
@@ -4443,8 +3964,8 @@ def render_explorer_html(payload: dict[str, Any] | None = None) -> str:
         </div>
 
         <div class="control" style="margin-bottom:8px;">
-          <label for="inspector-json">Local JSON Editor (UTF-8, strict RFC 8259)</label>
-          <textarea id="inspector-json" class="inspector-textarea" spellcheck="false" placeholder="Drop a local handoffs JSON file above, select a canonical fixture template, or paste synthetic-aerial-handoffs/1 JSON here..."></textarea>
+          <label for="inspector-json">Local JSON Editor (UTF-8, strict RFC 8259 — handoffs or any of the 7 analytical report schemas)</label>
+          <textarea id="inspector-json" class="inspector-textarea" spellcheck="false" placeholder="Drop local handoffs/report JSON file(s) above, select a canonical fixture template, or paste any supported synthetic-aerial-* JSON here..."></textarea>
         </div>
 
         <div class="preset-row">
@@ -4454,10 +3975,12 @@ def render_explorer_html(payload: dict[str, Any] | None = None) -> str:
 
         <div class="inspector-diag" aria-live="polite">
           <span id="inspectorStatusBadge" class="badge info">IDLE</span>
+          <span id="inspectorSchemaBadge" class="badge">schema: —</span>
           <span id="inspectorBytes" class="badge">0 / 1,000,000 bytes</span>
           <span id="inspectorSha256" class="badge">sha256: —</span>
         </div>
         <div id="inspectorErrorBox" class="inspector-error hidden" role="alert"></div>
+{explorer_report_inspector.REPORT_INSPECTOR_HTML}
 
         <div id="inspectorResults" class="hidden">
           <div class="controls">
@@ -4663,7 +4186,7 @@ def render_explorer_html(payload: dict[str, Any] | None = None) -> str:
     </main>
 
     <footer>
-      Explorer v5 — Generated deterministically by <code>build_explorer.py</code> from local synthetic repository fixtures. No telemetry, cookies, external scripts, uploads, or network requests.
+      Explorer v6 — Generated deterministically by <code>build_explorer.py</code> from local synthetic repository fixtures. No telemetry, cookies, external scripts, uploads, or network requests.
     </footer>
   </div>
 
@@ -6117,8 +5640,15 @@ def _read_existing_html_file(path: Path | str) -> bytes | None:
     return existing
 
 
+class _RedactingArgumentParser(argparse.ArgumentParser):
+    """ArgumentParser subclass that strips host paths from CLI error messages."""
+
+    def error(self, message: str) -> None:
+        super().error(cli_hygiene.redact_host_paths(message, REPO_ROOT))
+
+
 def main(argv: Sequence[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = _RedactingArgumentParser(description=__doc__)
     parser.add_argument(
         "--out",
         default=DEFAULT_OUT_PATH,
@@ -6130,23 +5660,26 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="Verify that the target HTML file matches freshly generated bytes exactly",
     )
     args = parser.parse_args(argv)
+    display_out = cli_hygiene.redact_host_paths(str(args.out), REPO_ROOT)
     try:
         if args.check:
             existing = _read_existing_html_file(args.out)
             if existing is None:
-                print(f"explorer check FAILED: missing {args.out}", file=sys.stderr)
+                print(f"explorer check FAILED: missing {display_out}", file=sys.stderr)
                 return 1
             rendered_bytes = render_explorer_html().encode("utf-8")
             if existing != rendered_bytes:
                 print(
-                    f"explorer check FAILED: {args.out} is stale "
+                    f"explorer check FAILED: {display_out} is stale "
                     f"(expected {len(rendered_bytes)} bytes, got {len(existing)} bytes); "
                     "re-run `python3 -B build_explorer.py`",
                     file=sys.stderr,
                 )
                 return 1
             digest = hashlib.sha256(rendered_bytes).hexdigest()
-            print(f"explorer check OK: {args.out} ({len(rendered_bytes)} bytes, sha256={digest})")
+            print(
+                f"explorer check OK: {display_out} ({len(rendered_bytes)} bytes, sha256={digest})"
+            )
             return 0
         safe_outputs.preflight_atomic_target(
             args.out, label="explorer output path", create_parents=True
@@ -6154,7 +5687,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         rendered = render_explorer_html()
         written = _write_html_file(args.out, rendered)
         digest = hashlib.sha256(written).hexdigest()
-        print(f"wrote {args.out} ({len(written)} bytes, sha256={digest})")
+        print(f"wrote {display_out} ({len(written)} bytes, sha256={digest})")
         return 0
     except (OSError, KeyError, TypeError, ValueError) as exc:
         parser.error(cli_hygiene.redact_host_paths(str(exc), REPO_ROOT))
