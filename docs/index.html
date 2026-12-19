@@ -4958,7 +4958,7 @@ function verifyReportArtifactBytes(inputBytes, sourceName) {
       if (Array.isArray(p.scenario_comparisons)) {
         const scRows = p.scenario_comparisons.filter(_rObj).map(function (sc) {
           const sd = _rObj(sc.deltas) ? sc.deltas : {};
-          return [safeText(sc.scenario), fmtSign(sd.total_queue_job_minutes), fmtSign(sd.total_own_cause_queue_minutes) + " / " + fmtSign(sd.total_cascade_only_queue_minutes), fmtSign(sd.peak_review_queue_depth), fmtSign(sd.persistent_queued_job_count), Array.isArray(sc.job_comparisons) ? sc.job_comparisons.filter(function (j) { return _rObj(j) && j.changed === true; }).length : 0];
+          return [safeText(sc.scenario_id !== undefined ? sc.scenario_id : sc.scenario), fmtSign(sd.total_queue_job_minutes), fmtSign(sd.total_own_cause_queue_minutes) + " / " + fmtSign(sd.total_cascade_only_queue_minutes), fmtSign(sd.peak_review_queue_depth), fmtSign(sd.persistent_queued_job_count), Array.isArray(sc.job_comparisons) ? sc.job_comparisons.filter(function (j) { return _rObj(j) && j.changed === true; }).length : 0];
         });
         reportDetail.appendChild(el("h4", { class: "sub-heading" }, "Scenario Comparisons"));
         appendTable(reportDetail, "Lifecycle comparison scenarios", ["Scenario", "Delta Job-Min", "Delta Own / Casc", "Delta Peak", "Delta Persist", "Changed Jobs"], scRows);
