@@ -28,11 +28,12 @@ repository offline without mutating any file or reading sibling repositories:
    and verifies zero forbidden coordinate/GPS/PII keys across all 64 non-schema
    JSON fixtures.
 5. **Unified CLI gate execution (``check`` subcommand):**
-   Executes all 14 deterministic repository check gates (3 preflights, 5
+   Executes all 15 deterministic repository check gates (3 preflights, 5
    settlement contribution checks, 2 dispatch-audit checks,
    ``build_explorer.py --check``, ``queue_lifecycle.py check``,
-   ``review_triage.py check``, and ``staffing_envelope.py check``) and records
-   deterministic pass/fail statuses.
+   ``review_triage.py check``, ``staffing_envelope.py check``, and
+   ``artifact_bundle_verify.py check``) and records deterministic pass/fail
+   statuses.
 
 AI-assisted personal hobby and learning prototype (agent-run; owner review
 pending). Synthetic offline bookkeeping only — never authorizes flight,
@@ -218,6 +219,7 @@ CLI_GATES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     ("queue-lifecycle", "queue_lifecycle.py", ("check",)),
     ("review-triage", "review_triage.py", ("check",)),
     ("staffing-envelope", "staffing_envelope.py", ("check",)),
+    ("artifact-bundle-verify", "artifact_bundle_verify.py", ("check",)),
 )
 
 # Authoritative 83-file frozen baseline:
@@ -1142,7 +1144,7 @@ def _generator_sha256() -> str | None:
 
 
 def _run_cli_gates(repo_root: Path, errors: list[str]) -> tuple[list[dict[str, Any]], bool, bool]:
-    """Execute all 14 repository CLI check gates and return (results, all_passed, unsafe_io)."""
+    """Execute all 15 repository CLI check gates and return (results, all_passed, unsafe_io)."""
     results: list[dict[str, Any]] = []
     all_passed = True
     unsafe_io = False
@@ -1646,7 +1648,7 @@ def build_parser() -> argparse.ArgumentParser:
         ),
         (
             "check",
-            "Run full repository audit (all 6 static checks plus all 14 CLI check gates).",
+            "Run full repository audit (all 6 static checks plus all 15 CLI check gates).",
             True,
         ),
     ):
