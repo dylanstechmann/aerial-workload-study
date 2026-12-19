@@ -125,23 +125,7 @@ REQUIRED_HTML_BADGES: tuple[str, ...] = (
     "human_review_still_required: true",
     "software_auto_clears_unconfirmed_or_overdue: false",
 )
-FORBIDDEN_PRIVACY_KEYS = frozenset(
-    {
-        "lat",
-        "lon",
-        "latitude",
-        "longitude",
-        "coordinates",
-        "gps",
-        "route",
-        "ticks",
-        "gpx_path",
-        "skipped_indices",
-        "gap_locations",
-        "timestamp",
-        "recorded_at",
-    }
-)
+FORBIDDEN_PRIVACY_KEYS = cli_hygiene.FORBIDDEN_PRIVACY_KEYS
 SKIP_DIR_NAMES = frozenset({".git"})
 SCANNED_HYGIENE_EXTENSIONS = frozenset({".json", ".md", ".html", ".yml", ".yaml"})
 
@@ -1145,15 +1129,9 @@ def audit_python39_ast_source(source: str, rel_path: str) -> list[str]:
 
 
 def _find_privacy_keys(obj: Any, rel_path: str, hits: list[str], prefix: str = "") -> None:
-    if isinstance(obj, dict):
-        for key, value in obj.items():
-            key_path = f"{prefix}.{key}" if prefix else str(key)
-            if key in FORBIDDEN_PRIVACY_KEYS:
-                hits.append(f"{rel_path}: forbidden privacy/coordinate key {key_path!r}")
-            _find_privacy_keys(value, rel_path, hits, key_path)
-    elif isinstance(obj, list):
-        for idx, item in enumerate(obj):
-            _find_privacy_keys(item, rel_path, hits, f"{prefix}[{idx}]")
+    for ptr in cli_hygiene.find_forbidden_privacy_keys(obj, max_hits=MAX_ERRORS):
+        key_path = f"{prefix}{ptr}" if prefix else ptr
+        hits.append(f"{rel_path}: forbidden privacy/coordinate key {key_path!r}")
 
 
 def _generator_sha256() -> str | None:

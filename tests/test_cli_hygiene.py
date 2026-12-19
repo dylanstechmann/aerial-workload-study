@@ -8,6 +8,7 @@ import unittest
 from unittest import mock
 
 import cli_hygiene
+import repo_integrity_audit
 import strict_inputs
 
 
@@ -35,6 +36,71 @@ class CliHygieneConstantsAndJsonTests(unittest.TestCase):
         self.assertGreaterEqual(len(cli_hygiene.HOST_PATH_PATTERNS), 4)
         for pat in cli_hygiene.HOST_PATH_PATTERNS:
             self.assertIsInstance(pat, re.Pattern)
+
+    def test_forbidden_privacy_keys_shared_and_iterative_scanner(self):
+        expected_keys = frozenset(
+            {
+                "lat",
+                "lon",
+                "latitude",
+                "longitude",
+                "coordinates",
+                "gps",
+                "route",
+                "ticks",
+                "gpx_path",
+                "skipped_indices",
+                "gap_locations",
+                "timestamp",
+                "recorded_at",
+            }
+        )
+        self.assertEqual(cli_hygiene.FORBIDDEN_PRIVACY_KEYS, expected_keys)
+        self.assertEqual(len(cli_hygiene.FORBIDDEN_PRIVACY_KEYS), 13)
+        self.assertEqual(
+            cli_hygiene.FORBIDDEN_PRIVACY_KEYS,
+            repo_integrity_audit.FORBIDDEN_PRIVACY_KEYS,
+        )
+        self.assertIs(
+            repo_integrity_audit.FORBIDDEN_PRIVACY_KEYS,
+            cli_hygiene.FORBIDDEN_PRIVACY_KEYS,
+        )
+
+        self.assertEqual(
+            cli_hygiene.find_forbidden_privacy_keys(
+                {"a": [{"LAT": 1}, {"nested": {"gpx_path": "x"}}]}
+            ),
+            ["/a/0/LAT", "/a/1/nested/gpx_path"],
+        )
+        self.assertEqual(
+            cli_hygiene.find_forbidden_privacy_keys(
+                {"clean": [{"job_id": "j-1", "status": "pending"}, {"nested": {"count": 2}}]}
+            ),
+            [],
+        )
+        # RFC 6901 pointer escaping and nested forbidden keys + max_hits bound.
+        self.assertEqual(
+            cli_hygiene.find_forbidden_privacy_keys(
+                {"a/b~c": {"gps": {"lat": 1}, "timestamp": 2}}, max_hits=2
+            ),
+            ["/a~1b~0c/gps", "/a~1b~0c/gps/lat"],
+        )
+        self.assertEqual(
+            cli_hygiene.find_forbidden_privacy_keys({"lat": 1}, max_hits=0),
+            [],
+        )
+        for bad_hits in (-1, True, False, "2"):
+            with self.subTest(bad_hits=bad_hits):
+                with self.assertRaises(ValueError):
+                    cli_hygiene.find_forbidden_privacy_keys({"lat": 1}, max_hits=bad_hits)
+
+        # Deeply nested structure must not hit RecursionError (iterative traversal).
+        deep: dict = {"lat": 1}
+        for _ in range(1500):
+            deep = {"n": deep}
+        hits = cli_hygiene.find_forbidden_privacy_keys(deep)
+        self.assertEqual(len(hits), 1)
+        self.assertTrue(hits[0].endswith("/lat"))
 
     def test_canonical_json_bytes_and_output_byte_limit(self):
         payload = cli_hygiene.canonical_json_bytes({"b": 2, "a": 1})
