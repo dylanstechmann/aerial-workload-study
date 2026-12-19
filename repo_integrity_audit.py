@@ -28,11 +28,12 @@ repository offline without mutating any file or reading sibling repositories:
    and verifies zero forbidden coordinate/GPS/PII keys across all 64 non-schema
    JSON fixtures.
 5. **Unified CLI gate execution (``check`` subcommand):**
-   Executes all 14 deterministic repository check gates (3 preflights, 5
+   Executes all 15 deterministic repository check gates (3 preflights, 5
    settlement contribution checks, 2 dispatch-audit checks,
    ``build_explorer.py --check``, ``queue_lifecycle.py check``,
-   ``review_triage.py check``, and ``staffing_envelope.py check``) and records
-   deterministic pass/fail statuses.
+   ``review_triage.py check``, ``staffing_envelope.py check``, and
+   ``artifact_bundle_verify.py check``) and records deterministic pass/fail
+   statuses.
 
 AI-assisted personal hobby and learning prototype (agent-run; owner review
 pending). Synthetic offline bookkeeping only — never authorizes flight,
@@ -125,23 +126,7 @@ REQUIRED_HTML_BADGES: tuple[str, ...] = (
     "human_review_still_required: true",
     "software_auto_clears_unconfirmed_or_overdue: false",
 )
-FORBIDDEN_PRIVACY_KEYS = frozenset(
-    {
-        "lat",
-        "lon",
-        "latitude",
-        "longitude",
-        "coordinates",
-        "gps",
-        "route",
-        "ticks",
-        "gpx_path",
-        "skipped_indices",
-        "gap_locations",
-        "timestamp",
-        "recorded_at",
-    }
-)
+FORBIDDEN_PRIVACY_KEYS = cli_hygiene.FORBIDDEN_PRIVACY_KEYS
 SKIP_DIR_NAMES = frozenset({".git"})
 SCANNED_HYGIENE_EXTENSIONS = frozenset({".json", ".md", ".html", ".yml", ".yaml"})
 
@@ -234,6 +219,7 @@ CLI_GATES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     ("queue-lifecycle", "queue_lifecycle.py", ("check",)),
     ("review-triage", "review_triage.py", ("check",)),
     ("staffing-envelope", "staffing_envelope.py", ("check",)),
+    ("artifact-bundle-verify", "artifact_bundle_verify.py", ("check",)),
 )
 
 # Authoritative 83-file frozen baseline:
@@ -1145,15 +1131,9 @@ def audit_python39_ast_source(source: str, rel_path: str) -> list[str]:
 
 
 def _find_privacy_keys(obj: Any, rel_path: str, hits: list[str], prefix: str = "") -> None:
-    if isinstance(obj, dict):
-        for key, value in obj.items():
-            key_path = f"{prefix}.{key}" if prefix else str(key)
-            if key in FORBIDDEN_PRIVACY_KEYS:
-                hits.append(f"{rel_path}: forbidden privacy/coordinate key {key_path!r}")
-            _find_privacy_keys(value, rel_path, hits, key_path)
-    elif isinstance(obj, list):
-        for idx, item in enumerate(obj):
-            _find_privacy_keys(item, rel_path, hits, f"{prefix}[{idx}]")
+    for ptr in cli_hygiene.find_forbidden_privacy_keys(obj, max_hits=MAX_ERRORS):
+        key_path = f"{prefix}{ptr}" if prefix else ptr
+        hits.append(f"{rel_path}: forbidden privacy/coordinate key {key_path!r}")
 
 
 def _generator_sha256() -> str | None:
@@ -1164,7 +1144,7 @@ def _generator_sha256() -> str | None:
 
 
 def _run_cli_gates(repo_root: Path, errors: list[str]) -> tuple[list[dict[str, Any]], bool, bool]:
-    """Execute all 14 repository CLI check gates and return (results, all_passed, unsafe_io)."""
+    """Execute all 15 repository CLI check gates and return (results, all_passed, unsafe_io)."""
     results: list[dict[str, Any]] = []
     all_passed = True
     unsafe_io = False
@@ -1668,7 +1648,7 @@ def build_parser() -> argparse.ArgumentParser:
         ),
         (
             "check",
-            "Run full repository audit (all 6 static checks plus all 14 CLI check gates).",
+            "Run full repository audit (all 6 static checks plus all 15 CLI check gates).",
             True,
         ),
     ):

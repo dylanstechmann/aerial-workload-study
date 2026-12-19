@@ -3,6 +3,7 @@
 
 Pure Python standard library (Python 3.9-3.13 compatible). Centralizes shared
 unpinned CLI hygiene logic across ``queue_lifecycle.py``, ``review_triage.py``,
+``staffing_envelope.py``, ``artifact_bundle_verify.py``,
 ``repo_integrity_audit.py``, and ``build_explorer.py`` while leaving all 83
 frozen files (82 immutable files + ``strict_inputs.py``) and the 65/65 JSON
 inventory byte-identical.
@@ -39,6 +40,63 @@ FAIL_CLOSED_FLAGS: dict[str, bool] = {
     "human_review_still_required": True,
     "software_auto_clears_unconfirmed_or_overdue": False,
 }
+
+FORBIDDEN_PRIVACY_KEYS: frozenset[str] = frozenset(
+    {
+        "lat",
+        "lon",
+        "latitude",
+        "longitude",
+        "coordinates",
+        "gps",
+        "route",
+        "ticks",
+        "gpx_path",
+        "skipped_indices",
+        "gap_locations",
+        "timestamp",
+        "recorded_at",
+    }
+)
+
+
+def _escape_json_pointer_token(token: str) -> str:
+    return token.replace("~", "~0").replace("/", "~1")
+
+
+def find_forbidden_privacy_keys(obj: Any, *, max_hits: int = 20) -> list[str]:
+    """Iteratively scan a JSON-like object for forbidden privacy/coordinate keys.
+
+    Matches string dictionary keys case-insensitively against :data:`FORBIDDEN_PRIVACY_KEYS`
+    and returns RFC 6901 JSON Pointer paths in deterministic sorted-key DFS order,
+    stopping once ``max_hits`` matches have been collected.
+    """
+    if isinstance(max_hits, bool) or not isinstance(max_hits, int) or max_hits < 0:
+        raise ValueError(f"max_hits must be a non-negative integer, got {max_hits!r}")
+    if max_hits == 0:
+        return []
+    hits: list[str] = []
+    stack: list[tuple[str, Any, bool]] = [("", obj, False)]
+    while stack:
+        path, current, is_hit = stack.pop()
+        if is_hit:
+            hits.append(path)
+            if len(hits) >= max_hits:
+                return hits
+        if isinstance(current, dict):
+            items = sorted(current.items(), key=lambda kv: str(kv[0]))
+            for key, value in reversed(items):
+                key_str = str(key)
+                child_path = f"{path}/{_escape_json_pointer_token(key_str)}"
+                hit = isinstance(key, str) and key.lower() in FORBIDDEN_PRIVACY_KEYS
+                if hit or isinstance(value, (dict, list)):
+                    stack.append((child_path, value, hit))
+        elif isinstance(current, list):
+            for idx in range(len(current) - 1, -1, -1):
+                item = current[idx]
+                if isinstance(item, (dict, list)):
+                    stack.append((f"{path}/{idx}", item, False))
+    return hits
 
 _HOST_USER_TOKEN = r'[^\s/\\"' + "'" + r"`,;:()\[\]{}<>?!]+"
 LABELED_HOST_PATH_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
