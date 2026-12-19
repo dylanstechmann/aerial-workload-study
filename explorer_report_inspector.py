@@ -1550,7 +1550,7 @@ REPORT_INSPECTOR_UI_JS: str = r"""// Section 10: Offline Local Handoff & Multi-K
     const parts = [];
     if (lin.primary_handoffs_sha256) parts.push("primary handoffs sha256=" + lin.primary_handoffs_sha256 + (lin.primary_handoffs_bytes !== null ? " (" + lin.primary_handoffs_bytes + " B)" : ""));
     if (loadedHandoffs && loadedHandoffs.length) parts.push((linOk ? "matched against loaded handoffs/1 (" : "checked against loaded handoffs/1 (") + loadedHandoffs.map(function (h) { return h.name; }).join(", ") + ")");
-    if (lin.compare_artifact_count > 0) parts.push(lin.compare_artifact_count + " comparison artifact(s) linked");
+    if (lin.compare_artifact_count > 0) parts.push(lin.compare_artifact_count + (linOk && (lin.comparison_links || []).every(function (c) { return c.linked_to_primary === true; }) ? " comparison artifact(s) linked" : " comparison artifact(s) checked"));
     lineageBanner.appendChild(document.createTextNode(parts.length ? parts.join(" | ") : "no valid source lineage extracted"));
 
     bundleTray.textContent = "";
@@ -1600,7 +1600,7 @@ REPORT_INSPECTOR_UI_JS: str = r"""// Section 10: Offline Local Handoff & Multi-K
       cliParts.push("--handoffs " + hName);
     }
     if (lin.compare_artifact_count > 0) {
-      const bName = roles.baseline ? roles.baseline.name : (roles.primary ? roles.primary.name : "baseline.json");
+      const bName = roles.baseline ? roles.baseline.name : (roles.primary && roles.primary !== roles.candidate ? roles.primary.name : "baseline.json");
       const cName = roles.candidate ? roles.candidate.name : "candidate.json";
       cliParts.push("--baseline " + bName + " --candidate " + cName);
     }
@@ -1629,7 +1629,7 @@ REPORT_INSPECTOR_UI_JS: str = r"""// Section 10: Offline Local Handoff & Multi-K
     try { parsed = parseStrictJsonBytes(bytes, REPORT_MAX_ARTIFACT_BYTES); }
     catch (err) {
       resetInspectorResults();
-      setDiagnostic("REJECTED", "danger", byteLen, REPORT_MAX_ARTIFACT_BYTES, digest, "schema: \u2014", (err && err.kind ? "[" + err.kind + "] " : "") + (err && err.message ? err.message : _rSafeStr(err)));
+      setDiagnostic("REJECTED", "danger", byteLen, REPORT_MAX_ARTIFACT_BYTES, digest, "schema: \u2014", (err && err.kind ? "[" + err.kind + "] " : "") + _rRedactHostPaths(err && typeof err.message === "string" ? err.message : _rSafeStr(err)));
       return;
     }
     const val = parsed.value, schema = _rObj(val) && typeof val.schema === "string" ? val.schema : null;
@@ -1654,7 +1654,7 @@ REPORT_INSPECTOR_UI_JS: str = r"""// Section 10: Offline Local Handoff & Multi-K
         }
       } catch (err) {
         resetInspectorResults();
-        setDiagnostic("REJECTED", "danger", byteLen, AUDIT_MAX_LOG_BYTES, digest, "schema: " + AUDIT_SCHEMA_ID, (err && err.kind ? "[" + err.kind + "] " : "") + (err && err.message ? err.message : _rSafeStr(err)));
+        setDiagnostic("REJECTED", "danger", byteLen, AUDIT_MAX_LOG_BYTES, digest, "schema: " + AUDIT_SCHEMA_ID, (err && err.kind ? "[" + err.kind + "] " : "") + _rRedactHostPaths(err && typeof err.message === "string" ? err.message : _rSafeStr(err)));
       }
       return;
     }

@@ -716,8 +716,8 @@ JSON files, `queue_lifecycle.py`, `review_triage.py`, `staffing_envelope.py`,
   stderr (`docs/index.html` instead of raw host paths). Emitted JSON schemas
   remain 100% unchanged (`evidence_preflight.py check` OK).
 - **Additive `explorer_report_inspector.py` & Explorer v6 (`docs/index.html`):**
-  Regenerated `docs/index.html` (`556,984` bytes,
-  `sha256=dc7efeedb9fdf10de94d1ec3300248e48c1e7eecc1ad995f6aee5fc552a5a6d5`,
+  Regenerated `docs/index.html` (`557,234` bytes,
+  `sha256=5582ef8bf2ad7df6918020475d1eff621df3b4f795f8378e3c7c00fa4f063f47`,
   strict `default-src 'none'` CSP, zero external URLs/network calls, zero
   `innerHTML`/`outerHTML`/`insertAdjacentHTML`/`document.write`, zero host-path
   leaks, all 8 fail-closed badges, all 19 existing Section 10 DOM IDs preserved)
