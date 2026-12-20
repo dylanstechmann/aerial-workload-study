@@ -404,15 +404,22 @@ def _plan_handoff_copy_names(
 
 def _list_missing_dirs(target_dir: Path, *, create_parents: bool) -> list[Path]:
     """Return missing directory components (top-down) that will be created for ``target_dir``."""
-    if create_parents:
-        parents_top_down = list(reversed(target_dir.parents))
-        for idx, parent in enumerate(parents_top_down):
-            try:
-                os.lstat(parent)
-            except FileNotFoundError:
-                return [*parents_top_down[idx:], target_dir]
-            except OSError:
+    parents_top_down = list(reversed(target_dir.parents))
+    for idx, parent in enumerate(parents_top_down):
+        try:
+            st = os.lstat(parent)
+        except FileNotFoundError:
+            if not create_parents:
                 return []
+            if any(rem.name == ".." for rem in (*parents_top_down[idx:], target_dir)):
+                return []
+            return [*parents_top_down[idx:], target_dir]
+        except OSError:
+            return []
+        if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+            return []
+    if target_dir.name == "..":
+        return []
     try:
         os.lstat(target_dir)
     except FileNotFoundError:
@@ -428,18 +435,20 @@ def _abs_lexical_path(path: Path) -> Path:
 
 
 def _ancestors_are_real_dirs(path: Path) -> bool:
-    """Verify every existing ancestor component above ``path`` is a real non-symlink directory."""
+    """Verify every ancestor component above ``path`` is a real non-symlink directory."""
     try:
         abs_path = _abs_lexical_path(path)
     except OSError:
         return False
-    for parent in reversed(abs_path.parents):
-        try:
-            st = os.lstat(parent)
-        except OSError:
-            return False
-        if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
-            return False
+    chains = (path.parents, abs_path.parents) if abs_path != path else (abs_path.parents,)
+    for chain in chains:
+        for parent in reversed(chain):
+            try:
+                st = os.lstat(parent)
+            except OSError:
+                return False
+            if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+                return False
     return True
 
 
@@ -449,11 +458,11 @@ def _cleanup_written_bundle(
 ) -> None:
     """Best-effort symlink-safe cleanup of newly written files and newly created directories."""
     for path in reversed(written_paths):
+        if not _ancestors_are_real_dirs(path):
+            continue
         try:
             abs_file = _abs_lexical_path(path)
         except OSError:
-            continue
-        if not _ancestors_are_real_dirs(abs_file):
             continue
         try:
             st = os.lstat(abs_file)
@@ -470,11 +479,11 @@ def _cleanup_written_bundle(
         return
     safe_dirs: list[Path] = []
     for directory in created_dirs:
+        if not _ancestors_are_real_dirs(directory):
+            break
         try:
             abs_dir = _abs_lexical_path(directory)
         except OSError:
-            break
-        if not _ancestors_are_real_dirs(abs_dir):
             break
         try:
             st = os.lstat(abs_dir)

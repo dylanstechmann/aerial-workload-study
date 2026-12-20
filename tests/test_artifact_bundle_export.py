@@ -1308,10 +1308,16 @@ class ArtifactBundleExportTests(unittest.TestCase):
                         tmp / "absent-a" / "absent-b" / "bundle",
                     ],
                 )
-                # Unexpected OSError returns [] rather than partial/non-contiguous list.
-                with mock.patch(
-                    "artifact_bundle_export.os.lstat", side_effect=PermissionError("denied")
-                ):
+                # Selective PermissionError on absent-a only proves _list_missing_dirs
+                # aborts cleanly (returns []) instead of falling through to FileNotFoundError.
+                real_lstat = os.lstat
+
+                def deny_absent_a(p, *args, **kwargs):
+                    if Path(p) == tmp / "absent-a":
+                        raise PermissionError("denied")
+                    return real_lstat(p, *args, **kwargs)
+
+                with mock.patch("artifact_bundle_export.os.lstat", side_effect=deny_absent_a):
                     self.assertEqual(
                         abe._list_missing_dirs(
                             tmp / "absent-a" / "bundle", create_parents=True
@@ -1338,14 +1344,49 @@ class ArtifactBundleExportTests(unittest.TestCase):
                 self.assertTrue(sym_file.is_symlink())
                 self.assertTrue(victim_file.is_file())
 
-                # Deleted CWD / OSError in abspath during rollback must not raise.
+                # Deleted CWD / OSError in abspath during rollback must not raise or delete dirs.
                 with mock.patch(
                     "artifact_bundle_export.os.path.abspath",
                     side_effect=FileNotFoundError("deleted cwd"),
                 ):
+                    self.assertFalse(abe._ancestors_are_real_dirs(sym_file))
                     abe._cleanup_written_bundle([sym_file], [real_out])
+                self.assertTrue(real_out.is_dir())
 
-            # Subtest 4: non-OutputLimitError during receipt canonicalization rolls back --out-dir.
+            # Subtest 4: internal '..' lexical-collapse symlink race during rollback must never
+            # delete sibling existing/out for either create_parents=False or create_parents=True.
+            with self.subTest(case="dotdot-lexical-collapse-symlink-race"):
+                for cp in (False, True):
+                    existing = tmp / f"dotdot-existing-{cp}"
+                    existing.mkdir()
+                    existing_out = existing / "out"
+                    existing_out.mkdir()
+                    sub_dir = existing / "sub"
+                    sub_dir.mkdir()
+                    other = tmp / f"dotdot-other-{cp}"
+                    other.mkdir()
+                    dotdot_target = existing / "sub" / ".." / "out"
+
+                    # Replace sub with a symlink to `other` (where `other/..` == tmp,
+                    # and `tmp/out` does NOT exist while `existing/out` DOES exist!).
+                    sub_dir.rmdir()
+                    os.symlink(other, sub_dir)
+
+                    # _list_missing_dirs must see symlinked `sub` and return [] (not [dotdot_target]).
+                    self.assertEqual(
+                        abe._list_missing_dirs(dotdot_target, create_parents=cp),
+                        [],
+                    )
+                    # Even if _cleanup_written_bundle is called directly with [dotdot_target],
+                    # _ancestors_are_real_dirs(dotdot_target) must inspect unnormalized `sub`
+                    # before abspath collapses `sub/..`, leaving existing/out intact!
+                    abe._cleanup_written_bundle([], [dotdot_target])
+                    self.assertTrue(
+                        existing_out.is_dir(),
+                        f"dotdot lexical collapse deleted existing/out (create_parents={cp})",
+                    )
+
+            # Subtest 5: non-OutputLimitError during receipt canonicalization rolls back --out-dir.
             with self.subTest(case="receipt-serialization-runtime-error-rolls-back"):
                 out_rt = tmp / "rt-nested" / "bundle"
                 real_canon = cli_hygiene.canonical_json_bytes
