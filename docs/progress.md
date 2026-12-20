@@ -1,5 +1,23 @@
 # Progress log
 
+## 2026-12-20 — offline self-verifying multi-artifact bundle exporter (`agy/artifact-bundle-export-001`, Wave 11)
+
+### Plan
+
+1. Create Wave 11 branch `agy/artifact-bundle-export-001` stacked on `agy/explorer-v6-bundle-inspector-001` (`6ec05dd`), keeping `origin/main` untouched and preserving all 83 frozen files, all 65/65 JSON files, `docs/index.html`, `build_explorer.py`, `explorer_report_inspector.py`, `artifact_bundle_verify.py`, `queue_lifecycle.py`, `review_triage.py`, and `staffing_envelope.py` byte-identically.
+2. Add hardened empty/new regular-directory helpers (`KIND_DIR_NOT_EMPTY`, `default_dir_mode`, `preflight_empty_or_new_dir`, `ensure_empty_regular_dir`) to `safe_outputs.py` with unit & TOCTOU tests in `tests/test_safe_outputs.py`.
+3. Add pure-stdlib Python 3.9–3.13 `artifact_bundle_export.py` (`export` and `check` subcommands, `synthetic-aerial-artifact-bundle-export/1`, `synthetic-aerial-artifact-bundle-export-check/1`) exporting up to 6 lineage-consistent analytical reports plus opt-in `--include-handoffs` raw copies into a preflighted empty/new `--out-dir` (NEVER writing the summary receipt inside `--out-dir`, closing double-read TOCTOU via `expected_sha256=handoffs_sha`, disambiguating colliding handoff basenames cleanly, and automatically self-verifying via unmodified `artifact_bundle_verify.verify_bundle(..., replay=True, check_generator_sha256=True)` before succeeding).
+4. Wire `("artifact-bundle-export", "artifact_bundle_export.py", ("check",))` as the 16th kebab-case CLI gate in `repo_integrity_audit.py` and `.github/workflows/tests.yml`; add exhaustive Python + Node.js Explorer v6 drop-in tests in `tests/test_artifact_bundle_export.py`, verify offline Chromium `1247` drop-in into unmodified `docs/index.html` Section 10, sync docs, and verify across Python `3.9`, `3.11`, `3.12`, and `3.13`.
+
+### Result
+
+- Added `KIND_DIR_NOT_EMPTY`, `default_dir_mode()`, `preflight_empty_or_new_dir()`, and `ensure_empty_regular_dir()` to `safe_outputs.py` and 4 new test groups in `tests/test_safe_outputs.py` (`20/20` tests passing).
+- Added pure-stdlib `artifact_bundle_export.py`, `tests/test_artifact_bundle_export.py` (`9/9` tests including 4-bundle Node.js Explorer v6 `verifyReportBundle()` drop-in compatibility), and `docs/artifact-bundle-export.md`.
+- Wired `("artifact-bundle-export", "artifact_bundle_export.py", ("check",))` as the **16th CLI gate** in `repo_integrity_audit.py` and `.github/workflows/tests.yml`, and synced `README.md`, `AGENTS.md`, `docs/repo-integrity-audit.md`, `docs/artifact-bundle-verify.md`, `docs/FRONTIER_VS_ESTABLISHED.md`, and `docs/progress.md`.
+- Verified offline Chromium `1247` smoke test dropping an exported 8-file (`6` analytical reports + `2` handoffs) `--include-handoffs` directory into unmodified `docs/index.html` Section 10 confirming `VALID`, `5/5` checks `PASS`, matched primary/baseline SHA-256 lineage, `6` report tabs, `0 px` horizontal overflow, and `0` console/page/non-`file://` errors.
+- Verified **565/565 unit tests** (`unittest discover`), `py_compile`, `artifact_bundle_export.py check` (`pins=7/7 | bundle_export=pass | adversarial=4/4 | determinism=pass | hygiene=pass`), `artifact_bundle_verify.py check`, `build_explorer.py --check`, and `repo_integrity_audit.py check` (`immutable=82/82 | frozen=83/83 | jsons=65/65 | py39_ast=68 files (0 violations) | hygiene=0 violations | cli_gates=16/16`) across Python `3.9.18`, `3.11.18`, `3.12.16`, and `3.13.18`, plus Node `v24.18.1` `test_explorer` (`23/23`) + `tests/test_artifact_bundle_export.py` (`9/9`). All 83 frozen files, 65/65 JSONs, `docs/index.html`, `build_explorer.py`, `explorer_report_inspector.py`, `artifact_bundle_verify.py`, `queue_lifecycle.py`, `review_triage.py`, and `staffing_envelope.py` remained byte-identical.
+- Agent-run; owner review pending. No authorization is claimed.
+
 ## 2026-12-19 — Explorer v6 multi-kind offline bundle inspector & CLI hygiene parity (`agy/explorer-v6-bundle-inspector-001`, Wave 10)
 
 ### Plan

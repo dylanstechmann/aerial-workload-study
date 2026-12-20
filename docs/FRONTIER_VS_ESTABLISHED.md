@@ -769,6 +769,73 @@ never establishes survey control, never approves sites or staffing schedules,
 never auto-clears unconfirmed or overdue jobs, and never resolves any
 `BG-001..015` gate; owner review remains pending.
 
+## Update 2026-12-20 (Wave 11): offline self-verifying multi-artifact bundle exporter (`artifact_bundle_export.py`)
+
+On wave branch `agy/artifact-bundle-export-001` (stacked on
+`agy/explorer-v6-bundle-inspector-001` `6ec05dd`; `origin/main` untouched),
+agent-run offline checks established only that single-command offline bundle
+export and automatic self-verification reproduce deterministically across
+Python `3.9`–`3.13`, Node `v24.18.1`, and offline Chromium `1247` without
+mutating any of the 83 frozen files, 65/65 JSON files, `docs/index.html`,
+`build_explorer.py`, `explorer_report_inspector.py`,
+`artifact_bundle_verify.py`, `queue_lifecycle.py`, `review_triage.py`, or
+`staffing_envelope.py`:
+
+- **Hardened empty/new directory helpers (`safe_outputs.py`):** Added
+  `KIND_DIR_NOT_EMPTY`, `default_dir_mode()`, `preflight_empty_or_new_dir()`,
+  and `ensure_empty_regular_dir()` (tested in `tests/test_safe_outputs.py`),
+  rejecting non-empty directories, symlinks, symlinked/non-directory parents,
+  `..`-after-missing, regular files, and FIFOs before mutating disk, with
+  umask-respecting `0o755 & ~umask` directory creation, post-creation `lstat`
+  re-verification, and parent `fsync`.
+- **Additive pure-stdlib `artifact_bundle_export.py` (`docs/artifact-bundle-export.md`):**
+  - `export` preflights `--out-dir` and optional `--receipt-out` (verified
+    strictly outside `--out-dir` and non-overlapping) BEFORE reading inputs or
+    running any analytical engine, closes double-read TOCTOU on
+    `01-strict-audit.json` via `expected_sha256=handoffs_sha`, computes up to 6
+    lineage-consistent analytical reports (`strict-audit/1`,
+    `queue-lifecycle/1`, optional `review-decision/1`, `review-triage/1`,
+    optional `lifecycle-comparison/1`, `staffing-envelope/1`) plus opt-in
+    `--include-handoffs` exact raw copies (disambiguating colliding or reserved
+    filenames cleanly and omitting duplicate identical-byte baseline copies),
+    writes files exclusively via `safe_outputs.write_exclusive_new_bytes()`,
+    and automatically self-verifies the written bundle via unmodified
+    `artifact_bundle_verify.verify_bundle(..., replay=True, check_generator_sha256=True)`
+    (cleaning up newly written files on failure).
+  - Never writes its 100% float-free, host-path-free, 9-flag
+    `synthetic-aerial-artifact-bundle-export/1` summary receipt inside
+    `--out-dir`, enforces output byte caps uniformly on stdout and
+    `--receipt-out` / `check --out`, and redacts host paths via
+    `_RedactingArgumentParser` + `cli_hygiene.redact_host_paths()`.
+  - Wired `("artifact-bundle-export", "artifact_bundle_export.py", ("check",))`
+    as the **16th kebab-case CLI gate** in `repo_integrity_audit.py` and
+    `.github/workflows/tests.yml`.
+- **Node.js & offline Chromium `1247` drop-in verification:**
+  `tests/test_artifact_bundle_export.py` (`9/9` tests under Node `v24.18.1`)
+  verified that exported bundles (analytical-only, full 6-report +
+  `--include-handoffs`, same-basename baseline/candidate, and identical-content
+  baseline/candidate) pass unmodified `docs/index.html` Section 10's extracted
+  `verifyReportBundle()` with `valid === true` and `5/5` checks `pass`. Offline
+  Chromium `1247` verified dropping an exported 8-file (`6` reports + `2`
+  handoffs) `--include-handoffs` directory directly into unmodified
+  `docs/index.html` Section 10 (`VALID`, `5/5` checks `PASS`, matched
+  primary/baseline SHA-256 lineage, `6` report tabs, `0 px` horizontal
+  overflow, `0` console/page/non-`file://` errors).
+- **4-Python matrix verification:** Full verification across Python `3.9.18`,
+  `3.11.18`, `3.12.16`, and `3.13.18` passed **565/565 unit tests**
+  (`unittest discover`), `py_compile`, `artifact_bundle_export.py check`
+  (`pins=7/7 | bundle_export=pass | adversarial=4/4 | determinism=pass |
+  hygiene=pass`), `artifact_bundle_verify.py check`, `build_explorer.py
+  --check`, and `repo_integrity_audit.py check` (`immutable=82/82 |
+  frozen=83/83 | jsons=65/65 | py39_ast=68 files (0 violations) | hygiene=0
+  violations | cli_gates=16/16`).
+
+This remains synthetic offline bookkeeping. The frontier below is unchanged:
+`artifact_bundle_export.py` exports and self-verifies synthetic JSON reports
+only; it never flies hardware, never establishes survey control, never approves
+sites or staffing schedules, never auto-clears unconfirmed or overdue jobs, and
+never resolves any `BG-001..015` gate; owner review remains pending.
+
 ## Frontier / not established
 
 - **Flight, hardware, and physical operations:** No aircraft, drone, free-flyer, battery pack, ground control station, or robot is controlled, built, flown, or physically validated (`controls_flight: false`, `controls_robot: false`, `physical_flight_ready: false`, `physical_operation_authorized: false`).
