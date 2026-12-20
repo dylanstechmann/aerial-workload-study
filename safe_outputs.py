@@ -15,10 +15,16 @@ Two write primitives cover the repository's two output contracts:
   mode-preserving permissions, calls ``os.fsync``, re-checks target type before
   ``os.replace``, cleans up on any error, and fsyncs the parent directory.
 - :func:`write_exclusive_new_bytes`: for create-new-only artifacts (v2 domain
-  rollups, sensitivity sweeps). Validates all existing parents via ``os.lstat``,
-  refuses any existing or non-regular target, creates exclusively via
-  ``O_CREAT | O_EXCL | O_NOFOLLOW | O_NONBLOCK``, fsyncs the file and parent
-  directory, and unlinks the newly created file if writing fails mid-stream.
+  rollups, sensitivity sweeps, exported artifact bundles). Validates all
+  existing parents via ``os.lstat``, refuses any existing or non-regular target,
+  creates exclusively via ``O_CREAT | O_EXCL | O_NOFOLLOW | O_NONBLOCK``,
+  fsyncs the file and parent directory, and unlinks the newly created file if
+  writing fails mid-stream.
+- :func:`preflight_empty_or_new_dir` and :func:`ensure_empty_regular_dir`: for
+  multi-file directory outputs (offline artifact bundle export). Rejects
+  symlinks, symlinked or non-directory parents, ``..`` after missing
+  directories, non-directories, and non-empty directories before writing any
+  files.
 
 This module is additive and leaves :mod:`strict_inputs` and all 82 immutable
 files byte-identical.
@@ -40,6 +46,7 @@ KIND_PARENT_MISSING = "parent_missing"
 KIND_PARENT_NOT_DIR = "parent_not_directory"
 KIND_DOTDOT_AFTER_MISSING = "dotdot_after_missing"
 KIND_EXISTS = "already_exists"
+KIND_DIR_NOT_EMPTY = "directory_not_empty"
 KIND_TOO_LARGE = "too_large"
 KIND_LIMIT = "limit"
 KIND_WRITE_ERROR = "write_error"
@@ -95,6 +102,37 @@ def _coerce_path(path: Path | str, *, label: str) -> Path:
     return coerced
 
 
+def _coerce_dir_path(path: Path | str, *, label: str) -> Path:
+    if not isinstance(path, (str, os.PathLike)):
+        raise SafeOutputError(".", f"{label} path must be a string or Path", KIND_INVALID_PATH)
+    try:
+        raw = os.fspath(path)
+    except TypeError as exc:
+        raise SafeOutputError(
+            ".", f"{label} path must be a string or Path", KIND_INVALID_PATH
+        ) from exc
+    if isinstance(raw, bytes):
+        raise SafeOutputError(".", f"{label} path must be text, not bytes", KIND_INVALID_PATH)
+    if "\x00" in raw or raw == "":
+        raise SafeOutputError(".", f"{label} path is invalid", KIND_INVALID_PATH)
+    normalized_sep = raw.replace("\\", "/") if os.sep == "\\" else raw
+    stripped = normalized_sep.rstrip("/")
+    if (
+        stripped in ("", ".", "..")
+        or stripped.endswith("/.")
+        or stripped.endswith("/..")
+    ):
+        raise SafeOutputError(
+            raw, f"{label} must be a regular non-symlink directory", KIND_INVALID_PATH
+        )
+    coerced = Path(stripped)
+    if coerced.name in ("", ".", ".."):
+        raise SafeOutputError(
+            coerced, f"{label} must be a regular non-symlink directory", KIND_INVALID_PATH
+        )
+    return coerced
+
+
 def _check_max_bytes(path: Path, max_bytes: Any, *, label: str) -> int:
     if isinstance(max_bytes, bool) or not isinstance(max_bytes, int):
         raise SafeOutputError(
@@ -135,22 +173,37 @@ def _temp_prefix(name: str, *, max_stem_bytes: int = 128) -> str:
     return f".{stem}."
 
 
-def default_file_mode() -> int:
-    """Return default 0o644 file permissions respecting the current process umask."""
+def _current_umask() -> int | None:
     try:
         with open("/proc/self/status", "r", encoding="utf-8") as handle:
             for line in handle:
                 if line.startswith("Umask:"):
                     umask = int(line.split(":", 1)[1].strip(), 8)
                     if 0 <= umask <= 0o777:
-                        return 0o644 & ~umask
+                        return umask
     except (OSError, ValueError):
         pass
     if hasattr(os, "umask"):
         umask = os.umask(0o077)
         os.umask(umask)
+        return umask
+    return None
+
+
+def default_file_mode() -> int:
+    """Return default 0o644 file permissions respecting the current process umask."""
+    umask = _current_umask()
+    if umask is not None:
         return 0o644 & ~umask
     return 0o644
+
+
+def default_dir_mode() -> int:
+    """Return default 0o755 directory permissions respecting the current process umask."""
+    umask = _current_umask()
+    if umask is not None:
+        return 0o755 & ~umask
+    return 0o755
 
 
 def fsync_directory(parent: Path) -> None:
@@ -171,17 +224,13 @@ def fsync_directory(parent: Path) -> None:
             pass
 
 
-def validate_parent_dirs(
-    path: Path | str, *, label: str, allow_missing: bool = False
+def _validate_parent_dirs_coerced(
+    coerced: Path,
+    *,
+    label: str,
+    allow_missing: bool,
+    target_desc: str = "regular non-symlink file",
 ) -> bool:
-    """Walk parent components top-down via ``os.lstat``, rejecting symlinks and non-dirs.
-
-    Returns ``True`` when every ancestor exists as a real non-symlink directory,
-    or ``False`` when ``allow_missing`` is True and an uncreated tail directory
-    was encountered after validating every existing ancestor above it. Rejects
-    ``..`` traversal after any uncreated directory component.
-    """
-    coerced = _coerce_path(path, label=label)
     parents_top_down = list(reversed(coerced.parents))
     for idx, parent in enumerate(parents_top_down):
         try:
@@ -213,7 +262,7 @@ def validate_parent_dirs(
         if stat.S_ISLNK(parent_stat.st_mode):
             raise SafeOutputError(
                 coerced,
-                f"{label} must be a regular non-symlink file (symlinked parent component: {parent})",
+                f"{label} must be a {target_desc} (symlinked parent component: {parent})",
                 KIND_SYMLINK_PARENT,
             )
         if not stat.S_ISDIR(parent_stat.st_mode):
@@ -225,9 +274,27 @@ def validate_parent_dirs(
     return True
 
 
-def ensure_parent_dirs(path: Path | str, *, label: str) -> None:
-    """Validate existing ancestors via ``os.lstat`` and safely create missing tail dirs."""
+def validate_parent_dirs(
+    path: Path | str, *, label: str, allow_missing: bool = False
+) -> bool:
+    """Walk parent components top-down via ``os.lstat``, rejecting symlinks and non-dirs.
+
+    Returns ``True`` when every ancestor exists as a real non-symlink directory,
+    or ``False`` when ``allow_missing`` is True and an uncreated tail directory
+    was encountered after validating every existing ancestor above it. Rejects
+    ``..`` traversal after any uncreated directory component.
+    """
     coerced = _coerce_path(path, label=label)
+    return _validate_parent_dirs_coerced(coerced, label=label, allow_missing=allow_missing)
+
+
+def _ensure_parent_dirs_coerced(
+    coerced: Path,
+    *,
+    label: str,
+    target_desc: str = "regular non-symlink file",
+    dir_mode: int | None = None,
+) -> None:
     parents_top_down = list(reversed(coerced.parents))
     for idx, parent in enumerate(parents_top_down):
         try:
@@ -241,7 +308,10 @@ def ensure_parent_dirs(path: Path | str, *, label: str) -> None:
                 ) from exc
             for rem in parents_top_down[idx:]:
                 try:
-                    os.mkdir(rem)
+                    if dir_mode is None:
+                        os.mkdir(rem)
+                    else:
+                        os.mkdir(rem, dir_mode)
                 except FileExistsError:
                     try:
                         rem_stat = os.lstat(rem)
@@ -254,7 +324,7 @@ def ensure_parent_dirs(path: Path | str, *, label: str) -> None:
                     if stat.S_ISLNK(rem_stat.st_mode):
                         raise SafeOutputError(
                             coerced,
-                            f"{label} must be a regular non-symlink file "
+                            f"{label} must be a {target_desc} "
                             f"(symlinked parent component: {rem})",
                             KIND_SYMLINK_PARENT,
                         ) from None
@@ -284,7 +354,7 @@ def ensure_parent_dirs(path: Path | str, *, label: str) -> None:
         if stat.S_ISLNK(parent_stat.st_mode):
             raise SafeOutputError(
                 coerced,
-                f"{label} must be a regular non-symlink file (symlinked parent component: {parent})",
+                f"{label} must be a {target_desc} (symlinked parent component: {parent})",
                 KIND_SYMLINK_PARENT,
             )
         if not stat.S_ISDIR(parent_stat.st_mode):
@@ -293,7 +363,15 @@ def ensure_parent_dirs(path: Path | str, *, label: str) -> None:
                 f"{label} parent path is not a directory: {parent}",
                 KIND_PARENT_NOT_DIR,
             )
-    validate_parent_dirs(coerced, label=label, allow_missing=False)
+    _validate_parent_dirs_coerced(
+        coerced, label=label, allow_missing=False, target_desc=target_desc
+    )
+
+
+def ensure_parent_dirs(path: Path | str, *, label: str) -> None:
+    """Validate existing ancestors via ``os.lstat`` and safely create missing tail dirs."""
+    coerced = _coerce_path(path, label=label)
+    _ensure_parent_dirs_coerced(coerced, label=label)
 
 
 def _lstat_target(path: Path, *, label: str) -> os.stat_result | None:
@@ -361,6 +439,109 @@ def preflight_exclusive_target(path: Path | str, *, label: str = "output") -> Pa
                 coerced, f"{label} must be a regular non-symlink file", KIND_NOT_REGULAR
             )
         raise SafeOutputError(coerced, f"{label} already exists", KIND_EXISTS)
+    return coerced
+
+
+def _check_dir_empty(path: Path, *, label: str) -> None:
+    try:
+        with os.scandir(path) as entries:
+            for _ in entries:
+                raise SafeOutputError(
+                    path,
+                    f"{label} must be empty: {path}",
+                    KIND_DIR_NOT_EMPTY,
+                )
+    except SafeOutputError:
+        raise
+    except OSError as exc:
+        raise SafeOutputError(
+            path,
+            f"{label} could not be inspected: {exc.strerror or exc}",
+            KIND_WRITE_ERROR,
+        ) from exc
+
+
+def preflight_empty_or_new_dir(
+    path: Path | str,
+    *,
+    label: str = "output directory",
+    create_parents: bool = False,
+) -> Path:
+    """Validate an empty or uncreated regular output directory without mutating disk."""
+    coerced = _coerce_dir_path(path, label=label)
+    parents_exist = _validate_parent_dirs_coerced(
+        coerced,
+        label=label,
+        allow_missing=create_parents,
+        target_desc="regular non-symlink directory",
+    )
+    if parents_exist:
+        existing = _lstat_target(coerced, label=label)
+        if existing is not None:
+            if stat.S_ISLNK(existing.st_mode):
+                raise SafeOutputError(
+                    coerced, f"{label} must be a regular non-symlink directory", KIND_SYMLINK
+                )
+            if not stat.S_ISDIR(existing.st_mode):
+                raise SafeOutputError(
+                    coerced,
+                    f"{label} must be a regular non-symlink directory",
+                    KIND_NOT_REGULAR,
+                )
+            _check_dir_empty(coerced, label=label)
+    return coerced
+
+
+def ensure_empty_regular_dir(
+    path: Path | str,
+    *,
+    label: str = "output directory",
+    create_parents: bool = False,
+) -> Path:
+    """Preflight, safely create if missing, and re-verify an empty regular output directory."""
+    coerced = preflight_empty_or_new_dir(path, label=label, create_parents=create_parents)
+    dir_mode = default_dir_mode()
+    if create_parents:
+        _ensure_parent_dirs_coerced(
+            coerced,
+            label=label,
+            target_desc="regular non-symlink directory",
+            dir_mode=dir_mode,
+        )
+    existing = _lstat_target(coerced, label=label)
+    if existing is None:
+        try:
+            os.mkdir(coerced, dir_mode)
+        except FileExistsError:
+            pass
+        except OSError as exc:
+            raise SafeOutputError(
+                coerced,
+                f"{label} could not be created safely: {exc.strerror or exc}",
+                KIND_WRITE_ERROR,
+            ) from exc
+
+    _validate_parent_dirs_coerced(
+        coerced,
+        label=label,
+        allow_missing=False,
+        target_desc="regular non-symlink directory",
+    )
+    final_stat = _lstat_target(coerced, label=label)
+    if final_stat is None:
+        raise SafeOutputError(
+            coerced, f"{label} is not accessible after creation: {coerced}", KIND_WRITE_ERROR
+        )
+    if stat.S_ISLNK(final_stat.st_mode):
+        raise SafeOutputError(
+            coerced, f"{label} must be a regular non-symlink directory", KIND_SYMLINK
+        )
+    if not stat.S_ISDIR(final_stat.st_mode):
+        raise SafeOutputError(
+            coerced, f"{label} must be a regular non-symlink directory", KIND_NOT_REGULAR
+        )
+    _check_dir_empty(coerced, label=label)
+    fsync_directory(coerced.parent)
     return coerced
 
 

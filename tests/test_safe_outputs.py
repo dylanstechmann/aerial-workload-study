@@ -611,5 +611,200 @@ class PreflightTargetTests(unittest.TestCase):
                 self.assertEqual(fifo_ctx.exception.kind, safe_outputs.KIND_NOT_REGULAR)
 
 
+class EmptyOrNewDirTests(unittest.TestCase):
+    def test_preflight_and_ensure_new_and_preexisting_empty_dirs(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+
+            # Brand-new directory: preflight validates without creating.
+            fresh = root / "bundle-out"
+            self.assertEqual(
+                safe_outputs.preflight_empty_or_new_dir(fresh, label="out dir"),
+                fresh,
+            )
+            self.assertFalse(fresh.exists())
+
+            # Trailing slash on a valid new directory path normalizes cleanly.
+            self.assertEqual(
+                safe_outputs.preflight_empty_or_new_dir(f"{fresh}/", label="out dir"),
+                fresh,
+            )
+            self.assertFalse(fresh.exists())
+
+            if hasattr(os, "umask"):
+                prev = os.umask(0o027)
+                try:
+                    created = safe_outputs.ensure_empty_regular_dir(fresh, label="out dir")
+                finally:
+                    os.umask(prev)
+                self.assertEqual(created, fresh)
+                self.assertTrue(fresh.is_dir())
+                self.assertEqual(stat.S_IMODE(os.lstat(fresh).st_mode), 0o750)
+            else:
+                created = safe_outputs.ensure_empty_regular_dir(fresh, label="out dir")
+                self.assertEqual(created, fresh)
+                self.assertTrue(fresh.is_dir())
+
+            # Pre-existing empty directory succeeds for both preflight and ensure.
+            self.assertEqual(
+                safe_outputs.preflight_empty_or_new_dir(fresh, label="out dir"),
+                fresh,
+            )
+            self.assertEqual(
+                safe_outputs.ensure_empty_regular_dir(f"{fresh}/", label="out dir"),
+                fresh,
+            )
+
+    def test_missing_parent_without_and_with_create_parents(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            nested = root / "level1" / "level2" / "bundle"
+
+            with self.assertRaises(safe_outputs.SafeOutputError) as mp_ctx:
+                safe_outputs.preflight_empty_or_new_dir(nested, label="out dir")
+            self.assertEqual(mp_ctx.exception.kind, safe_outputs.KIND_PARENT_MISSING)
+            self.assertFalse((root / "level1").exists())
+
+            with self.assertRaises(safe_outputs.SafeOutputError) as mp_ensure_ctx:
+                safe_outputs.ensure_empty_regular_dir(nested, label="out dir")
+            self.assertEqual(mp_ensure_ctx.exception.kind, safe_outputs.KIND_PARENT_MISSING)
+            self.assertFalse((root / "level1").exists())
+
+            # With create_parents=True, preflight still mutates nothing.
+            self.assertEqual(
+                safe_outputs.preflight_empty_or_new_dir(
+                    nested, label="out dir", create_parents=True
+                ),
+                nested,
+            )
+            self.assertFalse((root / "level1").exists())
+
+            # ensure_empty_regular_dir creates missing parents and target safely.
+            created = safe_outputs.ensure_empty_regular_dir(
+                nested, label="out dir", create_parents=True
+            )
+            self.assertEqual(created, nested)
+            self.assertTrue(nested.is_dir())
+
+    def test_rejects_non_empty_symlinks_non_dirs_dotdot_and_invalid_paths(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+
+            # Non-empty directory (including dotfile).
+            non_empty = root / "non-empty"
+            non_empty.mkdir()
+            (non_empty / ".hidden").write_text("x", encoding="utf-8")
+            with self.assertRaises(safe_outputs.SafeOutputError) as ne_ctx:
+                safe_outputs.preflight_empty_or_new_dir(non_empty, label="out dir")
+            self.assertEqual(ne_ctx.exception.kind, safe_outputs.KIND_DIR_NOT_EMPTY)
+            with self.assertRaises(safe_outputs.SafeOutputError) as ne_ensure_ctx:
+                safe_outputs.ensure_empty_regular_dir(non_empty, label="out dir")
+            self.assertEqual(ne_ensure_ctx.exception.kind, safe_outputs.KIND_DIR_NOT_EMPTY)
+
+            # Symlink to empty directory (with and without trailing slash) and dangling symlink.
+            empty_real = root / "empty-real"
+            empty_real.mkdir()
+            sym_dir = root / "sym-dir"
+            os.symlink(empty_real, sym_dir)
+            for candidate in (sym_dir, f"{sym_dir}/"):
+                with self.subTest(candidate=candidate):
+                    with self.assertRaises(safe_outputs.SafeOutputError) as sym_ctx:
+                        safe_outputs.preflight_empty_or_new_dir(candidate, label="out dir")
+                    self.assertEqual(sym_ctx.exception.kind, safe_outputs.KIND_SYMLINK)
+
+            dangling = root / "dangling-dir"
+            os.symlink(root / "does-not-exist", dangling)
+            with self.assertRaises(safe_outputs.SafeOutputError) as dang_ctx:
+                safe_outputs.preflight_empty_or_new_dir(dangling, label="out dir")
+            self.assertEqual(dang_ctx.exception.kind, safe_outputs.KIND_SYMLINK)
+
+            # Symlinked parent must be rejected before creating anything.
+            with self.assertRaises(safe_outputs.SafeOutputError) as sp_ctx:
+                safe_outputs.ensure_empty_regular_dir(
+                    sym_dir / "nested" / "out", label="out dir", create_parents=True
+                )
+            self.assertEqual(sp_ctx.exception.kind, safe_outputs.KIND_SYMLINK_PARENT)
+            self.assertFalse((empty_real / "nested").exists())
+
+            # Regular file target (with and without trailing slash) and non-dir parent.
+            plain = root / "plain.json"
+            plain.write_text("{}", encoding="utf-8")
+            for candidate in (plain, f"{plain}/"):
+                with self.subTest(candidate=candidate):
+                    with self.assertRaises(safe_outputs.SafeOutputError) as reg_ctx:
+                        safe_outputs.preflight_empty_or_new_dir(candidate, label="out dir")
+                    self.assertEqual(reg_ctx.exception.kind, safe_outputs.KIND_NOT_REGULAR)
+
+            with self.assertRaises(safe_outputs.SafeOutputError) as nd_ctx:
+                safe_outputs.preflight_empty_or_new_dir(
+                    plain / "child", label="out dir", create_parents=True
+                )
+            self.assertEqual(nd_ctx.exception.kind, safe_outputs.KIND_PARENT_NOT_DIR)
+
+            if hasattr(os, "mkfifo"):
+                fifo = root / "pipe-dir"
+                os.mkfifo(fifo)
+                with self.assertRaises(safe_outputs.SafeOutputError) as fifo_ctx:
+                    safe_outputs.preflight_empty_or_new_dir(fifo, label="out dir")
+                self.assertEqual(fifo_ctx.exception.kind, safe_outputs.KIND_NOT_REGULAR)
+
+            # '..' after missing directory must fail without creating anything.
+            sneaky = root / "missing" / ".." / "sym-dir" / "escaped"
+            with self.assertRaises(safe_outputs.SafeOutputError) as dd_ctx:
+                safe_outputs.preflight_empty_or_new_dir(
+                    sneaky, label="out dir", create_parents=True
+                )
+            self.assertEqual(dd_ctx.exception.kind, safe_outputs.KIND_DOTDOT_AFTER_MISSING)
+            with self.assertRaises(safe_outputs.SafeOutputError) as dd_ensure_ctx:
+                safe_outputs.ensure_empty_regular_dir(
+                    sneaky, label="out dir", create_parents=True
+                )
+            self.assertEqual(dd_ensure_ctx.exception.kind, safe_outputs.KIND_DOTDOT_AFTER_MISSING)
+            self.assertFalse((root / "missing").exists())
+            self.assertFalse((empty_real / "escaped").exists())
+
+            # Invalid paths.
+            for bad in (
+                "",
+                ".",
+                "..",
+                "./",
+                "../",
+                "/",
+                "///",
+                f"{root}/.",
+                f"{root}/./",
+                f"{root}/..",
+                f"{root}/../",
+                f"{root}/bad\x00dir",
+                b"bytes-dir",
+                42,
+            ):
+                with self.subTest(bad=bad):
+                    with self.assertRaises(safe_outputs.SafeOutputError) as bad_ctx:
+                        safe_outputs.preflight_empty_or_new_dir(bad, label="out dir")
+                    self.assertEqual(bad_ctx.exception.kind, safe_outputs.KIND_INVALID_PATH)
+
+    def test_ensure_empty_regular_dir_catches_toctou_symlink_race(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            real_target = root / "real"
+            real_target.mkdir()
+            race_dir = root / "race-out"
+
+            real_mkdir = os.mkdir
+
+            def racing_mkdir(p, *args, **kwargs):
+                if Path(p) == race_dir:
+                    os.symlink(real_target, race_dir)
+                    raise FileExistsError("raced")
+                return real_mkdir(p, *args, **kwargs)
+
+            with mock.patch("safe_outputs.os.mkdir", side_effect=racing_mkdir):
+                with self.assertRaises(safe_outputs.SafeOutputError) as ctx:
+                    safe_outputs.ensure_empty_regular_dir(race_dir, label="out dir")
+            self.assertEqual(ctx.exception.kind, safe_outputs.KIND_SYMLINK)
+
+
 if __name__ == "__main__":
     unittest.main()
