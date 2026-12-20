@@ -1283,6 +1283,90 @@ class ArtifactBundleExportTests(unittest.TestCase):
                 "rollback must never follow a planted intermediate symlink to delete victim/bundle",
             )
 
+            # Subtest 2: non-contiguous created_dirs with real l1 and symlink l1/l2 -> victim
+            # must never delete victim/bundle, and _list_missing_dirs must return contiguous tail.
+            with self.subTest(case="non-contiguous-created-dirs-and-list-missing-dirs"):
+                l1 = tmp / "real-l1"
+                l1.mkdir()
+                l2 = l1 / "l2"
+                os.symlink(victim, l2)
+                abe._cleanup_written_bundle([], [l1, l2 / "bundle"])
+                self.assertTrue(
+                    victim_bundle.is_dir(),
+                    "non-contiguous created_dirs must check ancestors on every entry",
+                )
+
+                # _list_missing_dirs returns contiguous tail from first FileNotFoundError.
+                tail = abe._list_missing_dirs(
+                    tmp / "absent-a" / "absent-b" / "bundle", create_parents=True
+                )
+                self.assertEqual(
+                    tail,
+                    [
+                        tmp / "absent-a",
+                        tmp / "absent-a" / "absent-b",
+                        tmp / "absent-a" / "absent-b" / "bundle",
+                    ],
+                )
+                # Unexpected OSError returns [] rather than partial/non-contiguous list.
+                with mock.patch(
+                    "artifact_bundle_export.os.lstat", side_effect=PermissionError("denied")
+                ):
+                    self.assertEqual(
+                        abe._list_missing_dirs(
+                            tmp / "absent-a" / "bundle", create_parents=True
+                        ),
+                        [],
+                    )
+
+            # Subtest 3: written_paths rollback refuses to unlink through a swapped symlinked
+            # out_dir AND refuses to unlink a target file swapped to a symlink.
+            with self.subTest(case="written-paths-symlink-guards"):
+                victim_file = victim / "keep.json"
+                victim_file.write_text('{"keep": true}\n', encoding="utf-8")
+
+                swapped_dir = tmp / "swapped-out-dir"
+                os.symlink(victim, swapped_dir)
+                abe._cleanup_written_bundle([swapped_dir / "keep.json"], [])
+                self.assertTrue(victim_file.is_file())
+
+                real_out = tmp / "real-out-for-sym-file"
+                real_out.mkdir()
+                sym_file = real_out / "01-strict-audit.json"
+                os.symlink(victim_file, sym_file)
+                abe._cleanup_written_bundle([sym_file], [])
+                self.assertTrue(sym_file.is_symlink())
+                self.assertTrue(victim_file.is_file())
+
+                # Deleted CWD / OSError in abspath during rollback must not raise.
+                with mock.patch(
+                    "artifact_bundle_export.os.path.abspath",
+                    side_effect=FileNotFoundError("deleted cwd"),
+                ):
+                    abe._cleanup_written_bundle([sym_file], [real_out])
+
+            # Subtest 4: non-OutputLimitError during receipt canonicalization rolls back --out-dir.
+            with self.subTest(case="receipt-serialization-runtime-error-rolls-back"):
+                out_rt = tmp / "rt-nested" / "bundle"
+                real_canon = cli_hygiene.canonical_json_bytes
+
+                def boom_on_export_receipt(obj):
+                    if isinstance(obj, dict) and obj.get("schema") == abe.SCHEMA_EXPORT:
+                        raise RuntimeError("simulated serialization failure")
+                    return real_canon(obj)
+
+                with mock.patch(
+                    "artifact_bundle_export.cli_hygiene.canonical_json_bytes",
+                    side_effect=boom_on_export_receipt,
+                ):
+                    with self.assertRaises(RuntimeError):
+                        abe.export_bundle(
+                            handoffs_path=dep,
+                            out_dir=out_rt,
+                            create_parents=True,
+                        )
+                self.assertFalse((tmp / "rt-nested").exists())
+
 
 if __name__ == "__main__":
     unittest.main()

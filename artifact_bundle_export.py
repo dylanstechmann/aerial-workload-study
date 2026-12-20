@@ -404,34 +404,35 @@ def _plan_handoff_copy_names(
 
 def _list_missing_dirs(target_dir: Path, *, create_parents: bool) -> list[Path]:
     """Return missing directory components (top-down) that will be created for ``target_dir``."""
-    missing: list[Path] = []
     if create_parents:
-        for parent in reversed(target_dir.parents):
+        parents_top_down = list(reversed(target_dir.parents))
+        for idx, parent in enumerate(parents_top_down):
             try:
                 os.lstat(parent)
             except FileNotFoundError:
-                missing.append(parent)
+                return [*parents_top_down[idx:], target_dir]
             except OSError:
-                pass
+                return []
     try:
         os.lstat(target_dir)
     except FileNotFoundError:
-        missing.append(target_dir)
+        return [target_dir]
     except OSError:
-        pass
-    return missing
+        return []
+    return []
 
 
 def _abs_lexical_path(path: Path) -> Path:
     """Return an absolute lexical path without following symlinks at or below ``path``."""
-    if path.is_absolute():
-        return Path(os.path.abspath(os.fspath(path)))
-    return Path(os.path.abspath(os.path.join(os.getcwd(), os.fspath(path))))
+    return Path(os.path.abspath(os.fspath(path)))
 
 
 def _ancestors_are_real_dirs(path: Path) -> bool:
     """Verify every existing ancestor component above ``path`` is a real non-symlink directory."""
-    abs_path = _abs_lexical_path(path)
+    try:
+        abs_path = _abs_lexical_path(path)
+    except OSError:
+        return False
     for parent in reversed(abs_path.parents):
         try:
             st = os.lstat(parent)
@@ -448,9 +449,12 @@ def _cleanup_written_bundle(
 ) -> None:
     """Best-effort symlink-safe cleanup of newly written files and newly created directories."""
     for path in reversed(written_paths):
-        if not _ancestors_are_real_dirs(path):
+        try:
+            abs_file = _abs_lexical_path(path)
+        except OSError:
             continue
-        abs_file = _abs_lexical_path(path)
+        if not _ancestors_are_real_dirs(abs_file):
+            continue
         try:
             st = os.lstat(abs_file)
         except OSError:
@@ -464,11 +468,14 @@ def _cleanup_written_bundle(
 
     if not created_dirs:
         return
-    if not _ancestors_are_real_dirs(created_dirs[0]):
-        return
     safe_dirs: list[Path] = []
     for directory in created_dirs:
-        abs_dir = _abs_lexical_path(directory)
+        try:
+            abs_dir = _abs_lexical_path(directory)
+        except OSError:
+            break
+        if not _ancestors_are_real_dirs(abs_dir):
+            break
         try:
             st = os.lstat(abs_dir)
         except OSError:
