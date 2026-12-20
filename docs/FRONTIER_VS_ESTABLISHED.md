@@ -811,7 +811,7 @@ mutating any of the 83 frozen files, 65/65 JSON files, `docs/index.html`,
     as the **16th kebab-case CLI gate** in `repo_integrity_audit.py` and
     `.github/workflows/tests.yml`.
 - **Node.js & offline Chromium `1247` drop-in verification:**
-  `tests/test_artifact_bundle_export.py` (`9/9` tests under Node `v24.18.1`)
+  `tests/test_artifact_bundle_export.py` (`14/14` tests under Node `v24.18.1`)
   verified that exported bundles (analytical-only, full 6-report +
   `--include-handoffs`, same-basename baseline/candidate, and identical-content
   baseline/candidate) pass unmodified `docs/index.html` Section 10's extracted
@@ -822,7 +822,7 @@ mutating any of the 83 frozen files, 65/65 JSON files, `docs/index.html`,
   primary/baseline SHA-256 lineage, `6` report tabs, `0 px` horizontal
   overflow, `0` console/page/non-`file://` errors).
 - **4-Python matrix verification:** Full verification across Python `3.9.18`,
-  `3.11.18`, `3.12.16`, and `3.13.18` passed **565/565 unit tests**
+  `3.11.18`, `3.12.16`, and `3.13.18` passed **571/571 unit tests**
   (`unittest discover`), `py_compile`, `artifact_bundle_export.py check`
   (`pins=7/7 | bundle_export=pass | adversarial=4/4 | determinism=pass |
   hygiene=pass`), `artifact_bundle_verify.py check`, `build_explorer.py

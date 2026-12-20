@@ -19,10 +19,13 @@ succeeding:
 Zero-edit drop-in contract: this module NEVER writes its
 ``synthetic-aerial-artifact-bundle-export/1`` summary receipt inside
 ``--out-dir`` (emitting it only to stdout ``--json`` and/or a separate
-``--receipt-out`` path verified strictly outside ``--out-dir``). Every file in
-``--out-dir`` drops directly into unmodified ``artifact_bundle_verify.py`` and
-unmodified Explorer v6 Section 10 (``docs/index.html``) with ``VALID`` and
-5-of-5 checks ``PASS``.
+``--receipt-out`` path verified strictly outside ``--out-dir``). All files
+written into ``--out-dir`` (analytical reports plus any optional
+``--include-handoffs`` copies) drop directly into unmodified Explorer v6
+Section 10 (``docs/index.html``) with ``VALID`` and 5-of-5 checks ``PASS``,
+while unmodified ``artifact_bundle_verify.py verify`` takes the ``0*.json``
+analytical reports as positional arguments together with any copied handoff
+JSON via ``--handoffs`` / ``--baseline`` / ``--candidate``.
 
 Leaves all 83 frozen files (82 immutable files + ``strict_inputs.py``), the
 65/65 JSON inventory, ``docs/index.html``, and all existing analytical and
@@ -104,6 +107,9 @@ RESERVED_REPORT_FILENAMES: frozenset[str] = frozenset(
         FILE_LIFECYCLE_COMPARISON,
         FILE_STAFFING_ENVELOPE,
     }
+)
+RESERVED_REPORT_FILENAMES_LOWER: frozenset[str] = frozenset(
+    name.lower() for name in RESERVED_REPORT_FILENAMES
 )
 
 FAIL_CLOSED_FLAGS: dict[str, bool] = dict(cli_hygiene.FAIL_CLOSED_FLAGS)
@@ -188,7 +194,6 @@ def _validate_policy_list(values: Any, name: str) -> list[str]:
         raise UsageError(f"{name} must be a non-empty sequence of policy names")
     if not values:
         raise UsageError(f"{name} must contain at least one policy")
-    cleaned: list[str] = []
     seen: set[str] = set()
     for item in values:
         if not isinstance(item, str) or item not in review_triage.POLICIES:
@@ -199,8 +204,7 @@ def _validate_policy_list(values: Any, name: str) -> list[str]:
         if item in seen:
             raise UsageError(f"{name} must not contain duplicate policy {item!r}")
         seen.add(item)
-        cleaned.append(item)
-    return cleaned
+    return [p for p in review_triage.POLICIES if p in seen]
 
 
 def _parse_csv_uints(raw: str, name: str, *, minimum: int, maximum: int) -> list[int]:
@@ -261,6 +265,24 @@ def _is_same_or_within(child: Path, parent: Path) -> bool:
         return False
 
 
+def _is_same_or_within_casefold(child: Path, parent: Path) -> bool:
+    c_parts = tuple(p.lower() for p in child.parts)
+    p_parts = tuple(p.lower() for p in parent.parts)
+    return len(c_parts) >= len(p_parts) and c_parts[: len(p_parts)] == p_parts
+
+
+def _same_existing_dir(left: Path, right: Path) -> bool:
+    try:
+        if left.resolve() == right.resolve():
+            return True
+    except OSError:
+        pass
+    try:
+        return os.path.samestat(os.lstat(left), os.lstat(right))
+    except OSError:
+        return False
+
+
 def _validate_receipt_outside_out_dir(
     receipt_out: Path | str,
     out_dir: Path | str,
@@ -284,15 +306,48 @@ def _validate_receipt_outside_out_dir(
 
     res_out = Path(os.path.abspath(os.fspath(coerced_out))).resolve()
     res_receipt = Path(os.path.abspath(os.fspath(coerced_receipt))).resolve()
-    if _is_same_or_within(res_receipt, res_out):
-        raise UsageError(
-            "--receipt-out must lie strictly outside --out-dir so exported bundle directories "
-            "remain directly compatible with artifact_bundle_verify.py and Explorer v6 Section 10"
-        )
-    if _is_same_or_within(res_out, res_receipt):
-        raise UsageError(
-            "--out-dir must not lie beneath --receipt-out"
-        )
+    overlap_msg = (
+        "--receipt-out must lie strictly outside --out-dir so exported bundle directories "
+        "remain directly compatible with artifact_bundle_verify.py and Explorer v6 Section 10"
+    )
+    if _is_same_or_within(res_receipt, res_out) or _is_same_or_within_casefold(
+        res_receipt, res_out
+    ):
+        raise UsageError(overlap_msg)
+    if _is_same_or_within(res_out, res_receipt) or _is_same_or_within_casefold(
+        res_out, res_receipt
+    ):
+        raise UsageError("--out-dir must not lie beneath --receipt-out")
+
+    # Device/inode check catches bind mounts where distinct lexical paths share the same directory.
+    try:
+        out_stat: os.stat_result | None = os.lstat(coerced_out)
+    except OSError:
+        out_stat = None
+    if out_stat is not None:
+        for candidate in (coerced_receipt, *coerced_receipt.parents):
+            try:
+                anc_stat = os.lstat(candidate)
+            except OSError:
+                continue
+            if os.path.samestat(out_stat, anc_stat):
+                raise UsageError(overlap_msg)
+
+    # Case-insensitive component match under same/bind-mounted parent when targets do not exist yet.
+    out_name_lower = coerced_out.name.lower()
+    for anc in (coerced_receipt, *coerced_receipt.parents):
+        if anc.name and anc.name.lower() == out_name_lower and _same_existing_dir(
+            anc.parent, coerced_out.parent
+        ):
+            raise UsageError(overlap_msg)
+
+    rcpt_name_lower = coerced_receipt.name.lower()
+    for anc in (coerced_out, *coerced_out.parents):
+        if anc.name and anc.name.lower() == rcpt_name_lower and _same_existing_dir(
+            anc.parent, coerced_receipt.parent
+        ):
+            raise UsageError("--out-dir must not lie beneath --receipt-out")
+
     return coerced_out, coerced_receipt
 
 
@@ -313,15 +368,16 @@ def _plan_handoff_copy_names(
     *,
     same_content: bool,
 ) -> tuple[str, str | None]:
-    """Plan non-colliding filenames for --include-handoffs copies inside --out-dir."""
+    """Plan case-insensitively non-colliding filenames for --include-handoffs copies inside --out-dir."""
     primary_candidate = handoffs_name
-    if primary_candidate in RESERVED_REPORT_FILENAMES:
+    if primary_candidate.lower() in RESERVED_REPORT_FILENAMES_LOWER:
         primary_candidate = f"handoffs-{handoffs_name}"
-    if primary_candidate in RESERVED_REPORT_FILENAMES:
+    if primary_candidate.lower() in RESERVED_REPORT_FILENAMES_LOWER:
         raise UsageError(
             f"cannot disambiguate handoffs filename {handoffs_name!r} without colliding with report names"
         )
     primary_copy = _validate_single_filename(primary_candidate, field="handoffs copy filename")
+    primary_lower = primary_copy.lower()
 
     if baseline_name is None or same_content:
         return primary_copy, None
@@ -333,7 +389,8 @@ def _plan_handoff_copy_names(
     )
     chosen_baseline: str | None = None
     for cand in baseline_candidates:
-        if cand in RESERVED_REPORT_FILENAMES or cand == primary_copy:
+        cand_lower = cand.lower()
+        if cand_lower in RESERVED_REPORT_FILENAMES_LOWER or cand_lower == primary_lower:
             continue
         chosen_baseline = _validate_single_filename(cand, field="baseline copy filename")
         break
@@ -344,21 +401,39 @@ def _plan_handoff_copy_names(
     return primary_copy, chosen_baseline
 
 
+def _list_missing_dirs(target_dir: Path, *, create_parents: bool) -> list[Path]:
+    """Return missing directory components (top-down) that will be created for ``target_dir``."""
+    missing: list[Path] = []
+    if create_parents:
+        for parent in reversed(target_dir.parents):
+            try:
+                os.lstat(parent)
+            except FileNotFoundError:
+                missing.append(parent)
+            except OSError:
+                pass
+    try:
+        os.lstat(target_dir)
+    except FileNotFoundError:
+        missing.append(target_dir)
+    except OSError:
+        pass
+    return missing
+
+
 def _cleanup_written_bundle(
     written_paths: Sequence[Path],
-    out_dir: Path,
-    *,
-    remove_out_dir_if_empty: bool,
+    created_dirs: Sequence[Path],
 ) -> None:
-    """Best-effort cleanup of newly written files when export or self-verification fails."""
+    """Best-effort cleanup of newly written files and newly created directories on failure."""
     for path in reversed(written_paths):
         try:
             os.unlink(path)
         except OSError:
             pass
-    if remove_out_dir_if_empty:
+    for directory in reversed(created_dirs):
         try:
-            os.rmdir(out_dir)
+            os.rmdir(directory)
         except OSError:
             pass
 
@@ -399,6 +474,7 @@ def export_bundle(
     decision_as_of: int | None = None,
     include_handoffs: bool = False,
     create_parents: bool = False,
+    receipt_out: Path | str | None = None,
     repo_root: Path | str | None = None,
 ) -> dict[str, Any]:
     """Export a deterministic, self-verified analytical bundle into an empty/new directory."""
@@ -430,7 +506,9 @@ def export_bundle(
         raise UsageError("--compare-from must be at or before --as-of")
 
     if horizon is not None:
-        horizon = _validate_minute(horizon, "--horizon")
+        horizon = _validate_int_range(
+            horizon, "--horizon", minimum=1, maximum=audit.MAX_MINUTE
+        )
 
     if not isinstance(triage_policy, str) or triage_policy not in review_triage.POLICIES:
         raise UsageError(
@@ -524,13 +602,38 @@ def export_bundle(
         clean_decision = decision
         include_decision = True
 
-    # 1. Preflight --out-dir BEFORE reading any input file or running any analytical engine.
-    try:
-        coerced_out_dir = safe_outputs.preflight_empty_or_new_dir(
-            out_dir, label="bundle output directory", create_parents=create_parents
+    # Upfront horizon vs explicit envelope shift-start / duration bounds check before any disk I/O.
+    max_window_end = horizon if horizon is not None else audit.MAX_MINUTE
+    if clean_env_starts is not None:
+        avail_dur = max_window_end - max(clean_env_starts)
+        if avail_dur < 1:
+            raise UsageError(
+                f"max --envelope-shift-starts ({max(clean_env_starts)}) leaves no positive "
+                f"shift duration within horizon {max_window_end}"
+            )
+        if clean_env_durs is not None and max(clean_env_starts) + max(clean_env_durs) > max_window_end:
+            raise UsageError(
+                f"shift window [{max(clean_env_starts)}, {max(clean_env_starts) + max(clean_env_durs)}) "
+                f"exceeds horizon {max_window_end}"
+            )
+    elif clean_env_durs is not None and max(clean_env_durs) > max_window_end:
+        raise UsageError(
+            f"max --envelope-shift-durations ({max(clean_env_durs)}) exceeds horizon {max_window_end}"
         )
-    except safe_outputs.SafeOutputError as exc:
-        raise UnsafeIOError(exc.reason, exc.kind) from exc
+
+    # 1. Preflight --out-dir (and optional --receipt-out) BEFORE reading any input file or running engines.
+    coerced_receipt_out: Path | None = None
+    if receipt_out is not None:
+        coerced_out_dir, coerced_receipt_out = _validate_receipt_outside_out_dir(
+            receipt_out, out_dir, create_parents=create_parents
+        )
+    else:
+        try:
+            coerced_out_dir = safe_outputs.preflight_empty_or_new_dir(
+                out_dir, label="bundle output directory", create_parents=create_parents
+            )
+        except safe_outputs.SafeOutputError as exc:
+            raise UnsafeIOError(exc.reason, exc.kind) from exc
 
     gen_sha, gen_err_kind = _generator_sha256_with_kind()
     if gen_sha is None:
@@ -580,7 +683,6 @@ def export_bundle(
 
     # 3. Compute safe clamped defaults derived from doc_steady.
     doc_steady = queue_lifecycle.compute_steady_state_minute(doc)
-    max_window_end = horizon if horizon is not None else audit.MAX_MINUTE
     max_confirmed = _max_confirmed_receipt_minute(doc)
     ql_deltas = tuple(
         d for d in queue_lifecycle.DEFAULT_LATENCY_DELTAS if max_confirmed + d <= audit.MAX_MINUTE
@@ -589,24 +691,24 @@ def export_bundle(
         ql_deltas = (0,)
 
     if shifts is None:
-        if max_window_end >= 1:
-            default_dur = min(30, max_window_end)
-            default_start = min(doc_steady, max_window_end - default_dur)
-            resolved_shifts: Sequence[Any] = [("shift-01", default_start, default_start + default_dur)]
-        else:
-            resolved_shifts = []
+        default_dur = min(30, max_window_end)
+        default_start = min(doc_steady, max_window_end - default_dur)
+        resolved_shifts: Sequence[Any] = [("shift-01", default_start, default_start + default_dur)]
     else:
         resolved_shifts = shifts
 
     if clean_env_durs is None:
-        if max_window_end >= 30:
+        avail_dur = (
+            max_window_end - max(clean_env_starts)
+            if clean_env_starts is not None
+            else max_window_end
+        )
+        if avail_dur >= 30:
             resolved_env_durs = [20, 30]
-        elif max_window_end > 20:
-            resolved_env_durs = [20, max_window_end]
-        elif max_window_end >= 1:
-            resolved_env_durs = [max_window_end]
+        elif avail_dur > 20:
+            resolved_env_durs = [20, avail_dur]
         else:
-            resolved_env_durs = [1]
+            resolved_env_durs = [avail_dur]
     else:
         resolved_env_durs = clean_env_durs
 
@@ -757,7 +859,7 @@ def export_bundle(
 
     # 5. Plan serialized files (reports + optional handoff copies) and enforce byte caps BEFORE disk I/O.
     planned_files: list[tuple[str, str, str, bytes]] = []
-    seen_names: set[str] = set()
+    seen_names_lower: set[str] = set()
     for fname, schema_id, obj in planned_reports:
         payload = cli_hygiene.canonical_json_bytes(obj)
         cli_hygiene.check_output_byte_limit(
@@ -766,9 +868,9 @@ def export_bundle(
             label=f"bundle artifact {fname}",
             error_cls=OutputLimitError,
         )
-        if fname in seen_names:
+        if fname.lower() in seen_names_lower:
             raise UsageError(f"duplicate planned bundle filename: {fname}")
-        seen_names.add(fname)
+        seen_names_lower.add(fname.lower())
         planned_files.append((fname, "report", schema_id, payload))
 
     handoffs_copy_name: str | None = None
@@ -786,9 +888,9 @@ def export_bundle(
             label=f"bundle handoffs copy {handoffs_copy_name}",
             error_cls=OutputLimitError,
         )
-        if handoffs_copy_name in seen_names:
+        if handoffs_copy_name.lower() in seen_names_lower:
             raise UsageError(f"handoffs copy filename collides with report: {handoffs_copy_name}")
-        seen_names.add(handoffs_copy_name)
+        seen_names_lower.add(handoffs_copy_name.lower())
         planned_files.append(
             (handoffs_copy_name, "handoffs", audit.SCHEMA_ID, raw_handoffs)
         )
@@ -800,11 +902,11 @@ def export_bundle(
                 label=f"bundle baseline copy {baseline_copy_name}",
                 error_cls=OutputLimitError,
             )
-            if baseline_copy_name in seen_names:
+            if baseline_copy_name.lower() in seen_names_lower:
                 raise UsageError(
                     f"baseline copy filename collides with bundle file: {baseline_copy_name}"
                 )
-            seen_names.add(baseline_copy_name)
+            seen_names_lower.add(baseline_copy_name.lower())
             planned_files.append(
                 (baseline_copy_name, "baseline_handoffs", audit.SCHEMA_ID, raw_baseline)
             )
@@ -816,20 +918,18 @@ def export_bundle(
             f"({total_bundle_bytes} bytes)"
         )
 
-    # 6. Create/verify empty regular --out-dir and write every file exclusively.
-    try:
-        existed_before = os.lstat(coerced_out_dir) is not None
-    except FileNotFoundError:
-        existed_before = False
-    except OSError:
-        existed_before = True
-
+    # 6. Record exact directories to be created, create/verify empty --out-dir, and write exclusively.
+    created_dirs = _list_missing_dirs(coerced_out_dir, create_parents=create_parents)
     try:
         verified_out_dir = safe_outputs.ensure_empty_regular_dir(
             coerced_out_dir, label="bundle output directory", create_parents=create_parents
         )
     except safe_outputs.SafeOutputError as exc:
+        _cleanup_written_bundle([], created_dirs)
         raise UnsafeIOError(exc.reason, exc.kind) from exc
+    except BaseException:
+        _cleanup_written_bundle([], created_dirs)
+        raise
 
     written_paths: list[Path] = []
     written_by_name: dict[str, Path] = {}
@@ -856,14 +956,10 @@ def export_bundle(
                 }
             )
     except safe_outputs.SafeOutputError as exc:
-        _cleanup_written_bundle(
-            written_paths, verified_out_dir, remove_out_dir_if_empty=not existed_before
-        )
+        _cleanup_written_bundle(written_paths, created_dirs)
         raise UnsafeIOError(exc.reason, exc.kind) from exc
     except BaseException:
-        _cleanup_written_bundle(
-            written_paths, verified_out_dir, remove_out_dir_if_empty=not existed_before
-        )
+        _cleanup_written_bundle(written_paths, created_dirs)
         raise
 
     # 7. Immediately self-verify the written analytical bundle with unmodified verifier.
@@ -896,14 +992,10 @@ def export_bundle(
             repo_root=resolved_root,
         )
     except artifact_bundle_verify.UsageError as exc:
-        _cleanup_written_bundle(
-            written_paths, verified_out_dir, remove_out_dir_if_empty=not existed_before
-        )
+        _cleanup_written_bundle(written_paths, created_dirs)
         raise UsageError(str(exc)) from exc
     except BaseException:
-        _cleanup_written_bundle(
-            written_paths, verified_out_dir, remove_out_dir_if_empty=not existed_before
-        )
+        _cleanup_written_bundle(written_paths, created_dirs)
         raise
 
     checks_map = verify_report.get("checks", {})
@@ -920,23 +1012,28 @@ def export_bundle(
         )
     )
     if not self_verify_ok:
-        _cleanup_written_bundle(
-            written_paths, verified_out_dir, remove_out_dir_if_empty=not existed_before
-        )
+        _cleanup_written_bundle(written_paths, created_dirs)
         raw_errs = verify_report.get("errors", [])
         detail = "; ".join(str(e) for e in raw_errs[:5]) if raw_errs else "unknown verification error"
         if verify_report.get("unsafe_io") is True:
+            if checks_map.get("no_symlink_parent") == CHECK_FAIL:
+                io_kind = strict_inputs.KIND_SYMLINK_PARENT
+            elif "symlink" in detail.lower():
+                io_kind = strict_inputs.KIND_SYMLINK
+            else:
+                io_kind = strict_inputs.KIND_READ_ERROR
             raise UnsafeIOError(
                 f"self-verification failed due to unsafe I/O: {detail}",
-                strict_inputs.KIND_READ_ERROR,
+                io_kind,
             )
         raise ValidationError(f"exported bundle failed self-verification: {detail}")
 
-    # 8. Return deterministic, 100% float-free, host-path-free receipt (NEVER written inside --out-dir).
+    # 8. Build deterministic receipt, enforce receipt byte limit, and write optional --receipt-out
+    #    (rolling back --out-dir on byte-cap or receipt write failure so exit 2 leaves disk clean).
     report_records = [rec for rec in file_records if rec["role"] == "report"]
     handoff_records = [rec for rec in file_records if rec["role"] != "report"]
 
-    return {
+    receipt: dict[str, Any] = {
         "authorizes": [],
         "bg_gates_status": "BG-001..015 UNRESOLVED",
         "bundle": {
@@ -1020,6 +1117,44 @@ def export_bundle(
         },
         **FAIL_CLOSED_FLAGS,
     }
+
+    receipt_payload = cli_hygiene.canonical_json_bytes(receipt)
+    try:
+        cli_hygiene.check_output_byte_limit(
+            receipt_payload,
+            max_bytes=MAX_EXPORT_RECEIPT_BYTES,
+            label="artifact bundle export receipt",
+            error_cls=OutputLimitError,
+        )
+    except OutputLimitError:
+        _cleanup_written_bundle(written_paths, created_dirs)
+        raise
+
+    if coerced_receipt_out is not None:
+        try:
+            safe_outputs.write_exclusive_new_bytes(
+                coerced_receipt_out,
+                receipt_payload,
+                max_bytes=MAX_EXPORT_RECEIPT_BYTES,
+                label="artifact bundle export receipt",
+                fsync=True,
+            )
+        except safe_outputs.SafeOutputError as exc:
+            _cleanup_written_bundle(written_paths, created_dirs)
+            if exc.kind == safe_outputs.KIND_TOO_LARGE:
+                raise OutputLimitError(exc.reason) from exc
+            raise UnsafeIOError(exc.reason, exc.kind) from exc
+        except OSError as exc:
+            _cleanup_written_bundle(written_paths, created_dirs)
+            raise UnsafeIOError(
+                f"artifact bundle export receipt write failed: {exc.strerror or exc}",
+                safe_outputs.KIND_WRITE_ERROR,
+            ) from exc
+        except BaseException:
+            _cleanup_written_bundle(written_paths, created_dirs)
+            raise
+
+    return receipt
 
 
 def evaluate_check(repo_root: Path | str | None = None) -> dict[str, Any]:
@@ -1140,7 +1275,17 @@ def evaluate_check(repo_root: Path | str | None = None) -> dict[str, Any]:
                     out_dir=out_def,
                     repo_root=resolved_root,
                 )
-            except (UsageError, UnsafeIOError, ValidationError, OutputLimitError) as exc:
+            except UnsafeIOError as exc:
+                saw_unsafe_file_io = True
+                if exc.kind in (
+                    strict_inputs.KIND_SYMLINK_PARENT,
+                    safe_outputs.KIND_SYMLINK_PARENT,
+                ):
+                    saw_symlink_parent = True
+                export_errs.append(
+                    f"canonical export unsafe I/O: {_redact_host_paths(str(exc), resolved_root)}"
+                )
+            except (UsageError, ValidationError, OutputLimitError) as exc:
                 export_errs.append(f"canonical export failed: {_redact_host_paths(str(exc), resolved_root)}")
 
             if rec1 is not None and rec2 is not None and rec_def is not None:
@@ -1470,6 +1615,7 @@ def _cmd_export(args: argparse.Namespace) -> int:
             decision_as_of=args.decision_as_of,
             include_handoffs=bool(args.include_handoffs),
             create_parents=bool(args.create_parents),
+            receipt_out=args.receipt_out,
             repo_root=repo_root,
         )
     except UsageError as exc:
@@ -1496,22 +1642,6 @@ def _cmd_export(args: argparse.Namespace) -> int:
     except OutputLimitError as exc:
         print(f"REPORT_WRITE_FAILED: {_redact_host_paths(str(exc), repo_root)}", file=sys.stderr)
         return 2
-
-    if args.receipt_out is not None:
-        try:
-            safe_outputs.write_exclusive_new_bytes(
-                args.receipt_out,
-                payload,
-                max_bytes=MAX_EXPORT_RECEIPT_BYTES,
-                label="artifact bundle export receipt",
-                fsync=True,
-            )
-        except (safe_outputs.SafeOutputError, OSError) as exc:
-            print(
-                f"REPORT_WRITE_FAILED: {_redact_host_paths(str(exc), repo_root)}",
-                file=sys.stderr,
-            )
-            return 2
 
     if args.json:
         sys.stdout.write(payload.decode("utf-8"))
@@ -1647,7 +1777,7 @@ def build_parser() -> argparse.ArgumentParser:
         type=int,
         default=None,
         metavar="MINUTE",
-        help="Optional explicit common horizon minute (0..10080) for lifecycle/triage/compare/envelope reports.",
+        help="Optional explicit common horizon minute (1..10080) for lifecycle/triage/compare/envelope reports.",
     )
     p_exp.add_argument(
         "--shift",

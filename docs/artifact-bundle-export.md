@@ -39,45 +39,57 @@ before returning success:
 > **Zero-edit drop-in contract:** `artifact_bundle_export.py` **never** writes
 > its `synthetic-aerial-artifact-bundle-export/1` summary receipt inside
 > `--out-dir`. The receipt is emitted only to stdout (`--json`) and/or to a
-> separate `--receipt-out PATH` verified strictly outside `--out-dir`. Every
-> file written into `--out-dir` drops directly into unmodified
-> `artifact_bundle_verify.py verify ... --replay --check-generator-sha256` and
-> unmodified Offline Audit Explorer v6 Section 10 (`docs/index.html`) with
-> `VALID` and 5-of-5 checks `PASS`.
+> separate `--receipt-out PATH` verified strictly outside `--out-dir` (checked
+> lexically, case-insensitively, and via device/inode `samestat` for bind
+> mounts). All files written into `--out-dir` (analytical reports plus any
+> optional `--include-handoffs` copies) drop directly into unmodified Offline
+> Audit Explorer v6 Section 10 (`docs/index.html`) with `VALID` and 5-of-5
+> checks `PASS`, while unmodified `artifact_bundle_verify.py verify` takes the
+> `0*.json` analytical report files as positional arguments together with any
+> copied handoff JSON via `--handoffs` / `--baseline` / `--candidate`.
 
 ## Safety, preflight & TOCTOU guarantees
 
 - **Early directory & receipt preflight (`safe_outputs.py`):** Before reading
   any input file or invoking any analytical engine, `--out-dir` is validated
-  via `safe_outputs.preflight_empty_or_new_dir()` (rejecting non-empty
+  via `safe_outputs.preflight_empty_or_new_dir()` (using descriptor-based
+  `O_DIRECTORY | O_NOFOLLOW` + `os.scandir(fd)` on POSIX, rejecting non-empty
   directories, symlinks, symlinked or non-directory parents, `..` after missing
   directories, FIFOs, and regular files without mutating disk). Optional
   `--receipt-out` is preflighted via `safe_outputs.preflight_exclusive_target()`
-  and verified strictly non-overlapping with `--out-dir` (neither path may lie
-  inside or equal the other).
+  and verified strictly non-overlapping with `--out-dir` across resolved paths,
+  case-insensitive component matches, and device/inode `samestat` bind-mount
+  identity (neither path may lie inside or equal the other).
 - **Double-read TOCTOU closure:** `handoffs_path` is first read and hashed
   strictly via `queue_lifecycle.read_handoffs_file()`; `01-strict-audit.json`
   then passes `expected_sha256=handoffs_sha` into
   `queue_lifecycle.run_strict_audit_file()`, rejecting any file swap before
   anything is written.
 - **Collision-free `--include-handoffs` naming:** When `--include-handoffs` is
-  set, exact raw input bytes are copied cleanly without colliding with reserved
-  `01-..06-*.json` report filenames (disambiguating `handoffs-<name>` or
-  `baseline-<name>` when `--baseline` and primary handoffs share a basename,
-  and omitting duplicate copies when baseline and candidate bytes are
-  identical so Explorer v6 Section 10 binds primary/baseline/candidate cleanly
-  without duplicate-match conflicts).
-- **Safe defaults near `audit.MAX_MINUTE` (`10080`):** When `--shift`,
+  set, exact raw input bytes are copied cleanly without colliding
+  (case-insensitively) with reserved `01-..06-*.json` report filenames
+  (disambiguating `handoffs-<name>` or `baseline-<name>` when `--baseline` and
+  primary handoffs share a basename, and omitting duplicate copies when
+  baseline and candidate bytes are identical so Explorer v6 Section 10 binds
+  primary/baseline/candidate cleanly without duplicate-match conflicts).
+- **Safe defaults & explicit bounds (`--horizon 1..10080`):** `--horizon`
+  requires an integer in `1..10080` upfront before any I/O. When `--shift`,
   `--envelope-shift-starts`, or `--envelope-shift-durations` are omitted,
-  deterministic defaults are derived from `doc_steady` and safely clamped
-  within `0..horizon` (or `0..10080`), and default queue-lifecycle latency
-  deltas filter cleanly to stay within `0..10080`.
-- **Byte caps & exclusive writes:** Every artifact is checked against
-  `MAX_ARTIFACT_BYTES` (`4 MiB`), the full bundle against `MAX_BUNDLE_BYTES`
-  (`16 MiB`), and receipts/check reports against `MAX_EXPORT_RECEIPT_BYTES` /
-  `MAX_CHECK_OUTPUT_BYTES` (`262,144` bytes) uniformly on both stdout and file
-  outputs. Files are written exclusively via
-  `safe_outputs.write_exclusive_new_bytes()`.
+  deterministic defaults are derived from `doc_steady` and clamped cleanly
+  within `1..horizon` (or `1..10080`, including clamping default durations
+  against explicit `--envelope-shift-starts`), `options.envelope_policies` is
+  canonicalized to `review_triage.POLICIES` order, and default queue-lifecycle
+  latency deltas filter cleanly to stay within `0..10080`.
+- **Byte caps, exclusive writes & full rollback:** Every artifact is checked
+  against `MAX_ARTIFACT_BYTES` (`4 MiB`), the full bundle against
+  `MAX_BUNDLE_BYTES` (`16 MiB`), and receipts/check reports against
+  `MAX_EXPORT_RECEIPT_BYTES` / `MAX_CHECK_OUTPUT_BYTES` (`262,144` bytes)
+  uniformly on both stdout and file outputs. Files are written exclusively via
+  `safe_outputs.write_exclusive_new_bytes()`. If any file write, post-write
+  self-verification, receipt byte-cap check, or `--receipt-out` write fails,
+  all newly written files AND all newly created directories (including nested
+  `--create-parents` ancestors, while preserving any pre-existing empty
+  `--out-dir`) are rolled back cleanly before exiting non-zero.
 - **Mandatory self-verification with fail-closed cleanup:** Immediately after
   writing `--out-dir`, `export_bundle()` invokes
   `artifact_bundle_verify.verify_bundle(..., replay=True, check_generator_sha256=True)`
@@ -127,6 +139,14 @@ python3 -B artifact_bundle_export.py export handoffs-with-dependencies.json \
   --decision acknowledged_in_simulation --decision-as-of 55 \
   --include-handoffs \
   --receipt-out /tmp/full-bundle-export-receipt.json --json
+
+# Independently verify the exported reports with unmodified artifact_bundle_verify.py
+# (pass the 0*.json reports positionally and any copied handoff JSON via --handoffs/--baseline/--candidate)
+python3 -B artifact_bundle_verify.py verify /tmp/full-bundle/0*.json \
+  --handoffs /tmp/full-bundle/handoffs-with-dependencies.json \
+  --baseline /tmp/full-bundle/handoffs.json \
+  --candidate /tmp/full-bundle/handoffs-with-dependencies.json \
+  --replay --check-generator-sha256
 
 # Repository self-verification gate (16th CLI gate)
 python3 -B artifact_bundle_export.py check

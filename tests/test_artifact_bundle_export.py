@@ -701,6 +701,7 @@ class ArtifactBundleExportTests(unittest.TestCase):
             self.assertEqual(rc_cap, 2)
             self.assertEqual(out_buf.getvalue(), "")
             self.assertFalse(rcpt_cap.exists())
+            self.assertFalse(out_cap.exists())
             self.assertIn("REPORT_WRITE_FAILED", err_buf2.getvalue())
 
             out_bundle_cap = tmp / "bundle-cap-out"
@@ -944,6 +945,308 @@ class ArtifactBundleExportTests(unittest.TestCase):
                     self.assertEqual(item["handoffErrors"], [])
                     self.assertIs(item["valid"], True, item["errors"])
                     self.assertEqual(item["checks"], expected_checks)
+
+    def test_round1_case_insensitive_and_samestat_receipt_out_rejection(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            tmp = Path(directory).resolve()
+            dep = ROOT / "handoffs-with-dependencies.json"
+
+            # 1. Case-insensitive overlap when neither exists yet under same parent.
+            with self.assertRaises(abe.UsageError):
+                abe._validate_receipt_outside_out_dir(
+                    tmp / "bundle",
+                    tmp / "Bundle",
+                )
+
+            # 2. Case-insensitive prefix overlap: out_dir=/tmp/Bundle, receipt=/tmp/bundle/receipt.json
+            lower_dir = tmp / "bundle"
+            lower_dir.mkdir()
+            with self.assertRaises(abe.UsageError):
+                abe._validate_receipt_outside_out_dir(
+                    lower_dir / "receipt.json",
+                    tmp / "Bundle",
+                )
+
+            # 3. Simulated bind-mount samestat match between existing out_dir and receipt parent.
+            out_real = tmp / "mount-a"
+            out_real.mkdir()
+            alias_parent = tmp / "mount-b"
+            alias_parent.mkdir()
+            real_samestat = os.path.samestat
+
+            def fake_samestat(s1, s2):
+                if (
+                    s1.st_ino == os.lstat(out_real).st_ino
+                    and s2.st_ino == os.lstat(alias_parent).st_ino
+                ):
+                    return True
+                return real_samestat(s1, s2)
+
+            with mock.patch("artifact_bundle_export.os.path.samestat", side_effect=fake_samestat):
+                with self.assertRaises(abe.UsageError):
+                    abe._validate_receipt_outside_out_dir(
+                        alias_parent / "receipt.json",
+                        out_real,
+                    )
+
+            # 4. Distinct sibling names under same parent still pass.
+            coerced_out, coerced_rcpt = abe._validate_receipt_outside_out_dir(
+                tmp / "export-receipt.json",
+                tmp / "export-bundle",
+            )
+            self.assertEqual(coerced_out, tmp / "export-bundle")
+            self.assertEqual(coerced_rcpt, tmp / "export-receipt.json")
+            self.assertFalse((tmp / "export-bundle").exists())
+            self.assertFalse((tmp / "export-receipt.json").exists())
+
+            # Clean smoke check that distinct --receipt-out succeeds on CLI.
+            out_buf = io.StringIO()
+            with mock.patch("sys.stdout", out_buf):
+                rc = abe.main(
+                    [
+                        "export",
+                        str(dep),
+                        "--out-dir",
+                        str(tmp / "ok-bundle"),
+                        "--receipt-out",
+                        str(tmp / "ok-receipt.json"),
+                    ]
+                )
+            self.assertEqual(rc, 0)
+            self.assertIn("OK: artifact-bundle-export", out_buf.getvalue())
+            self.assertTrue((tmp / "ok-receipt.json").is_file())
+
+    def test_round1_horizon_bounds_and_explicit_envelope_starts_clamping(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            tmp = Path(directory).resolve()
+            dep = ROOT / "handoffs-with-dependencies.json"
+
+            # --horizon 0 rejected upfront with exit 2 before reading inputs.
+            out_h0 = tmp / "h0"
+            p_h0 = subprocess.run(
+                [
+                    sys.executable,
+                    "-B",
+                    "artifact_bundle_export.py",
+                    "export",
+                    str(tmp / "missing-input.json"),
+                    "--out-dir",
+                    str(out_h0),
+                    "--horizon",
+                    "0",
+                ],
+                cwd=ROOT,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(p_h0.returncode, 2)
+            self.assertIn("USAGE_ERROR", p_h0.stderr)
+            self.assertFalse(out_h0.exists())
+
+            # --horizon 1 succeeds cleanly with self-verification!
+            out_h1 = tmp / "h1"
+            rec_h1 = abe.export_bundle(handoffs_path=dep, out_dir=out_h1, horizon=1)
+            self.assertIs(rec_h1["self_verification"]["valid"], True)
+            self.assertEqual(rec_h1["options"]["envelope_shift_starts"], [0])
+            self.assertEqual(rec_h1["options"]["envelope_shift_durations"], [1])
+
+            # --horizon 60 --envelope-shift-starts 55 clamps default durations to [5].
+            out_clamp = tmp / "h60-s55"
+            rec_clamp = abe.export_bundle(
+                handoffs_path=dep,
+                out_dir=out_clamp,
+                horizon=60,
+                envelope_shift_starts=[55],
+            )
+            self.assertIs(rec_clamp["self_verification"]["valid"], True)
+            self.assertEqual(rec_clamp["options"]["envelope_shift_starts"], [55])
+            self.assertEqual(rec_clamp["options"]["envelope_shift_durations"], [5])
+
+            # --horizon 60 --envelope-shift-starts 60 leaves avail_dur=0 -> UsageError upfront.
+            with self.assertRaises(abe.UsageError):
+                abe.export_bundle(
+                    handoffs_path=tmp / "missing-input.json",
+                    out_dir=tmp / "h60-s60",
+                    horizon=60,
+                    envelope_shift_starts=[60],
+                )
+            self.assertFalse((tmp / "h60-s60").exists())
+
+    def test_round1_rollback_preserves_preexisting_dir_cleans_nested_parents_and_receipt_write_failure(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            tmp = Path(directory).resolve()
+            dep = ROOT / "handoffs-with-dependencies.json"
+
+            # (a) Pre-existing empty --out-dir is preserved (empty) when verification fails.
+            pre_empty = tmp / "preexisting-empty"
+            pre_empty.mkdir()
+            fake_bad = {
+                "valid": False,
+                "unsafe_io": False,
+                "checks": {k: "fail" for k in artifact_bundle_verify.VERIFY_CHECK_KEYS},
+                "error_count": 1,
+                "errors": ["simulated failure"],
+                "summary": {"artifact_count": 4, "verified_artifact_count": 0, "replayed_artifact_count": 0},
+                "lineage": {},
+                "generator": {"name": "artifact_bundle_verify.py", "sha256": "0" * 64, "version": "1"},
+            }
+            with mock.patch(
+                "artifact_bundle_export.artifact_bundle_verify.verify_bundle",
+                return_value=fake_bad,
+            ):
+                with self.assertRaises(abe.ValidationError):
+                    abe.export_bundle(handoffs_path=dep, out_dir=pre_empty)
+            self.assertTrue(pre_empty.is_dir())
+            self.assertEqual(list(pre_empty.iterdir()), [])
+
+            # (b) Mid-bundle write failure with --create-parents cleans ALL newly created nested dirs
+            #     without touching pre-existing ancestors.
+            pre_ancestor = tmp / "pre-ancestor"
+            pre_ancestor.mkdir()
+            nested_out = pre_ancestor / "new-l1" / "new-l2" / "bundle"
+            real_write = safe_outputs.write_exclusive_new_bytes
+            write_calls = {"n": 0}
+
+            def fail_on_third_write(path, payload, **kwargs):
+                write_calls["n"] += 1
+                if write_calls["n"] == 3:
+                    raise safe_outputs.SafeOutputError(path, "disk full", safe_outputs.KIND_WRITE_ERROR)
+                return real_write(path, payload, **kwargs)
+
+            with mock.patch(
+                "artifact_bundle_export.safe_outputs.write_exclusive_new_bytes",
+                side_effect=fail_on_third_write,
+            ):
+                with self.assertRaises(abe.UnsafeIOError):
+                    abe.export_bundle(handoffs_path=dep, out_dir=nested_out, create_parents=True)
+            self.assertTrue(pre_ancestor.is_dir())
+            self.assertFalse((pre_ancestor / "new-l1").exists())
+
+            # (c) --receipt-out write failure rolls back --out-dir (including newly created nested dirs).
+            nested_rcpt_out = pre_ancestor / "rcpt-l1" / "bundle"
+            rcpt_path = tmp / "failing-receipt.json"
+
+            def fail_on_receipt(path, payload, **kwargs):
+                if Path(path) == rcpt_path:
+                    raise safe_outputs.SafeOutputError(
+                        path, "simulated receipt write failure", safe_outputs.KIND_WRITE_ERROR
+                    )
+                return real_write(path, payload, **kwargs)
+
+            err_buf = io.StringIO()
+            with mock.patch(
+                "artifact_bundle_export.safe_outputs.write_exclusive_new_bytes",
+                side_effect=fail_on_receipt,
+            ), mock.patch("sys.stderr", err_buf):
+                rc = abe.main(
+                    [
+                        "export",
+                        str(dep),
+                        "--out-dir",
+                        str(nested_rcpt_out),
+                        "--create-parents",
+                        "--receipt-out",
+                        str(rcpt_path),
+                    ]
+                )
+            self.assertEqual(rc, 2)
+            self.assertFalse((pre_ancestor / "rcpt-l1").exists())
+            self.assertFalse(rcpt_path.exists())
+
+    def test_round1_evaluate_check_symlink_generator_reports_unsafe_io_and_exits_2(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            tmp = Path(directory).resolve()
+            iso = _copy_isolated_repo(tmp)
+            # Replace unpinned generator queue_lifecycle.py with a symlink.
+            real_ql = tmp / "external-ql.py"
+            shutil.copy2(iso / "queue_lifecycle.py", real_ql)
+            (iso / "queue_lifecycle.py").unlink()
+            os.symlink(real_ql, iso / "queue_lifecycle.py")
+
+            rep = abe.evaluate_check(iso)
+            self.assertIs(rep["valid"], False)
+            self.assertIs(rep["unsafe_io"], True)
+            self.assertEqual(rep["checks"]["strict_regular_file"], abe.CHECK_FAIL)
+
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    "-B",
+                    "artifact_bundle_export.py",
+                    "check",
+                    "--repo-root",
+                    str(iso),
+                ],
+                cwd=ROOT,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 2, proc.stderr)
+            self.assertIn("UNSAFE_IO", proc.stderr)
+
+            # Also verify KIND_SYMLINK_PARENT is preserved when verify_bundle flags no_symlink_parent.
+            dep = ROOT / "handoffs-with-dependencies.json"
+            fake_sym_parent = {
+                "valid": False,
+                "unsafe_io": True,
+                "checks": {
+                    **{k: "pass" for k in artifact_bundle_verify.VERIFY_CHECK_KEYS},
+                    "no_symlink_parent": "fail",
+                    "strict_regular_file": "fail",
+                },
+                "error_count": 1,
+                "errors": ["symlinked parent"],
+                "summary": {"artifact_count": 4, "verified_artifact_count": 0, "replayed_artifact_count": 0},
+                "lineage": {},
+                "generator": {"name": "artifact_bundle_verify.py", "sha256": "0" * 64, "version": "1"},
+            }
+            with mock.patch(
+                "artifact_bundle_export.artifact_bundle_verify.verify_bundle",
+                return_value=fake_sym_parent,
+            ):
+                with self.assertRaises(abe.UnsafeIOError) as ctx:
+                    abe.export_bundle(handoffs_path=dep, out_dir=tmp / "sym-parent-ver")
+            self.assertEqual(ctx.exception.kind, abe.strict_inputs.KIND_SYMLINK_PARENT)
+            self.assertFalse((tmp / "sym-parent-ver").exists())
+
+    def test_round1_case_insensitive_copy_names_and_canonical_envelope_policies(self) -> None:
+        # Case-insensitive reserved report name and same-basename collision disambiguation.
+        p1, b1 = abe._plan_handoff_copy_names("01-STRICT-AUDIT.JSON", None, same_content=False)
+        self.assertEqual(p1, "handoffs-01-STRICT-AUDIT.JSON")
+        self.assertIsNone(b1)
+
+        p2, b2 = abe._plan_handoff_copy_names(
+            "handoffs.json", "HANDOFFS.JSON", same_content=False
+        )
+        self.assertEqual(p2, "handoffs.json")
+        self.assertEqual(b2, "baseline-HANDOFFS.JSON")
+
+        # Canonical policy ordering makes export receipts order-independent.
+        with tempfile.TemporaryDirectory() as directory:
+            tmp = Path(directory).resolve()
+            dep = ROOT / "handoffs-with-dependencies.json"
+            rec_a = abe.export_bundle(
+                handoffs_path=dep,
+                out_dir=tmp / "pol-a",
+                envelope_policies=["oldest_entry_first", "root_cause_first"],
+            )
+            rec_b = abe.export_bundle(
+                handoffs_path=dep,
+                out_dir=tmp / "pol-b",
+                envelope_policies=["root_cause_first", "oldest_entry_first"],
+            )
+            self.assertEqual(
+                rec_a["options"]["envelope_policies"],
+                ["root_cause_first", "oldest_entry_first"],
+            )
+            self.assertEqual(
+                cli_hygiene.canonical_json_bytes(rec_a),
+                cli_hygiene.canonical_json_bytes(rec_b),
+            )
 
 
 if __name__ == "__main__":

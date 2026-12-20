@@ -805,6 +805,54 @@ class EmptyOrNewDirTests(unittest.TestCase):
                     safe_outputs.ensure_empty_regular_dir(race_dir, label="out dir")
             self.assertEqual(ctx.exception.kind, safe_outputs.KIND_SYMLINK)
 
+    def test_check_dir_empty_uses_fd_open_and_maps_eloop_enotdir_enoent(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            empty = root / "empty"
+            empty.mkdir()
+
+            if hasattr(os, "O_DIRECTORY") and hasattr(os, "O_NOFOLLOW") and os.scandir in getattr(os, "supports_fd", ()):
+                seen_scandir_arg_types = []
+                real_scandir = os.scandir
+
+                def spy_scandir(arg):
+                    seen_scandir_arg_types.append(type(arg))
+                    return real_scandir(arg)
+
+                with mock.patch("safe_outputs.os.scandir", side_effect=spy_scandir):
+                    safe_outputs.preflight_empty_or_new_dir(empty, label="out dir")
+                self.assertEqual(seen_scandir_arg_types, [int])
+
+                import errno
+
+                # ELOOP from os.open -> KIND_SYMLINK
+                with mock.patch(
+                    "safe_outputs.os.open",
+                    side_effect=OSError(errno.ELOOP, "Too many levels of symbolic links"),
+                ):
+                    with self.assertRaises(safe_outputs.SafeOutputError) as eloop_ctx:
+                        safe_outputs._check_dir_empty(empty, label="out dir")
+                self.assertEqual(eloop_ctx.exception.kind, safe_outputs.KIND_SYMLINK)
+
+                # ENOTDIR on non-symlink -> KIND_NOT_REGULAR
+                plain = root / "plain.txt"
+                plain.write_text("x", encoding="utf-8")
+                with self.assertRaises(safe_outputs.SafeOutputError) as enotdir_ctx:
+                    safe_outputs._check_dir_empty(plain, label="out dir")
+                self.assertEqual(enotdir_ctx.exception.kind, safe_outputs.KIND_NOT_REGULAR)
+
+                # ENOTDIR on symlink (Linux kernel behavior for O_DIRECTORY|O_NOFOLLOW) -> KIND_SYMLINK
+                sym = root / "sym-empty"
+                os.symlink(empty, sym)
+                with self.assertRaises(safe_outputs.SafeOutputError) as sym_enotdir_ctx:
+                    safe_outputs._check_dir_empty(sym, label="out dir")
+                self.assertEqual(sym_enotdir_ctx.exception.kind, safe_outputs.KIND_SYMLINK)
+
+                # ENOENT during open -> KIND_WRITE_ERROR
+                with self.assertRaises(safe_outputs.SafeOutputError) as enoent_ctx:
+                    safe_outputs._check_dir_empty(root / "vanished", label="out dir")
+                self.assertEqual(enoent_ctx.exception.kind, safe_outputs.KIND_WRITE_ERROR)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -32,6 +32,7 @@ files byte-identical.
 
 from __future__ import annotations
 
+import errno
 import os
 from pathlib import Path
 import stat
@@ -50,6 +51,8 @@ KIND_DIR_NOT_EMPTY = "directory_not_empty"
 KIND_TOO_LARGE = "too_large"
 KIND_LIMIT = "limit"
 KIND_WRITE_ERROR = "write_error"
+
+_SCANDIR_SUPPORTS_FD = os.scandir in getattr(os, "supports_fd", ())
 
 
 class SafeOutputError(ValueError):
@@ -443,6 +446,67 @@ def preflight_exclusive_target(path: Path | str, *, label: str = "output") -> Pa
 
 
 def _check_dir_empty(path: Path, *, label: str) -> None:
+    o_directory = getattr(os, "O_DIRECTORY", 0)
+    o_nofollow = getattr(os, "O_NOFOLLOW", 0)
+    if o_directory and o_nofollow and _SCANDIR_SUPPORTS_FD:
+        flags = os.O_RDONLY | o_directory | o_nofollow
+        try:
+            descriptor = os.open(path, flags)
+        except OSError as exc:
+            if exc.errno == errno.ELOOP:
+                raise SafeOutputError(
+                    path, f"{label} must be a regular non-symlink directory", KIND_SYMLINK
+                ) from exc
+            if exc.errno == errno.ENOTDIR:
+                # Linux returns ENOTDIR (not ELOOP) for O_DIRECTORY | O_NOFOLLOW on symlinks.
+                st = _lstat_target(path, label=label)
+                if st is not None and stat.S_ISLNK(st.st_mode):
+                    raise SafeOutputError(
+                        path, f"{label} must be a regular non-symlink directory", KIND_SYMLINK
+                    ) from exc
+                raise SafeOutputError(
+                    path, f"{label} must be a regular non-symlink directory", KIND_NOT_REGULAR
+                ) from exc
+            if exc.errno == errno.ENOENT:
+                raise SafeOutputError(
+                    path,
+                    f"{label} is not accessible: {path}",
+                    KIND_WRITE_ERROR,
+                ) from exc
+            raise SafeOutputError(
+                path,
+                f"{label} could not be inspected: {exc.strerror or exc}",
+                KIND_WRITE_ERROR,
+            ) from exc
+
+        try:
+            fd_stat = os.fstat(descriptor)
+            if not stat.S_ISDIR(fd_stat.st_mode):
+                raise SafeOutputError(
+                    path, f"{label} must be a regular non-symlink directory", KIND_NOT_REGULAR
+                )
+            with os.scandir(descriptor) as entries:
+                for _ in entries:
+                    raise SafeOutputError(
+                        path,
+                        f"{label} must be empty: {path}",
+                        KIND_DIR_NOT_EMPTY,
+                    )
+        except SafeOutputError:
+            raise
+        except OSError as exc:
+            raise SafeOutputError(
+                path,
+                f"{label} could not be inspected: {exc.strerror or exc}",
+                KIND_WRITE_ERROR,
+            ) from exc
+        finally:
+            try:
+                os.close(descriptor)
+            except OSError:
+                pass
+        return
+
     try:
         with os.scandir(path) as entries:
             for _ in entries:
