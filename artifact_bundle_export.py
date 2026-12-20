@@ -50,6 +50,7 @@ import os
 from pathlib import Path
 import platform
 import re
+import stat
 import sys
 import tempfile
 from typing import Any, Sequence
@@ -121,7 +122,7 @@ _UINT_TOKEN_RE = re.compile(r"^(?:0|[1-9][0-9]{0,8})$")
 
 NOTES: tuple[str, ...] = (
     "additive offline self-verifying multi-artifact bundle exporter built on unmodified repository engines",
-    "never writes the export summary receipt inside --out-dir so exported files drop directly into artifact_bundle_verify.py and Explorer v6 Section 10",
+    "never writes the export summary receipt inside --out-dir; all files in --out-dir drop directly into Explorer v6 Section 10, while artifact_bundle_verify.py takes analytical 0*.json reports positionally plus copied handoffs via --handoffs/--baseline/--candidate",
     "preflights --out-dir and optional --receipt-out before reading inputs and self-verifies every exported bundle with --replay --check-generator-sha256",
     "outputs are 100% float-free deterministic JSON; leaves all 83 frozen files, 65/65 JSON fixtures, and docs/index.html byte-identical",
     "synthetic offline bookkeeping only; BG-001..015 remain UNRESOLVED and human review remains required",
@@ -321,11 +322,11 @@ def _validate_receipt_outside_out_dir(
 
     # Device/inode check catches bind mounts where distinct lexical paths share the same directory.
     try:
-        out_stat: os.stat_result | None = os.lstat(coerced_out)
+        out_stat: os.stat_result | None = os.lstat(res_out)
     except OSError:
         out_stat = None
     if out_stat is not None:
-        for candidate in (coerced_receipt, *coerced_receipt.parents):
+        for candidate in (res_receipt, *res_receipt.parents):
             try:
                 anc_stat = os.lstat(candidate)
             except OSError:
@@ -334,17 +335,17 @@ def _validate_receipt_outside_out_dir(
                 raise UsageError(overlap_msg)
 
     # Case-insensitive component match under same/bind-mounted parent when targets do not exist yet.
-    out_name_lower = coerced_out.name.lower()
-    for anc in (coerced_receipt, *coerced_receipt.parents):
+    out_name_lower = res_out.name.lower()
+    for anc in (res_receipt, *res_receipt.parents):
         if anc.name and anc.name.lower() == out_name_lower and _same_existing_dir(
-            anc.parent, coerced_out.parent
+            anc.parent, res_out.parent
         ):
             raise UsageError(overlap_msg)
 
-    rcpt_name_lower = coerced_receipt.name.lower()
-    for anc in (coerced_out, *coerced_out.parents):
+    rcpt_name_lower = res_receipt.name.lower()
+    for anc in (res_out, *res_out.parents):
         if anc.name and anc.name.lower() == rcpt_name_lower and _same_existing_dir(
-            anc.parent, coerced_receipt.parent
+            anc.parent, res_receipt.parent
         ):
             raise UsageError("--out-dir must not lie beneath --receipt-out")
 
@@ -421,17 +422,61 @@ def _list_missing_dirs(target_dir: Path, *, create_parents: bool) -> list[Path]:
     return missing
 
 
+def _abs_lexical_path(path: Path) -> Path:
+    """Return an absolute lexical path without following symlinks at or below ``path``."""
+    if path.is_absolute():
+        return Path(os.path.abspath(os.fspath(path)))
+    return Path(os.path.abspath(os.path.join(os.getcwd(), os.fspath(path))))
+
+
+def _ancestors_are_real_dirs(path: Path) -> bool:
+    """Verify every existing ancestor component above ``path`` is a real non-symlink directory."""
+    abs_path = _abs_lexical_path(path)
+    for parent in reversed(abs_path.parents):
+        try:
+            st = os.lstat(parent)
+        except OSError:
+            return False
+        if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+            return False
+    return True
+
+
 def _cleanup_written_bundle(
     written_paths: Sequence[Path],
     created_dirs: Sequence[Path],
 ) -> None:
-    """Best-effort cleanup of newly written files and newly created directories on failure."""
+    """Best-effort symlink-safe cleanup of newly written files and newly created directories."""
     for path in reversed(written_paths):
+        if not _ancestors_are_real_dirs(path):
+            continue
+        abs_file = _abs_lexical_path(path)
         try:
-            os.unlink(path)
+            st = os.lstat(abs_file)
+        except OSError:
+            continue
+        if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+            continue
+        try:
+            os.unlink(abs_file)
         except OSError:
             pass
-    for directory in reversed(created_dirs):
+
+    if not created_dirs:
+        return
+    if not _ancestors_are_real_dirs(created_dirs[0]):
+        return
+    safe_dirs: list[Path] = []
+    for directory in created_dirs:
+        abs_dir = _abs_lexical_path(directory)
+        try:
+            st = os.lstat(abs_dir)
+        except OSError:
+            break
+        if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+            break
+        safe_dirs.append(abs_dir)
+    for directory in reversed(safe_dirs):
         try:
             os.rmdir(directory)
         except OSError:
@@ -1118,15 +1163,15 @@ def export_bundle(
         **FAIL_CLOSED_FLAGS,
     }
 
-    receipt_payload = cli_hygiene.canonical_json_bytes(receipt)
     try:
+        receipt_payload = cli_hygiene.canonical_json_bytes(receipt)
         cli_hygiene.check_output_byte_limit(
             receipt_payload,
             max_bytes=MAX_EXPORT_RECEIPT_BYTES,
             label="artifact bundle export receipt",
             error_cls=OutputLimitError,
         )
-    except OutputLimitError:
+    except BaseException:
         _cleanup_written_bundle(written_paths, created_dirs)
         raise
 

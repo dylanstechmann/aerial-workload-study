@@ -75,11 +75,13 @@ before returning success:
 - **Safe defaults & explicit bounds (`--horizon 1..10080`):** `--horizon`
   requires an integer in `1..10080` upfront before any I/O. When `--shift`,
   `--envelope-shift-starts`, or `--envelope-shift-durations` are omitted,
-  deterministic defaults are derived from `doc_steady` and clamped cleanly
-  within `1..horizon` (or `1..10080`, including clamping default durations
-  against explicit `--envelope-shift-starts`), `options.envelope_policies` is
-  canonicalized to `review_triage.POLICIES` order, and default queue-lifecycle
-  latency deltas filter cleanly to stay within `0..10080`.
+  deterministic defaults are derived from `doc_steady` and clamped cleanly so
+  shift starts lie in `0..horizon-1`, durations in `1..horizon`, and shift
+  windows within `0..horizon` (or `0..10080`, including clamping default
+  durations against explicit `--envelope-shift-starts`),
+  `options.envelope_policies` is canonicalized to `review_triage.POLICIES`
+  order, and default queue-lifecycle latency deltas filter cleanly to stay
+  within `0..10080`.
 - **Byte caps, exclusive writes & full rollback:** Every artifact is checked
   against `MAX_ARTIFACT_BYTES` (`4 MiB`), the full bundle against
   `MAX_BUNDLE_BYTES` (`16 MiB`), and receipts/check reports against
@@ -95,8 +97,10 @@ before returning success:
   `artifact_bundle_verify.verify_bundle(..., replay=True, check_generator_sha256=True)`
   over the written files (passing the copied handoff files inside `--out-dir`
   when `--include-handoffs` is set). If any check fails, newly written files
-  (and a newly created `--out-dir`) are cleaned up and the command exits
-  non-zero without writing `--receipt-out`.
+  and newly created directories (including nested `--create-parents` ancestors,
+  validated via `os.lstat` so rollback never traverses symlinks, while
+  preserving any pre-existing empty `--out-dir`) are cleaned up and the command
+  exits non-zero without writing `--receipt-out`.
 - **Float-free, host-path-free outputs:** Both
   `synthetic-aerial-artifact-bundle-export/1` and
   `synthetic-aerial-artifact-bundle-export-check/1` are 100% float-free
@@ -156,7 +160,7 @@ python3 -B artifact_bundle_export.py check --json --out /tmp/bundle-export-check
 - **Exit codes:**
   - `0`: bundle exported and self-verified (`valid: true`), or `check` passed.
   - `1`: validation failure on clean I/O (invalid handoffs JSON, SHA-256 mismatch, unknown `--decision-job`, analytical invariant breach, or self-verification failure).
-  - `2`: invalid CLI usage/pairings or `--receipt-out` overlapping `--out-dir` (`USAGE_ERROR`), unsafe input/output filesystem I/O such as non-empty or symlinked `--out-dir` (`UNSAFE_IO`), or output/bundle byte-cap or receipt write failure (`REPORT_WRITE_FAILED`).
+  - `2`: invalid CLI usage/pairings or `--receipt-out` overlapping `--out-dir` (`USAGE_ERROR`), unsafe input/output filesystem I/O such as non-empty or symlinked `--out-dir` or `--receipt-out` write I/O failures (`UNSAFE_IO`), or bundle/artifact/receipt output byte-cap breaches (`REPORT_WRITE_FAILED`).
 
 ## Non-claims
 

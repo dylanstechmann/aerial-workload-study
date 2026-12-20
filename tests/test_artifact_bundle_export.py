@@ -1248,6 +1248,41 @@ class ArtifactBundleExportTests(unittest.TestCase):
                 cli_hygiene.canonical_json_bytes(rec_b),
             )
 
+    def test_round2_create_parents_symlink_race_rollback_never_deletes_victim_dir(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            tmp = Path(directory).resolve()
+            dep = ROOT / "handoffs-with-dependencies.json"
+
+            victim = tmp / "victim"
+            victim_bundle = victim / "bundle"
+            victim_bundle.mkdir(parents=True)
+
+            base = tmp / "base"
+            base.mkdir()
+            raced_parent = base / "new-l1"
+            nested_out = raced_parent / "bundle"
+
+            real_mkdir = os.mkdir
+
+            def plant_symlink_on_mkdir(path, *args, **kwargs):
+                if Path(path) == raced_parent:
+                    os.symlink(victim, raced_parent)
+                    raise FileExistsError("raced symlink planted")
+                return real_mkdir(path, *args, **kwargs)
+
+            with mock.patch("safe_outputs.os.mkdir", side_effect=plant_symlink_on_mkdir):
+                with self.assertRaises(abe.UnsafeIOError) as ctx:
+                    abe.export_bundle(
+                        handoffs_path=dep,
+                        out_dir=nested_out,
+                        create_parents=True,
+                    )
+            self.assertEqual(ctx.exception.kind, safe_outputs.KIND_SYMLINK_PARENT)
+            self.assertTrue(
+                victim_bundle.is_dir(),
+                "rollback must never follow a planted intermediate symlink to delete victim/bundle",
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
