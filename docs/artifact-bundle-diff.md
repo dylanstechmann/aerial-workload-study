@@ -97,9 +97,13 @@ emits a 100% float-free, canonical, host-path-redacted
 
 - **Early `--out` preflight (`safe_outputs.py`):** Before reading `--before-dir`
   or `--after-dir`, `diff --out` calls `safe_outputs.preflight_exclusive_target()`
-  and `check --out` calls `safe_outputs.preflight_atomic_target()`, rejecting
-  existing files (for `diff`), symlinks, symlinked parents, trailing slashes,
-  and non-regular targets with exit `2` (`REPORT_WRITE_FAILED`).
+  and verifies `--out` lies strictly outside BOTH `--before-dir` and
+  `--after-dir` (lexically, case-insensitively, and via `os.path.samestat`
+  device/inode checks so read-only input bundles are never poisoned while
+  allowing prefix-sibling filenames like `/tmp/b1-diff.json`), and `check --out`
+  calls `safe_outputs.preflight_atomic_target()`, rejecting existing files (for
+  `diff`), symlinks, symlinked parents, trailing slashes, and non-regular
+  targets with exit `2` (`REPORT_WRITE_FAILED`).
 - **Strict read-only directory discovery (`_discover_bundle_dir`):**
   - Validates BOTH unnormalized raw ancestor chains and lexically normalized
     ancestor chains via `os.lstat` so `..` traversal across a symlinked ancestor

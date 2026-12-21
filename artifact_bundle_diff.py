@@ -34,8 +34,10 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import contextlib
 import errno
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -216,6 +218,66 @@ def _require_str(value: Any, label: str) -> str:
     if not isinstance(value, str):
         raise ValidationError(f"{label} must be a string")
     return value
+
+
+def _require_bool(value: Any, label: str) -> bool:
+    if type(value) is not bool:
+        raise ValidationError(f"{label} must be a boolean")
+    return value
+
+
+def _require_nullable_bool(value: Any, label: str) -> bool | None:
+    if value is None:
+        return None
+    if type(value) is not bool:
+        raise ValidationError(f"{label} must be a boolean or null")
+    return value
+
+
+def _require_str_list(value: Any, label: str) -> list[str]:
+    items = _require_list(value, label)
+    out: list[str] = []
+    for item in items:
+        out.append(_require_str(item, f"{label}[]"))
+    return out
+
+
+def _require_int_list(value: Any, label: str) -> list[int]:
+    items = _require_list(value, label)
+    out: list[int] = []
+    for item in items:
+        out.append(_require_int(item, f"{label}[]"))
+    return out
+
+
+def _normalize_generator(value: Any, label: str) -> dict[str, str] | None:
+    """Validate and copy a canonical 3-field generator block (rejecting extra keys or floats)."""
+    if value is None:
+        return None
+    gen_d = _require_dict(value, label)
+    if set(gen_d.keys()) != {"name", "sha256", "version"}:
+        raise ValidationError(
+            f"{label} must contain exact keys ('name', 'sha256', 'version')"
+        )
+    return {
+        "name": _require_str(gen_d.get("name"), f"{label}.name"),
+        "sha256": _require_str(gen_d.get("sha256"), f"{label}.sha256"),
+        "version": _require_str(gen_d.get("version"), f"{label}.version"),
+    }
+
+
+def _sorted_minute_keys(keys: Iterable[Any], label: str) -> list[str]:
+    parsed: list[tuple[int, str]] = []
+    for raw_k in keys:
+        if not isinstance(raw_k, str):
+            raise ValidationError(f"{label} key must be a stringified integer")
+        try:
+            iv = int(raw_k)
+        except ValueError as exc:
+            raise ValidationError(f"{label} key {raw_k!r} is not an integer") from exc
+        parsed.append((iv, raw_k))
+    parsed.sort()
+    return [raw_k for _, raw_k in parsed]
 
 
 # ---------------------------------------------------------------------------
@@ -429,7 +491,7 @@ def _scan_regular_json_names(abs_dir: Path, *, side: str) -> list[str]:
                     if not entry.name.endswith(".json"):
                         raise UnsafeIOError(
                             f"{side} bundle directory contains non-.json stray file: {entry.name}",
-                            strict_inputs.KIND_NOT_REGULAR,
+                            strict_inputs.KIND_OTHER,
                         )
                     try:
                         cli_hygiene.validate_input_name(entry.name, field="bundle filename")
@@ -479,7 +541,7 @@ def _scan_regular_json_names(abs_dir: Path, *, side: str) -> list[str]:
                     if not entry.name.endswith(".json"):
                         raise UnsafeIOError(
                             f"{side} bundle directory contains non-.json stray file: {entry.name}",
-                            strict_inputs.KIND_NOT_REGULAR,
+                            strict_inputs.KIND_OTHER,
                         )
                     try:
                         cli_hygiene.validate_input_name(entry.name, field="bundle filename")
@@ -737,18 +799,26 @@ def _value_change(before: Any, after: Any) -> dict[str, Any]:
     return {"before": before, "after": after, "changed": before != after}
 
 
-def _set_diff_str(before_items: Iterable[str], after_items: Iterable[str]) -> dict[str, list[str]]:
-    b_set = set(before_items)
-    a_set = set(after_items)
+def _set_diff_str(before_items: Iterable[Any], after_items: Iterable[Any]) -> dict[str, list[str]]:
+    b_set: set[str] = set()
+    for item in before_items:
+        b_set.add(_require_str(item, "set_diff_str.before"))
+    a_set: set[str] = set()
+    for item in after_items:
+        a_set.add(_require_str(item, "set_diff_str.after"))
     return {
         "added": sorted(a_set - b_set),
         "removed": sorted(b_set - a_set),
     }
 
 
-def _set_diff_int(before_items: Iterable[int], after_items: Iterable[int]) -> dict[str, list[int]]:
-    b_set = set(before_items)
-    a_set = set(after_items)
+def _set_diff_int(before_items: Iterable[Any], after_items: Iterable[Any]) -> dict[str, list[int]]:
+    b_set: set[int] = set()
+    for item in before_items:
+        b_set.add(_require_int(item, "set_diff_int.before"))
+    a_set: set[int] = set()
+    for item in after_items:
+        a_set.add(_require_int(item, "set_diff_int.after"))
     return {
         "added": sorted(a_set - b_set),
         "removed": sorted(b_set - a_set),
@@ -873,15 +943,21 @@ def _diff_strict_audit(
     b_by_sc = {_require_str(_require_dict(r, "audit")["scenario"], "scenario"): r for r in b_audits}
     a_by_sc = {_require_str(_require_dict(r, "audit")["scenario"], "scenario"): r for r in a_audits}
 
-    b_dep_total = sum(len(r.get("dependency_issues", [])) for r in b_by_sc.values())
-    a_dep_total = sum(len(r.get("dependency_issues", [])) for r in a_by_sc.values())
+    b_dep_total = sum(
+        len(_require_list(r.get("dependency_issues", []), "dependency_issues"))
+        for r in b_by_sc.values()
+    )
+    a_dep_total = sum(
+        len(_require_list(r.get("dependency_issues", []), "dependency_issues"))
+        for r in a_by_sc.values()
+    )
     b_rq_total = (
-        sum(len(r.get("review_queue", [])) for r in b_by_sc.values())
+        sum(len(_require_str_list(r.get("review_queue"), "review_queue")) for r in b_by_sc.values())
         if b_as_of is not None
         else None
     )
     a_rq_total = (
-        sum(len(r.get("review_queue", [])) for r in a_by_sc.values())
+        sum(len(_require_str_list(r.get("review_queue"), "review_queue")) for r in a_by_sc.values())
         if a_as_of is not None
         else None
     )
@@ -890,11 +966,11 @@ def _diff_strict_audit(
     for sc_id in sorted(set(b_by_sc) & set(a_by_sc)):
         b_sc = b_by_sc[sc_id]
         a_sc = a_by_sc[sc_id]
-        b_deps = b_sc.get("dependency_issues", [])
-        a_deps = a_sc.get("dependency_issues", [])
-        if "review_queue" in b_sc and "review_queue" in a_sc:
-            b_rq = set(b_sc["review_queue"])
-            a_rq = set(a_sc["review_queue"])
+        b_deps = _require_list(b_sc.get("dependency_issues", []), "dependency_issues")
+        a_deps = _require_list(a_sc.get("dependency_issues", []), "dependency_issues")
+        if b_as_of is not None and a_as_of is not None:
+            b_rq = set(_require_str_list(b_sc.get("review_queue"), "before.review_queue"))
+            a_rq = set(_require_str_list(a_sc.get("review_queue"), "after.review_queue"))
             rq_diff: dict[str, Any] = {
                 "available": True,
                 "count_delta": len(a_rq) - len(b_rq),
@@ -903,35 +979,53 @@ def _diff_strict_audit(
             }
         else:
             rq_diff = {
-                "after_count": len(a_sc["review_queue"]) if "review_queue" in a_sc else None,
+                "after_count": (
+                    len(_require_str_list(a_sc.get("review_queue"), "after.review_queue"))
+                    if a_as_of is not None
+                    else None
+                ),
                 "available": False,
-                "before_count": len(b_sc["review_queue"]) if "review_queue" in b_sc else None,
+                "before_count": (
+                    len(_require_str_list(b_sc.get("review_queue"), "before.review_queue"))
+                    if b_as_of is not None
+                    else None
+                ),
                 "count_delta": None,
                 "entered": [],
                 "exited": [],
             }
 
-        b_jobs = {j["job_id"]: j for j in _require_list(b_sc.get("jobs"), "jobs")}
-        a_jobs = {j["job_id"]: j for j in _require_list(a_sc.get("jobs"), "jobs")}
+        b_jobs: dict[str, dict[str, Any]] = {}
+        for j in _require_list(b_sc.get("jobs"), "jobs"):
+            jd = _require_dict(j, "job")
+            jid = _require_str(jd.get("job_id"), "job_id")
+            if jid in b_jobs:
+                raise ValidationError(f"duplicate job_id {jid!r} in before strict-audit")
+            b_jobs[jid] = jd
+        a_jobs: dict[str, dict[str, Any]] = {}
+        for j in _require_list(a_sc.get("jobs"), "jobs"):
+            jd = _require_dict(j, "job")
+            jid = _require_str(jd.get("job_id"), "job_id")
+            if jid in a_jobs:
+                raise ValidationError(f"duplicate job_id {jid!r} in after strict-audit")
+            a_jobs[jid] = jd
         transitions: list[dict[str, Any]] = []
         for jid in sorted(set(b_jobs) & set(a_jobs)):
             bj = b_jobs[jid]
             aj = a_jobs[jid]
-            st_chg = bj["status"] != aj["status"]
-            dl_chg = bj["delay_minutes"] != aj["delay_minutes"]
-            ev_chg = bj["evidence_recorded"] != aj["evidence_recorded"]
-            if st_chg or dl_chg or ev_chg:
+            b_st = _require_str(bj.get("status"), "before.job.status")
+            a_st = _require_str(aj.get("status"), "after.job.status")
+            b_dl = _require_nullable_int(bj.get("delay_minutes"), "before.job.delay_minutes")
+            a_dl = _require_nullable_int(aj.get("delay_minutes"), "after.job.delay_minutes")
+            b_ev = _require_nullable_bool(bj.get("evidence_recorded"), "before.job.evidence_recorded")
+            a_ev = _require_nullable_bool(aj.get("evidence_recorded"), "after.job.evidence_recorded")
+            if b_st != a_st or b_dl != a_dl or b_ev != a_ev:
                 transitions.append(
                     {
-                        "delay_minutes": _nullable_int_delta(
-                            _require_nullable_int(bj["delay_minutes"], "delay_minutes"),
-                            _require_nullable_int(aj["delay_minutes"], "delay_minutes"),
-                        ),
-                        "evidence_recorded": _value_change(
-                            bj["evidence_recorded"], aj["evidence_recorded"]
-                        ),
+                        "delay_minutes": _nullable_int_delta(b_dl, a_dl),
+                        "evidence_recorded": _value_change(b_ev, a_ev),
                         "job_id": jid,
-                        "status": _value_change(bj["status"], aj["status"]),
+                        "status": _value_change(b_st, a_st),
                     }
                 )
 
@@ -1043,10 +1137,10 @@ def _diff_queue_lifecycle(
         as_ = _require_dict(a_scs[sc_id].get("summary"), "summary")
         bca = _require_dict(b_scs[sc_id].get("cascade_analysis"), "cascade_analysis")
         aca = _require_dict(a_scs[sc_id].get("cascade_analysis"), "cascade_analysis")
-        b_pers = _require_list(bs.get("persistent_queued_jobs_at_horizon"), "persistent")
-        a_pers = _require_list(as_.get("persistent_queued_jobs_at_horizon"), "persistent")
-        b_irr = _require_list(bca.get("irreversible_order_violation_jobs"), "irreversible")
-        a_irr = _require_list(aca.get("irreversible_order_violation_jobs"), "irreversible")
+        b_pers = _require_str_list(bs.get("persistent_queued_jobs_at_horizon"), "persistent")
+        a_pers = _require_str_list(as_.get("persistent_queued_jobs_at_horizon"), "persistent")
+        b_irr = _require_str_list(bca.get("irreversible_order_violation_jobs"), "irreversible")
+        a_irr = _require_str_list(aca.get("irreversible_order_violation_jobs"), "irreversible")
         scenarios_out.append(
             {
                 "irreversible_order_violation_job_count_delta": len(a_irr) - len(b_irr),
@@ -1086,14 +1180,18 @@ def _diff_queue_lifecycle(
         sweep_diff: dict[str, Any] = {"status": "absent"}
     elif b_sw is None and isinstance(a_sw, dict):
         sweep_diff = {
-            "after_deltas_minutes": list(a_sw["deltas_minutes"]),
+            "after_deltas_minutes": _require_int_list(
+                a_sw.get("deltas_minutes"), "after.receipt_latency_sweep.deltas_minutes"
+            ),
             "before_deltas_minutes": None,
             "status": "added",
         }
     elif isinstance(b_sw, dict) and a_sw is None:
         sweep_diff = {
             "after_deltas_minutes": None,
-            "before_deltas_minutes": list(b_sw["deltas_minutes"]),
+            "before_deltas_minutes": _require_int_list(
+                b_sw.get("deltas_minutes"), "before.receipt_latency_sweep.deltas_minutes"
+            ),
             "status": "removed",
         }
     else:
@@ -1181,15 +1279,34 @@ def _diff_review_decision(
             _require_int(before.get("as_of_minute"), "as_of_minute"),
             _require_int(after.get("as_of_minute"), "as_of_minute"),
         ),
-        "decision": _value_change(before["decision"], after["decision"]),
-        "evidence_recorded": _value_change(
-            before["evidence_recorded"], after["evidence_recorded"]
+        "decision": _value_change(
+            _require_str(before.get("decision"), "before.decision"),
+            _require_str(after.get("decision"), "after.decision"),
         ),
-        "in_review_queue": _value_change(before["in_review_queue"], after["in_review_queue"]),
-        "job_id": _value_change(before["job_id"], after["job_id"]),
-        "job_status": _value_change(before["status"], after["status"]),
-        "queue_sha256": _value_change(before["queue_sha256"], after["queue_sha256"]),
-        "scenario_id": _value_change(before["scenario_id"], after["scenario_id"]),
+        "evidence_recorded": _value_change(
+            _require_nullable_bool(before.get("evidence_recorded"), "before.evidence_recorded"),
+            _require_nullable_bool(after.get("evidence_recorded"), "after.evidence_recorded"),
+        ),
+        "in_review_queue": _value_change(
+            _require_bool(before.get("in_review_queue"), "before.in_review_queue"),
+            _require_bool(after.get("in_review_queue"), "after.in_review_queue"),
+        ),
+        "job_id": _value_change(
+            _require_str(before.get("job_id"), "before.job_id"),
+            _require_str(after.get("job_id"), "after.job_id"),
+        ),
+        "job_status": _value_change(
+            _require_str(before.get("status"), "before.status"),
+            _require_str(after.get("status"), "after.status"),
+        ),
+        "queue_sha256": _value_change(
+            _require_str(before.get("queue_sha256"), "before.queue_sha256"),
+            _require_str(after.get("queue_sha256"), "after.queue_sha256"),
+        ),
+        "scenario_id": _value_change(
+            _require_str(before.get("scenario_id"), "before.scenario_id"),
+            _require_str(after.get("scenario_id"), "after.scenario_id"),
+        ),
         "status": status,
     }
 
@@ -1256,14 +1373,20 @@ def _diff_review_triage(
             after=_require_int(as_.get(metric), metric),
         )
 
-    b_srs = {
-        _require_str(_require_dict(sr, "shift_report").get("label"), "shift.label"): sr
-        for sr in _require_list(before.get("shift_reports"), "shift_reports")
-    }
-    a_srs = {
-        _require_str(_require_dict(sr, "shift_report").get("label"), "shift.label"): sr
-        for sr in _require_list(after.get("shift_reports"), "shift_reports")
-    }
+    b_srs: dict[str, dict[str, Any]] = {}
+    for sr in _require_list(before.get("shift_reports"), "before.shift_reports"):
+        srd = _require_dict(sr, "before.shift_report")
+        lbl = _require_str(srd.get("label"), "before.shift.label")
+        if lbl in b_srs:
+            raise ValidationError(f"duplicate shift_report label {lbl!r} in before review-triage")
+        b_srs[lbl] = srd
+    a_srs: dict[str, dict[str, Any]] = {}
+    for sr in _require_list(after.get("shift_reports"), "after.shift_reports"):
+        srd = _require_dict(sr, "after.shift_report")
+        lbl = _require_str(srd.get("label"), "after.shift.label")
+        if lbl in a_srs:
+            raise ValidationError(f"duplicate shift_report label {lbl!r} in after review-triage")
+        a_srs[lbl] = srd
     matched_shifts: list[dict[str, Any]] = []
     for label in sorted(set(b_srs) & set(a_srs)):
         bsr = b_srs[label]
@@ -1308,36 +1431,51 @@ def _diff_review_triage(
             }
         )
 
-    b_jos = {
-        f"{_require_str(_require_dict(jo, 'jo').get('scenario_id'), 'scenario_id')}/"
-        f"{_require_str(jo.get('job_id'), 'job_id')}": jo
-        for jo in _require_list(before.get("job_outcomes"), "job_outcomes")
-    }
-    a_jos = {
-        f"{_require_str(_require_dict(jo, 'jo').get('scenario_id'), 'scenario_id')}/"
-        f"{_require_str(jo.get('job_id'), 'job_id')}": jo
-        for jo in _require_list(after.get("job_outcomes"), "job_outcomes")
-    }
+    b_jos: dict[tuple[str, str], dict[str, Any]] = {}
+    for jo in _require_list(before.get("job_outcomes"), "before.job_outcomes"):
+        jod = _require_dict(jo, "before.job_outcome")
+        jkey = (
+            _require_str(jod.get("scenario_id"), "before.job_outcome.scenario_id"),
+            _require_str(jod.get("job_id"), "before.job_outcome.job_id"),
+        )
+        if jkey in b_jos:
+            raise ValidationError(
+                f"duplicate job_outcome ({jkey[0]!r}, {jkey[1]!r}) in before review-triage"
+            )
+        b_jos[jkey] = jod
+    a_jos: dict[tuple[str, str], dict[str, Any]] = {}
+    for jo in _require_list(after.get("job_outcomes"), "after.job_outcomes"):
+        jod = _require_dict(jo, "after.job_outcome")
+        jkey = (
+            _require_str(jod.get("scenario_id"), "after.job_outcome.scenario_id"),
+            _require_str(jod.get("job_id"), "after.job_outcome.job_id"),
+        )
+        if jkey in a_jos:
+            raise ValidationError(
+                f"duplicate job_outcome ({jkey[0]!r}, {jkey[1]!r}) in after review-triage"
+            )
+        a_jos[jkey] = jod
     job_transitions: list[dict[str, Any]] = []
     for key in sorted(set(b_jos) & set(a_jos)):
         bjo = b_jos[key]
         ajo = a_jos[key]
-        bw = _require_nullable_int(bjo.get("wait_minutes"), "wait_minutes")
-        aw = _require_nullable_int(ajo.get("wait_minutes"), "wait_minutes")
-        if (
-            bjo["outcome"] != ajo["outcome"]
-            or bw != aw
-            or bjo.get("remains_queued_at_horizon") != ajo.get("remains_queued_at_horizon")
-        ):
+        b_out = _require_str(bjo.get("outcome"), "before.job_outcome.outcome")
+        a_out = _require_str(ajo.get("outcome"), "after.job_outcome.outcome")
+        bw = _require_nullable_int(bjo.get("wait_minutes"), "before.job_outcome.wait_minutes")
+        aw = _require_nullable_int(ajo.get("wait_minutes"), "after.job_outcome.wait_minutes")
+        b_rem = _require_bool(
+            bjo.get("remains_queued_at_horizon"), "before.job_outcome.remains_queued_at_horizon"
+        )
+        a_rem = _require_bool(
+            ajo.get("remains_queued_at_horizon"), "after.job_outcome.remains_queued_at_horizon"
+        )
+        if b_out != a_out or bw != aw or b_rem != a_rem:
             job_transitions.append(
                 {
-                    "job_id": ajo["job_id"],
-                    "outcome": _value_change(bjo["outcome"], ajo["outcome"]),
-                    "remains_queued_at_horizon": _value_change(
-                        bjo.get("remains_queued_at_horizon"),
-                        ajo.get("remains_queued_at_horizon"),
-                    ),
-                    "scenario_id": ajo["scenario_id"],
+                    "job_id": key[1],
+                    "outcome": _value_change(b_out, a_out),
+                    "remains_queued_at_horizon": _value_change(b_rem, a_rem),
+                    "scenario_id": key[0],
                     "wait_minutes": _nullable_int_delta(bw, aw),
                 }
             )
@@ -1382,7 +1520,10 @@ def _diff_review_triage(
         pc_diff = {"policies": pol_deltas, "status": "present"}
 
     return {
-        "job_changes": _set_diff_str(b_jos.keys(), a_jos.keys()),
+        "job_changes": {
+            "added": [f"{sc}/{jid}" for sc, jid in sorted(set(a_jos) - set(b_jos))],
+            "removed": [f"{sc}/{jid}" for sc, jid in sorted(set(b_jos) - set(a_jos))],
+        },
         "job_outcome_transitions": job_transitions,
         "outcome_count_deltas": outcome_deltas,
         "parameters_diff": {
@@ -1500,20 +1641,27 @@ def _diff_staffing_envelope(
         )
 
     # Frontier shifts (matched by (policy, receipt_delta, review_minutes_per_item)).
-    def _index_frontiers(frontiers_raw: Any) -> dict[tuple[str, int, int], dict[str, Any]]:
+    def _index_frontiers(frontiers_raw: Any, side_lbl: str) -> dict[tuple[str, int, int], dict[str, Any]]:
         indexed: dict[tuple[str, int, int], dict[str, Any]] = {}
-        for item in _require_list(frontiers_raw, "document.frontiers"):
-            fd = _require_dict(item, "frontier")
+        for item in _require_list(frontiers_raw, f"{side_lbl}.document.frontiers"):
+            fd = _require_dict(item, f"{side_lbl}.frontier")
             key = (
-                _require_str(fd.get("policy"), "frontier.policy"),
-                _require_int(fd.get("receipt_delta"), "frontier.receipt_delta"),
-                _require_int(fd.get("review_minutes_per_item"), "frontier.review_minutes_per_item"),
+                _require_str(fd.get("policy"), f"{side_lbl}.frontier.policy"),
+                _require_int(fd.get("receipt_delta"), f"{side_lbl}.frontier.receipt_delta"),
+                _require_int(
+                    fd.get("review_minutes_per_item"),
+                    f"{side_lbl}.frontier.review_minutes_per_item",
+                ),
             )
+            if key in indexed:
+                raise ValidationError(
+                    f"duplicate frontier key {key!r} in {side_lbl} staffing-envelope"
+                )
             indexed[key] = fd
         return indexed
 
-    b_frontiers = _index_frontiers(bdoc.get("frontiers"))
-    a_frontiers = _index_frontiers(adoc.get("frontiers"))
+    b_frontiers = _index_frontiers(bdoc.get("frontiers"), "before")
+    a_frontiers = _index_frontiers(adoc.get("frontiers"), "after")
     pol_order = {p: idx for idx, p in enumerate(review_triage.POLICIES)}
 
     frontier_shifts: list[dict[str, Any]] = []
@@ -1533,7 +1681,9 @@ def _diff_staffing_envelope(
             "min_shift_duration_for_zero_carryover_by_start",
         )
         zc_shifts: dict[str, Any] = {}
-        for start_str in sorted(set(b_zc) & set(a_zc), key=int):
+        for start_str in _sorted_minute_keys(
+            set(b_zc) & set(a_zc), "min_shift_duration_for_zero_carryover_by_start"
+        ):
             bv = _require_nullable_int(b_zc[start_str], "zc_min_dur")
             av = _require_nullable_int(a_zc[start_str], "zc_min_dur")
             zc_shifts[start_str] = _feasibility_delta(bv, av)
@@ -1563,7 +1713,9 @@ def _diff_staffing_envelope(
             a_sla_d = _require_dict(a_sla, "min_shift_duration_for_sla_by_start")
             sla_frontier_status = "present"
             sla_shifts = {}
-            for start_str in sorted(set(b_sla_d) & set(a_sla_d), key=int):
+            for start_str in _sorted_minute_keys(
+                set(b_sla_d) & set(a_sla_d), "min_shift_duration_for_sla_by_start"
+            ):
                 bv = _require_nullable_int(b_sla_d[start_str], "sla_min_dur")
                 av = _require_nullable_int(a_sla_d[start_str], "sla_min_dur")
                 sla_shifts[start_str] = _feasibility_delta(bv, av)
@@ -1613,22 +1765,31 @@ def _diff_staffing_envelope(
         )
 
     # Matched document cell diffs (excluding float shift_utilization_ratio).
-    def _index_cells(cells_raw: Any) -> dict[tuple[int, int, int, int, str], dict[str, Any]]:
+    def _index_cells(
+        cells_raw: Any, side_lbl: str
+    ) -> dict[tuple[int, int, int, int, str], dict[str, Any]]:
         indexed: dict[tuple[int, int, int, int, str], dict[str, Any]] = {}
-        for c in _require_list(cells_raw, "document.cells"):
-            cd = _require_dict(c, "cell")
+        for c in _require_list(cells_raw, f"{side_lbl}.document.cells"):
+            cd = _require_dict(c, f"{side_lbl}.cell")
             key = (
-                _require_int(cd.get("receipt_delta"), "cell.receipt_delta"),
-                _require_int(cd.get("review_minutes_per_item"), "cell.review_minutes_per_item"),
-                _require_int(cd.get("shift_start"), "cell.shift_start"),
-                _require_int(cd.get("shift_duration"), "cell.shift_duration"),
-                _require_str(cd.get("policy"), "cell.policy"),
+                _require_int(cd.get("receipt_delta"), f"{side_lbl}.cell.receipt_delta"),
+                _require_int(
+                    cd.get("review_minutes_per_item"),
+                    f"{side_lbl}.cell.review_minutes_per_item",
+                ),
+                _require_int(cd.get("shift_start"), f"{side_lbl}.cell.shift_start"),
+                _require_int(cd.get("shift_duration"), f"{side_lbl}.cell.shift_duration"),
+                _require_str(cd.get("policy"), f"{side_lbl}.cell.policy"),
             )
+            if key in indexed:
+                raise ValidationError(
+                    f"duplicate cell key {key!r} in {side_lbl} staffing-envelope"
+                )
             indexed[key] = cd
         return indexed
 
-    b_cells = _index_cells(bdoc.get("cells"))
-    a_cells = _index_cells(adoc.get("cells"))
+    b_cells = _index_cells(bdoc.get("cells"), "before")
+    a_cells = _index_cells(adoc.get("cells"), "after")
     matched_keys = sorted(
         set(b_cells) & set(a_cells),
         key=lambda k: (k[0], k[1], k[2], k[3], pol_order.get(k[4], 99), k[4]),
@@ -1640,8 +1801,8 @@ def _diff_staffing_envelope(
         r_delta, r_min, s_start, s_dur, pol = ckey
         bc = b_cells[ckey]
         ac = a_cells[ckey]
-        b_sla_sat = bc.get("sla_satisfied")
-        a_sla_sat = ac.get("sla_satisfied")
+        b_sla_sat = _require_nullable_bool(bc.get("sla_satisfied"), "before.cell.sla_satisfied")
+        a_sla_sat = _require_nullable_bool(ac.get("sla_satisfied"), "after.cell.sla_satisfied")
         if b_sla_sat is True and a_sla_sat is False:
             sla_t2f += 1
             regressions.append(
@@ -1772,8 +1933,8 @@ def _diff_local_inspector_receipt(
     regressions: list[dict[str, Any]],
     improvements: list[dict[str, Any]],
 ) -> dict[str, Any]:
-    b_rq = set(before["review_queue"])
-    a_rq = set(after["review_queue"])
+    b_rq = set(_require_str_list(before.get("review_queue"), "before.review_queue"))
+    a_rq = set(_require_str_list(after.get("review_queue"), "after.review_queue"))
     b_max_d = _require_int(before.get("max_queue_depth"), "max_queue_depth")
     a_max_d = _require_int(after.get("max_queue_depth"), "max_queue_depth")
     b_tot_q = _require_int(before.get("total_queue_job_minutes"), "total_queue_job_minutes")
@@ -1808,7 +1969,8 @@ def _diff_local_inspector_receipt(
             _require_int(after.get("compare_from_minute"), "compare_from_minute"),
         ),
         "dependency_issue_count": _int_delta(
-            len(before["dependency_issues"]), len(after["dependency_issues"])
+            len(_require_list(before.get("dependency_issues"), "before.dependency_issues")),
+            len(_require_list(after.get("dependency_issues"), "after.dependency_issues")),
         ),
         "max_queue_depth": _int_delta(b_max_d, a_max_d),
         "review_queue_diff": {
@@ -1816,8 +1978,14 @@ def _diff_local_inspector_receipt(
             "entered": sorted(a_rq - b_rq),
             "exited": sorted(b_rq - a_rq),
         },
-        "scenario": _value_change(before["scenario"], after["scenario"]),
-        "source_name": _value_change(before["source_name"], after["source_name"]),
+        "scenario": _value_change(
+            _require_str(before.get("scenario"), "before.scenario"),
+            _require_str(after.get("scenario"), "after.scenario"),
+        ),
+        "source_name": _value_change(
+            _require_str(before.get("source_name"), "before.source_name"),
+            _require_str(after.get("source_name"), "after.source_name"),
+        ),
         "status": status,
         "steady_state_minute": _int_delta(
             _require_int(before.get("steady_state_minute"), "steady_state_minute"),
@@ -1868,7 +2036,11 @@ def _extract_bundle_lineage_roles(
 
 
 def _summarize_bundle_meta(
-    discovered: dict[str, Any] | None, verify_report: dict[str, Any] | None
+    discovered: dict[str, Any] | None,
+    verify_report: dict[str, Any] | None,
+    *,
+    unsafe_io: bool,
+    toctou_failed: bool,
 ) -> dict[str, Any]:
     if discovered is None:
         return {
@@ -1877,7 +2049,7 @@ def _summarize_bundle_meta(
             "handoff_file_count": 0,
             "lineage": None,
             "schemas": [],
-            "unsafe_io": True,
+            "unsafe_io": bool(unsafe_io),
             "verified": False,
         }
     return {
@@ -1886,8 +2058,12 @@ def _summarize_bundle_meta(
         "handoff_file_count": len(discovered["colocated_handoffs"]),
         "lineage": dict(verify_report["lineage"]) if verify_report is not None else None,
         "schemas": [rec["schema"] for rec in discovered["analytical"]],
-        "unsafe_io": bool(verify_report["unsafe_io"]) if verify_report is not None else False,
-        "verified": bool(verify_report["valid"]) if verify_report is not None else False,
+        "unsafe_io": bool(
+            unsafe_io or (verify_report is not None and verify_report["unsafe_io"])
+        ),
+        "verified": bool(
+            verify_report is not None and verify_report["valid"] and not toctou_failed
+        ),
     }
 
 
@@ -1932,6 +2108,8 @@ def diff_bundles(
     saw_unsafe_discovery = False
     evaluated_any_read = False
     discovery_failed = False
+    side_unsafe_io: dict[str, bool] = {"before": False, "after": False}
+    side_toctou_failed: dict[str, bool] = {"before": False, "after": False}
 
     gen_sha, gen_err_kind = _generator_sha256_with_kind()
     evaluated_any_read = True
@@ -1958,6 +2136,7 @@ def diff_bundles(
             )
         except UnsafeIOError as exc:
             discovery_failed = True
+            side_unsafe_io[side] = True
             if exc.kind == strict_inputs.KIND_SYMLINK_PARENT:
                 saw_symlink_parent = True
             if exc.kind in UNSAFE_FILE_KINDS:
@@ -2006,8 +2185,12 @@ def diff_bundles(
             v_checks = v_rep.get("checks", {})
             if v_checks.get("no_symlink_parent") == CHECK_FAIL:
                 saw_symlink_parent = True
-            if v_rep.get("unsafe_io") is True:
+            if v_checks.get("strict_regular_file") == CHECK_FAIL:
                 saw_unsafe_file_io = True
+            elif v_rep.get("unsafe_io") is True:
+                saw_unsafe_discovery = True
+            if v_rep.get("unsafe_io") is True:
+                side_unsafe_io[side] = True
             if not v_rep.get("valid"):
                 verify_failed = True
                 for err in v_rep.get("errors", []):
@@ -2017,6 +2200,8 @@ def diff_bundles(
                 if toctou_err is not None:
                     verify_failed = True
                     saw_unsafe_file_io = True
+                    side_unsafe_io[side] = True
+                    side_toctou_failed[side] = True
                     errors.append(toctou_err)
 
         checks["both_bundles_verified"] = CHECK_FAIL if verify_failed else CHECK_PASS
@@ -2134,25 +2319,29 @@ def diff_bundles(
                     "status": sc_status,
                 }
 
-                b_gen = b_rec["parsed"].get("generator")
-                a_gen = a_rec["parsed"].get("generator")
+                b_gen = _normalize_generator(
+                    b_rec["parsed"].get("generator"), f"before.{schema}.generator"
+                )
+                a_gen = _normalize_generator(
+                    a_rec["parsed"].get("generator"), f"after.{schema}.generator"
+                )
                 if b_gen != a_gen:
                     generator_drift.append(
                         {
                             "after": a_gen,
                             "before": b_gen,
                             "name_changed": (
-                                (b_gen.get("name") if isinstance(b_gen, dict) else None)
-                                != (a_gen.get("name") if isinstance(a_gen, dict) else None)
+                                (b_gen["name"] if b_gen is not None else None)
+                                != (a_gen["name"] if a_gen is not None else None)
                             ),
                             "schema": schema,
                             "sha256_changed": (
-                                (b_gen.get("sha256") if isinstance(b_gen, dict) else None)
-                                != (a_gen.get("sha256") if isinstance(a_gen, dict) else None)
+                                (b_gen["sha256"] if b_gen is not None else None)
+                                != (a_gen["sha256"] if a_gen is not None else None)
                             ),
                             "version_changed": (
-                                (b_gen.get("version") if isinstance(b_gen, dict) else None)
-                                != (a_gen.get("version") if isinstance(a_gen, dict) else None)
+                                (b_gen["version"] if b_gen is not None else None)
+                                != (a_gen["version"] if a_gen is not None else None)
                             ),
                         }
                     )
@@ -2280,8 +2469,18 @@ def diff_bundles(
         "authorizes": [],
         "bg_gates_status": "BG-001..015 UNRESOLVED",
         "bundles": {
-            "after": _summarize_bundle_meta(disc_after, ver_after),
-            "before": _summarize_bundle_meta(disc_before, ver_before),
+            "after": _summarize_bundle_meta(
+                disc_after,
+                ver_after,
+                unsafe_io=side_unsafe_io["after"],
+                toctou_failed=side_toctou_failed["after"],
+            ),
+            "before": _summarize_bundle_meta(
+                disc_before,
+                ver_before,
+                unsafe_io=side_unsafe_io["before"],
+                toctou_failed=side_toctou_failed["before"],
+            ),
         },
         "checks": checks,
         "diff": diff_section,
@@ -2363,7 +2562,9 @@ def _check_antisymmetry_pair(ab: dict[str, Any], ba: dict[str, Any], label: str)
         y = d_ba["schema_inventory"][schema]
         if x["before_sha256"] != y["after_sha256"] or x["after_sha256"] != y["before_sha256"]:
             errs.append(f"{label}: schema_inventory SHA swap failed for {schema}")
-        if x["bytes_delta"] is not None and x["bytes_delta"] != -y["bytes_delta"]:
+        if (x["bytes_delta"] is None) != (y["bytes_delta"] is None):
+            errs.append(f"{label}: schema_inventory bytes_delta null mismatch for {schema}")
+        elif x["bytes_delta"] is not None and x["bytes_delta"] != -y["bytes_delta"]:
             errs.append(f"{label}: schema_inventory bytes_delta negation failed for {schema}")
 
     ql_ab = d_ab["schemas"][SCHEMA_QUEUE_LIFECYCLE]
@@ -2697,20 +2898,37 @@ def evaluate_check(repo_root: Path | str | None = None) -> dict[str, Any]:
                         "adversarial 3 failed: unsupported export receipt inside bundle dir was not rejected with exit 2"
                     )
 
-                # Adv 4: symlinked --out rejected before reading inputs -> exit 2
+                # Adv 4: symlinked --out rejected via CLI main() BEFORE reading inputs -> exit 2
                 adv_sym_out = tmp / "adv-sym-out.json"
-                os.symlink(tmp / "adv-target.json", adv_sym_out)
-                try:
-                    safe_outputs.preflight_exclusive_target(
-                        adv_sym_out, label="artifact bundle diff report"
+                adv_target = tmp / "adv-target.json"
+                os.symlink(adv_target, adv_sym_out)
+                out_buf4 = io.StringIO()
+                err_buf4 = io.StringIO()
+                with contextlib.redirect_stdout(out_buf4), contextlib.redirect_stderr(err_buf4):
+                    rc_adv4 = main(
+                        [
+                            "diff",
+                            "--before-dir",
+                            str(tmp / "missing-before"),
+                            "--after-dir",
+                            str(tmp / "missing-after"),
+                            "--out",
+                            str(adv_sym_out),
+                            "--repo-root",
+                            str(resolved_root),
+                        ]
                     )
-                except safe_outputs.SafeOutputError as exc:
-                    if exc.kind == safe_outputs.KIND_SYMLINK:
-                        adversarial_passed += 1
-                    else:
-                        adv_errs.append(f"adversarial 4 unexpected error kind: {exc.kind}")
+                if (
+                    rc_adv4 == 2
+                    and "REPORT_WRITE_FAILED" in err_buf4.getvalue()
+                    and out_buf4.getvalue() == ""
+                    and not adv_target.exists()
+                ):
+                    adversarial_passed += 1
                 else:
-                    adv_errs.append("adversarial 4 failed: symlinked --out was not rejected")
+                    adv_errs.append(
+                        f"adversarial 4 failed: symlinked --out CLI rejection unexpected (rc={rc_adv4})"
+                    )
 
                 if adv_errs:
                     errors.extend(adv_errs)
@@ -2727,6 +2945,11 @@ def evaluate_check(repo_root: Path | str | None = None) -> dict[str, Any]:
                     check_generator_sha256=True,
                     repo_root=resolved_root,
                 )
+                for non_adv_rep in (d_self, d_ab, d_ba, d_bc, d_cb, d_ab_2):
+                    if non_adv_rep.get("unsafe_io") is True:
+                        saw_unsafe_file_io = True
+                    if non_adv_rep.get("checks", {}).get("no_symlink_parent") == CHECK_FAIL:
+                        saw_symlink_parent = True
                 b1 = cli_hygiene.canonical_json_bytes(d_ab)
                 b2 = cli_hygiene.canonical_json_bytes(d_ab_2)
                 if b1 != b2:
@@ -2876,6 +3099,98 @@ def _emit_check_summary(report: dict[str, Any]) -> None:
         print(f"- {err}", file=sys.stderr)
 
 
+def _is_same_or_within(child: Path, parent: Path) -> bool:
+    try:
+        child.relative_to(parent)
+        return True
+    except ValueError:
+        return False
+
+
+def _is_same_or_within_casefold(child: Path, parent: Path) -> bool:
+    c_parts = tuple(p.lower() for p in child.parts)
+    p_parts = tuple(p.lower() for p in parent.parts)
+    return len(c_parts) >= len(p_parts) and c_parts[: len(p_parts)] == p_parts
+
+
+def _same_existing_dir(left: Path, right: Path) -> bool:
+    try:
+        if left.resolve() == right.resolve():
+            return True
+    except OSError:
+        pass
+    try:
+        return os.path.samestat(os.lstat(left), os.lstat(right))
+    except OSError:
+        return False
+
+
+def _validate_out_outside_bundle_dirs(
+    coerced_out: Path,
+    before_dir: Path | str,
+    after_dir: Path | str,
+) -> None:
+    """Refuse --out paths that lie inside or overlap --before-dir or --after-dir."""
+    res_out = Path(os.path.abspath(os.fspath(coerced_out))).resolve()
+    for side, raw_dir in (("before", before_dir), ("after", after_dir)):
+        if not isinstance(raw_dir, (str, os.PathLike)):
+            continue
+        try:
+            raw_s = os.fspath(raw_dir)
+        except TypeError:
+            continue
+        if not isinstance(raw_s, str) or not raw_s or "\x00" in raw_s:
+            continue
+        norm = raw_s.replace("\\", "/") if os.sep == "\\" else raw_s
+        stripped = norm.rstrip("/") or "/"
+        try:
+            lex_dir = Path(os.path.abspath(stripped))
+            res_dir = lex_dir.resolve()
+        except (OSError, ValueError):
+            continue
+
+        overlap_msg = (
+            f"artifact bundle diff report --out must lie strictly outside --{side}-dir "
+            f"so read-only input bundles are never modified"
+        )
+        candidates = (lex_dir, res_dir) if res_dir != lex_dir else (res_dir,)
+        for cand_dir in candidates:
+            if (
+                _is_same_or_within(res_out, cand_dir)
+                or _is_same_or_within_casefold(res_out, cand_dir)
+                or _is_same_or_within(cand_dir, res_out)
+                or _is_same_or_within_casefold(cand_dir, res_out)
+            ):
+                raise safe_outputs.SafeOutputError(
+                    coerced_out, overlap_msg, safe_outputs.KIND_INVALID_PATH
+                )
+
+            try:
+                dir_stat: os.stat_result | None = os.lstat(cand_dir)
+            except OSError:
+                dir_stat = None
+            if dir_stat is not None:
+                for anc in (res_out, *res_out.parents):
+                    try:
+                        anc_stat = os.lstat(anc)
+                    except OSError:
+                        continue
+                    if os.path.samestat(dir_stat, anc_stat):
+                        raise safe_outputs.SafeOutputError(
+                            coerced_out, overlap_msg, safe_outputs.KIND_INVALID_PATH
+                        )
+
+            dir_name_lower = cand_dir.name.lower()
+            if dir_name_lower:
+                for anc in (res_out, *res_out.parents):
+                    if anc.name and anc.name.lower() == dir_name_lower and _same_existing_dir(
+                        anc.parent, cand_dir.parent
+                    ):
+                        raise safe_outputs.SafeOutputError(
+                            coerced_out, overlap_msg, safe_outputs.KIND_INVALID_PATH
+                        )
+
+
 def _cmd_diff(args: argparse.Namespace) -> int:
     repo_root: Path | None = None
     try:
@@ -2887,9 +3202,10 @@ def _cmd_diff(args: argparse.Namespace) -> int:
 
     if args.out is not None:
         try:
-            safe_outputs.preflight_exclusive_target(
+            coerced_out = safe_outputs.preflight_exclusive_target(
                 args.out, label="artifact bundle diff report"
             )
+            _validate_out_outside_bundle_dirs(coerced_out, args.before_dir, args.after_dir)
         except (safe_outputs.SafeOutputError, OSError) as exc:
             print(
                 f"REPORT_WRITE_FAILED: {_redact_host_paths(str(exc), repo_root)}",

@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import contextlib
 import copy
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -103,6 +105,10 @@ def _assert_antisymmetric_pair(tc: unittest.TestCase, ab: dict, ba: dict) -> Non
     d_ab, d_ba = ab["diff"], ba["diff"]
     tc.assertEqual(d_ab["identical"], d_ba["identical"])
 
+    # Bundle metadata antisymmetry
+    tc.assertEqual(ab["bundles"]["before"], ba["bundles"]["after"])
+    tc.assertEqual(ab["bundles"]["after"], ba["bundles"]["before"])
+
     # Schema inventory antisymmetry
     inv_swap = {
         "identical": "identical",
@@ -115,6 +121,8 @@ def _assert_antisymmetric_pair(tc: unittest.TestCase, ab: dict, ba: dict) -> Non
         x = d_ab["schema_inventory"][schema]
         y = d_ba["schema_inventory"][schema]
         tc.assertEqual(x["status"], inv_swap[y["status"]], schema)
+        tc.assertEqual(x["before_name"], y["after_name"], schema)
+        tc.assertEqual(x["after_name"], y["before_name"], schema)
         tc.assertEqual(x["before_sha256"], y["after_sha256"], schema)
         tc.assertEqual(x["after_sha256"], y["before_sha256"], schema)
         tc.assertEqual(x["before_bytes"], y["after_bytes"], schema)
@@ -123,6 +131,16 @@ def _assert_antisymmetric_pair(tc: unittest.TestCase, ab: dict, ba: dict) -> Non
             tc.assertIsNone(y["bytes_delta"])
         else:
             tc.assertEqual(x["bytes_delta"], -y["bytes_delta"])
+
+    # Generator drift antisymmetry
+    tc.assertEqual(len(d_ab["generator_drift"]), len(d_ba["generator_drift"]))
+    for gx, gy in zip(d_ab["generator_drift"], d_ba["generator_drift"]):
+        tc.assertEqual(gx["schema"], gy["schema"])
+        tc.assertEqual(gx["before"], gy["after"])
+        tc.assertEqual(gx["after"], gy["before"])
+        tc.assertEqual(gx["name_changed"], gy["name_changed"])
+        tc.assertEqual(gx["version_changed"], gy["version_changed"])
+        tc.assertEqual(gx["sha256_changed"], gy["sha256_changed"])
 
     # Lineage diff antisymmetry
     for role in ("primary", "baseline", "candidate"):
@@ -1149,6 +1167,314 @@ class ArtifactBundleDiffTests(unittest.TestCase):
             )
             self.assertEqual(proc_sym_chk.returncode, 2)
             self.assertIn("REPORT_WRITE_FAILED", proc_sym_chk.stderr)
+
+    def test_round1_hardening_invariants_out_overlap_toctou_and_empty_handoffs(self):
+        """Regression tests for Round 1 Important #1-#4, Minor #1-#3, and empty handoffs."""
+        with tempfile.TemporaryDirectory() as directory:
+            tmp = Path(directory).resolve()
+            clean = tmp / "clean"
+            _export_canonical_bundle(clean, handoffs_path=DEP_PATH, include_handoffs=True)
+
+            # Important #1a: crafted extra float in generator block on replay=False fails cleanly
+            # with valid=False, diff=None (never raises RuntimeError float-guard crash).
+            with self.subTest(case="important1-generator-extra-float"):
+                gen_float = tmp / "gen-float"
+                shutil.copytree(clean, gen_float)
+                ql_p = gen_float / "02-queue-lifecycle.json"
+                ql_obj = json.loads(ql_p.read_text(encoding="utf-8"))
+                ql_obj["generator"]["extra_float"] = 1.5
+                ql_p.write_bytes(cli_hygiene.canonical_json_bytes(ql_obj))
+                rep = abd.diff_bundles(before_dir=clean, after_dir=gen_float, repo_root=ROOT)
+                self.assertIs(rep["valid"], False)
+                self.assertIs(rep["unsafe_io"], False)
+                self.assertEqual(rep["checks"]["diff_computed"], abd.CHECK_FAIL)
+                self.assertIsNone(rep["diff"])
+
+            # Important #1b: crafted float in persistent_queued_jobs_at_horizon fails cleanly.
+            with self.subTest(case="important1-persistent-list-float"):
+                ql_float = tmp / "ql-float"
+                shutil.copytree(clean, ql_float)
+                ql_p = ql_float / "02-queue-lifecycle.json"
+                ql_obj = json.loads(ql_p.read_text(encoding="utf-8"))
+                ql_obj["scenarios"][0]["summary"]["persistent_queued_jobs_at_horizon"] = [1.5]
+                ql_p.write_bytes(cli_hygiene.canonical_json_bytes(ql_obj))
+                rep = abd.diff_bundles(before_dir=clean, after_dir=ql_float, repo_root=ROOT)
+                self.assertIs(rep["valid"], False)
+                self.assertIs(rep["unsafe_io"], False)
+                self.assertEqual(rep["checks"]["diff_computed"], abd.CHECK_FAIL)
+                self.assertIsNone(rep["diff"])
+
+            # Important #1c: crafted float in remains_queued_at_horizon & slash-colliding job_outcomes.
+            with self.subTest(case="important1-triage-remains-float-and-slash-collision"):
+                rt_float = tmp / "rt-float"
+                shutil.copytree(clean, rt_float)
+                rt_p = rt_float / "04-review-triage.json"
+                rt_obj = json.loads(rt_p.read_text(encoding="utf-8"))
+                rt_obj["job_outcomes"][0]["remains_queued_at_horizon"] = 1.5
+                rt_p.write_bytes(cli_hygiene.canonical_json_bytes(rt_obj))
+                rep = abd.diff_bundles(before_dir=clean, after_dir=rt_float, repo_root=ROOT)
+                self.assertIs(rep["valid"], False)
+                self.assertEqual(rep["checks"]["diff_computed"], abd.CHECK_FAIL)
+                self.assertIsNone(rep["diff"])
+
+                # Slash collision ("a/b", "c") vs ("a", "b/c") must NOT collide or break antisymmetry.
+                rt_slash_a = tmp / "rt-slash-a"
+                rt_slash_b = tmp / "rt-slash-b"
+                shutil.copytree(clean, rt_slash_a)
+                shutil.copytree(clean, rt_slash_b)
+                for d_path, s0, j0, s1, j1 in (
+                    (rt_slash_a, "a/b", "c", "a", "b/c"),
+                    (rt_slash_b, "a", "b/c", "a/b", "c"),
+                ):
+                    p = d_path / "04-review-triage.json"
+                    obj = json.loads(p.read_text(encoding="utf-8"))
+                    obj["job_outcomes"][0]["scenario_id"] = s0
+                    obj["job_outcomes"][0]["job_id"] = j0
+                    obj["job_outcomes"][1]["scenario_id"] = s1
+                    obj["job_outcomes"][1]["job_id"] = j1
+                    p.write_bytes(cli_hygiene.canonical_json_bytes(obj))
+                ab_sl = abd.diff_bundles(before_dir=rt_slash_a, after_dir=rt_slash_b, repo_root=ROOT)
+                ba_sl = abd.diff_bundles(before_dir=rt_slash_b, after_dir=rt_slash_a, repo_root=ROOT)
+                _assert_antisymmetric_pair(self, ab_sl, ba_sl)
+
+                # Duplicate (scenario_id, job_id) in job_outcomes must fail closed with ValidationError.
+                rt_dup_jo = tmp / "rt-dup-jo"
+                shutil.copytree(clean, rt_dup_jo)
+                p = rt_dup_jo / "04-review-triage.json"
+                obj = json.loads(p.read_text(encoding="utf-8"))
+                obj["job_outcomes"][1]["scenario_id"] = obj["job_outcomes"][0]["scenario_id"]
+                obj["job_outcomes"][1]["job_id"] = obj["job_outcomes"][0]["job_id"]
+                p.write_bytes(cli_hygiene.canonical_json_bytes(obj))
+                rep_dup = abd.diff_bundles(before_dir=clean, after_dir=rt_dup_jo, repo_root=ROOT)
+                self.assertIs(rep_dup["valid"], False)
+                self.assertEqual(rep_dup["checks"]["diff_computed"], abd.CHECK_FAIL)
+
+            # Important #1d: strict-audit without as_of_minute ignores/rejects injected review_queue float.
+            with self.subTest(case="important1-strict-audit-no-asof-injected-rq"):
+                sa_no_asof = tmp / "sa-no-asof"
+                _export_canonical_bundle(
+                    sa_no_asof, handoffs_path=DEP_PATH, as_of=None, compare_from=None
+                )
+                sa_p = sa_no_asof / "01-strict-audit.json"
+                sa_obj = json.loads(sa_p.read_text(encoding="utf-8"))
+                sa_obj["audits"][0]["review_queue"] = [1.5]
+                sa_p.write_bytes(cli_hygiene.canonical_json_bytes(sa_obj))
+                rep = abd.diff_bundles(before_dir=sa_no_asof, after_dir=sa_no_asof, repo_root=ROOT)
+                self.assertIs(rep["valid"], True, rep["errors"])
+                self.assertFalse(_contains_float(rep))
+                self.assertIs(
+                    rep["diff"]["schemas"][abv.SCHEMA_STRICT_AUDIT]["scenarios"][0][
+                        "review_queue_diff"
+                    ]["available"],
+                    False,
+                )
+
+            # Important #2: diff --out inside --before-dir or --after-dir rejected with exit 2 BEFORE
+            # touching disk, while sibling prefix file (/tmp/clean-diff.json) is allowed!
+            with self.subTest(case="important2-out-outside-bundle-dirs"):
+                other = tmp / "other"
+                _export_canonical_bundle(other, handoffs_path=BASE_PATH, include_handoffs=True)
+                for bad_out in (clean / "diff.json", other / "diff.json"):
+                    err_buf: list[str] = []
+                    with mock.patch(
+                        "artifact_bundle_diff.diff_bundles",
+                        side_effect=AssertionError("must reject --out inside bundle dir before diff"),
+                    ), mock.patch("sys.stderr.write", side_effect=err_buf.append):
+                        rc = abd.main(
+                            [
+                                "diff",
+                                "--before-dir",
+                                str(clean),
+                                "--after-dir",
+                                str(other),
+                                "--out",
+                                str(bad_out),
+                            ]
+                        )
+                    self.assertEqual(rc, 2)
+                    self.assertIn("REPORT_WRITE_FAILED", "".join(err_buf))
+                    self.assertFalse(bad_out.exists())
+
+                # Prefix sibling like clean-diff.json MUST succeed (no false positive).
+                sibling_out = tmp / "clean-diff.json"
+                with contextlib.redirect_stdout(io.StringIO()):
+                    rc_sib = abd.main(
+                        [
+                            "diff",
+                            "--before-dir",
+                            str(clean),
+                            "--after-dir",
+                            str(clean),
+                            "--out",
+                            str(sibling_out),
+                        ]
+                    )
+                self.assertEqual(rc_sib, 0)
+                self.assertTrue(sibling_out.is_file())
+
+            # Important #3: bundles[side].unsafe_io and verified accuracy on malformed JSON & TOCTOU.
+            with self.subTest(case="important3-bundle-meta-malformed-and-toctou"):
+                mal = tmp / "mal-meta"
+                shutil.copytree(clean, mal)
+                (mal / "01-strict-audit.json").write_text("{broken\n", encoding="utf-8")
+                rep_mal = abd.diff_bundles(before_dir=mal, after_dir=clean, repo_root=ROOT)
+                self.assertIs(rep_mal["valid"], False)
+                self.assertIs(rep_mal["unsafe_io"], False)
+                self.assertIs(rep_mal["bundles"]["before"]["unsafe_io"], False)
+                self.assertIs(rep_mal["bundles"]["before"]["verified"], False)
+
+                with mock.patch(
+                    "artifact_bundle_diff._check_verify_toctou",
+                    side_effect=lambda side, _d, _v: (
+                        "after/01-strict-audit.json: file bytes changed concurrently during verification"
+                        if side == "after"
+                        else None
+                    ),
+                ):
+                    rep_toctou = abd.diff_bundles(before_dir=clean, after_dir=clean, repo_root=ROOT)
+                self.assertIs(rep_toctou["valid"], False)
+                self.assertIs(rep_toctou["unsafe_io"], True)
+                self.assertIs(rep_toctou["bundles"]["after"]["unsafe_io"], True)
+                self.assertIs(rep_toctou["bundles"]["after"]["verified"], False)
+                self.assertIs(rep_toctou["bundles"]["before"]["unsafe_io"], False)
+                self.assertIs(rep_toctou["bundles"]["before"]["verified"], True)
+
+            # Important #4: evaluate_check propagates unsafe_io / no_symlink_parent from diff_bundles.
+            with self.subTest(case="important4-evaluate-check-propagates-unsafe-io"):
+                fake_unsafe = {
+                    "valid": False,
+                    "unsafe_io": True,
+                    "checks": {
+                        "strict_regular_file": abd.CHECK_FAIL,
+                        "no_symlink_parent": abd.CHECK_FAIL,
+                        "strict_bundle_discovery": abd.CHECK_FAIL,
+                        "both_bundles_verified": abd.CHECK_NOT_EVALUATED,
+                        "diff_computed": abd.CHECK_NOT_EVALUATED,
+                    },
+                    "bundles": {
+                        "before": {"checks": {}},
+                        "after": {"checks": {}},
+                    },
+                    "diff": None,
+                    "summary": {
+                        "added_schema_count": 0,
+                        "changed_schema_count": 0,
+                        "compared_schema_count": 0,
+                        "generator_drift_count": 0,
+                        "identical": None,
+                        "identical_schema_count": 0,
+                        "improvement_count": 0,
+                        "regression_count": 0,
+                        "removed_schema_count": 0,
+                    },
+                    "errors": ["symlinked parent"],
+                    "authorizes": [],
+                    "bg_gates_status": "BG-001..015 UNRESOLVED",
+                    **cli_hygiene.FAIL_CLOSED_FLAGS,
+                }
+                orig_diff = abd.diff_bundles
+                call_n = {"n": 0}
+
+                def _first_unsafe(*args, **kwargs):
+                    call_n["n"] += 1
+                    if call_n["n"] == 1:
+                        return fake_unsafe
+                    return orig_diff(*args, **kwargs)
+
+                with mock.patch("artifact_bundle_diff.diff_bundles", side_effect=_first_unsafe):
+                    chk = abd.evaluate_check(ROOT)
+                self.assertIs(chk["valid"], False)
+                self.assertIs(chk["unsafe_io"], True)
+                self.assertEqual(chk["checks"]["no_symlink_parent"], abd.CHECK_FAIL)
+
+            # Minor #1: stray regular non-.json file fails discovery (unsafe_io=True) while keeping
+            # strict_regular_file=pass; verify_bundle strict_json unsafe_io preserves strict_regular_file=pass.
+            with self.subTest(case="minor1-strict-regular-file-precision"):
+                stray_reg = tmp / "stray-reg"
+                shutil.copytree(clean, stray_reg)
+                (stray_reg / "notes.txt").write_text("hi\n", encoding="utf-8")
+                rep_sr = abd.diff_bundles(before_dir=stray_reg, after_dir=clean, repo_root=ROOT)
+                self.assertIs(rep_sr["valid"], False)
+                self.assertIs(rep_sr["unsafe_io"], True)
+                self.assertEqual(rep_sr["checks"]["strict_regular_file"], abd.CHECK_PASS)
+                self.assertEqual(rep_sr["checks"]["strict_bundle_discovery"], abd.CHECK_FAIL)
+
+                fake_json_unsafe = {
+                    "valid": False,
+                    "unsafe_io": True,
+                    "checks": {
+                        "strict_regular_file": abd.CHECK_PASS,
+                        "no_symlink_parent": abd.CHECK_PASS,
+                        "strict_json": abd.CHECK_FAIL,
+                    },
+                    "lineage": {},
+                    "artifacts": [],
+                    "errors": ["duplicate JSON key"],
+                }
+                with mock.patch(
+                    "artifact_bundle_diff.artifact_bundle_verify.verify_bundle",
+                    return_value=fake_json_unsafe,
+                ):
+                    rep_ju = abd.diff_bundles(before_dir=clean, after_dir=clean, repo_root=ROOT)
+                self.assertIs(rep_ju["valid"], False)
+                self.assertIs(rep_ju["unsafe_io"], True)
+                self.assertEqual(rep_ju["checks"]["strict_regular_file"], abd.CHECK_PASS)
+                self.assertIs(rep_ju["bundles"]["before"]["unsafe_io"], True)
+
+            # Minor #2: duplicate shift labels / duplicate frontier keys raise ValidationError cleanly.
+            with self.subTest(case="minor2-duplicate-frontier-and-shift-keys"):
+                dup_env = tmp / "dup-env"
+                shutil.copytree(clean, dup_env)
+                ep = dup_env / "06-staffing-envelope.json"
+                eobj = json.loads(ep.read_text(encoding="utf-8"))
+                eobj["document"]["frontiers"].append(copy.deepcopy(eobj["document"]["frontiers"][0]))
+                ep.write_bytes(cli_hygiene.canonical_json_bytes(eobj))
+                rep_df = abd.diff_bundles(before_dir=clean, after_dir=dup_env, repo_root=ROOT)
+                self.assertIs(rep_df["valid"], False)
+                self.assertEqual(rep_df["checks"]["diff_computed"], abd.CHECK_FAIL)
+
+            # Minor #3: empty handoffs: [] scenario (max_delay_minutes: null) diffs & swaps cleanly.
+            with self.subTest(case="minor3-empty-handoffs-null-max-delay"):
+                empty_h = tmp / "empty-handoffs.json"
+                empty_doc = {
+                    "schema": "synthetic-aerial-handoffs/1",
+                    "scenarios": [
+                        {
+                            "id": "empty-scenario",
+                            "jobs": [
+                                {"id": "job-01", "ready_minute": 0, "due_minute": 30},
+                            ],
+                            "handoffs": [],
+                        }
+                    ],
+                }
+                empty_h.write_bytes(cli_hygiene.canonical_json_bytes(empty_doc))
+                b_emp = tmp / "bundle-empty"
+                _export_canonical_bundle(
+                    b_emp,
+                    handoffs_path=empty_h,
+                    as_of=35,
+                    compare_from=20,
+                    shifts=[("shift-01", 31, 51)],
+                    envelope_shift_starts=[31],
+                    envelope_shift_durations=[20],
+                    envelope_sla_max_wait=20,
+                    include_handoffs=True,
+                )
+                rep_emp_id = abd.diff_bundles(
+                    before_dir=b_emp, after_dir=b_emp, replay=True, repo_root=ROOT
+                )
+                self.assertIs(rep_emp_id["valid"], True, rep_emp_id["errors"])
+                self.assertIs(rep_emp_id["diff"]["identical"], True)
+                ql_s0 = rep_emp_id["diff"]["schemas"][abv.SCHEMA_QUEUE_LIFECYCLE]["scenarios"][0]
+                self.assertIsNone(ql_s0["max_delay_minutes"]["before"])
+                self.assertIsNone(ql_s0["max_delay_minutes"]["after"])
+
+                ab_e = abd.diff_bundles(before_dir=b_emp, after_dir=clean, replay=True, repo_root=ROOT)
+                ba_e = abd.diff_bundles(before_dir=clean, after_dir=b_emp, replay=True, repo_root=ROOT)
+                _assert_antisymmetric_pair(self, ab_e, ba_e)
+                self.assertFalse(_contains_float(ab_e))
+                self.assertFalse(_contains_float(ba_e))
 
 
 if __name__ == "__main__":

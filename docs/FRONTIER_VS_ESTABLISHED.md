@@ -855,9 +855,10 @@ without mutating any of the 83 frozen files, 65/65 JSON files,
     `synthetic-aerial-artifact-bundle-diff-check/1` schemas, all 9
     `cli_hygiene.FAIL_CLOSED_FLAGS`, `authorizes: []`, and
     `bg_gates_status: "BG-001..015 UNRESOLVED"`.
-  - Preflights `--out` early (`safe_outputs.preflight_exclusive_target()` for
-    `diff`, `safe_outputs.preflight_atomic_target()` for `check`) BEFORE
-    reading `--before-dir` or `--after-dir`.
+  - Preflights `--out` early (`safe_outputs.preflight_exclusive_target()` plus
+    strict non-overlap verification against BOTH `--before-dir` and
+    `--after-dir` for `diff`; `safe_outputs.preflight_atomic_target()` for
+    `check`) BEFORE reading `--before-dir` or `--after-dir`.
   - Strictly discovers read-only bundle directories via dual raw + lexical
     ancestor `os.lstat` checks and POSIX `O_RDONLY | O_DIRECTORY | O_NOFOLLOW` +
     `os.fstat(fd)` + `os.path.samestat()` + `os.scandir(fd)`, rejecting
@@ -885,7 +886,7 @@ without mutating any of the 83 frozen files, 65/65 JSON files,
     the **17th kebab-case CLI gate** in `repo_integrity_audit.py` and
     `.github/workflows/tests.yml`.
 - **Test coverage & Wave 11 rollback test hardening:** Added
-  `tests/test_artifact_bundle_diff.py` covering identity, recursive
+  `tests/test_artifact_bundle_diff.py` (`8` test groups) covering identity, recursive
   antisymmetry across cross-handoffs (`handoffs.json` vs
   `handoffs-with-dependencies.json`, including real `feasible -> infeasible`
   SLA frontier transitions) and same-handoffs shift-duration deltas (`[55, 75)`
@@ -907,7 +908,7 @@ without mutating any of the 83 frozen files, 65/65 JSON files,
   jsons=65/65 | py39_ast=70 files (0 violations) | hygiene=0 violations |
   cli_gates=17/17`), targeted tests on all 4 interpreters, Node-enabled
   `test_explorer` + `test_artifact_bundle_export` + `test_artifact_bundle_diff`,
-  and **579/579 unit tests** (`unittest discover` on Python `3.12.16`).
+  and **580/580 unit tests** (`unittest discover` on Python `3.12.16`).
 
 This remains synthetic offline bookkeeping. The frontier below is unchanged:
 `artifact_bundle_diff.py` verifies and compares synthetic JSON bundles only; it
