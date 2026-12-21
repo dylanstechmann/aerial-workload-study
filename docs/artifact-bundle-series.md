@@ -98,6 +98,16 @@ Each `series.metric_series` item records `present` (length-`N` booleans)
 alongside `values` (length-`N` `int | null`) so absent schemas or unconfigured
 SLA frontiers (`present[i] == false`) are strictly distinguished from present
 infeasible frontier entries (`present[i] == true` and `values[i] == null`).
+For `frontier_integer` metrics, present-infeasible entries remain directly
+comparable (`null == null` unchanged, `null -> int` improving, `int -> null`
+regressing), so trajectory classification treats all-present frontier series
+(including identical `[null, null, ...]` -> `"constant"` and monotonic
+feasibility progressions -> `"strictly_improving"` /
+`"monotonically_non_worsening"` / `"strictly_regressing"` /
+`"monotonically_non_improving"`) as fully comparable while reserving
+`"partial_presence"` for metrics absent in at least one bundle (keeping
+integer-only `step_delta_sum` and `telescoping_exact` as `null` whenever any
+step value is `null`).
 Cell-level `sla_satisfied` boolean flips continue to appear verbatim in every
 step's and net's `regressions` and `improvements` ledgers.
 

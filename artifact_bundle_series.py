@@ -144,7 +144,7 @@ def _contains_float(obj: Any) -> bool:
             return True
         if isinstance(cur, dict):
             stack.extend(cur.values())
-        elif isinstance(cur, list):
+        elif isinstance(cur, (list, tuple)):
             stack.extend(cur)
     return False
 
@@ -158,7 +158,9 @@ def _resolve_repo_root(value: Path | str | None) -> Path:
 
 
 def _generator_sha256_with_kind() -> tuple[str | None, str | None]:
-    return cli_hygiene.generator_sha256_with_kind(MODULE_DIR / GENERATOR_NAME, label=GENERATOR_NAME)
+    return cli_hygiene.generator_sha256_with_kind(
+        Path(os.path.abspath(__file__)), label=GENERATOR_NAME
+    )
 
 
 def _validate_max_output_bytes(value: Any) -> int:
@@ -615,6 +617,19 @@ def _classify_metric_series(
         raise ValidationError(f"unsupported metric direction {direction!r}")
     if kind not in (KIND_INTEGER, KIND_FRONTIER_INTEGER):
         raise ValidationError(f"unsupported metric kind {kind!r}")
+    for idx, (p, v) in enumerate(zip(present, values)):
+        if type(p) is not bool:
+            raise ValidationError(f"metric series present[{idx}] must be a boolean")
+        if v is not None and type(v) is not int:
+            raise ValidationError(f"metric series values[{idx}] must be an integer or null")
+        if not p and v is not None:
+            raise ValidationError(
+                f"metric series values[{idx}] must be null when present[{idx}] is False"
+            )
+        if kind == KIND_INTEGER and p and v is None:
+            raise ValidationError(
+                f"integer metric series values[{idx}] must not be null when present[{idx}] is True"
+            )
 
     n_steps = n - 1
     step_deltas: list[int | None] = []
@@ -728,10 +743,12 @@ def _classify_metric_series(
         step_delta_sum = None
         telescoping_exact = None
 
+    all_comparable = all(present) if kind == KIND_FRONTIER_INTEGER else all_defined
+
     # Exhaustive, mutually-exclusive, reversal-antisymmetric 7-way trajectory classification.
     if improving_steps > 0 and regressing_steps > 0:
         trajectory = "non_monotonic"
-    elif not all_defined:
+    elif not all_comparable:
         trajectory = "partial_presence"
     elif improving_steps == 0 and regressing_steps == 0:
         trajectory = "constant"
@@ -1211,6 +1228,11 @@ def _check_series_reversal_pair(
         "partial_presence": "partial_presence",
     }
 
+    ft_swap = {
+        "feasible -> infeasible": "infeasible -> feasible",
+        "infeasible -> feasible": "feasible -> infeasible",
+    }
+
     if len(fser["metric_series"]) != len(rser["metric_series"]):
         errs.append(f"{label}: metric_series length mismatch")
     else:
@@ -1222,6 +1244,8 @@ def _check_series_reversal_pair(
             ):
                 errs.append(f"{label}: metric_series key ordering mismatch")
                 break
+            if fm["present"] != list(reversed(rm["present"])):
+                errs.append(f"{label}: present reversal failed for {fm['metric']}")
             if fm["values"] != list(reversed(rm["values"])):
                 errs.append(f"{label}: values reversal failed for {fm['metric']}")
             if fm["step_deltas"] != [
@@ -1242,6 +1266,54 @@ def _check_series_reversal_pair(
                     f"{label}: trajectory swap failed for {fm['metric']} "
                     f"({fm['trajectory']} vs {rm['trajectory']})"
                 )
+            f_fts = fm["feasibility_transitions"]
+            r_fts = rm["feasibility_transitions"]
+            if len(f_fts) != len(r_fts):
+                errs.append(f"{label}: feasibility_transitions length mismatch for {fm['metric']}")
+            else:
+                for fx, rx in zip(f_fts, reversed(r_fts)):
+                    if (
+                        fx["step_index"] != n_steps - 1 - rx["step_index"]
+                        or fx["from_label"] != rx["to_label"]
+                        or fx["to_label"] != rx["from_label"]
+                        or fx["before"] != rx["after"]
+                        or fx["after"] != rx["before"]
+                        or fx["transition"] != ft_swap.get(rx["transition"])
+                    ):
+                        errs.append(
+                            f"{label}: feasibility_transitions reversal failed for {fm['metric']}"
+                        )
+                        break
+
+    f_nm = fser["non_monotonic_metrics"]
+    r_nm = rser["non_monotonic_metrics"]
+    if len(f_nm) != len(r_nm):
+        errs.append(f"{label}: non_monotonic_metrics length mismatch")
+    else:
+        for fx, rx in zip(f_nm, r_nm):
+            if (fx["schema"], fx["scope"], fx["metric"]) != (
+                rx["schema"],
+                rx["scope"],
+                rx["metric"],
+            ):
+                errs.append(f"{label}: non_monotonic_metrics key ordering mismatch")
+                break
+            if (
+                fx["direction"] != rx["direction"]
+                or fx["values"] != list(reversed(rx["values"]))
+                or fx["step_deltas"]
+                != [(-d if d is not None else None) for d in reversed(rx["step_deltas"])]
+                or (fx["net_delta"] is None) != (rx["net_delta"] is None)
+                or (fx["net_delta"] is not None and fx["net_delta"] != -rx["net_delta"])
+                or fx["improving_steps"] != rx["regressing_steps"]
+                or fx["regressing_steps"] != rx["improving_steps"]
+                or fx["null_transition_steps"] != rx["null_transition_steps"]
+                or fx["round_trip_zero_net"] != rx["round_trip_zero_net"]
+            ):
+                errs.append(
+                    f"{label}: non_monotonic_metrics reversal failed for {fx['metric']}"
+                )
+                break
 
     for drift_key in ("lineage_change_steps", "schema_churn_steps", "generator_drift_steps"):
         expected_rev = sorted((n_steps - 1 - i) for i in fser["campaign_drift"][drift_key])
@@ -1447,6 +1519,10 @@ def evaluate_check(repo_root: Path | str | None = None) -> dict[str, Any]:
                     or r_ident["summary"]["total_step_improvements"] != 0
                     or r_ident["summary"]["non_monotonic_metric_count"] != 0
                     or r_ident["summary"]["telescoping_exact"] is not True
+                    or any(
+                        m["trajectory"] != "constant"
+                        for m in r_ident["series"]["metric_series"]
+                    )
                 ):
                     pt_errs.append("identical 3-bundle series did not report constant zero-delta state")
 
@@ -1624,21 +1700,38 @@ def evaluate_check(repo_root: Path | str | None = None) -> dict[str, Any]:
                     )
 
                 # Adv 4: duplicate labels & out-of-range bundle counts (<2, >16) -> exit 2
-                err_buf4a = io.StringIO()
-                err_buf4b = io.StringIO()
-                err_buf4c = io.StringIO()
-                with contextlib.redirect_stderr(err_buf4a):
+                out_buf4a, err_buf4a = io.StringIO(), io.StringIO()
+                out_buf4b, err_buf4b = io.StringIO(), io.StringIO()
+                out_buf4c, err_buf4c = io.StringIO(), io.StringIO()
+                with contextlib.redirect_stdout(out_buf4a), contextlib.redirect_stderr(err_buf4a):
                     rc_4a = main(
-                        ["analyze", "--bundle", f"dup={b_g2}", "--bundle", f"dup={b_g3}"]
+                        [
+                            "analyze",
+                            "--bundle",
+                            f"dup={b_g2}",
+                            "--bundle",
+                            f"dup={b_g3}",
+                            "--repo-root",
+                            str(resolved_root),
+                        ]
                     )
-                with contextlib.redirect_stderr(err_buf4b):
-                    rc_4b = main(["analyze", str(b_g2)])
-                with contextlib.redirect_stderr(err_buf4c):
-                    rc_4c = main(["analyze"] + [str(b_g2)] * (MAX_SERIES_BUNDLES + 1))
+                with contextlib.redirect_stdout(out_buf4b), contextlib.redirect_stderr(err_buf4b):
+                    rc_4b = main(
+                        ["analyze", str(b_g2), "--repo-root", str(resolved_root)]
+                    )
+                with contextlib.redirect_stdout(out_buf4c), contextlib.redirect_stderr(err_buf4c):
+                    rc_4c = main(
+                        ["analyze"]
+                        + [str(b_g2)] * (MAX_SERIES_BUNDLES + 1)
+                        + ["--repo-root", str(resolved_root)]
+                    )
                 if (
                     rc_4a == 2
                     and rc_4b == 2
                     and rc_4c == 2
+                    and out_buf4a.getvalue() == ""
+                    and out_buf4b.getvalue() == ""
+                    and out_buf4c.getvalue() == ""
                     and "USAGE_ERROR" in err_buf4a.getvalue()
                     and "USAGE_ERROR" in err_buf4b.getvalue()
                     and "USAGE_ERROR" in err_buf4c.getvalue()

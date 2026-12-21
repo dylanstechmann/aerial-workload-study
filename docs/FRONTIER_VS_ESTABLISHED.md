@@ -1070,14 +1070,19 @@ immutable files plus `strict_inputs.py`), **65/65 JSON files**,
     as the **18th kebab-case CLI gate** in `repo_integrity_audit.py` and
     `.github/workflows/tests.yml`.
 - **Test & verification across Python `3.9.18`, `3.11.18`, `3.12.16`, and `3.13.18`:**
-  - Added `tests/test_artifact_bundle_series.py` (`9` test methods covering
-    identical 3-bundle series, 4-bundle progression with bit-exact pairwise
-    parity + telescoping + reversal antisymmetry, round-trip & Graham-oscillation
+  - Added `tests/test_artifact_bundle_series.py` (`11` test methods covering
+    identical 3-bundle series with all integer and frontier metrics classified
+    `constant`, 4-bundle progression with bit-exact pairwise parity +
+    telescoping + reversal antisymmetry, round-trip & Graham-oscillation
     non-monotonic detection, nullable/frontier partial-presence & schema churn +
-    reversal, `local-inspector-receipt/1` & generator drift, `verify_bundle`
-    once-per-bundle `O(N)` spy + `MAX_SERIES_BUNDLES = 16` boundary,
-    `--fail-on-step-regression` vs `--fail-on-net-regression` exit-code
-    discrimination, cyclic symlinks / `--out` overlap / adversarial fail-closed
+    reversal including `[None, 20, None]` round-trip zero-net invariance,
+    frontier trajectory classification + direct-caller type validation +
+    `_contains_float()` tuple traversal, `local-inspector-receipt/1` & generator
+    drift, `verify_bundle` once-per-bundle `O(N)` spy + `MAX_SERIES_BUNDLES = 16`
+    boundary, `--fail-on-step-regression` vs `--fail-on-net-regression`
+    exit-code discrimination, cross-directory symlink generator rejection +
+    `replay=False` malformed staffing-envelope fail-closed handling + `=` in
+    bundle paths, cyclic symlinks / `--out` overlap / adversarial fail-closed
     suite / host-path redaction / determinism, and `evaluate_check()` tamper &
     `unsafe_io` propagation); updated `tests/test_repo_integrity_audit.py`
     (`17 -> 18` CLI gates).
@@ -1089,8 +1094,8 @@ immutable files plus `strict_inputs.py`), **65/65 JSON files**,
     jsons=65/65 | py39_ast=72 files (0 violations) | hygiene=0 violations`)
     across Python `3.9.18`, `3.11.18`, `3.12.16`, and `3.13.18`, plus
     `repo_integrity_audit.py check` (`cli_gates=18/18`), targeted verbose suites
-    (`tests/test_artifact_bundle_series.py` `9/9`,
-    `tests/test_repo_integrity_audit.py` `10/10`), and **595/595 unit tests**
+    (`tests/test_artifact_bundle_series.py` `11/11`,
+    `tests/test_repo_integrity_audit.py` `10/10`), and **597/597 unit tests**
     (`unittest discover -q` on Python `3.12.16`).
 
 This remains synthetic offline bookkeeping. The frontier below is unchanged:
