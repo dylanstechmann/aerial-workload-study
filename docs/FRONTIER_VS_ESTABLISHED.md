@@ -836,6 +836,86 @@ only; it never flies hardware, never establishes survey control, never approves
 sites or staffing schedules, never auto-clears unconfirmed or overdue jobs, and
 never resolves any `BG-001..015` gate; owner review remains pending.
 
+## Update 2026-12-21 (Wave 12): offline self-verified multi-artifact bundle diff & regression auditor (`artifact_bundle_diff.py`)
+
+On wave branch `agy/artifact-bundle-diff-001` (stacked on
+`agy/artifact-bundle-export-001` `fb565e5`; `origin/main` untouched), agent-run
+offline checks established only that strict read-only bundle directory
+discovery, fail-closed dual-bundle pre-verification, and 100% float-free
+multi-schema diffing reproduce deterministically across Python `3.9`–`3.13`
+without mutating any of the 83 frozen files, 65/65 JSON files,
+`docs/index.html`, `build_explorer.py`, `explorer_report_inspector.py`,
+`queue_lifecycle.py`, `review_triage.py`, `staffing_envelope.py`,
+`artifact_bundle_verify.py`, `artifact_bundle_export.py`, `safe_outputs.py`, or
+`cli_hygiene.py`:
+
+- **Additive pure-stdlib `artifact_bundle_diff.py` (`docs/artifact-bundle-diff.md`):**
+  - Completes the Wave 9–11 offline provenance stack (`export` -> `verify` ->
+    `inspect` -> `diff`) with `synthetic-aerial-artifact-bundle-diff/1` and
+    `synthetic-aerial-artifact-bundle-diff-check/1` schemas, all 9
+    `cli_hygiene.FAIL_CLOSED_FLAGS`, `authorizes: []`, and
+    `bg_gates_status: "BG-001..015 UNRESOLVED"`.
+  - Preflights `--out` early (`safe_outputs.preflight_exclusive_target()` plus
+    strict non-overlap verification against BOTH `--before-dir` and
+    `--after-dir` for `diff`; `safe_outputs.preflight_atomic_target()` for
+    `check`) BEFORE reading `--before-dir` or `--after-dir`.
+  - Strictly discovers read-only bundle directories via dual raw + lexical
+    ancestor `os.lstat` checks and POSIX `O_RDONLY | O_DIRECTORY | O_NOFOLLOW` +
+    `os.fstat(fd)` + `os.path.samestat()` + `os.scandir(fd)`, rejecting
+    symlinks, symlinked parents (including `..` traversal across symlinked
+    parents), subdirectories, FIFOs/devices, stray non-`.json` files,
+    unsupported schemas (such as an export receipt inside a bundle dir), `0` or
+    `> 32` analytical artifacts, duplicate analytical schemas, and duplicate or
+    extraneous raw handoffs while auto-binding co-located
+    `synthetic-aerial-handoffs/1` files by SHA-256 (including deduplicated
+    baseline==candidate copies) and supporting explicit `--before-*` /
+    `--after-*` overrides.
+  - Pre-verifies BOTH bundles via unmodified
+    `artifact_bundle_verify.verify_bundle()` (forwarding `--replay`,
+    `--check-generator-sha256`, and `--repo-root`) plus post-verify SHA-256
+    double-read TOCTOU validation before computing any deltas — failing closed
+    (`diff: null`, exit `1` or `2`) on any invalid, tampered, or unsafe bundle.
+  - Computes 100% float-free structured diffs across provenance/schema
+    inventory, handoff SHA-256 lineage, generator drift, and all 7 analytical
+    schemas (safely handling all nullable fields), guaranteeing exact
+    **Identity** (`diff(A, A) == 0`) and exact **Antisymmetry**
+    (`diff(A, B) == -diff(B, A)`), paired with deterministic bookkeeping
+    `regressions` and `improvements` ledgers and optional
+    `--fail-on-regression` exit-1 gating.
+  - Wired `("artifact-bundle-diff", "artifact_bundle_diff.py", ("check",))` as
+    the **17th kebab-case CLI gate** in `repo_integrity_audit.py` and
+    `.github/workflows/tests.yml`.
+- **Test coverage & Wave 11 rollback test hardening:** Added
+  `tests/test_artifact_bundle_diff.py` (`8` test groups) covering identity, recursive
+  antisymmetry across cross-handoffs (`handoffs.json` vs
+  `handoffs-with-dependencies.json`, including real `feasible -> infeasible`
+  SLA frontier transitions) and same-handoffs shift-duration deltas (`[55, 75)`
+  vs `[55, 85)`), all 7 schemas including `local-inspector-receipt/1`,
+  mismatched nullable optional sections, `--replay --check-generator-sha256`,
+  `--fail-on-regression`, generator drift, FIFO / symlink / stray / tampered /
+  malformed / duplicate-key / early `--out` preflight / byte-cap / host-path
+  redaction cases, and isolated tampered-pin / symlink-generator `check`
+  rejections; updated `tests/test_repo_integrity_audit.py` (`16 -> 17` gates);
+  and tightened `tests/test_artifact_bundle_export.py`'s `os.path.abspath`
+  `OSError` rollback assertion against a dedicated empty directory so
+  `ENOTEMPTY` cannot mask the guard.
+- **Verification across Python `3.9.18`, `3.11.18`, `3.12.16`, and `3.13.18`
+  plus Node `v24.18.1`:** Passed `py_compile`, `artifact_bundle_diff.py check`
+  (`pins=7/7 | identity_antisym=pass | replay_gate=pass | adversarial=4/4 |
+  determinism_hygiene=pass`), `artifact_bundle_export.py check`,
+  `artifact_bundle_verify.py check`, `build_explorer.py --check`,
+  `repo_integrity_audit.py check` (`immutable=82/82 | frozen=83/83 |
+  jsons=65/65 | py39_ast=70 files (0 violations) | hygiene=0 violations |
+  cli_gates=17/17`), targeted tests on all 4 interpreters, Node-enabled
+  `test_explorer` + `test_artifact_bundle_export` + `test_artifact_bundle_diff`,
+  and **580/580 unit tests** (`unittest discover` on Python `3.12.16`).
+
+This remains synthetic offline bookkeeping. The frontier below is unchanged:
+`artifact_bundle_diff.py` verifies and compares synthetic JSON bundles only; it
+never flies hardware, never establishes survey control, never approves sites or
+staffing schedules, never auto-clears unconfirmed or overdue jobs, and never
+resolves any `BG-001..015` gate; owner review remains pending.
+
 ## Frontier / not established
 
 - **Flight, hardware, and physical operations:** No aircraft, drone, free-flyer, battery pack, ground control station, or robot is controlled, built, flown, or physically validated (`controls_flight: false`, `controls_robot: false`, `physical_flight_ready: false`, `physical_operation_authorized: false`).

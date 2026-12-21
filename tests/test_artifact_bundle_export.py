@@ -1344,14 +1344,17 @@ class ArtifactBundleExportTests(unittest.TestCase):
                 self.assertTrue(sym_file.is_symlink())
                 self.assertTrue(victim_file.is_file())
 
-                # Deleted CWD / OSError in abspath during rollback must not raise or delete dirs.
+                # Deleted CWD / OSError in abspath during rollback must not raise or delete an
+                # empty directory (using an empty dir ensures ENOTEMPTY cannot mask the guard).
+                empty_dir = tmp / "empty-dir-for-abspath-err"
+                empty_dir.mkdir()
                 with mock.patch(
                     "artifact_bundle_export.os.path.abspath",
                     side_effect=FileNotFoundError("deleted cwd"),
                 ):
-                    self.assertFalse(abe._ancestors_are_real_dirs(sym_file))
-                    abe._cleanup_written_bundle([sym_file], [real_out])
-                self.assertTrue(real_out.is_dir())
+                    self.assertFalse(abe._ancestors_are_real_dirs(empty_dir))
+                    abe._cleanup_written_bundle([sym_file], [empty_dir])
+                self.assertTrue(empty_dir.is_dir())
 
             # Subtest 4: internal '..' lexical-collapse symlink race during rollback must never
             # delete sibling existing/out for either create_parents=False or create_parents=True.
