@@ -12,10 +12,13 @@ import tempfile
 import unittest
 from unittest import mock
 
+import artifact_bundle_diff as abd
+import artifact_bundle_export as abe
 import artifact_bundle_verify as abv
 import audit
 import build_explorer as be
 import cli_hygiene
+import explorer_report_inspector as eri
 import queue_lifecycle as ql
 import review_decision
 import review_triage
@@ -1447,12 +1450,14 @@ class ExplorerTests(unittest.TestCase):
 
     def test_explorer_v5_section_11_markers_and_version(self):
         html = INDEX_HTML.read_text(encoding="utf-8")
-        self.assertIn("Offline Audit Explorer (v6)", html)
-        self.assertIn("Explorer v6 \u2014 Generated deterministically", html)
+        self.assertIn("Offline Audit Explorer (v7)", html)
+        self.assertIn("Explorer v7 \u2014 Generated deterministically", html)
         self.assertNotIn("Explorer (v4)", html)
         self.assertNotIn("Explorer v4 \u2014", html)
         self.assertNotIn("Explorer (v5)", html)
         self.assertNotIn("Explorer v5 \u2014", html)
+        self.assertNotIn("Explorer (v6)", html)
+        self.assertNotIn("Explorer v6 \u2014", html)
         self.assertIn('<a href="#staffing">11. Staffing Envelope', html)
         for marker in (
             '<section id="staffing" class="card" aria-labelledby="h-staffing">',
@@ -2015,10 +2020,12 @@ class ExplorerTests(unittest.TestCase):
         html_bytes = html.encode("utf-8")
         self.assertLess(len(html_bytes), be.MAX_HTML_BYTES)
         self.assertLess(len(html_bytes), 600_000)
-        self.assertIn("Offline Audit Explorer (v6)", html)
-        self.assertIn("Explorer v6 \u2014 Generated deterministically", html)
+        self.assertIn("Offline Audit Explorer (v7)", html)
+        self.assertIn("Explorer v7 \u2014 Generated deterministically", html)
         self.assertNotIn("Explorer (v5)", html)
         self.assertNotIn("Explorer v5 \u2014", html)
+        self.assertNotIn("Explorer (v6)", html)
+        self.assertNotIn("Explorer v6 \u2014", html)
         self.assertIsNone(cli_hygiene.find_host_path_leak(html))
         for bad_dom in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write"):
             self.assertNotIn(bad_dom, html)
@@ -2068,7 +2075,10 @@ class ExplorerTests(unittest.TestCase):
         for symbol in (
             "REPORT_MAX_ARTIFACT_BYTES",
             "REPORT_MAX_ARTIFACTS",
+            "REPORT_ANALYTICAL_SCHEMAS",
             "REPORT_SUPPORTED_SCHEMAS",
+            "REPORT_SCHEMA_BUNDLE_EXPORT",
+            "REPORT_SCHEMA_BUNDLE_DIFF",
             "function verifyReportBundle(",
             "function verifyReportArtifactBytes(",
             "function buildLocalInspectorReceipt(",
@@ -2090,7 +2100,7 @@ class ExplorerTests(unittest.TestCase):
             + "    unsafe_io: res.unsafe_io,\n"
             + "    usage_error: Boolean(res.usage_error),\n"
             + "    checks: res.checks,\n"
-            + "    artifacts: res.artifacts.map(a => ({ index: a.index, name: a.name, bytes: a.bytes, sha256: a.sha256, schema: a.schema, valid: a.valid })),\n"
+            + "    artifacts: res.artifacts.map(a => ({ index: a.index, name: a.name, bytes: a.bytes, sha256: a.sha256, schema: a.schema, valid: a.valid, codrop_matches: a.summary && a.summary.codrop_matches ? a.summary.codrop_matches : null, diff_matched_side: a.summary && a.summary.diff_matched_side !== undefined ? a.summary.diff_matched_side : null })),\n"
             + "    lineage: {\n"
             + "      primary_handoffs_sha256: res.lineage.primary_handoffs_sha256,\n"
             + "      primary_handoffs_bytes: typeof res.lineage.primary_handoffs_bytes === 'bigint' ? res.lineage.primary_handoffs_bytes.toString() : res.lineage.primary_handoffs_bytes,\n"
@@ -2098,7 +2108,9 @@ class ExplorerTests(unittest.TestCase):
             + "      candidate_sha256: res.lineage.candidate_sha256,\n"
             + "      single_source_artifact_count: res.lineage.single_source_artifact_count,\n"
             + "      compare_artifact_count: res.lineage.compare_artifact_count,\n"
-            + "      comparison_links_len: res.lineage.comparison_links.length\n"
+            + "      comparison_links_len: res.lineage.comparison_links.length,\n"
+            + "      has_diff_matched_side: Object.prototype.hasOwnProperty.call(res.lineage, 'diff_matched_side'),\n"
+            + "      diff_matched_side: res.lineage.diff_matched_side !== undefined ? res.lineage.diff_matched_side : null\n"
             + "    },\n"
             + "    single_valid: single ? single.valid : null,\n"
             + "    single_unsafe_io: single ? single.unsafe_io : null,\n"
@@ -2762,6 +2774,680 @@ class ExplorerTests(unittest.TestCase):
                 canon_probe.stdout,
                 json.dumps({"a": "\x7f\u00e9\u4e2d"}, separators=(",", ":"), ensure_ascii=True),
             )
+
+    @unittest.skipUnless(shutil.which("node"), "node not available for Explorer v7 export-receipt parity")
+    def test_explorer_v7_export_receipt_valid_and_codrop_parity(self):
+        import base64
+
+        html = INDEX_HTML.read_text(encoding="utf-8")
+        engine_js = _extract_audit_engine_js(html)
+        h_main = ROOT / "handoffs.json"
+        h_deps = ROOT / "handoffs-with-dependencies.json"
+        raw_main = h_main.read_bytes()
+        raw_deps = h_deps.read_bytes()
+        sha_main = hashlib.sha256(raw_main).hexdigest()
+        sha_deps = hashlib.sha256(raw_deps).hexdigest()
+
+        check_keys = (
+            "strict_json",
+            "schema_and_fail_closed",
+            "hygiene_and_privacy",
+            "internal_conservation",
+            "lineage_consistency",
+        )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            variants = [
+                (
+                    "v1_no_handoffs_no_base_no_dec",
+                    dict(handoffs_path=h_main, out_dir=tmp / "b1", include_handoffs=False),
+                    [{"name": h_main.name, "bytes": len(raw_main), "sha256": sha_main}],
+                    {"handoffsSha256": sha_main, "handoffsBytes": len(raw_main)},
+                ),
+                (
+                    "v2_inc_handoffs_decision",
+                    dict(
+                        handoffs_path=h_main,
+                        out_dir=tmp / "b2",
+                        include_handoffs=True,
+                        decision_job_id="parcel-02",
+                        decision="acknowledged_in_simulation",
+                    ),
+                    [{"name": h_main.name, "bytes": len(raw_main), "sha256": sha_main}],
+                    {"handoffsSha256": sha_main, "handoffsBytes": len(raw_main)},
+                ),
+                (
+                    "v3_inc_handoffs_same_baseline",
+                    dict(
+                        handoffs_path=h_main,
+                        baseline_path=h_main,
+                        out_dir=tmp / "b3",
+                        include_handoffs=True,
+                    ),
+                    [{"name": h_main.name, "bytes": len(raw_main), "sha256": sha_main}],
+                    {
+                        "handoffsSha256": sha_main,
+                        "handoffsBytes": len(raw_main),
+                        "baselineSha256": sha_main,
+                        "baselineBytes": len(raw_main),
+                        "candidateSha256": sha_main,
+                        "candidateBytes": len(raw_main),
+                    },
+                ),
+                (
+                    "v4_inc_handoffs_diff_baseline_decision",
+                    dict(
+                        handoffs_path=h_deps,
+                        baseline_path=h_main,
+                        out_dir=tmp / "b4",
+                        include_handoffs=True,
+                        decision_job_id="parcel-02",
+                        decision="deferred",
+                        as_of=55,
+                        compare_from=46,
+                    ),
+                    [
+                        {"name": h_deps.name, "bytes": len(raw_deps), "sha256": sha_deps},
+                        {"name": h_main.name, "bytes": len(raw_main), "sha256": sha_main},
+                    ],
+                    {
+                        "handoffsSha256": sha_deps,
+                        "handoffsBytes": len(raw_deps),
+                        "baselineSha256": sha_main,
+                        "baselineBytes": len(raw_main),
+                        "candidateSha256": sha_deps,
+                        "candidateBytes": len(raw_deps),
+                    },
+                ),
+            ]
+            batch: list[dict] = []
+            py_by_label: dict[str, dict] = {}
+            for vname, kwargs, src_hfiles, h_opts in variants:
+                receipt = abe.export_bundle(**kwargs)
+                rcpt_bytes = cli_hygiene.canonical_json_bytes(receipt)
+                out_dir = kwargs["out_dir"]
+                report_items: list[tuple[str, bytes]] = []
+                copied_hfiles: list[dict] = []
+                for f_ent in receipt["bundle"]["files"]:
+                    fpath = out_dir / f_ent["name"]
+                    fraw = fpath.read_bytes()
+                    if f_ent["role"] == "report":
+                        report_items.append((f_ent["name"], fraw))
+                    else:
+                        copied_hfiles.append(
+                            {"name": f_ent["name"], "bytes": len(fraw), "sha256": f_ent["sha256"]}
+                        )
+                eff_hfiles = copied_hfiles if receipt["bundle"]["include_handoffs"] else src_hfiles
+
+                # Mode 1: standalone receipt
+                lbl_s = f"{vname}_standalone"
+                py_by_label[lbl_s] = eri.verify_v7_bundle_bytes([(f"{vname}-receipt.json", rcpt_bytes)])
+                self.assertTrue(py_by_label[lbl_s]["valid"], py_by_label[lbl_s]["errors"])
+                batch.append({
+                    "label": lbl_s,
+                    "items": [{"name": f"{vname}-receipt.json", "b64": base64.b64encode(rcpt_bytes).decode("ascii")}],
+                    "options": {},
+                })
+
+                # Mode 2: receipt + handoffs only
+                lbl_h = f"{vname}_plus_handoffs"
+                py_by_label[lbl_h] = eri.verify_v7_bundle_bytes(
+                    [(f"{vname}-receipt.json", rcpt_bytes)],
+                    handoff_files=eff_hfiles,
+                    handoffs_sha256=h_opts.get("handoffsSha256"),
+                    handoffs_bytes=h_opts.get("handoffsBytes"),
+                    baseline_sha256=h_opts.get("baselineSha256"),
+                    baseline_bytes=h_opts.get("baselineBytes"),
+                    candidate_sha256=h_opts.get("candidateSha256"),
+                    candidate_bytes=h_opts.get("candidateBytes"),
+                )
+                self.assertTrue(py_by_label[lbl_h]["valid"], py_by_label[lbl_h]["errors"])
+                batch.append({
+                    "label": lbl_h,
+                    "items": [{"name": f"{vname}-receipt.json", "b64": base64.b64encode(rcpt_bytes).decode("ascii")}],
+                    "options": {**h_opts, "handoffFiles": eff_hfiles},
+                })
+
+                # Mode 3: full co-drop (receipt + all exported reports + handoffs)
+                lbl_f = f"{vname}_full_codrop"
+                full_items = [(f"{vname}-receipt.json", rcpt_bytes)] + report_items
+                py_by_label[lbl_f] = eri.verify_v7_bundle_bytes(
+                    full_items,
+                    handoff_files=eff_hfiles,
+                    handoffs_sha256=h_opts.get("handoffsSha256"),
+                    handoffs_bytes=h_opts.get("handoffsBytes"),
+                    baseline_sha256=h_opts.get("baselineSha256"),
+                    baseline_bytes=h_opts.get("baselineBytes"),
+                    candidate_sha256=h_opts.get("candidateSha256"),
+                    candidate_bytes=h_opts.get("candidateBytes"),
+                )
+                self.assertTrue(py_by_label[lbl_f]["valid"], py_by_label[lbl_f]["errors"])
+                batch.append({
+                    "label": lbl_f,
+                    "items": [
+                        {"name": n, "b64": base64.b64encode(b).decode("ascii")} for n, b in full_items
+                    ],
+                    "options": {**h_opts, "handoffFiles": eff_hfiles},
+                })
+
+            js_results = self._run_node_verify_bundles(engine_js, batch)
+            for js_res in js_results:
+                lbl = js_res["label"]
+                py_res = py_by_label[lbl]
+                with self.subTest(case=lbl):
+                    self.assertEqual(js_res["valid"], py_res["valid"], js_res["errors"])
+                    self.assertTrue(js_res["valid"], js_res["errors"])
+                    self.assertEqual(js_res["unsafe_io"], py_res["unsafe_io"])
+                    for ck in check_keys:
+                        self.assertEqual(js_res["checks"][ck], py_res["checks"][ck], f"{lbl}/{ck}")
+                    self.assertEqual(
+                        js_res["lineage"]["primary_handoffs_sha256"],
+                        py_res["lineage"]["primary_handoffs_sha256"],
+                    )
+                    self.assertEqual(
+                        js_res["lineage"]["primary_handoffs_bytes"],
+                        py_res["lineage"]["primary_handoffs_bytes"],
+                    )
+                    if lbl.endswith("_full_codrop"):
+                        rcpt_art = js_res["artifacts"][0]
+                        self.assertIsNotNone(rcpt_art["codrop_matches"])
+                        self.assertTrue(
+                            all(v == "exact" for v in rcpt_art["codrop_matches"].values()),
+                            rcpt_art["codrop_matches"],
+                        )
+
+    @unittest.skipUnless(shutil.which("node"), "node not available for Explorer v7 bundle-diff parity")
+    def test_explorer_v7_bundle_diff_valid_and_codrop_parity(self):
+        import base64
+
+        html = INDEX_HTML.read_text(encoding="utf-8")
+        engine_js = _extract_audit_engine_js(html)
+        h_main = ROOT / "handoffs.json"
+        h_deps = ROOT / "handoffs-with-dependencies.json"
+        raw_main = h_main.read_bytes()
+        raw_deps = h_deps.read_bytes()
+        sha_main = hashlib.sha256(raw_main).hexdigest()
+        sha_deps = hashlib.sha256(raw_deps).hexdigest()
+
+        check_keys = (
+            "strict_json",
+            "schema_and_fail_closed",
+            "hygiene_and_privacy",
+            "internal_conservation",
+            "lineage_consistency",
+        )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            dir_a = tmp / "bundle_a"
+            dir_b = tmp / "bundle_b"
+            dir_s1 = tmp / "bundle_shift_short"
+            dir_s2 = tmp / "bundle_shift_long"
+            dir_drift = tmp / "bundle_drift"
+
+            rcpt_a = abe.export_bundle(handoffs_path=h_main, out_dir=dir_a, include_handoffs=True)
+            rcpt_b = abe.export_bundle(
+                handoffs_path=h_deps,
+                baseline_path=h_main,
+                out_dir=dir_b,
+                include_handoffs=True,
+                decision_job_id="parcel-02",
+                decision="deferred",
+            )
+            abe.export_bundle(
+                handoffs_path=h_deps,
+                out_dir=dir_s1,
+                shifts=[("shift-01", 46, 66)],
+                envelope_shift_starts=[46],
+                envelope_shift_durations=[10, 20],
+                envelope_sla_max_wait=15,
+                include_handoffs=True,
+            )
+            abe.export_bundle(
+                handoffs_path=h_deps,
+                out_dir=dir_s2,
+                shifts=[("shift-01", 46, 106)],
+                envelope_shift_starts=[46],
+                envelope_shift_durations=[10, 20, 40],
+                envelope_sla_max_wait=35,
+                include_handoffs=True,
+            )
+            # Construct a valid generator-drift bundle (same reports, modified generator.version/sha256, replay=False).
+            abe.export_bundle(handoffs_path=h_main, out_dir=dir_drift, include_handoffs=True)
+            ql_p = dir_drift / "02-queue-lifecycle.json"
+            ql_obj = json.loads(ql_p.read_text(encoding="utf-8"))
+            ql_obj["generator"]["version"] = "2"
+            ql_obj["generator"]["sha256"] = "a" * 64
+            ql_p.write_bytes(cli_hygiene.canonical_json_bytes(ql_obj))
+
+            diff_id = abd.diff_bundles(before_dir=dir_a, after_dir=dir_a, replay=True, check_generator_sha256=True)
+            diff_ab = abd.diff_bundles(before_dir=dir_a, after_dir=dir_b, replay=True, check_generator_sha256=True)
+            diff_ba = abd.diff_bundles(before_dir=dir_b, after_dir=dir_a, replay=True, check_generator_sha256=True)
+            diff_shift = abd.diff_bundles(before_dir=dir_s1, after_dir=dir_s2, replay=True, check_generator_sha256=True)
+            diff_drift = abd.diff_bundles(before_dir=dir_a, after_dir=dir_drift, replay=False, check_generator_sha256=False)
+
+            for nm, dr in (
+                ("id", diff_id),
+                ("ab", diff_ab),
+                ("ba", diff_ba),
+                ("shift", diff_shift),
+                ("drift", diff_drift),
+            ):
+                self.assertTrue(dr["valid"], f"{nm}: {dr['errors']}")
+            self.assertTrue(diff_id["diff"]["identical"])
+            self.assertGreater(len(diff_drift["diff"]["generator_drift"]), 0)
+            self.assertGreater(
+                len(diff_ab["diff"]["regressions"]) + len(diff_ab["diff"]["improvements"]), 0
+            )
+            self.assertGreater(
+                len(diff_shift["diff"]["regressions"]) + len(diff_shift["diff"]["improvements"]), 0
+            )
+
+            id_bytes = cli_hygiene.canonical_json_bytes(diff_id)
+            ab_bytes = cli_hygiene.canonical_json_bytes(diff_ab)
+            ba_bytes = cli_hygiene.canonical_json_bytes(diff_ba)
+            sh_bytes = cli_hygiene.canonical_json_bytes(diff_shift)
+            dr_bytes = cli_hygiene.canonical_json_bytes(diff_drift)
+            rcpt_a_bytes = cli_hygiene.canonical_json_bytes(rcpt_a)
+            rcpt_b_bytes = cli_hygiene.canonical_json_bytes(rcpt_b)
+
+            a_reports = [(f["name"], (dir_a / f["name"]).read_bytes()) for f in rcpt_a["bundle"]["files"] if f["role"] == "report"]
+            b_reports = [(f["name"], (dir_b / f["name"]).read_bytes()) for f in rcpt_b["bundle"]["files"] if f["role"] == "report"]
+            h_a = [{"name": h_main.name, "bytes": len(raw_main), "sha256": sha_main}]
+            h_b = [
+                {"name": h_deps.name, "bytes": len(raw_deps), "sha256": sha_deps},
+                {"name": h_main.name, "bytes": len(raw_main), "sha256": sha_main},
+            ]
+
+            cases = [
+                ("diff_identity_standalone", [("diff_id.json", id_bytes)], {}, None),
+                ("diff_ab_standalone", [("diff_ab.json", ab_bytes)], {}, None),
+                ("diff_ba_standalone", [("diff_ba.json", ba_bytes)], {}, None),
+                ("diff_shift_standalone", [("diff_shift.json", sh_bytes)], {}, None),
+                ("diff_drift_standalone", [("diff_drift.json", dr_bytes)], {}, None),
+                ("diff_id_codrop_both", [("diff_id.json", id_bytes), a_reports[0]], {}, "both"),
+                ("diff_ab_codrop_before_reports", [("diff_ab.json", ab_bytes)] + a_reports, {"handoffFiles": h_a, "handoffsSha256": sha_main, "handoffsBytes": len(raw_main)}, "before"),
+                ("diff_ab_codrop_after_reports", [("diff_ab.json", ab_bytes)] + b_reports, {"handoffFiles": h_b, "handoffsSha256": sha_deps, "handoffsBytes": len(raw_deps), "baselineSha256": sha_main, "baselineBytes": len(raw_main), "candidateSha256": sha_deps, "candidateBytes": len(raw_deps)}, "after"),
+                ("diff_ab_codrop_before_receipt", [("diff_ab.json", ab_bytes), ("rcpt_a.json", rcpt_a_bytes)], {}, "before"),
+                ("diff_ab_codrop_after_receipt_and_bundle", [("diff_ab.json", ab_bytes), ("rcpt_b.json", rcpt_b_bytes)] + b_reports, {"handoffFiles": h_b, "handoffsSha256": sha_deps, "handoffsBytes": len(raw_deps), "baselineSha256": sha_main, "baselineBytes": len(raw_main), "candidateSha256": sha_deps, "candidateBytes": len(raw_deps)}, "after"),
+                ("diff_ab_codrop_after_handoff_only", [("diff_ab.json", ab_bytes)], {"handoffFiles": [{"name": h_deps.name, "bytes": len(raw_deps), "sha256": sha_deps}]}, "after"),
+            ]
+
+            batch = []
+            py_by_label = {}
+            exp_side_by_label = {}
+            for lbl, items, opts, exp_side in cases:
+                py_res = eri.verify_v7_bundle_bytes(
+                    items,
+                    handoff_files=opts.get("handoffFiles"),
+                    handoffs_sha256=opts.get("handoffsSha256"),
+                    handoffs_bytes=opts.get("handoffsBytes"),
+                    baseline_sha256=opts.get("baselineSha256"),
+                    baseline_bytes=opts.get("baselineBytes"),
+                    candidate_sha256=opts.get("candidateSha256"),
+                    candidate_bytes=opts.get("candidateBytes"),
+                )
+                self.assertTrue(py_res["valid"], f"{lbl}: {py_res['errors']}")
+                self.assertEqual(py_res["lineage"].get("diff_matched_side"), exp_side, lbl)
+                py_by_label[lbl] = py_res
+                exp_side_by_label[lbl] = exp_side
+                batch.append({
+                    "label": lbl,
+                    "items": [{"name": n, "b64": base64.b64encode(b).decode("ascii")} for n, b in items],
+                    "options": opts,
+                })
+
+            js_results = self._run_node_verify_bundles(engine_js, batch)
+            for js_res in js_results:
+                lbl = js_res["label"]
+                py_res = py_by_label[lbl]
+                with self.subTest(case=lbl):
+                    self.assertEqual(js_res["valid"], py_res["valid"], js_res["errors"])
+                    self.assertTrue(js_res["valid"], js_res["errors"])
+                    self.assertEqual(js_res["unsafe_io"], py_res["unsafe_io"])
+                    self.assertTrue(js_res["lineage"]["has_diff_matched_side"])
+                    self.assertEqual(js_res["lineage"]["diff_matched_side"], exp_side_by_label[lbl])
+                    for ck in check_keys:
+                        self.assertEqual(js_res["checks"][ck], py_res["checks"][ck], f"{lbl}/{ck}")
+
+    @unittest.skipUnless(shutil.which("node"), "node not available for Explorer v7 adversarial parity")
+    def test_explorer_v7_adversarial_parity_export_and_diff(self):
+        import base64
+        import copy
+
+        html = INDEX_HTML.read_text(encoding="utf-8")
+        engine_js = _extract_audit_engine_js(html)
+        h_main = ROOT / "handoffs.json"
+        h_deps = ROOT / "handoffs-with-dependencies.json"
+        h_del = ROOT / "handoffs-with-delayed-evidence.json"
+        raw_main = h_main.read_bytes()
+        raw_deps = h_deps.read_bytes()
+        raw_del = h_del.read_bytes()
+        sha_main = hashlib.sha256(raw_main).hexdigest()
+        sha_deps = hashlib.sha256(raw_deps).hexdigest()
+        sha_del = hashlib.sha256(raw_del).hexdigest()
+
+        def to_bytes(obj: dict) -> bytes:
+            return cli_hygiene.canonical_json_bytes(obj)
+
+        check_keys = (
+            "strict_json",
+            "schema_and_fail_closed",
+            "hygiene_and_privacy",
+            "internal_conservation",
+            "lineage_consistency",
+        )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            dir_a = tmp / "a"
+            dir_b = tmp / "b"
+            dir_c = tmp / "c"
+            dir_bad = tmp / "bad"
+            dir_bad.mkdir()
+            (dir_bad / "01-strict-audit.json").write_text('{"schema": "bad/1"}\n', encoding="utf-8")
+
+            rcpt_a = abe.export_bundle(handoffs_path=h_main, out_dir=dir_a, include_handoffs=False)
+            rcpt_b = abe.export_bundle(
+                handoffs_path=h_deps,
+                baseline_path=h_main,
+                out_dir=dir_b,
+                include_handoffs=True,
+                decision_job_id="parcel-02",
+                decision="deferred",
+                as_of=55,
+                compare_from=46,
+            )
+            rcpt_c = abe.export_bundle(handoffs_path=h_del, out_dir=dir_c, include_handoffs=True)
+            diff_ab = abd.diff_bundles(
+                before_dir=dir_a,
+                after_dir=dir_b,
+                before_handoffs=h_main,
+                replay=True,
+                check_generator_sha256=True,
+            )
+            self.assertTrue(diff_ab["valid"], diff_ab["errors"])
+            diff_failed = abd.diff_bundles(before_dir=dir_a, after_dir=dir_bad, before_handoffs=h_main, replay=False)
+            self.assertFalse(diff_failed["valid"])
+
+            a_reports = [(f["name"], (dir_a / f["name"]).read_bytes()) for f in rcpt_a["bundle"]["files"] if f["role"] == "report"]
+            b_reports = [(f["name"], (dir_b / f["name"]).read_bytes()) for f in rcpt_b["bundle"]["files"] if f["role"] == "report"]
+            c_reports = [(f["name"], (dir_c / f["name"]).read_bytes()) for f in rcpt_c["bundle"]["files"] if f["role"] == "report"]
+
+            h_b = [
+                {"name": h_deps.name, "bytes": len(raw_deps), "sha256": sha_deps},
+                {"name": h_main.name, "bytes": len(raw_main), "sha256": sha_main},
+            ]
+
+            cases: list[tuple[str, list[tuple[str, bytes]], dict]] = []
+
+            # --- bundle-export/1 adversarial (20 cases) ---
+            c = copy.deepcopy(rcpt_b)
+            c["bundle"]["total_bytes"] = float(c["bundle"]["total_bytes"])
+            cases.append(("exp_float_injection", [("exp.json", to_bytes(c))], {}))
+
+            c = copy.deepcopy(rcpt_b)
+            c["physical_operation_authorized"] = True
+            cases.append(("exp_flipped_fc_flag", [("exp.json", to_bytes(c))], {}))
+
+            c = copy.deepcopy(rcpt_b)
+            c["authorizes"] = ["flight"]
+            cases.append(("exp_nonempty_authorizes", [("exp.json", to_bytes(c))], {}))
+
+            c = copy.deepcopy(rcpt_b)
+            c["bundle"]["receipt_excluded_from_out_dir"] = False
+            cases.append(("exp_receipt_not_excluded", [("exp.json", to_bytes(c))], {}))
+
+            c = copy.deepcopy(rcpt_b)
+            c["extra_field"] = 1
+            cases.append(("exp_unknown_top_key", [("exp.json", to_bytes(c))], {}))
+
+            cases.append((
+                "exp_proto_key",
+                [("exp.json", to_bytes(rcpt_b)[:-2] + b', "__proto__": {"polluted": true}\n}\n')],
+                {},
+            ))
+
+            c = copy.deepcopy(rcpt_b)
+            c["bundle"]["total_bytes"] += 1
+            cases.append(("exp_total_bytes_tamper", [("exp.json", to_bytes(c))], {}))
+
+            c = copy.deepcopy(rcpt_b)
+            c["bundle"]["report_file_count"] += 1
+            cases.append(("exp_report_count_tamper", [("exp.json", to_bytes(c))], {}))
+
+            c = copy.deepcopy(rcpt_b)
+            c["bundle"]["files"][0]["sha256"] = "not-a-sha"
+            cases.append(("exp_bad_file_sha", [("exp.json", to_bytes(c))], {}))
+
+            c = copy.deepcopy(rcpt_b)
+            c["bundle"]["files"][0]["schema"] = abv.SCHEMA_QUEUE_LIFECYCLE
+            cases.append(("exp_wrong_file_schema_map", [("exp.json", to_bytes(c))], {}))
+
+            c = copy.deepcopy(rcpt_b)
+            c["bundle"]["files"] = [f for f in c["bundle"]["files"] if f["name"] != "04-review-triage.json"]
+            c["bundle"]["report_file_count"] -= 1
+            c["bundle"]["total_file_count"] -= 1
+            c["bundle"]["total_bytes"] = sum(f["bytes"] for f in c["bundle"]["files"])
+            cases.append(("exp_missing_required_04", [("exp.json", to_bytes(c))], {}))
+
+            c = copy.deepcopy(rcpt_b)
+            c["inputs"]["baseline"]["shares_primary_bytes"] = True
+            cases.append(("exp_shares_primary_lie", [("exp.json", to_bytes(c))], {}))
+
+            c = copy.deepcopy(rcpt_b)
+            c["self_verification"]["valid"] = False
+            cases.append(("exp_self_verify_false", [("exp.json", to_bytes(c))], {}))
+
+            c = copy.deepcopy(rcpt_b)
+            c["self_verification"]["checks"]["deterministic_replay"] = "fail"
+            cases.append(("exp_self_verify_replay_fail", [("exp.json", to_bytes(c))], {}))
+
+            c = copy.deepcopy(rcpt_b)
+            c["self_verification"]["lineage"]["primary_handoffs_sha256"] = "0" * 64
+            cases.append(("exp_self_verify_lineage_mismatch", [("exp.json", to_bytes(c))], {}))
+
+            c = copy.deepcopy(rcpt_b)
+            c["options"]["compare_from_minute"] = 60
+            cases.append(("exp_compare_gt_as_of", [("exp.json", to_bytes(c))], {}))
+
+            c = copy.deepcopy(rcpt_b)
+            c["options"]["decision"] = None
+            cases.append(("exp_partial_decision_triple", [("exp.json", to_bytes(c))], {}))
+
+            # Co-drop export receipt adversarial
+            cases.append((
+                "exp_codrop_missing_report",
+                [("exp.json", to_bytes(rcpt_b))] + b_reports[:-1],
+                {"handoffFiles": h_b},
+            ))
+            tampered_b0 = b_reports[0][1].replace(b"BG-001..015 UNRESOLVED", b"BG-001..015 UNRESOLVED ")
+            cases.append((
+                "exp_codrop_tampered_report",
+                [("exp.json", to_bytes(rcpt_b)), (b_reports[0][0], tampered_b0)] + b_reports[1:],
+                {"handoffFiles": h_b},
+            ))
+            cases.append((
+                "exp_codrop_whitespace_tampered_report",
+                [("exp.json", to_bytes(rcpt_b)), (b_reports[0][0], b_reports[0][1] + b"\n")] + b_reports[1:],
+                {"handoffFiles": h_b},
+            ))
+            cases.append((
+                "exp_codrop_unmanifested_report",
+                [("exp.json", to_bytes(rcpt_a))] + a_reports + [("extra.json", a_reports[0][1])],
+                {},
+            ))
+            cases.append((
+                "exp_codrop_tampered_handoff",
+                [("exp.json", to_bytes(rcpt_b))] + b_reports,
+                {"handoffFiles": [h_b[0], {"name": h_b[1]["name"], "bytes": len(raw_del), "sha256": sha_del}]},
+            ))
+            cases.append((
+                "exp_codrop_unmatched_src_handoff",
+                [("exp.json", to_bytes(rcpt_a))],
+                {"handoffFiles": [{"name": h_del.name, "bytes": len(raw_del), "sha256": sha_del}]},
+            ))
+
+            # --- bundle-diff/1 adversarial (22 cases) ---
+            c = copy.deepcopy(diff_ab)
+            c["summary"]["compared_schema_count"] = float(c["summary"]["compared_schema_count"])
+            cases.append(("diff_float_injection", [("diff.json", to_bytes(c))], {}))
+
+            c = copy.deepcopy(diff_ab)
+            c["controls_flight"] = True
+            cases.append(("diff_flipped_fc_flag", [("diff.json", to_bytes(c))], {}))
+
+            cases.append((
+                "diff_proto_key",
+                [("diff.json", to_bytes(diff_ab)[:-2] + b', "__proto__": {"x": 1}\n}\n')],
+                {},
+            ))
+
+            cases.append(("diff_genuine_failed_report", [("diff_fail.json", to_bytes(diff_failed))], {}))
+
+            c = copy.deepcopy(diff_failed)
+            c["valid"] = True
+            cases.append(("diff_forged_valid_with_null_diff", [("diff.json", to_bytes(c))], {}))
+
+            c = copy.deepcopy(diff_ab)
+            c["error_count"] = 1
+            cases.append(("diff_error_count_mismatch", [("diff.json", to_bytes(c))], {}))
+
+            c = copy.deepcopy(diff_ab)
+            c["summary"]["changed_schema_count"] += 1
+            cases.append(("diff_summary_changed_mismatch", [("diff.json", to_bytes(c))], {}))
+
+            c = copy.deepcopy(diff_ab)
+            c["diff"]["schema_inventory"][abv.SCHEMA_STRICT_AUDIT]["bytes_delta"] += 7
+            cases.append(("diff_inv_bytes_delta_tamper", [("diff.json", to_bytes(c))], {}))
+
+            c = copy.deepcopy(diff_ab)
+            c["diff"]["schema_inventory"][abv.SCHEMA_STRICT_AUDIT]["status"] = "identical"
+            cases.append(("diff_inv_identical_on_diff_sha", [("diff.json", to_bytes(c))], {}))
+
+            c = copy.deepcopy(diff_ab)
+            c["diff"]["handoffs_lineage_diff"]["primary"]["changed"] = False
+            cases.append(("diff_lineage_changed_lie", [("diff.json", to_bytes(c))], {}))
+
+            c = copy.deepcopy(diff_ab)
+            c["diff"]["handoffs_lineage_diff"]["primary"]["before_sha256"] = "f" * 64
+            cases.append(("diff_lineage_bundles_mismatch", [("diff.json", to_bytes(c))], {}))
+
+            c = copy.deepcopy(diff_ab)
+            g_same = {"name": "queue_lifecycle.py", "sha256": "a" * 64, "version": "1"}
+            c["diff"]["generator_drift"] = [{
+                "after": g_same, "before": g_same, "name_changed": False,
+                "schema": abv.SCHEMA_QUEUE_LIFECYCLE, "sha256_changed": False, "version_changed": False,
+            }]
+            c["summary"]["generator_drift_count"] = 1
+            cases.append(("diff_noop_generator_drift", [("diff.json", to_bytes(c))], {}))
+
+            c = copy.deepcopy(diff_ab)
+            self.assertGreater(len(c["diff"]["regressions"]), 0)
+            c["diff"]["regressions"][0]["delta"] = -abs(c["diff"]["regressions"][0]["delta"] or 1)
+            cases.append(("diff_regression_wrong_sign", [("diff.json", to_bytes(c))], {}))
+
+            c = copy.deepcopy(diff_ab)
+            c["diff"]["regressions"][0]["direction"] = "improved"
+            cases.append(("diff_regression_wrong_direction", [("diff.json", to_bytes(c))], {}))
+
+            c = copy.deepcopy(diff_ab)
+            if len(c["diff"]["regressions"]) >= 2:
+                c["diff"]["regressions"][0], c["diff"]["regressions"][1] = (
+                    c["diff"]["regressions"][1], c["diff"]["regressions"][0]
+                )
+            else:
+                c["diff"]["regressions"].append(copy.deepcopy(c["diff"]["regressions"][0]))
+                c["summary"]["regression_count"] += 1
+            cases.append(("diff_regressions_unsorted", [("diff.json", to_bytes(c))], {}))
+
+            c = copy.deepcopy(diff_ab)
+            c["diff"]["identical"] = True
+            c["summary"]["identical"] = True
+            cases.append(("diff_identical_lie", [("diff.json", to_bytes(c))], {}))
+
+            c = copy.deepcopy(diff_ab)
+            c["diff"]["schemas"][abv.SCHEMA_QUEUE_LIFECYCLE]["horizon_minute"]["delta"] += 5
+            cases.append(("diff_schema_delta_tamper", [("diff.json", to_bytes(c))], {}))
+
+            # Co-drop diff adversarial
+            cases.append((
+                "diff_codrop_unmatched_third_report",
+                [("diff.json", to_bytes(diff_ab)), c_reports[0]],
+                {},
+            ))
+            cases.append((
+                "diff_codrop_mixed_before_and_after_reports",
+                [("diff.json", to_bytes(diff_ab)), a_reports[0], b_reports[1]],
+                {},
+            ))
+            cases.append((
+                "diff_codrop_mixed_before_receipt_after_report",
+                [("diff.json", to_bytes(diff_ab)), ("rcpt_a.json", to_bytes(rcpt_a)), b_reports[0]],
+                {},
+            ))
+            cases.append((
+                "diff_codrop_unmatched_handoff",
+                [("diff.json", to_bytes(diff_ab))],
+                {"handoffFiles": [{"name": h_del.name, "bytes": len(raw_del), "sha256": sha_del}]},
+            ))
+
+            # --- Hygiene / strict-JSON adversarial on export & diff (5 cases) ---
+            c = copy.deepcopy(rcpt_a)
+            c["repo_root"]["lat"] = 0
+            cases.append(("exp_privacy_key_lat", [("exp.json", to_bytes(c))], {}))
+
+            c = copy.deepcopy(diff_ab)
+            c["notes"] = ["/" + "home/alice/bundle"]
+            cases.append(("diff_host_path_leak", [("diff.json", to_bytes(c))], {}))
+
+            cases.append((
+                "exp_dup_key",
+                [("exp.json", b'{"schema": "' + abe.SCHEMA_EXPORT.encode() + b'", "schema": "dup"}')],
+                {},
+            ))
+            cases.append((
+                "diff_nan_token",
+                [("diff.json", b'{"schema": "' + abd.SCHEMA_DIFF.encode() + b'", "error_count": NaN}')],
+                {},
+            ))
+            cases.append((
+                "exp_4301_digit_int",
+                [("exp.json", b'{"schema": "' + abe.SCHEMA_EXPORT.encode() + b'", "n": ' + (b"9" * 4301) + b"}")],
+                {},
+            ))
+
+            self.assertGreaterEqual(len(cases), 40)
+
+            py_results: dict[str, dict] = {}
+            batch: list[dict] = []
+            for lbl, items, opts in cases:
+                py_res = eri.verify_v7_bundle_bytes(
+                    items,
+                    handoff_files=opts.get("handoffFiles"),
+                    handoffs_sha256=opts.get("handoffsSha256"),
+                    handoffs_bytes=opts.get("handoffsBytes"),
+                )
+                self.assertFalse(py_res["valid"], f"Python v7 oracle unexpectedly accepted {lbl}")
+                py_results[lbl] = py_res
+                batch.append({
+                    "label": lbl,
+                    "items": [{"name": n, "b64": base64.b64encode(b).decode("ascii")} for n, b in items],
+                    "options": opts,
+                })
+
+            js_results = self._run_node_verify_bundles(engine_js, batch)
+            for js_res in js_results:
+                lbl = js_res["label"]
+                py_res = py_results[lbl]
+                with self.subTest(adversarial=lbl):
+                    self.assertFalse(js_res["valid"], f"JS unexpectedly accepted {lbl}")
+                    self.assertEqual(js_res["valid"], py_res["valid"], lbl)
+                    self.assertEqual(js_res["unsafe_io"], py_res["unsafe_io"], lbl)
+                    for ck in check_keys:
+                        self.assertEqual(
+                            js_res["checks"][ck],
+                            py_res["checks"][ck],
+                            f"{lbl} check {ck}: js={js_res['checks'][ck]} py={py_res['checks'][ck]} js_errs={js_res['errors']} py_errs={py_res['errors']}",
+                        )
 
 
 if __name__ == "__main__":
