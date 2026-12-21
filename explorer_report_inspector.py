@@ -112,7 +112,10 @@ def _compact_js(code: str) -> str:
                 k = j
                 while k >= 0 and (out[k].isalnum() or out[k] in "_$"):
                     k -= 1
-                is_kw = "".join(out[k + 1 : j + 1]) in _REGEX_PREV_KEYWORDS
+                m = k
+                while m >= 0 and out[m] in " \t\r\n":
+                    m -= 1
+                is_kw = (m < 0 or out[m] != ".") and ("".join(out[k + 1 : j + 1]) in _REGEX_PREV_KEYWORDS)
             if not prev_c or prev_c in "=(,[!&|?:;{}" or is_arrow or is_kw:
                 out.append(ch)
                 i += 1
@@ -915,7 +918,7 @@ function _rChkDiffSchema(sc, sd, ie, p, lbl, sErrs, cErrs, fm) {
   if (sc === REPORT_SCHEMA_STRICT_AUDIT) {
     if (!_k(sd, _rS("as_of_minute,compare_from_minute,scenario_changes,scenarios,status,total_dependency_issues,total_review_queue_count"))) { se("sa"); return; }
     nids(sd, "as_of_minute,compare_from_minute,total_review_queue_count", p); ids(sd, "total_dependency_issues", p); sds(sd, "scenario_changes");
-    if (!_ar(sd.scenarios)) se("sa.sc"); else if (z && sd.scenarios.some(x => _o(x) && (typeof x.job_count_delta !== "number" || x.job_count_delta !== 0 || (_ar(x.job_transitions) && x.job_transitions.length)))) ce("sa.id");
+    if (!_ar(sd.scenarios)) se("sa.sc"); else if (z && sd.scenarios.some((x, i) => _o(x) && (!_in(x.job_count_delta, p + "/scenarios/" + i + "/job_count_delta", fm) || _bi(x.job_count_delta) !== 0n || (_ar(x.job_transitions) && x.job_transitions.length)))) ce("sa.id");
   } else if (sc === REPORT_SCHEMA_QUEUE_LIFECYCLE) {
     if (!_k(sd, _rS("document_summary_deltas,dwell_by_reason_deltas,horizon_minute,receipt_latency_sweep,scenario_changes,scenarios,status,steady_state_minute"))) { se("ql"); return; }
     ids(sd, "horizon_minute,steady_state_minute", p); sds(sd, "scenario_changes");
@@ -1172,7 +1175,7 @@ function verifyReportBundle(items, options) {
     if (!vRes.lineage) { linF += 1; errs.push(lbl + ": missing lineage"); }
     else if (vRes.lineage.kind === "single") singles.push({ idx: idx, lbl: lbl, sha: vRes.lineage.sha256, bytes: vRes.lineage.bytes });
     else if (vRes.lineage.kind === "compare") compares.push({ idx: idx, lbl: lbl, bSha: vRes.lineage.baselineSha, bBytes: vRes.lineage.baselineBytes, cSha: vRes.lineage.candidateSha, cBytes: vRes.lineage.candidateBytes });
-    else if (vRes.lineage.kind === "export") exportsList.push({ idx: idx, lbl: lbl, rec: rec, sha: vRes.lineage.sha256, bytes: vRes.lineage.bytes, bSha: vRes.lineage.baselineSha, bBytes: vRes.lineage.baselineBytes });
+    else if (vRes.lineage.kind === "export") exportsList.push({ idx: idx, lbl: lbl, rec: rec, fm: fm, sha: vRes.lineage.sha256, bytes: vRes.lineage.bytes, bSha: vRes.lineage.baselineSha, bBytes: vRes.lineage.baselineBytes });
     else diffsList.push({ idx: idx, lbl: lbl, rec: rec, hld: vRes.lineage.hld, inv: vRes.lineage.inv });
     parsedArts.push({ idx: idx, rec: rec, baseOk: hygOk && !vRes.schemaErrs.length && !vRes.consErrs.length && vRes.lineage !== null });
   }
@@ -1188,7 +1191,7 @@ function verifyReportBundle(items, options) {
     if (pSha === null) pSha = s.sha; else if (s.sha !== pSha) { linF += 1; badLin.add(s.idx); errs.push(s.lbl + ": SHA mismatch"); }
     if (s.bytes !== null) { if (pBytes === null) pBytes = s.bytes; else if (_bi(s.bytes) !== _bi(pBytes)) { linF += 1; badLin.add(s.idx); errs.push(s.lbl + ": bytes mismatch"); } }
   }
-  const isGoodMf = mf => _o(mf) && _ts(mf.name) && _ts(mf.sha256) && _ts(mf.schema) && _ho(mf, "bytes") && (typeof mf.bytes === "number" || typeof mf.bytes === "bigint");
+  const isGoodMf = (mf, efm, i) => _o(mf) && _ts(mf.name) && _ts(mf.sha256) && _ts(mf.schema) && _ho(mf, "bytes") && _nn(mf.bytes, "/bundle/files/" + i + "/bytes", efm);
   if (exportsList.length > 1) {
     linF += 1; for (const ex of exportsList) badLin.add(ex.idx);
     errs.push("lineage: duplicate bundle-export/1 receipts (" + exportsList.length + ")");
@@ -1202,10 +1205,11 @@ function verifyReportBundle(items, options) {
       const byN = new Map();
       for (const ar of analyticalRecs) { if (byN.has(ar.name)) { linF += 1; badLin.add(ex.idx); badLin.add(ar.index); errs.push(ex.lbl + ": dup " + ar.name); } else byN.set(ar.name, ar); }
       const manR = new Set();
-      for (const mf of mFiles) {
+      for (let i = 0; i < mFiles.length; i++) {
+        const mf = mFiles[i];
         if (!_o(mf)) { linF += 1; badLin.add(ex.idx); for (const ar of analyticalRecs) badLin.add(ar.index); errs.push(ex.lbl + ": malformed manifest entry"); continue; }
         if (mf.role !== "report") continue;
-        if (!isGoodMf(mf)) { linF += 1; badLin.add(ex.idx); for (const ar of analyticalRecs) badLin.add(ar.index); errs.push(ex.lbl + ": malformed manifest report entry"); continue; }
+        if (!isGoodMf(mf, ex.fm, i)) { linF += 1; badLin.add(ex.idx); for (const ar of analyticalRecs) badLin.add(ar.index); errs.push(ex.lbl + ": malformed manifest report entry"); continue; }
         manR.add(mf.name); const ar = byN.get(mf.name);
         if (!ar || _bi(ar.bytes) !== _bi(mf.bytes) || ar.sha256 !== mf.sha256 || ar.schema !== mf.schema) { linF += 1; badLin.add(ex.idx); if (ar) badLin.add(ar.index); matches[mf.name] = "mismatch"; errs.push(ex.lbl + ": manifest mismatch " + mf.name); }
         else matches[mf.name] = "exact";
@@ -1216,10 +1220,11 @@ function verifyReportBundle(items, options) {
       if (ep.bundle.include_handoffs) {
         const hByN = new Map(), manH = new Set();
         for (const hf of optHFiles) { if (!hf.name || hByN.has(hf.name)) { linF += 1; badLin.add(ex.idx); errs.push(ex.lbl + ": dup handoff"); } else hByN.set(hf.name, hf); }
-        for (const mf of mFiles) {
+        for (let i = 0; i < mFiles.length; i++) {
+          const mf = mFiles[i];
           if (!_o(mf)) { linF += 1; badLin.add(ex.idx); errs.push(ex.lbl + ": malformed manifest entry"); continue; }
           if (mf.role === "report") continue;
-          if (!isGoodMf(mf)) { linF += 1; badLin.add(ex.idx); errs.push(ex.lbl + ": malformed manifest handoff entry"); continue; }
+          if (!isGoodMf(mf, ex.fm, i)) { linF += 1; badLin.add(ex.idx); errs.push(ex.lbl + ": malformed manifest handoff entry"); continue; }
           manH.add(mf.name); const hf = hByN.get(mf.name);
           if (!hf || _bi(hf.bytes) !== _bi(mf.bytes) || hf.sha256 !== mf.sha256) { linF += 1; badLin.add(ex.idx); matches[mf.name] = "mismatch"; errs.push(ex.lbl + ": handoff mismatch " + mf.name); }
           else matches[mf.name] = "exact";
@@ -1271,10 +1276,11 @@ function verifyReportBundle(items, options) {
     for (const ex of exportsList) {
       checked = true; const ep = ex.rec.parsed, byS = new Map();
       let badMf = !(_o(ep.bundle) && _ar(ep.bundle.files));
-      if (!badMf) for (const mf of ep.bundle.files) {
+      if (!badMf) for (let i = 0; i < ep.bundle.files.length; i++) {
+        const mf = ep.bundle.files[i];
         if (!_o(mf)) { badMf = true; continue; }
         if (mf.role !== "report") continue;
-        if (!isGoodMf(mf) || byS.has(mf.schema)) { badMf = true; continue; }
+        if (!isGoodMf(mf, ex.fm, i) || byS.has(mf.schema)) { badMf = true; continue; }
         byS.set(mf.schema, mf);
       }
       if (badMf) { poss.before = false; poss.after = false; badLin.add(ex.idx); errs.push(df.lbl + ": malformed co-dropped export manifest"); continue; }
@@ -4231,6 +4237,7 @@ def verify_v7_bundle_bytes(
             and isinstance(mf.get("sha256"), str)
             and isinstance(mf.get("schema"), str)
             and type(mf.get("bytes")) is int
+            and mf["bytes"] >= 0
         )
 
     if len(exports_list) > 1:

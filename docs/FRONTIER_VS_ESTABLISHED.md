@@ -945,8 +945,8 @@ JSON files**, `artifact_bundle_verify.py`, `artifact_bundle_export.py`,
     compact JS validators (`_rValBundleExport`, `_rChkDiffSchema`,
     `_rValBundleDiff`) inside `// BEGIN_AUDIT_ENGINE` .. `// END_AUDIT_ENGINE`
     (with deterministic JS comment/whitespace compaction keeping `engine_js` at
-    `120,337` bytes and `docs/index.html` at `569,848` bytes,
-    `sha256=812a182118a75f7954336c1c40cbf2dc44edb8aed754bdb330f5ac8f37a5fb60`,
+    `120,495` bytes and `docs/index.html` at `570,006` bytes,
+    `sha256=a7a2c94b30610ab690cd4efa6625b7f20053abf84c65a0055ef3ff4175423a14`,
     strict `default-src 'none'` CSP, zero `innerHTML`, zero external URLs, zero
     host-path leaks, all 36 Section 10 DOM IDs and 8 fail-closed badges
     preserved).
@@ -976,13 +976,14 @@ JSON files**, `artifact_bundle_verify.py`, `artifact_bundle_export.py`,
     per-schema metric delta summary, and CLI diff hint).
 - **Test & browser verification across Python `3.9.18`, `3.11.18`, `3.12.16`,
   and `3.13.18`, Node `v24.18.1`, and offline Chromium `1247`:**
-  - Expanded `test_explorer.py` (`27/27` tests) with 4 Node.js Python-vs-JS v7
+  - Expanded `test_explorer.py` (`28/28` tests) with 5 Node.js Python-vs-JS v7
     oracle parity and hardening suites (export receipt valid & co-drop parity,
     bundle diff valid & co-drop parity, 48 adversarial export/diff/co-drop
-    cases, plus 15 Round 1 hardening parity cases and `_compact_js` unit tests)
-    while passing all existing v4/v5/v6 tests and unmodified
+    cases, 15 Round 1 hardening parity cases, and 11 Round 2 float/negative
+    co-drop & strict-audit float-delta parity cases plus `_compact_js` unit
+    tests) while passing all existing v4/v5/v6 tests and unmodified
     `tests/test_artifact_bundle_export.py` (`15/15`, including Explorer drop-in
-    compatibility) and `tests/test_artifact_bundle_diff.py` (`8/8`) (`50/50`
+    compatibility) and `tests/test_artifact_bundle_diff.py` (`8/8`) (`51/51`
     combined under Node `v24.18.1`).
   - Verified offline Chromium `1247` on `docs/index.html`: (1) co-dropped export
     receipt + 8-file bundle (`VALID`, `5/5` checks `PASS`, `8/8` `EXACT MATCH`
@@ -1001,8 +1002,9 @@ JSON files**, `artifact_bundle_verify.py`, `artifact_bundle_export.py`,
     `artifact_bundle_diff.py check`, and `repo_integrity_audit.py check`
     (`immutable=82/82 | frozen=83/83 | jsons=65/65 | py39_ast=70 files (0
     violations) | hygiene=0 violations | cli_gates=17/17`) across all 4 Python
-    interpreters, plus the `50/50` Node-enabled explorer/export/diff suite
-    (`test_explorer`, `test_artifact_bundle_export`, `test_artifact_bundle_diff`).
+    interpreters, plus the `51/51` Node-enabled explorer/export/diff suite
+    (`test_explorer`, `test_artifact_bundle_export`, `test_artifact_bundle_diff`)
+    and **585/585 unit tests** (`unittest discover -q` on Python `3.12.16`).
 
 This remains synthetic offline bookkeeping. The frontier below is unchanged:
 Explorer v7 Section 10 performs strictly read-only structural, hygiene,

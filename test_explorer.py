@@ -3720,6 +3720,179 @@ class ExplorerTests(unittest.TestCase):
                             f"{lbl} check {ck}: js={js_res['checks'][ck]} py={py_res['checks'][ck]} js_errs={js_res['errors']} py_errs={py_res['errors']}",
                         )
 
+    @unittest.skipUnless(shutil.which("node"), "node not available for Explorer v7 Round 2 hardening")
+    def test_explorer_v7_round2_hardening_parity(self):
+        """TDD regression coverage for Round 2 review findings R2-C1, R2-M1, R2-M2."""
+        import base64
+        import copy
+        import artifact_bundle_diff as abd
+        import artifact_bundle_export as abe
+        import explorer_report_inspector as eri
+
+        # R2-M2: _compact_js must treat member-access keywords (obj.in / 2, obj.return / 2) as division, not regex!
+        member_src = (
+            "const a = obj.in / 2 + obj.return / 3 / 4;\n"
+            "const b = obj . in / 2 + obj.of / 5;\n"
+            "const c = obj.in / 2; /* keep division before comment */ const d = obj.return / 2;\n"
+        )
+        comp = eri._compact_js(member_src)
+        self.assertIn("obj.in/2+obj.return/3/4", comp)
+        self.assertIn("obj.in/2+obj.of/5", comp)
+        self.assertNotIn("keep division", comp)
+        self.assertIn("const d=obj.return/2;", comp)
+        node_chk = subprocess.run(["node", "--check"], input=comp, text=True, capture_output=True)
+        self.assertEqual(node_chk.returncode, 0, node_chk.stderr)
+
+        # R2-C1 & R2-M1: Python-vs-JS parity on float/negative bundle.files[].bytes and strict-audit job_count_delta=0.0
+        html = INDEX_HTML.read_text(encoding="utf-8")
+        engine_js = _extract_audit_engine_js(html)
+        to_bytes = lambda obj: (json.dumps(obj, indent=2, sort_keys=True) + "\n").encode("utf-8")
+        check_keys = (
+            "strict_json",
+            "schema_and_fail_closed",
+            "hygiene_and_privacy",
+            "internal_conservation",
+            "lineage_consistency",
+        )
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td).resolve()
+            dir_a = tmp / "r2_a"
+            dir_b = tmp / "r2_b"
+            h_main = ROOT / "handoffs.json"
+            h_dep = ROOT / "handoffs-with-dependencies.json"
+            raw_main = h_main.read_bytes()
+            sha_main = hashlib.sha256(raw_main).hexdigest()
+            raw_dep = h_dep.read_bytes()
+            sha_dep = hashlib.sha256(raw_dep).hexdigest()
+
+            rcpt_a = abe.export_bundle(
+                handoffs_path=h_main,
+                out_dir=dir_a,
+                as_of=55,
+                compare_from=46,
+                shifts=[("shift-01", 55, 75)],
+                triage_policy="root_cause_first",
+                envelope_shift_starts=[55],
+                envelope_shift_durations=[20, 30],
+                envelope_review_minutes=[10],
+                envelope_sla_max_wait=20,
+                include_handoffs=True,
+            )
+            rcpt_b = abe.export_bundle(
+                handoffs_path=h_dep,
+                out_dir=dir_b,
+                baseline_path=h_main,
+                as_of=55,
+                compare_from=46,
+                shifts=[("shift-01", 55, 75)],
+                triage_policy="root_cause_first",
+                envelope_shift_starts=[55],
+                envelope_shift_durations=[20, 30],
+                envelope_review_minutes=[10],
+                envelope_sla_max_wait=20,
+                decision_job_id="bw-016-restoration-photos",
+                decision="acknowledged_in_simulation",
+                decision_as_of=55,
+                include_handoffs=True,
+            )
+            diff_aa = abd.diff_bundles(before_dir=dir_a, after_dir=dir_a, replay=True, check_generator_sha256=True)
+            self.assertTrue(diff_aa["valid"], diff_aa["errors"])
+            diff_ab = abd.diff_bundles(before_dir=dir_a, after_dir=dir_b, replay=True, check_generator_sha256=True)
+            self.assertTrue(diff_ab["valid"], diff_ab["errors"])
+
+            b_reports = [(p.name, p.read_bytes()) for p in sorted(dir_b.iterdir()) if p.name.startswith("0")]
+            h_b = [
+                {"name": h_dep.name, "bytes": len(raw_dep), "sha256": sha_dep},
+                {"name": h_main.name, "bytes": len(raw_main), "sha256": sha_main},
+            ]
+            rep_idx = next(i for i, f in enumerate(rcpt_b["bundle"]["files"]) if f["role"] == "report")
+            hnd_idx = next(i for i, f in enumerate(rcpt_b["bundle"]["files"]) if f["role"] == "handoffs")
+
+            cases: list[tuple[str, list[tuple[str, bytes]], dict, dict[str, str]]] = []
+
+            # R2-C1 across all 3 co-drop loops (fractional float, integer-valued float, negative int)
+            for tag, mutate in (
+                ("frac_float", lambda v: v + 0.5),
+                ("int_float", lambda v: float(v)),
+                ("neg_int", lambda _v: -1),
+            ):
+                # 1) Export-report co-drop
+                c = copy.deepcopy(rcpt_b)
+                c["bundle"]["files"][rep_idx]["bytes"] = mutate(c["bundle"]["files"][rep_idx]["bytes"])
+                cases.append((
+                    f"r2_c1_report_codrop_{tag}",
+                    [("exp.json", to_bytes(c))] + b_reports,
+                    {"handoffFiles": h_b},
+                    {"schema_and_fail_closed": "fail", "lineage_consistency": "fail"},
+                ))
+                # 2) Export-handoff co-drop
+                c = copy.deepcopy(rcpt_b)
+                c["bundle"]["files"][hnd_idx]["bytes"] = mutate(c["bundle"]["files"][hnd_idx]["bytes"])
+                cases.append((
+                    f"r2_c1_handoff_codrop_{tag}",
+                    [("exp.json", to_bytes(c))],
+                    {"handoffFiles": h_b},
+                    {"schema_and_fail_closed": "fail", "lineage_consistency": "fail"},
+                ))
+                # 3) Diff-vs-export co-drop
+                c = copy.deepcopy(rcpt_b)
+                c["bundle"]["files"][rep_idx]["bytes"] = mutate(c["bundle"]["files"][rep_idx]["bytes"])
+                cases.append((
+                    f"r2_c1_diff_export_codrop_{tag}",
+                    [("diff.json", to_bytes(diff_ab)), ("exp.json", to_bytes(c))],
+                    {},
+                    {"schema_and_fail_closed": "fail", "lineage_consistency": "fail"},
+                ))
+
+            # R2-M1: strict-audit/1 job_count_delta = 0.0 (and 0.5) on identical diff
+            for tag, val in (("zero_float", 0.0), ("frac_float", 0.5)):
+                c = copy.deepcopy(diff_aa)
+                c["diff"]["schemas"][eri.SCHEMA_STRICT_AUDIT]["scenarios"][0]["job_count_delta"] = val
+                cases.append((
+                    f"r2_m1_strict_audit_job_count_delta_{tag}",
+                    [("diff.json", to_bytes(c))],
+                    {},
+                    {"schema_and_fail_closed": "fail", "internal_conservation": "fail"},
+                ))
+
+            py_results: dict[str, dict] = {}
+            batch: list[dict] = []
+            for lbl, items, opts, exp_checks in cases:
+                py_res = eri.verify_v7_bundle_bytes(
+                    items,
+                    handoff_files=opts.get("handoffFiles"),
+                    handoffs_sha256=opts.get("handoffsSha256"),
+                    handoffs_bytes=opts.get("handoffsBytes"),
+                )
+                self.assertFalse(py_res["valid"], f"Python unexpectedly accepted {lbl}")
+                for ck, want in exp_checks.items():
+                    self.assertEqual(py_res["checks"][ck], want, f"Python {lbl} {ck}: {py_res['checks']}")
+                if lbl.startswith("r2_c1_diff_export_codrop_"):
+                    self.assertIsNone(py_res["lineage"].get("diff_matched_side"), lbl)
+                py_results[lbl] = py_res
+                batch.append({
+                    "label": lbl,
+                    "items": [{"name": n, "b64": base64.b64encode(b).decode("ascii")} for n, b in items],
+                    "options": opts,
+                })
+
+            js_results = self._run_node_verify_bundles(engine_js, batch)
+            for js_res in js_results:
+                lbl = js_res["label"]
+                py_res = py_results[lbl]
+                with self.subTest(round2=lbl):
+                    self.assertFalse(js_res["valid"], f"JS unexpectedly accepted {lbl}")
+                    self.assertEqual(js_res["valid"], py_res["valid"], lbl)
+                    self.assertEqual(js_res["unsafe_io"], py_res["unsafe_io"], lbl)
+                    if lbl.startswith("r2_c1_diff_export_codrop_"):
+                        self.assertIsNone(js_res["lineage"].get("diff_matched_side"), lbl)
+                    for ck in check_keys:
+                        self.assertEqual(
+                            js_res["checks"][ck],
+                            py_res["checks"][ck],
+                            f"{lbl} check {ck}: js={js_res['checks'][ck]} py={py_res['checks'][ck]} js_errs={js_res['errors']} py_errs={py_res['errors']}",
+                        )
+
 
 if __name__ == "__main__":
     unittest.main()
