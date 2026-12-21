@@ -916,6 +916,106 @@ never flies hardware, never establishes survey control, never approves sites or
 staffing schedules, never auto-clears unconfirmed or overdue jobs, and never
 resolves any `BG-001..015` gate; owner review remains pending.
 
+## Update 2026-12-21 (Wave 13): Offline Audit Explorer v7 export-receipt & bundle-diff inspector (`explorer_report_inspector.py`)
+
+On wave branch `agy/explorer-v7-export-diff-inspector-001` (stacked on
+`agy/artifact-bundle-diff-001` `0a9da38`; `origin/main` untouched), agent-run
+offline checks established only that upgrading Offline Audit Explorer Section 10
+(`#inspector`) to **v7** reproduces deterministically across Python
+`3.9`–`3.13`, Node `v24.18.1`, and offline Chromium `1247` without mutating any
+of the **83 frozen files** (82 immutable files plus `strict_inputs.py`), **65/65
+JSON files**, `artifact_bundle_verify.py`, `artifact_bundle_export.py`,
+`artifact_bundle_diff.py`, `repo_integrity_audit.py`, `queue_lifecycle.py`,
+`review_triage.py`, `staffing_envelope.py`, `safe_outputs.py`,
+`cli_hygiene.py`, `.github/workflows/tests.yml`,
+`tests/test_artifact_bundle_export.py`, or `tests/test_artifact_bundle_diff.py`:
+
+- **Explorer v7 (`explorer_report_inspector.py` + `build_explorer.py` -> `docs/index.html`):**
+  - Extends Section 10 (`#inspector`) from 8 to all **10 offline synthetic
+    schemas** (`synthetic-aerial-handoffs/1`, all 7 analytical report schemas,
+    `synthetic-aerial-artifact-bundle-export/1`, and
+    `synthetic-aerial-artifact-bundle-diff/1`) while keeping
+    `REPORT_ANALYTICAL_SCHEMAS` (7 analytical schemas) distinct from
+    `REPORT_SUPPORTED_SCHEMAS` (9 report/export/diff schemas) and preserving
+    100% identical v6 return shape and behavior when neither an export receipt
+    nor a diff report is loaded.
+  - Adds a pure-stdlib Python v7 reference oracle
+    (`explorer_report_inspector.verify_v7_bundle_bytes()`, importing only stdlib
+    + `cli_hygiene` + `strict_inputs`, zero circular imports) mirrored by
+    compact JS validators (`_rValBundleExport`, `_rChkDiffSchema`,
+    `_rValBundleDiff`) inside `// BEGIN_AUDIT_ENGINE` .. `// END_AUDIT_ENGINE`
+    (with deterministic JS comment/whitespace compaction keeping `engine_js` at
+    `120,742` bytes and `docs/index.html` at `570,253` bytes,
+    `sha256=4b94cd9187dee4b8ec8615d7e4d4a8628ebd6fce1a4ed4ce9ca62e5530810c5e`,
+    strict `default-src 'none'` CSP, zero `innerHTML`, zero external URLs, zero
+    host-path leaks, all 36 Section 10 DOM IDs and 8 fail-closed badges
+    preserved).
+  - Enforces 100% float-free strict validation across all 19 keys of
+    `bundle-export/1` (including `receipt_excluded_from_out_dir === true`, exact
+    `bundle.files` schema/count/byte conservation, `shares_primary_bytes`
+    deduplication, `options` pairings, and 10-check `self_verification` +
+    7-key lineage consistency) and all 25 keys of `bundle-diff/1` (including
+    fail-closed rejection on `valid !== true || unsafe_io !== false || diff === null`,
+    5 pre-verification checks, `bundles.{before,after}`, `summary`, 7-schema
+    `schema_inventory`, `handoffs_lineage_diff`, sorted `generator_drift`,
+    sorted `regressions`/`improvements` conservation, `identical` formula, and
+    per-schema `diff.schemas` conservation).
+  - Adds cross-file co-drop verification: export receipt + co-dropped bundle
+    files verify every manifested report (`name`, `bytes`, `sha256`, `schema`)
+    and handoff copy (`name`, `bytes`, `sha256`) with zero unmanifested reports;
+    bundle diff + co-dropped reports/export-receipts/handoffs enforce strict
+    `before`/`after` side intersection (failing closed on unmatched or mixed
+    `before`+`after` drops and surfacing `diff_matched_side: "before" | "after" | "both"`).
+  - Adds strictly DOM-only renderers (zero `innerHTML`, `Object.getPrototypeOf === Object.prototype`
+    cell safety) for export receipts (KPI grid, inputs/generator KV, 10-check
+    `self_verification` badges, SHA-256 `bundle.files` manifest with
+    `Co-Dropped Match` badges, options summary, CLI verify hint) and bundle
+    diffs (`IDENTICAL`/`CHANGED`/`DIFF FAILED` status, KPI grid, 5 pre-verify
+    check badges, `before`/`after` summaries, handoffs lineage diff, 7-schema
+    inventory, generator drift, bookkeeping regressions & improvements ledgers,
+    per-schema metric delta summary, and CLI diff hint).
+- **Test & browser verification across Python `3.9.18`, `3.11.18`, `3.12.16`,
+  and `3.13.18`, Node `v24.18.1`, and offline Chromium `1247`:**
+  - Expanded `test_explorer.py` (`29/29` tests) with 6 Node.js Python-vs-JS v7
+    oracle parity and hardening suites (export receipt valid & co-drop parity,
+    bundle diff valid & co-drop parity, 48 adversarial export/diff/co-drop
+    cases, 15 Round 1 hardening parity cases, 11 Round 2 float/negative
+    co-drop & strict-audit float-delta parity cases, and 16 Round 3 unvalidated
+    inventory-byte / `BigInt` co-drop parity cases plus `_compact_js` unit
+    tests) while passing all existing v4/v5/v6 tests and unmodified
+    `tests/test_artifact_bundle_export.py` (`15/15`, including Explorer drop-in
+    compatibility) and `tests/test_artifact_bundle_diff.py` (`8/8`) (`52/52`
+    combined under Node `v24.18.1`).
+  - Verified offline Chromium `1247` on `docs/index.html`: (1) co-dropped export
+    receipt + 8-file bundle (`VALID`, `5/5` checks `PASS`, `8/8` `EXACT MATCH`
+    manifest badges), (2) real `bundle-diff/1` report with `5` regressions &
+    `2` improvements (`VALID`, `CHANGED` badge, all 7 diff headings, signed
+    deltas & ledger tables rendered), (3) co-dropped `bundle-diff/1` + `after`
+    bundle (`VALID`, `matched bundle-diff/1 side: after`), (4) failed
+    `bundle-diff/1` (`REJECTED`, `DIFF FAILED`, diagnostic errors table) and
+    crafted malformed `bundle-export/1` receipts (`name: {}` and host-path
+    names -> `REJECTED` with zero throws and redacted CLI hints), and (5)
+    `Clear Local Data` -> `IDLE`, with `0 px` horizontal overflow across
+    `1280x900` & `390x844` in light & dark themes and `0`
+    console/page/non-`file://` errors.
+  - Passed `py_compile`, `build_explorer.py --check`,
+    `artifact_bundle_verify.py check`, `artifact_bundle_export.py check`,
+    `artifact_bundle_diff.py check`, and `repo_integrity_audit.py check`
+    (`immutable=82/82 | frozen=83/83 | jsons=65/65 | py39_ast=70 files (0
+    violations) | hygiene=0 violations | cli_gates=17/17`) across all 4 Python
+    interpreters, plus the `52/52` Node-enabled explorer/export/diff suite
+    (`test_explorer`, `test_artifact_bundle_export`, `test_artifact_bundle_diff`)
+    and **586/586 unit tests** (`unittest discover -q` on Python `3.12.16`).
+
+This remains synthetic offline bookkeeping. The frontier below is unchanged:
+Explorer v7 Section 10 performs strictly read-only structural, hygiene,
+conservation, and SHA-256 lineage verification on synthetic JSON files only (no
+analytical solver is ported to JavaScript, and cryptographic `--replay` remains
+in the Python CLI); it never flies hardware, never establishes survey control,
+never approves sites or staffing schedules, never auto-clears unconfirmed or
+overdue jobs, and never resolves any `BG-001..015` gate; owner review remains
+pending.
+
 ## Frontier / not established
 
 - **Flight, hardware, and physical operations:** No aircraft, drone, free-flyer, battery pack, ground control station, or robot is controlled, built, flown, or physically validated (`controls_flight: false`, `controls_robot: false`, `physical_flight_ready: false`, `physical_operation_authorized: false`).
