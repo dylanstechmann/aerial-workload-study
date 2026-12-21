@@ -119,7 +119,7 @@ emits a 100% float-free, canonical, host-path-redacted
     duplicate analytical schema kinds inside one directory.
   - Reads every `.json` strictly via frozen `strict_inputs.load_strict_json()`
     and auto-binds co-located raw `synthetic-aerial-handoffs/1` files by SHA-256
-    to `primary`, `baseline`, and `candidate` roles (matching Explorer v6
+    to `primary`, `baseline`, and `candidate` roles (matching Explorer v7
     Section 10 and `artifact_bundle_export.py`, including identical
     baseline==candidate deduplication; failing closed on duplicate or ambiguous
     raw handoffs), while supporting explicit `--before-handoffs` /
@@ -132,6 +132,18 @@ emits a 100% float-free, canonical, host-path-redacted
   `unsafe_io: true` -> exits `2` (`diff: null`); if either reports
   `valid: false` -> exits `1` (`checks.both_bundles_verified: "fail"`,
   `diff: null`, zero misleading deltas emitted).
+- **Offline Explorer v7 Section 10 inspection (`docs/index.html`):** Any
+  `synthetic-aerial-artifact-bundle-diff/1` report produced by `--out` drops
+  directly into Offline Audit Explorer v7 Section 10 (`#inspector`) — standalone
+  or co-dropped with one verified bundle side (`before` or `after`, validated via
+  strict side-intersection so unmatched or mixed `before`+`after` drops fail
+  closed) — verifying 100% float-free structure, fail-closed flags, internal
+  conservation, and `summary` / `schema_inventory` / `handoffs_lineage_diff` /
+  `generator_drift` / `regressions` / `improvements` / `diff.schemas` consistency
+  read-only and rendering KPI cards, 5 pre-verification check badges, bundle
+  summaries, lineage & 7-schema inventory tables, generator drift, bookkeeping
+  regressions/improvements ledgers, and per-schema metric delta summaries (while
+  directing `--replay` diffing to the Python CLI).
 - **Float-free, bounded, host-path-redacted outputs:** Both
   `synthetic-aerial-artifact-bundle-diff/1` (`MAX_DIFF_OUTPUT_BYTES = 2 MiB`,
   configurable up to `8 MiB`) and
