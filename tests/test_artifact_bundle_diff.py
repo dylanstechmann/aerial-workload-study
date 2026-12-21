@@ -1324,29 +1324,117 @@ class ArtifactBundleDiffTests(unittest.TestCase):
                     sym_parent / "sym" / ".." / "clean",
                     sym_parent / "sym2" / "..",
                 ):
-                    with self.subTest(r2_sym_dotdot=str(sym_bundle)):
-                        target_in_clean = clean / "diff.json"
-                        err_buf2: list[str] = []
-                        with mock.patch(
-                            "artifact_bundle_diff.diff_bundles",
-                            side_effect=AssertionError(
-                                "must reject --out inside symlink+dotdot bundle dir before diff"
-                            ),
-                        ), mock.patch("sys.stderr.write", side_effect=err_buf2.append):
-                            rc_r2 = abd.main(
-                                [
-                                    "diff",
-                                    "--before-dir",
-                                    str(sym_bundle),
-                                    "--after-dir",
-                                    str(other),
-                                    "--out",
-                                    str(target_in_clean),
-                                ]
-                            )
-                        self.assertEqual(rc_r2, 2)
-                        self.assertIn("REPORT_WRITE_FAILED", "".join(err_buf2))
-                        self.assertFalse(target_in_clean.exists())
+                    for side_flag in ("--before-dir", "--after-dir"):
+                        with self.subTest(r2_sym_dotdot=str(sym_bundle), side_flag=side_flag):
+                            target_in_clean = clean / "diff.json"
+                            err_buf2: list[str] = []
+                            before_arg = str(sym_bundle) if side_flag == "--before-dir" else str(other)
+                            after_arg = str(sym_bundle) if side_flag == "--after-dir" else str(other)
+                            with mock.patch(
+                                "artifact_bundle_diff.diff_bundles",
+                                side_effect=AssertionError(
+                                    "must reject --out inside symlink+dotdot bundle dir before diff"
+                                ),
+                            ), mock.patch("sys.stderr.write", side_effect=err_buf2.append):
+                                rc_r2 = abd.main(
+                                    [
+                                        "diff",
+                                        "--before-dir",
+                                        before_arg,
+                                        "--after-dir",
+                                        after_arg,
+                                        "--out",
+                                        str(target_in_clean),
+                                    ]
+                                )
+                            self.assertEqual(rc_r2, 2)
+                            self.assertIn("REPORT_WRITE_FAILED", "".join(err_buf2))
+                            self.assertFalse(target_in_clean.exists())
+
+                # Round 3 Important #1 + Minor #1: cyclic symlinks raise RuntimeError in
+                # Path.resolve() on Python 3.9-3.12 and must never crash or leak host paths;
+                # partial-error candidate collection must preserve surviving candidates.
+                with self.subTest(case="r3-cyclic-symlink-and-partial-error-preservation"):
+                    loop = tmp / "loop"
+                    os.symlink(loop, loop)
+                    out_loop = tmp / "out-loop.json"
+                    out_buf_l = io.StringIO()
+                    err_buf_l = io.StringIO()
+                    with contextlib.redirect_stdout(out_buf_l), contextlib.redirect_stderr(err_buf_l):
+                        rc_loop = abd.main(
+                            [
+                                "diff",
+                                "--before-dir",
+                                str(loop),
+                                "--after-dir",
+                                str(clean),
+                                "--out",
+                                str(out_loop),
+                                "--json",
+                            ]
+                        )
+                    self.assertEqual(rc_loop, 2)
+                    self.assertIsNone(cli_hygiene.find_host_path_leak(out_buf_l.getvalue()))
+                    self.assertIsNone(cli_hygiene.find_host_path_leak(err_buf_l.getvalue()))
+                    rep_loop = json.loads(out_buf_l.getvalue())
+                    self.assertIs(rep_loop["valid"], False)
+                    self.assertIs(rep_loop["unsafe_io"], True)
+                    self.assertIsNone(rep_loop["diff"])
+
+                    target_loop_clean = clean / "diff.json"
+                    err_buf_lc = io.StringIO()
+                    with contextlib.redirect_stderr(err_buf_lc):
+                        rc_lc = abd.main(
+                            [
+                                "diff",
+                                "--before-dir",
+                                str(tmp / "loop" / ".." / "clean"),
+                                "--after-dir",
+                                str(other),
+                                "--out",
+                                str(target_loop_clean),
+                            ]
+                        )
+                    self.assertEqual(rc_lc, 2)
+                    self.assertIn("REPORT_WRITE_FAILED", err_buf_lc.getvalue())
+                    self.assertFalse(target_loop_clean.exists())
+
+                    # Mock Path.resolve raising RuntimeError (exercises Python 3.9-3.12 branch on 3.13+).
+                    with mock.patch.object(
+                        Path, "resolve", side_effect=RuntimeError("Symlink loop")
+                    ):
+                        cands = abd._collect_lexical_and_resolved_paths(str(clean))
+                        self.assertEqual(cands, [Path(os.path.abspath(str(clean)))])
+                        self.assertTrue(abd._same_existing_dir(clean, clean))
+                        self.assertFalse(abd._same_existing_dir(clean, other))
+
+                    # Partial-error 1: os.path.abspath fails -> Path.resolve() candidate still retained.
+                    expected_res = clean.resolve()
+                    with mock.patch(
+                        "artifact_bundle_diff.os.path.abspath",
+                        side_effect=OSError("deleted cwd"),
+                    ), mock.patch.object(Path, "resolve", return_value=expected_res):
+                        cands_res = abd._collect_lexical_and_resolved_paths(str(clean))
+                    self.assertEqual(cands_res, [expected_res])
+
+                    # Partial-error 2: lex_path.resolve() fails -> lex_path & raw Path.resolve() retained.
+                    call_idx = {"n": 0}
+
+                    def _first_resolve_fails(self_p):
+                        call_idx["n"] += 1
+                        if call_idx["n"] == 1:
+                            raise RuntimeError("Symlink loop")
+                        return expected_res
+
+                    with mock.patch.object(Path, "resolve", _first_resolve_fails):
+                        cands_partial = abd._collect_lexical_and_resolved_paths(
+                            str(sym_parent / "sym" / ".." / "clean")
+                        )
+                    self.assertIn(
+                        Path(os.path.abspath(str(sym_parent / "sym" / ".." / "clean"))),
+                        cands_partial,
+                    )
+                    self.assertIn(expected_res, cands_partial)
 
             # Important #3: bundles[side].unsafe_io and verified accuracy on malformed JSON & TOCTOU.
             with self.subTest(case="important3-bundle-meta-malformed-and-toctou"):

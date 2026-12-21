@@ -3117,11 +3117,11 @@ def _same_existing_dir(left: Path, right: Path) -> bool:
     try:
         if left.resolve() == right.resolve():
             return True
-    except OSError:
+    except (OSError, ValueError, RuntimeError):
         pass
     try:
         return os.path.samestat(os.lstat(left), os.lstat(right))
-    except OSError:
+    except (OSError, ValueError):
         return False
 
 
@@ -3136,13 +3136,13 @@ def _collect_lexical_and_resolved_paths(raw_path: str) -> list[Path]:
         candidates.append(lex_path)
         try:
             lex_res: Path | None = lex_path.resolve()
-        except (OSError, ValueError):
+        except (OSError, ValueError, RuntimeError):
             lex_res = None
         if lex_res is not None and lex_res not in candidates:
             candidates.append(lex_res)
     try:
         raw_res: Path | None = Path(raw_path).resolve()
-    except (OSError, ValueError):
+    except (OSError, ValueError, RuntimeError):
         raw_res = None
     if raw_res is not None and raw_res not in candidates:
         candidates.append(raw_res)
