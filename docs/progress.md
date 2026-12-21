@@ -1,5 +1,20 @@
 # Progress log
 
+## 2026-12-21 — offline multi-bundle campaign & series trend auditor (`agy/artifact-bundle-series-001`, Wave 14)
+
+### Plan
+
+1. Create Wave 14 branch `agy/artifact-bundle-series-001` stacked on `agy/explorer-v7-export-diff-inspector-001` (`b43ff32`), keeping `origin/main` untouched and preserving all 83 frozen files, all 65/65 JSON files, `docs/index.html`, `build_explorer.py`, `explorer_report_inspector.py`, `artifact_bundle_verify.py`, `artifact_bundle_export.py`, `artifact_bundle_diff.py`, `queue_lifecycle.py`, `review_triage.py`, `staffing_envelope.py`, `safe_outputs.py`, `cli_hygiene.py`, `tests/test_artifact_bundle_export.py`, and `tests/test_artifact_bundle_diff.py` byte-identically.
+2. Add pure-stdlib Python 3.9–3.13 `artifact_bundle_series.py` (`analyze` and `check` subcommands, `synthetic-aerial-artifact-bundle-series/1`, `synthetic-aerial-artifact-bundle-series-check/1`, 100% float-free JSON) completing the offline provenance stack (`export` -> `verify` -> `inspect` -> `diff` -> `series`) with once-per-bundle discovery & pre-verification (`O(N)` across `2..16` bundles), unmodified `artifact_bundle_diff` pairwise composition with 100% bit-exact parity, exact integer telescoping conservation, exact series-reversal antisymmetry, non-monotonic / Graham-oscillation detection, early multi-bundle `--out` non-overlap preflight, and `--fail-on-step-regression` / `--fail-on-net-regression` gates.
+3. Wire `("artifact-bundle-series", "artifact_bundle_series.py", ("check",))` as the 18th kebab-case CLI gate in `repo_integrity_audit.py` and `.github/workflows/tests.yml`; add comprehensive TDD tests in `tests/test_artifact_bundle_series.py`, update `tests/test_repo_integrity_audit.py` (`17 -> 18`), add `docs/artifact-bundle-series.md`, sync repository docs, and verify across Python `3.9`, `3.11`, `3.12`, and `3.13`.
+
+### Result
+
+- Added pure-stdlib `artifact_bundle_series.py`, `tests/test_artifact_bundle_series.py` (`9` test methods covering identical series, 4-bundle progression pairwise parity + telescoping + reversal antisymmetry, round-trip & Graham-oscillation non-monotonic detection, nullable frontier partial-presence & schema churn + reversal, `local-inspector-receipt/1` & generator drift, once-per-bundle `verify_bundle` `O(N)` spy + 16-bundle boundary, `--fail-on-step-regression` vs `--fail-on-net-regression` exit-code discrimination, adversarial fail-closed / cyclic-symlink / `--out` overlap / redaction / determinism suite, and `evaluate_check()` tamper & `unsafe_io` propagation), and `docs/artifact-bundle-series.md`.
+- Wired `("artifact-bundle-series", "artifact_bundle_series.py", ("check",))` as the **18th CLI gate** in `repo_integrity_audit.py` and `.github/workflows/tests.yml`, updated `tests/test_repo_integrity_audit.py` (`18/18` CLI gates), and synced `README.md`, `AGENTS.md`, `docs/repo-integrity-audit.md`, `docs/artifact-bundle-diff.md`, `docs/FRONTIER_VS_ESTABLISHED.md`, and `docs/progress.md`.
+- Verified `py_compile`, `build_explorer.py --check`, `artifact_bundle_series.py check` (`pins=7/7 | parity_telescoping_antisym=pass | non_monotonic_replay=pass | adversarial=4/4 | determinism_hygiene=pass`), and `repo_integrity_audit.py static-check` (`immutable=82/82 | frozen=83/83 | jsons=65/65 | py39_ast=72 files (0 violations) | hygiene=0 violations`) across Python `3.9.18`, `3.11.18`, `3.12.16`, and `3.13.18`, plus `repo_integrity_audit.py check` (`cli_gates=18/18`), targeted verbose suites (`tests/test_artifact_bundle_series.py` `9/9`, `tests/test_repo_integrity_audit.py` `10/10`), and **595/595 unit tests** (`unittest discover -q` on Python `3.12.16`). All 83 frozen files, 65/65 JSONs, `docs/index.html`, and all untouched engines and tests remained byte-identical.
+- Agent-run; owner review pending. No authorization is claimed.
+
 ## 2026-12-21 — Offline Audit Explorer v7 export-receipt & bundle-diff inspector (`agy/explorer-v7-export-diff-inspector-001`, Wave 13)
 
 ### Plan

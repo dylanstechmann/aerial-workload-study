@@ -1016,6 +1016,90 @@ never approves sites or staffing schedules, never auto-clears unconfirmed or
 overdue jobs, and never resolves any `BG-001..015` gate; owner review remains
 pending.
 
+## Update 2026-12-21 (Wave 14): offline multi-bundle campaign & series trend auditor (`artifact_bundle_series.py`)
+
+On wave branch `agy/artifact-bundle-series-001` (stacked on
+`agy/explorer-v7-export-diff-inspector-001` `b43ff32`; `origin/main` untouched),
+agent-run offline checks established only that once-per-bundle discovery and
+verification (`O(N)`), 100% float-free multi-bundle pairwise diff composition,
+exact integer telescoping conservation, series-reversal antisymmetry, and
+non-monotonic / Graham-oscillation detection reproduce deterministically across
+Python `3.9`–`3.13` without mutating any of the **83 frozen files** (82
+immutable files plus `strict_inputs.py`), **65/65 JSON files**,
+`docs/index.html`, `build_explorer.py`, `explorer_report_inspector.py`,
+`artifact_bundle_verify.py`, `artifact_bundle_export.py`,
+`artifact_bundle_diff.py`, `queue_lifecycle.py`, `review_triage.py`,
+`staffing_envelope.py`, `safe_outputs.py`, `cli_hygiene.py`,
+`tests/test_artifact_bundle_export.py`, or `tests/test_artifact_bundle_diff.py`:
+
+- **Additive pure-stdlib `artifact_bundle_series.py` (`docs/artifact-bundle-series.md`):**
+  - Completes the offline provenance stack (`export` -> `verify` -> `inspect` ->
+    `diff` -> `series`) with `synthetic-aerial-artifact-bundle-series/1` and
+    `synthetic-aerial-artifact-bundle-series-check/1` schemas, all 9
+    `cli_hygiene.FAIL_CLOSED_FLAGS`, `authorizes: []`, and
+    `bg_gates_status: "BG-001..015 UNRESOLVED"`.
+  - Discovers and pre-verifies `2..16` ordered bundles (`--bundle LABEL=DIR`
+    with unique labels matching `^[A-Za-z0-9._-]{1,48}$` excluding `.`/`..`, or
+    positional `DIR ...` auto-labeled `b00`, `b01`, ...; mixing fails closed
+    with exit `2`) strictly once per bundle (`O(N)`) via unmodified
+    `artifact_bundle_diff._discover_bundle_dir()`,
+    `artifact_bundle_verify.verify_bundle()`, and
+    `artifact_bundle_diff._check_verify_toctou()`, forwarding `--replay`,
+    `--check-generator-sha256`, and `--repo-root`.
+  - Preflights `--out` early (`safe_outputs.preflight_exclusive_target()` plus
+    strict non-overlap verification against ALL `N` input bundle dirs — lexical,
+    resolved, POSIX symlink-first, casefold, `os.path.samestat`, and Python
+    3.9–3.12 cyclic-symlink `Path.resolve()` `RuntimeError` safe — before
+    reading any inputs; `safe_outputs.preflight_atomic_target()` for `check`).
+  - Composes unmodified `artifact_bundle_diff` per-schema diff engines across
+    all `N - 1` adjacent transitions (`B_i -> B_{i+1}`) and the net transition
+    (`B_0 -> B_{N-1}`) with 100% bit-exact parity vs
+    `artifact_bundle_diff.diff_bundles()` on `summary`, `identical`,
+    `regressions`, `improvements`, `handoffs_lineage_diff`, `schema_inventory`,
+    and `generator_drift`.
+  - Extracts and classifies every integer and frontier-integer ledger metric
+    across the 4 ledger-scored schemas (`queue-lifecycle/1`, `review-triage/1`,
+    `staffing-envelope/1`, `local-inspector-receipt/1`), certifying exact
+    integer **Telescoping Conservation** (full-series and every maximal
+    contiguous defined sub-span; fail-closed `RuntimeError` on mismatch), exact
+    **Series-Reversal Antisymmetry**, explicit **non-monotonic /
+    Graham-oscillation** churn surfacing (including `round_trip_zero_net: true`
+    where intermediate regressions recover to `net_delta == 0`), and separate
+    `--fail-on-step-regression` / `--fail-on-net-regression` exit-1 CI gates.
+  - Wired `("artifact-bundle-series", "artifact_bundle_series.py", ("check",))`
+    as the **18th kebab-case CLI gate** in `repo_integrity_audit.py` and
+    `.github/workflows/tests.yml`.
+- **Test & verification across Python `3.9.18`, `3.11.18`, `3.12.16`, and `3.13.18`:**
+  - Added `tests/test_artifact_bundle_series.py` (`9` test methods covering
+    identical 3-bundle series, 4-bundle progression with bit-exact pairwise
+    parity + telescoping + reversal antisymmetry, round-trip & Graham-oscillation
+    non-monotonic detection, nullable/frontier partial-presence & schema churn +
+    reversal, `local-inspector-receipt/1` & generator drift, `verify_bundle`
+    once-per-bundle `O(N)` spy + `MAX_SERIES_BUNDLES = 16` boundary,
+    `--fail-on-step-regression` vs `--fail-on-net-regression` exit-code
+    discrimination, cyclic symlinks / `--out` overlap / adversarial fail-closed
+    suite / host-path redaction / determinism, and `evaluate_check()` tamper &
+    `unsafe_io` propagation); updated `tests/test_repo_integrity_audit.py`
+    (`17 -> 18` CLI gates).
+  - Passed `py_compile`, `build_explorer.py --check`,
+    `artifact_bundle_series.py check` (`pins=7/7 |
+    parity_telescoping_antisym=pass | non_monotonic_replay=pass |
+    adversarial=4/4 | determinism_hygiene=pass`), and
+    `repo_integrity_audit.py static-check` (`immutable=82/82 | frozen=83/83 |
+    jsons=65/65 | py39_ast=72 files (0 violations) | hygiene=0 violations`)
+    across Python `3.9.18`, `3.11.18`, `3.12.16`, and `3.13.18`, plus
+    `repo_integrity_audit.py check` (`cli_gates=18/18`), targeted verbose suites
+    (`tests/test_artifact_bundle_series.py` `9/9`,
+    `tests/test_repo_integrity_audit.py` `10/10`), and **595/595 unit tests**
+    (`unittest discover -q` on Python `3.12.16`).
+
+This remains synthetic offline bookkeeping. The frontier below is unchanged:
+`artifact_bundle_series.py` verifies and tracks deterministic arithmetic across
+declared synthetic JSON bundles only; it never flies hardware, never establishes
+survey control, never approves sites or staffing schedules, never auto-clears
+unconfirmed or overdue jobs, and never resolves any `BG-001..015` gate; owner
+review remains pending.
+
 ## Frontier / not established
 
 - **Flight, hardware, and physical operations:** No aircraft, drone, free-flyer, battery pack, ground control station, or robot is controlled, built, flown, or physically validated (`controls_flight: false`, `controls_robot: false`, `physical_flight_ready: false`, `physical_operation_authorized: false`).
