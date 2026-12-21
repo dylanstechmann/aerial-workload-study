@@ -1312,6 +1312,42 @@ class ArtifactBundleDiffTests(unittest.TestCase):
                 self.assertEqual(rc_sib, 0)
                 self.assertTrue(sibling_out.is_file())
 
+                # Round 2 Important #1: symlink + '..' traversal on --before-dir / --after-dir
+                # must NOT bypass --out overlap detection via lexical abspath collapse.
+                sym_parent = tmp / "sym-parent-r2"
+                sym_parent.mkdir()
+                dummy = tmp / "dummy-r2"
+                dummy.mkdir()
+                os.symlink(dummy, sym_parent / "sym")
+                os.symlink(clean / "nonexistent_sub", sym_parent / "sym2")
+                for sym_bundle in (
+                    sym_parent / "sym" / ".." / "clean",
+                    sym_parent / "sym2" / "..",
+                ):
+                    with self.subTest(r2_sym_dotdot=str(sym_bundle)):
+                        target_in_clean = clean / "diff.json"
+                        err_buf2: list[str] = []
+                        with mock.patch(
+                            "artifact_bundle_diff.diff_bundles",
+                            side_effect=AssertionError(
+                                "must reject --out inside symlink+dotdot bundle dir before diff"
+                            ),
+                        ), mock.patch("sys.stderr.write", side_effect=err_buf2.append):
+                            rc_r2 = abd.main(
+                                [
+                                    "diff",
+                                    "--before-dir",
+                                    str(sym_bundle),
+                                    "--after-dir",
+                                    str(other),
+                                    "--out",
+                                    str(target_in_clean),
+                                ]
+                            )
+                        self.assertEqual(rc_r2, 2)
+                        self.assertIn("REPORT_WRITE_FAILED", "".join(err_buf2))
+                        self.assertFalse(target_in_clean.exists())
+
             # Important #3: bundles[side].unsafe_io and verified accuracy on malformed JSON & TOCTOU.
             with self.subTest(case="important3-bundle-meta-malformed-and-toctou"):
                 mal = tmp / "mal-meta"

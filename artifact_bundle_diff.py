@@ -3125,13 +3125,43 @@ def _same_existing_dir(left: Path, right: Path) -> bool:
         return False
 
 
+def _collect_lexical_and_resolved_paths(raw_path: str) -> list[Path]:
+    """Return unique lexical, lexical-resolved, and POSIX symlink-first resolved paths."""
+    candidates: list[Path] = []
+    try:
+        lex_path: Path | None = Path(os.path.abspath(raw_path))
+    except (OSError, ValueError):
+        lex_path = None
+    if lex_path is not None:
+        candidates.append(lex_path)
+        try:
+            lex_res: Path | None = lex_path.resolve()
+        except (OSError, ValueError):
+            lex_res = None
+        if lex_res is not None and lex_res not in candidates:
+            candidates.append(lex_res)
+    try:
+        raw_res: Path | None = Path(raw_path).resolve()
+    except (OSError, ValueError):
+        raw_res = None
+    if raw_res is not None and raw_res not in candidates:
+        candidates.append(raw_res)
+    return candidates
+
+
 def _validate_out_outside_bundle_dirs(
     coerced_out: Path,
     before_dir: Path | str,
     after_dir: Path | str,
 ) -> None:
     """Refuse --out paths that lie inside or overlap --before-dir or --after-dir."""
-    res_out = Path(os.path.abspath(os.fspath(coerced_out))).resolve()
+    out_candidates = _collect_lexical_and_resolved_paths(os.fspath(coerced_out))
+    if not out_candidates:
+        raise safe_outputs.SafeOutputError(
+            coerced_out,
+            "artifact bundle diff report --out path could not be resolved",
+            safe_outputs.KIND_INVALID_PATH,
+        )
     for side, raw_dir in (("before", before_dir), ("after", after_dir)):
         if not isinstance(raw_dir, (str, os.PathLike)):
             continue
@@ -3143,52 +3173,51 @@ def _validate_out_outside_bundle_dirs(
             continue
         norm = raw_s.replace("\\", "/") if os.sep == "\\" else raw_s
         stripped = norm.rstrip("/") or "/"
-        try:
-            lex_dir = Path(os.path.abspath(stripped))
-            res_dir = lex_dir.resolve()
-        except (OSError, ValueError):
+        candidates = _collect_lexical_and_resolved_paths(stripped)
+        if not candidates:
             continue
 
         overlap_msg = (
             f"artifact bundle diff report --out must lie strictly outside --{side}-dir "
             f"so read-only input bundles are never modified"
         )
-        candidates = (lex_dir, res_dir) if res_dir != lex_dir else (res_dir,)
         for cand_dir in candidates:
-            if (
-                _is_same_or_within(res_out, cand_dir)
-                or _is_same_or_within_casefold(res_out, cand_dir)
-                or _is_same_or_within(cand_dir, res_out)
-                or _is_same_or_within_casefold(cand_dir, res_out)
-            ):
-                raise safe_outputs.SafeOutputError(
-                    coerced_out, overlap_msg, safe_outputs.KIND_INVALID_PATH
-                )
-
             try:
                 dir_stat: os.stat_result | None = os.lstat(cand_dir)
             except OSError:
                 dir_stat = None
-            if dir_stat is not None:
-                for anc in (res_out, *res_out.parents):
-                    try:
-                        anc_stat = os.lstat(anc)
-                    except OSError:
-                        continue
-                    if os.path.samestat(dir_stat, anc_stat):
-                        raise safe_outputs.SafeOutputError(
-                            coerced_out, overlap_msg, safe_outputs.KIND_INVALID_PATH
-                        )
-
             dir_name_lower = cand_dir.name.lower()
-            if dir_name_lower:
-                for anc in (res_out, *res_out.parents):
-                    if anc.name and anc.name.lower() == dir_name_lower and _same_existing_dir(
-                        anc.parent, cand_dir.parent
-                    ):
-                        raise safe_outputs.SafeOutputError(
-                            coerced_out, overlap_msg, safe_outputs.KIND_INVALID_PATH
-                        )
+
+            for res_out in out_candidates:
+                if (
+                    _is_same_or_within(res_out, cand_dir)
+                    or _is_same_or_within_casefold(res_out, cand_dir)
+                    or _is_same_or_within(cand_dir, res_out)
+                    or _is_same_or_within_casefold(cand_dir, res_out)
+                ):
+                    raise safe_outputs.SafeOutputError(
+                        coerced_out, overlap_msg, safe_outputs.KIND_INVALID_PATH
+                    )
+
+                if dir_stat is not None:
+                    for anc in (res_out, *res_out.parents):
+                        try:
+                            anc_stat = os.lstat(anc)
+                        except OSError:
+                            continue
+                        if os.path.samestat(dir_stat, anc_stat):
+                            raise safe_outputs.SafeOutputError(
+                                coerced_out, overlap_msg, safe_outputs.KIND_INVALID_PATH
+                            )
+
+                if dir_name_lower:
+                    for anc in (res_out, *res_out.parents):
+                        if anc.name and anc.name.lower() == dir_name_lower and _same_existing_dir(
+                            anc.parent, cand_dir.parent
+                        ):
+                            raise safe_outputs.SafeOutputError(
+                                coerced_out, overlap_msg, safe_outputs.KIND_INVALID_PATH
+                            )
 
 
 def _cmd_diff(args: argparse.Namespace) -> int:
