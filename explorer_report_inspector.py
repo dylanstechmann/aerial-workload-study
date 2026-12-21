@@ -1176,7 +1176,7 @@ function verifyReportBundle(items, options) {
     else if (vRes.lineage.kind === "single") singles.push({ idx: idx, lbl: lbl, sha: vRes.lineage.sha256, bytes: vRes.lineage.bytes });
     else if (vRes.lineage.kind === "compare") compares.push({ idx: idx, lbl: lbl, bSha: vRes.lineage.baselineSha, bBytes: vRes.lineage.baselineBytes, cSha: vRes.lineage.candidateSha, cBytes: vRes.lineage.candidateBytes });
     else if (vRes.lineage.kind === "export") exportsList.push({ idx: idx, lbl: lbl, rec: rec, fm: fm, sha: vRes.lineage.sha256, bytes: vRes.lineage.bytes, bSha: vRes.lineage.baselineSha, bBytes: vRes.lineage.baselineBytes });
-    else diffsList.push({ idx: idx, lbl: lbl, rec: rec, hld: vRes.lineage.hld, inv: vRes.lineage.inv });
+    else diffsList.push({ idx: idx, lbl: lbl, rec: rec, fm: fm, hld: vRes.lineage.hld, inv: vRes.lineage.inv });
     parsedArts.push({ idx: idx, rec: rec, baseOk: hygOk && !vRes.schemaErrs.length && !vRes.consErrs.length && vRes.lineage !== null });
   }
 
@@ -1267,9 +1267,9 @@ function verifyReportBundle(items, options) {
     const df = diffsList[0];
     const poss = { before: true, after: true }; let checked = false;
     for (const ar of analyticalRecs) {
-      checked = true; const ie = df.inv[ar.schema];
-      const mB = Boolean(ie && ie.before_sha256 === ar.sha256 && ie.before_bytes === ar.bytes && ie.before_name === ar.name);
-      const mA = Boolean(ie && ie.after_sha256 === ar.sha256 && ie.after_bytes === ar.bytes && ie.after_name === ar.name);
+      checked = true; const ie = df.inv[ar.schema], ip = "/diff/schema_inventory/" + _ep(ar.schema);
+      const mB = Boolean(ie && ie.before_sha256 === ar.sha256 && _nn(ie.before_bytes, ip + "/before_bytes", df.fm) && _bi(ie.before_bytes) === _bi(ar.bytes) && ie.before_name === ar.name);
+      const mA = Boolean(ie && ie.after_sha256 === ar.sha256 && _nn(ie.after_bytes, ip + "/after_bytes", df.fm) && _bi(ie.after_bytes) === _bi(ar.bytes) && ie.after_name === ar.name);
       if (!mB) poss.before = false; if (!mA) poss.after = false;
       if (!mB && !mA) { badLin.add(ar.index); errs.push(df.lbl + ": unmatched " + ar.name); }
     }
@@ -1287,8 +1287,8 @@ function verifyReportBundle(items, options) {
       for (const sd of ["before", "after"]) {
         let ok = df.hld.primary[sd + "_sha256"] === ex.sha && df.hld.primary[sd + "_bytes"] === ex.bytes && (ex.bSha !== null ? (df.hld.baseline[sd + "_sha256"] === ex.bSha && df.hld.baseline[sd + "_bytes"] === ex.bBytes && df.hld.candidate[sd + "_sha256"] === ex.sha && df.hld.candidate[sd + "_bytes"] === ex.bytes) : (df.hld.baseline[sd + "_sha256"] === null && df.hld.candidate[sd + "_sha256"] === null));
         for (const sc of REPORT_ANALYTICAL_SCHEMAS) {
-          const ie = df.inv[sc], mf = byS.get(sc);
-          if (ie[sd + "_sha256"] === null) { if (mf) ok = false; } else if (!mf || mf.sha256 !== ie[sd + "_sha256"] || _bi(mf.bytes) !== _bi(ie[sd + "_bytes"]) || mf.name !== ie[sd + "_name"]) ok = false;
+          const ie = df.inv[sc], mf = byS.get(sc), bp = "/diff/schema_inventory/" + _ep(sc) + "/" + sd + "_bytes";
+          if (ie[sd + "_sha256"] === null) { if (mf) ok = false; } else if (!mf || mf.sha256 !== ie[sd + "_sha256"] || !_nn(ie[sd + "_bytes"], bp, df.fm) || _bi(mf.bytes) !== _bi(ie[sd + "_bytes"]) || mf.name !== ie[sd + "_name"]) ok = false;
         }
         if (!ok) poss[sd] = false;
       }
@@ -4427,8 +4427,8 @@ def verify_v7_bundle_bytes(
         for ar in analytical_recs:
             checked = True
             ie = df["inv"][ar["schema"]]
-            m_b = ie["before_sha256"] == ar["sha256"] and ie["before_bytes"] == ar["bytes"] and ie["before_name"] == ar["name"]
-            m_a = ie["after_sha256"] == ar["sha256"] and ie["after_bytes"] == ar["bytes"] and ie["after_name"] == ar["name"]
+            m_b = ie["before_sha256"] == ar["sha256"] and _py_is_nonneg(ie["before_bytes"]) and ie["before_bytes"] == ar["bytes"] and ie["before_name"] == ar["name"]
+            m_a = ie["after_sha256"] == ar["sha256"] and _py_is_nonneg(ie["after_bytes"]) and ie["after_bytes"] == ar["bytes"] and ie["after_name"] == ar["name"]
             if not m_b:
                 poss["before"] = False
             if not m_a:
@@ -4466,7 +4466,7 @@ def verify_v7_bundle_bytes(
                     if ie[f"{sd}_sha256"] is None:
                         if mf is not None:
                             ok = False
-                    elif mf is None or mf["sha256"] != ie[f"{sd}_sha256"] or mf["bytes"] != ie[f"{sd}_bytes"] or mf["name"] != ie[f"{sd}_name"]:
+                    elif mf is None or mf["sha256"] != ie[f"{sd}_sha256"] or not _py_is_nonneg(ie[f"{sd}_bytes"]) or mf["bytes"] != ie[f"{sd}_bytes"] or mf["name"] != ie[f"{sd}_name"]:
                         ok = False
                 if df["hld"]["primary"][f"{sd}_sha256"] != ex["sha"] or df["hld"]["primary"][f"{sd}_bytes"] != ex["bytes"]:
                     ok = False
