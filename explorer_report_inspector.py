@@ -1,17 +1,21 @@
 #!/usr/bin/env python3
-"""Additive Explorer v6 multi-kind offline report & bundle inspector fragments.
+"""Additive Explorer v7 multi-kind offline report, export-receipt & bundle-diff inspector.
 
 Pure Python standard library (Python 3.9-3.13 compatible). Supplies read-only
 browser verification JS (embedded inside ``BEGIN_AUDIT_ENGINE..END_AUDIT_ENGINE``),
-Section 10 bundle/report inspector CSS, HTML markup, and DOM-only UI JS imported
-by ``build_explorer.py`` to produce Offline Audit Explorer v6 at ``docs/index.html``.
+Section 10 bundle/report inspector CSS, HTML markup, DOM-only UI JS imported
+by ``build_explorer.py`` to produce Offline Audit Explorer v7 at ``docs/index.html``,
+plus a pure-stdlib Python v7 reference oracle (:func:`verify_v7_bundle_bytes`)
+using only stdlib + :mod:`cli_hygiene` + :mod:`strict_inputs` (zero circular imports).
 
 Design boundaries (hard):
 - Zero analytical solvers are ported to JavaScript (``AGENTS.md``). The browser
   performs strictly read-only strict-JSON, schema/fail-closed, hygiene/privacy,
   internal conservation, and cross-artifact SHA-256 lineage verification matching
-  ``artifact_bundle_verify.verify_bundle(..., replay=False)``, and explicitly
-  directs cryptographic ``--replay`` reproduction to the Python CLI.
+  ``artifact_bundle_verify.verify_bundle(..., replay=False)`` across all 7
+  analytical schemas plus ``synthetic-aerial-artifact-bundle-export/1`` and
+  ``synthetic-aerial-artifact-bundle-diff/1``, and explicitly directs
+  cryptographic ``--replay`` reproduction to the Python CLI.
 - All host-path detection regular expressions are constructed from split/escaped
   character sequences so neither this Python module nor generated ``docs/index.html``
   embeds literal host-path substrings.
@@ -19,7 +23,8 @@ Design boundaries (hard):
   external network APIs; strict ``default-src 'none'`` CSP preserved.
 - Leaves all 83 frozen files (82 immutable files + ``strict_inputs.py``), the
   65/65 JSON inventory, ``queue_lifecycle.py``, ``review_triage.py``,
-  ``staffing_envelope.py``, ``artifact_bundle_verify.py``, and
+  ``staffing_envelope.py``, ``artifact_bundle_verify.py``,
+  ``artifact_bundle_export.py``, ``artifact_bundle_diff.py``, and
   ``repo_integrity_audit.py`` 100% byte-identical.
 
 AI-assisted personal hobby and learning prototype (agent-run; owner review
@@ -30,12 +35,124 @@ robotics, construction, site approval, staffing decisions, or closure of any
 
 from __future__ import annotations
 
-REPORT_VERIFY_JS: str = r"""
-// Read-only multi-kind report & bundle verifier (Explorer v6).
+import hashlib
+import math
+import re
+from typing import Any, Sequence
+
+import cli_hygiene
+import strict_inputs
+
+def strip_js_lines(code: str) -> str:
+    """Strip blank lines, leading/trailing indent, and non-sentinel // comment lines."""
+    out: list[str] = []
+    for raw in code.splitlines():
+        s = raw.strip()
+        if not s:
+            continue
+        if s.startswith("//") and "BEGIN_AUDIT_ENGINE" not in s and "END_AUDIT_ENGINE" not in s:
+            continue
+        out.append(s)
+    return "\n".join(out)
+
+
+def compact_base_engine_js(code: str) -> str:
+    """Compact base audit engine JS while preserving BEGIN_AUDIT_ENGINE & staffingSlaSatisfied signature."""
+    marker = "function staffingSlaSatisfied(untriaged, maxWait, slaMaxWait)"
+    out = _compact_js(code)
+    out = out.replace("function staffingSlaSatisfied(untriaged,maxWait,slaMaxWait)", marker)
+    return "      // BEGIN_AUDIT_ENGINE\n" + out
+
+
+def _compact_js(code: str) -> str:
+    """Deterministically strip JS comments and redundant whitespace outside string/regex literals."""
+    out: list[str] = []
+    i = 0
+    n = len(code)
+    in_str: str | None = None
+    while i < n:
+        ch = code[i]
+        if in_str is not None:
+            out.append(ch)
+            if ch == "\\" and i + 1 < n:
+                i += 1
+                out.append(code[i])
+            elif ch == in_str:
+                in_str = None
+            i += 1
+            continue
+        if ch == "/" and i + 1 < n and code[i + 1] == "/":
+            end = code.find("\n", i)
+            i = n if end == -1 else end
+            continue
+        if ch in ('"', "'"):
+            in_str = ch
+            out.append(ch)
+            i += 1
+            continue
+        if ch == "/":
+            # Detect regex literal from previous emitted non-whitespace char/token.
+            j = len(out) - 1
+            while j >= 0 and out[j] in " \t\r\n":
+                j -= 1
+            prev_c = out[j] if j >= 0 else ""
+            is_ret = False
+            if j >= 5 and "".join(out[j - 5 : j + 1]) == "return":
+                is_ret = j == 5 or not (out[j - 6].isalnum() or out[j - 6] in "_$")
+            if not prev_c or prev_c in "=(,[!&|?:;{}\n" or is_ret:
+                out.append(ch)
+                i += 1
+                in_cls = False
+                while i < n:
+                    c2 = code[i]
+                    out.append(c2)
+                    if c2 == "\\" and i + 1 < n:
+                        i += 1
+                        out.append(code[i])
+                    elif c2 == "[":
+                        in_cls = True
+                    elif c2 == "]":
+                        in_cls = False
+                    elif c2 == "/" and not in_cls:
+                        i += 1
+                        break
+                    i += 1
+                continue
+        if ch in " \t\r\n":
+            saw_nl = False
+            while i < n and code[i] in " \t\r\n":
+                if code[i] == "\n":
+                    saw_nl = True
+                i += 1
+            if not out or i >= n:
+                continue
+            prev_c = out[-1]
+            next_c = code[i]
+            if saw_nl:
+                if prev_c in "{;," and next_c != "/":
+                    pass
+                else:
+                    out.append("\n")
+            else:
+                prev_w = prev_c.isalnum() or prev_c in "_$"
+                next_w = next_c.isalnum() or next_c in "_$"
+                if (prev_w and next_w) or (prev_c == next_c and prev_c in "+-/"):
+                    out.append(" ")
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+_REPORT_VERIFY_JS_SRC: str = r"""
+// Read-only multi-kind report, export-receipt & bundle-diff verifier (Explorer v7).
 // Mirrors artifact_bundle_verify.verify_bundle(..., replay=False) across all 7
-// analytical schemas without porting any analytical solver to JavaScript.
+// analytical schemas plus bundle-export/1 and bundle-diff/1 without porting
+// any analytical solver to JavaScript.
 const REPORT_MAX_ARTIFACT_BYTES = 4194304;
 const REPORT_MAX_ARTIFACTS = 32;
+const REPORT_MAX_BUNDLE_BYTES = 16777216;
+const REPORT_MAX_FILENAME_UTF8_BYTES = 255;
 const REPORT_MAX_LATENCY_DELTAS = 64;
 const REPORT_MAX_REVIEW_MINUTES_TRIAGE = 1440;
 const REPORT_MAX_SHIFTS = 128;
@@ -54,8 +171,10 @@ const REPORT_SCHEMA_REVIEW_TRIAGE = "synthetic-aerial-review-triage/1";
 const REPORT_SCHEMA_LIFECYCLE_COMPARISON = "synthetic-aerial-lifecycle-comparison/1";
 const REPORT_SCHEMA_STAFFING_ENVELOPE = "synthetic-aerial-staffing-envelope/1";
 const REPORT_SCHEMA_LOCAL_INSPECTOR_RECEIPT = "synthetic-aerial-local-inspector-receipt/1";
+const REPORT_SCHEMA_BUNDLE_EXPORT = "synthetic-aerial-artifact-bundle-export/1";
+const REPORT_SCHEMA_BUNDLE_DIFF = "synthetic-aerial-artifact-bundle-diff/1";
 
-const REPORT_SUPPORTED_SCHEMAS = [
+const REPORT_ANALYTICAL_SCHEMAS = [
   REPORT_SCHEMA_STRICT_AUDIT,
   REPORT_SCHEMA_QUEUE_LIFECYCLE,
   REPORT_SCHEMA_REVIEW_DECISION,
@@ -64,863 +183,902 @@ const REPORT_SUPPORTED_SCHEMAS = [
   REPORT_SCHEMA_STAFFING_ENVELOPE,
   REPORT_SCHEMA_LOCAL_INSPECTOR_RECEIPT
 ];
-const _R_SUPPORTED = new Set(REPORT_SUPPORTED_SCHEMAS);
-const _R_GENS = new Set(["queue_lifecycle.py", "review_triage.py", "staffing_envelope.py"]);
-const _R_FC9 = [
-  ["synthetic", true], ["controls_robot", false], ["controls_flight", false],
-  ["physical_operation_authorized", false], ["construction_authorized", false],
-  ["site_approved", false], ["resolves_human_gate", false],
-  ["human_review_still_required", true], ["software_auto_clears_unconfirmed_or_overdue", false]
-];
-const _R_RD_FC = [
-  ["synthetic", true], ["human_review_still_required", true],
-  ["physical_operation_authorized", false], ["resolves_human_gate", false]
-];
-const _R_RD_KEYS = new Set(
-  "schema,job_id,scenario_id,queue_sha256,decision,as_of_minute,reviewer,evidence_recorded,status,in_review_queue,notice,synthetic,human_review_still_required,physical_operation_authorized,resolves_human_gate".split(",")
-);
-const _R_RD_DECISIONS = new Set(["acknowledged_in_simulation", "deferred"]);
-const _R_RD_REVIEWER = "synthetic_simulation_only";
+const REPORT_SUPPORTED_SCHEMAS = REPORT_ANALYTICAL_SCHEMAS.concat([
+  REPORT_SCHEMA_BUNDLE_EXPORT,
+  REPORT_SCHEMA_BUNDLE_DIFF
+]);
+function _rS(s) { return new Set(s.split(",")); }
+const _ar = Array.isArray, _ts = x => typeof x === "string", _tb = x => typeof x === "boolean", _ep = _escapeJsonPointer, _ho = _hasOwn;
+const _R_ANALYTICAL = new Set(REPORT_ANALYTICAL_SCHEMAS), _R_SUPPORTED = new Set(REPORT_SUPPORTED_SCHEMAS);
+const _R_GENS = _rS("queue_lifecycle.py,review_triage.py,staffing_envelope.py"), _R_CHK_VALS = _rS("pass,fail,not_evaluated");
+const _R_VCHK_KEYS = "strict_regular_file,no_symlink_parent,strict_json,schema_and_fail_closed,hygiene_and_privacy,internal_conservation,lineage_consistency,generator_provenance,deterministic_replay,explorer_html".split(",");
+const _R_VCHK_SET = new Set(_R_VCHK_KEYS);
+const _R_VLIN_KEYS = _rS("baseline_sha256,candidate_sha256,compare_artifact_count,expect_handoffs_sha256,primary_handoffs_bytes,primary_handoffs_sha256,single_source_artifact_count");
+const _R_DCHK_KEYS = "strict_regular_file,no_symlink_parent,strict_bundle_discovery,both_bundles_verified,diff_computed".split(",");
+const _R_DCHK_SET = new Set(_R_DCHK_KEYS), _R_GEN_KEYS = _rS("name,sha256,version"), _R_RR_KEYS = _rS("anchored,marker");
+const _R_FC9 = [["synthetic", true], ["controls_robot", false], ["controls_flight", false], ["physical_operation_authorized", false], ["construction_authorized", false], ["site_approved", false], ["resolves_human_gate", false], ["human_review_still_required", true], ["software_auto_clears_unconfirmed_or_overdue", false]];
+const _R_FC9_K = _R_FC9.map(x => x[0]).concat(["authorizes", "bg_gates_status", "schema"]);
+const _rSK = s => new Set(_R_FC9_K.concat(s.split(",")));
+const _R_EXP_KEYS = _rSK("bundle,generator,inputs,notes,options,repo_root,self_verification");
+const _R_EXP_BKEYS = _rS("files,handoff_file_count,include_handoffs,receipt_excluded_from_out_dir,report_file_count,total_bytes,total_file_count");
+const _R_EXP_FKEYS = _rS("bytes,name,role,schema,sha256"), _R_EXP_ROLES = _rS("report,handoffs,baseline_handoffs");
+const _R_EXP_IKEYS = _rS("baseline,handoffs"), _R_EXP_IHKEYS = _rS("bytes,copied_as,name,sha256"), _R_EXP_IBKEYS = _rS("bytes,copied_as,name,sha256,shares_primary_bytes");
+const _R_EXP_OKEYS = _rS("as_of_minute,compare_from_minute,decision,decision_as_of_minute,decision_job_id,doc_steady_state_minute,envelope_policies,envelope_receipt_deltas,envelope_receipt_scope,envelope_review_minutes,envelope_shift_durations,envelope_shift_starts,envelope_sla_max_wait,horizon_minute,include_handoffs,queue_lifecycle_latency_deltas,triage_policy,triage_review_minutes,triage_shifts");
+const _R_EXP_SVKEYS = _rS("artifact_count,checks,error_count,lineage,replayed_artifact_count,unsafe_io,valid,verified_artifact_count,verifier_generator");
+const _R_EXP_RMAP = Object.assign(Object.create(null), { "01-strict-audit.json": REPORT_SCHEMA_STRICT_AUDIT, "02-queue-lifecycle.json": REPORT_SCHEMA_QUEUE_LIFECYCLE, "03-review-decision.json": REPORT_SCHEMA_REVIEW_DECISION, "04-review-triage.json": REPORT_SCHEMA_REVIEW_TRIAGE, "05-lifecycle-comparison.json": REPORT_SCHEMA_LIFECYCLE_COMPARISON, "06-staffing-envelope.json": REPORT_SCHEMA_STAFFING_ENVELOPE });
+const _R_EXP_REQ_FILES = ["01-strict-audit.json", "02-queue-lifecycle.json", "04-review-triage.json", "06-staffing-envelope.json"];
+const _R_EXP_RES_LO = new Set(Object.keys(_R_EXP_RMAP).map(k => k.toLowerCase()));
+const _R_DIFF_KEYS = _rSK("bundles,checks,diff,error_count,errors,errors_truncated,generator,notes,options,repo_root,summary,unsafe_io,valid");
+const _R_DIFF_BMKEYS = _rS("artifact_count,checks,handoff_file_count,lineage,schemas,unsafe_io,verified");
+const _R_DIFF_SKEYS = _rS("added_schema_count,changed_schema_count,compared_schema_count,generator_drift_count,identical,identical_schema_count,improvement_count,regression_count,removed_schema_count");
+const _R_DIFF_DKEYS = _rS("generator_drift,handoffs_lineage_diff,identical,improvements,regressions,schema_inventory,schemas");
+const _R_DIFF_IKEYS = _rS("after_bytes,after_name,after_sha256,before_bytes,before_name,before_sha256,bytes_delta,status");
+const _R_DIFF_ISTS = _rS("absent,added,removed,identical,changed");
+const _R_DIFF_HKEYS = _rS("after_bytes,after_sha256,before_bytes,before_sha256,bytes_delta,changed");
+const _R_DIFF_GDKEYS = _rS("after,before,name_changed,schema,sha256_changed,version_changed");
+const _R_DIFF_LKEYS = _rS("after,before,delta,direction,metric,schema,scope");
+const _R_DIFF_IDKEYS = _rS("after,before,delta"), _R_DIFF_NIDKEYS = _rS("after,before,delta,transition"), _R_DIFF_VCKEYS = _rS("after,before,changed"), _R_DIFF_SDKEYS = _rS("added,removed");
+const _R_DIFF_OPTKEYS = _rS("check_generator_sha256,replay"), _R_DIFF_BKEYS = _rS("after,before");
+const _R_DIFF_HROLES = ["primary", "baseline", "candidate"], _R_DIFF_HROLE_SET = new Set(_R_DIFF_HROLES);
+const _R_DIFF_QL_DS = "cascade_only_job_count,irreversible_order_violation_job_count,max_scenario_peak_queue_depth,persistent_queued_job_count_at_horizon,scenario_count,total_cascade_only_queue_minutes,total_jobs,total_own_cause_queue_minutes,total_queue_job_minutes,total_transitions".split(",");
+const _R_DIFF_RT_OC = "never_queued_job_count,organically_cleared_without_triage_count,triaged_persistent_count,triaged_transient_churn_count,untriaged_persistent_count".split(",");
+const _R_DIFF_RT_SUM = "ever_queued_job_count,idle_shift_minutes,irreversible_triaged_count,irreversible_untriaged_count,peak_active_untriaged_depth,persistent_at_horizon_count,total_jobs,total_shift_capacity_minutes,total_triage_minutes,total_triaged_items".split(",");
+const _R_DIFF_SE_SUM = "document_graham_anomaly_count,document_policy_divergence_cell_count,document_review_rate_graham_anomaly_count,evaluated_scenario_cell_count,grid_cell_count,scenario_count,scenario_graham_anomaly_count,scenario_policy_divergence_cell_count,scenario_review_rate_graham_anomaly_count".split(",");
+const _R_RD_FC = [["synthetic", true], ["human_review_still_required", true], ["physical_operation_authorized", false], ["resolves_human_gate", false]];
+const _R_RD_KEYS = _rS("schema,job_id,scenario_id,queue_sha256,decision,as_of_minute,reviewer,evidence_recorded,status,in_review_queue,notice,synthetic,human_review_still_required,physical_operation_authorized,resolves_human_gate");
+const _R_RD_DECISIONS = _rS("acknowledged_in_simulation,deferred"), _R_RD_REVIEWER = "synthetic_simulation_only";
 const _R_RD_NOTICE = "Synthetic simulation-only review-decision bookkeeping. It never resolves a human gate, never authorizes physical operation, and never converts an unconfirmed survey into a confirmed one; human review remains required.";
-const _R_LI_FC = [
-  ["synthetic", true], ["controls_flight", false], ["controls_robot", false],
-  ["physical_operation_authorized", false], ["resolves_human_gate", false],
-  ["human_review_still_required", true], ["software_auto_clears_unconfirmed_or_overdue", false]
-];
+const _R_LI_FC = [["synthetic", true], ["controls_flight", false], ["controls_robot", false], ["physical_operation_authorized", false], ["resolves_human_gate", false], ["human_review_still_required", true], ["software_auto_clears_unconfirmed_or_overdue", false]];
 const _R_LI_OPT_FALSE = ["construction_authorized", "site_approved"];
-const _R_LI_KEYS = new Set(
-  "schema,source_name,input_bytes,input_sha256,scenario,as_of_minute,compare_from_minute,steady_state_minute,max_queue_depth,total_queue_job_minutes,review_queue,review_queue_changes,dependency_issues,bg_gates_status,authorizes,synthetic,controls_flight,controls_robot,physical_operation_authorized,resolves_human_gate,human_review_still_required,software_auto_clears_unconfirmed_or_overdue,construction_authorized,site_approved".split(",")
-);
-const _R_PRIVACY_KEYS = new Set(
-  "lat,lon,latitude,longitude,coordinates,gps,route,ticks,gpx_path,skipped_indices,gap_locations,timestamp,recorded_at".split(",")
-);
-const _R_SHA256 = /^[0-9a-f]{64}$/;
-const _R_SHIFT_LBL = /^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/;
+const _R_LI_KEYS = _rS("schema,source_name,input_bytes,input_sha256,scenario,as_of_minute,compare_from_minute,steady_state_minute,max_queue_depth,total_queue_job_minutes,review_queue,review_queue_changes,dependency_issues,bg_gates_status,authorizes,synthetic,controls_flight,controls_robot,physical_operation_authorized,resolves_human_gate,human_review_still_required,software_auto_clears_unconfirmed_or_overdue,construction_authorized,site_approved");
+const _R_PRIVACY_KEYS = _rS("lat,lon,latitude,longitude,coordinates,gps,route,ticks,gpx_path,skipped_indices,gap_locations,timestamp,recorded_at");
+const _R_SHA256 = /^[0-9a-f]{64}$/, _R_SHIFT_LBL = /^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/;
 const _R_COUNTING = "inclusive_integer_minutes_0_through_horizon";
-const _R_ST_NO_ASOF = new Set(["confirmed_on_time", "confirmed_late", "unconfirmed", "no_record"]);
-const _R_ST_ASOF = new Set(["confirmed_on_time", "confirmed_late", "unconfirmed", "not_ready", "pending", "overdue"]);
-const _R_DEP_REASONS = new Set(["missing_prerequisite_handoff", "handoff_before_prerequisite", "unconfirmed_prerequisite"]);
-const _R_SCOPES = new Set(["all_recorded", "delayed_only"]);
-const _R_POLICIES = ["audit_queue_order", "root_cause_first", "irreversible_first", "oldest_entry_first"];
-const _R_POL_SET = new Set(_R_POLICIES);
-const _R_OUTCOMES = new Set(["triaged_persistent", "triaged_transient_churn", "untriaged_persistent", "organically_cleared_without_triage", "never_queued"]);
+const _R_ST_NO_ASOF = _rS("confirmed_on_time,confirmed_late,unconfirmed,no_record");
+const _R_ST_ASOF = _rS("confirmed_on_time,confirmed_late,unconfirmed,not_ready,pending,overdue");
+const _R_DEP_REASONS = _rS("missing_prerequisite_handoff,handoff_before_prerequisite,unconfirmed_prerequisite");
+const _R_SCOPES = _rS("all_recorded,delayed_only"), _R_POLICIES = "audit_queue_order,root_cause_first,irreversible_first,oldest_entry_first".split(","), _R_POL_SET = new Set(_R_POLICIES);
+const _R_OUTCOMES = _rS("triaged_persistent,triaged_transient_churn,untriaged_persistent,organically_cleared_without_triage,never_queued");
 const _R_CMP_DOC_KEYS = "irreversible_order_violation_job_count,job_count,max_scenario_peak_queue_depth,persistent_queued_job_count,scenario_count,steady_state_minute,total_cascade_only_queue_minutes,total_own_cause_queue_minutes,total_queue_job_minutes".split(",");
 const _R_CMP_SC_KEYS = "irreversible_order_violation_job_count,job_count,peak_review_queue_depth,persistent_queued_job_count,scenario_steady_state_minute,total_cascade_only_queue_minutes,total_own_cause_queue_minutes,total_queue_job_minutes".split(",");
-const _R_UNSAFE_JSON = new Set(["duplicate_key", "nonfinite_number", "int_digits", "max_depth", "max_entries", "max_nodes"]);
+const _R_UNSAFE_JSON = _rS("duplicate_key,nonfinite_number,int_digits,max_depth,max_entries,max_nodes");
 
-// Host-path detection RegExps built from split/escaped tokens (zero literal host paths).
 const _R_UTOK = '[^\\s/\\\\"\'`,;:()\\[\\]{}<>?!]+';
 const _R_HOST_PATS = [
   ["host work" + "space path", new RegExp("\\x2f+work" + "space(?![A-Za-z0-9_-])")],
   ["host " + "\x2fho" + "me path", new RegExp("\\x2f+ho" + "me\\x2f+" + _R_UTOK)],
-  [
-    "host Windows user path",
-    new RegExp(
-      "[A-Za-z]:(?:\\\\+|\\x2f+)[Uu][Ss][Ee]" + "[Rr][Ss](?:" +
-      "\\\\+(?:" + _R_UTOK + "(?: +" + _R_UTOK + ")*(?=\\\\)|" + _R_UTOK + ")" +
-      "|\\x2f+(?:" + _R_UTOK + "(?: +" + _R_UTOK + ")*(?=\\x2f)|" + _R_UTOK + ")" +
-      "|(?![A-Za-z0-9_-]))"
-    )
-  ],
+  ["host Windows user path", new RegExp("[A-Za-z]:(?:\\\\+|\\x2f+)[Uu][Ss][Ee]" + "[Rr][Ss](?:\\\\+(?:" + _R_UTOK + "(?: +" + _R_UTOK + ")*(?=\\\\)|" + _R_UTOK + ")|\\x2f+(?:" + _R_UTOK + "(?: +" + _R_UTOK + ")*(?=\\x2f)|" + _R_UTOK + ")|(?![A-Za-z0-9_-]))")],
   ["host " + "\x2fUs" + "ers path", new RegExp("\\x2f+Us" + "ers\\x2f+" + _R_UTOK)]
 ];
-const _R_HOST_GPATS = _R_HOST_PATS.map(function (p) { return new RegExp(p[1].source, "g"); });
+const _R_HOST_GPATS = _R_HOST_PATS.map(p => new RegExp(p[1].source, "g"));
 
-function _rFindHostPathLeak(text) {
-  if (typeof text !== "string") return null;
-  for (const p of _R_HOST_PATS) if (p[1].test(text)) return p[0];
-  return null;
-}
-function _rRedactHostPaths(text) {
-  let out = _rSafeStr(text);
-  for (const re of _R_HOST_GPATS) out = out.replace(re, "<host>");
-  return out;
-}
-function _rSafeDisplayName(name) {
-  if (typeof name !== "string" || !name || name.indexOf("\x00") !== -1) return "<invalid-path>";
-  const parts = name.replace(/\\/g, "/").split("/").filter(Boolean);
-  const cleaned = _rRedactHostPaths(parts.length ? parts[parts.length - 1] : "<file>");
-  return _rFindHostPathLeak(cleaned) !== null ? "<redacted>" : cleaned;
+const _rFindHostPathLeak = t => { if (!_ts(t)) return null; for (const p of _R_HOST_PATS) if (p[1].test(t)) return p[0]; return null; };
+function _rRedactHostPaths(t) { let o = _rSafeStr(t); for (const re of _R_HOST_GPATS) o = o.replace(re, "<host>"); return o; }
+function _rSafeDisplayName(n) {
+  if (!_ts(n) || !n || n.indexOf("\x00") !== -1) return "<invalid-path>";
+  const ps = n.replace(/\\/g, "/").split("/").filter(Boolean), cl = _rRedactHostPaths(ps.length ? ps[ps.length - 1] : "<file>");
+  return _rFindHostPathLeak(cl) !== null ? "<redacted>" : cl;
 }
 function _rFindForbiddenPrivacyKeys(obj, maxHits) {
   const lim = maxHits === undefined ? 20 : maxHits;
   if (lim <= 0) return [];
-  const hits = [];
-  const stack = [["", obj, false]];
-  while (stack.length > 0) {
-    const [path, cur, isHit] = stack.pop();
-    if (isHit) {
-      hits.push(path);
-      if (hits.length >= lim) return hits;
-    }
-    if (cur !== null && typeof cur === "object" && !Array.isArray(cur)) {
-      const keys = Object.keys(cur).sort(function (a, b) { return a < b ? -1 : (a > b ? 1 : 0); });
-      for (let i = keys.length - 1; i >= 0; i--) {
-        const k = keys[i], v = cur[k];
-        const hit = _R_PRIVACY_KEYS.has(k.toLowerCase());
-        if (hit || (v !== null && typeof v === "object")) stack.push([path + "/" + _escapeJsonPointer(k), v, hit]);
+  const hits = [], st = [["", obj, false]];
+  while (st.length) {
+    const [p, cur, hit] = st.pop();
+    if (hit) { hits.push(p); if (hits.length >= lim) return hits; }
+    if (cur !== null && typeof cur === "object" && !_ar(cur)) {
+      const ks = Object.keys(cur).sort((a, b) => a < b ? -1 : a > b ? 1 : 0);
+      for (let i = ks.length - 1; i >= 0; i--) {
+        const k = ks[i], v = cur[k], h = _R_PRIVACY_KEYS.has(k.toLowerCase());
+        if (h || (v !== null && typeof v === "object")) st.push([p + "/" + _ep(k), v, h]);
       }
-    } else if (Array.isArray(cur)) {
-      for (let i = cur.length - 1; i >= 0; i--) {
-        if (cur[i] !== null && typeof cur[i] === "object") stack.push([path + "/" + i, cur[i], false]);
-      }
-    }
+    } else if (_ar(cur)) for (let i = cur.length - 1; i >= 0; i--) if (cur[i] !== null && typeof cur[i] === "object") st.push([p + "/" + i, cur[i], false]);
   }
   return hits;
 }
 function _rCanonForScan(val) {
-  const s = JSON.stringify(val, function (_k, v) { return typeof v === "bigint" ? v.toString() : v; });
-  return typeof s === "string" ? s.replace(/[\u007f-\uffff]/g, function (ch) {
-    return "\\u" + ch.charCodeAt(0).toString(16).padStart(4, "0");
-  }) : String(s);
+  const s = JSON.stringify(val, (_k, v) => typeof v === "bigint" ? v.toString() : v);
+  return _ts(s) ? s.replace(/[\u007f-\uffff]/g, c => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0")) : String(s);
 }
-function _rSafeStr(v) {
-  if (v === null || v === undefined) return String(v);
-  if (typeof v === "object") {
-    try { return _rCanonForScan(v); } catch (_e) { return "[object]"; }
-  }
-  return String(v);
-}
-function _rObj(v) { return typeof v === "object" && v !== null && !Array.isArray(v); }
-function _rOwn(o, k) { return _hasOwn(o, k) ? o[k] : undefined; }
-function _rOwnNull(o, k) { return _hasOwn(o, k) ? o[k] : null; }
+function _rSafeStr(v) { if (v === null || v === undefined) return String(v); if (typeof v === "object") { try { return _rCanonForScan(v); } catch (_e) { return "[object]"; } } return String(v); }
+function _rObj(v) { return typeof v === "object" && v !== null && !_ar(v); }
+function _rOwnNull(o, k) { return _ho(o, k) ? o[k] : null; }
 function _rBig(v) { return typeof v === "bigint" ? v : BigInt(v); }
-function _rPyEqInt(v, expBig) {
-  if (typeof v === "bigint") return v === expBig;
-  if (typeof v === "number") return Number.isFinite(v) && Number.isInteger(v) && BigInt(v) === expBig;
-  if (typeof v === "boolean") return (v ? 1n : 0n) === expBig;
-  return false;
-}
-function _rIsInt(v, p, fm) { return typeof v === "bigint" || (typeof v === "number" && Number.isSafeInteger(v) && !fm.has(p)); }
-function _rIsNonneg(v, p, fm) { return typeof v === "bigint" ? v >= 0n : (typeof v === "number" && Number.isSafeInteger(v) && !fm.has(p) && v >= 0); }
-function _rIsMin(v, p, fm) { return typeof v === "number" && Number.isSafeInteger(v) && !fm.has(p) && v >= 0 && v <= AUDIT_MAX_MINUTE; }
-function _rIsFin(v) { return typeof v === "bigint" || (typeof v === "number" && Number.isFinite(v)); }
-function _rIsSha(v) { return typeof v === "string" && _R_SHA256.test(v); }
-function _rIsId(v) { return typeof v === "string" && AUDIT_ID_RE.test(v); }
-function _rEqArr(a, b) {
-  if (a.length !== b.length) return false;
-  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
-  return true;
-}
-function _rKeysEq(o, set) {
-  const ks = Object.keys(o);
-  if (ks.length !== set.size) return false;
-  for (const k of ks) if (!set.has(k)) return false;
-  return true;
-}
-function _rChkBools(o, pairs, lbl, pfx, errs) {
-  for (const [k, exp] of pairs) {
-    if (!_hasOwn(o, k) || o[k] !== exp) errs.push(lbl + ": " + pfx + k + " must be " + exp);
-  }
-}
-function _rChkNonnegKeys(o, base, keys, lbl, pfx, errs, fm) {
+function _rIsSha(v) { return _ts(v) && _R_SHA256.test(v); }
+const _o = _rObj, _ow = (o, k) => _ho(o, k) ? o[k] : undefined, _on = _rOwnNull, _bi = _rBig, _sh = _rIsSha;
+const _pe = (v, e) => typeof v === "bigint" ? v === e : typeof v === "number" ? Number.isFinite(v) && Number.isInteger(v) && BigInt(v) === e : _tb(v) ? (v ? 1n : 0n) === e : false;
+const _in = (v, p, fm) => typeof v === "bigint" || (typeof v === "number" && Number.isSafeInteger(v) && !fm.has(p));
+const _nn = (v, p, fm) => typeof v === "bigint" ? v >= 0n : (typeof v === "number" && Number.isSafeInteger(v) && !fm.has(p) && v >= 0);
+const _rg = (v, p, lo, hi, fm) => typeof v === "number" && Number.isSafeInteger(v) && !fm.has(p) && v >= lo && v <= hi;
+const _mi = (v, p, fm) => _rg(v, p, 0, AUDIT_MAX_MINUTE, fm);
+const _fi = v => typeof v === "bigint" || (typeof v === "number" && Number.isFinite(v));
+const _id = v => _ts(v) && AUDIT_ID_RE.test(v);
+const _ea = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
+const _k = (o, s) => { const ks = Object.keys(o); return ks.length === s.size && ks.every(x => s.has(x)); };
+const _vn = (n, f) => {
+  if (!_ts(n) || !n || n.indexOf("\x00") !== -1) return f + " bad";
+  for (let i = 0; i < n.length; i++) { const c = n.charCodeAt(i); if (c < 32 || c === 127) return f + " ctrl"; }
+  if (n.charCodeAt(0) === 47 || /^[A-Za-z]:[/\\]/.test(n) || n.indexOf("\\") !== -1 || n.split("/").indexOf("..") !== -1) return f + " path";
+  const l = _rFindHostPathLeak(n);
+  return l !== null ? (f + " " + l) : null;
+};
+const _vf = (n, f) => _vn(n, f) || (n.indexOf("/") !== -1 || n === "." || n === ".." || new TextEncoder().encode(n).byteLength > REPORT_MAX_FILENAME_UTF8_BYTES ? f + " file" : null);
+const _cgx = (g, en, ans, l, p, e) => {
+  if (!_o(g) || !_k(g, _R_GEN_KEYS)) { e.push(l + ": " + p); return false; }
   let ok = true;
-  for (const k of keys) {
-    if (!_rIsNonneg(o[k], base + "/" + k, fm)) {
-      errs.push(lbl + ": " + pfx + k + " must be a non-negative integer");
-      ok = false;
-    }
-  }
+  if ((en !== null ? g.name !== en : (!_ts(g.name) || !_R_GENS.has(g.name))) || !_ts(g.version) || !g.version || (!(ans && g.sha256 === null) && !_sh(g.sha256))) { e.push(l + ": " + p); ok = false; }
   return ok;
-}
-function _rValName(name, field) {
-  if (typeof name !== "string" || !name || name.indexOf("\x00") !== -1) return field + " must be nonempty text without NUL";
-  for (let i = 0; i < name.length; i++) { const c = name.charCodeAt(i); if (c < 32 || c === 127) return field + " has ASCII control char"; }
-  if (name.charCodeAt(0) === 47 || /^[A-Za-z]:[/\\]/.test(name)) return field + " must be relative, not absolute host path";
-  if (name.indexOf("\\") !== -1 || name.split("/").indexOf("..") !== -1) return field + " must be clean relative POSIX name";
-  const leak = _rFindHostPathLeak(name);
-  return leak !== null ? (field + " must not embed " + leak) : null;
-}
-function _rChkFC9(art, lbl, errs) {
-  _rChkBools(art, _R_FC9, lbl, "fail-closed flag ", errs);
-  if (!Array.isArray(art.authorizes) || art.authorizes.length !== 0) errs.push(lbl + ": authorizes must be []");
-  if (art.bg_gates_status !== "BG-001..015 UNRESOLVED") errs.push(lbl + ": bg_gates_status must be 'BG-001..015 UNRESOLVED'");
-}
-function _rChkInput(art, field, lbl, errs, fm, reqSs) {
-  const b = _rOwn(art, field);
-  if (!_rObj(b)) { errs.push(lbl + ": " + field + " must be an object"); return null; }
-  const base = "/" + _escapeJsonPointer(field);
+};
+const _cno = (ns, l, e) => { if (!_ar(ns) || !ns.length || ns.some(x => !_ts(x) || !x)) e.push(l + ": notes"); };
+const _crr = (rr, em, l, e) => { if (!_o(rr) || !_k(rr, _R_RR_KEYS) || !_tb(rr.anchored) || rr.marker !== em) e.push(l + ": repo_root"); };
+const _cvc = (c, l, p, e) => { if (!_o(c) || !_k(c, _R_VCHK_SET) || _R_VCHK_KEYS.some(k => !_ts(c[k]) || !_R_CHK_VALS.has(c[k]))) { e.push(l + ": " + p); return false; } return true; };
+const _cvl = (ln, b, l, p, e, fm) => {
+  if (!_o(ln) || !_k(ln, _R_VLIN_KEYS)) { e.push(l + ": " + p); return false; }
+  if (["primary_handoffs_sha256", "baseline_sha256", "candidate_sha256", "expect_handoffs_sha256"].some(k => ln[k] !== null && !_sh(ln[k])) || (ln.primary_handoffs_bytes !== null && !_nn(ln.primary_handoffs_bytes, b + "/primary_handoffs_bytes", fm)) || ["single_source_artifact_count", "compare_artifact_count"].some(k => !_rg(ln[k], b + "/" + k, 0, REPORT_MAX_ARTIFACTS, fm))) { e.push(l + ": " + p); return false; }
+  return true;
+};
+const _cbo = (o, ps, l, p, e) => { for (const [k, v] of ps) if (!_ho(o, k) || o[k] !== v) e.push(l + ": " + p + k); };
+const _cnk = (o, b, ks, l, p, e, fm) => { let ok = true; for (const k of ks) if (!_nn(o[k], b + "/" + k, fm)) { e.push(l + ": " + p + k); ok = false; } return ok; };
+const _cfc = (a, l, e) => { _cbo(a, _R_FC9, l, "fc.", e); if (!_ar(a.authorizes) || a.authorizes.length) e.push(l + ": authorizes"); if (a.bg_gates_status !== "BG-001..015 UNRESOLVED") e.push(l + ": bg_gates"); };
+const _cin = (a, f, l, e, fm, rs) => {
+  const b = _ow(a, f);
+  if (!_o(b)) { e.push(l + ": " + f); return null; }
+  const bp = "/" + _ep(f);
   let ok = true;
-  const ne = _rValName(_rOwn(b, "name"), field + ".name");
-  if (ne) { errs.push(lbl + ": " + ne); ok = false; }
-  if (!_rIsSha(b.sha256)) { errs.push(lbl + ": " + field + ".sha256 invalid"); ok = false; }
-  if (!_rIsNonneg(b.bytes, base + "/bytes", fm)) { errs.push(lbl + ": " + field + ".bytes invalid"); ok = false; }
-  if (reqSs && !_rIsMin(b.steady_state_minute, base + "/steady_state_minute", fm)) { errs.push(lbl + ": " + field + ".steady_state_minute invalid"); ok = false; }
+  if (_vn(_ow(b, "name"), f) || !_sh(b.sha256) || !_nn(b.bytes, bp + "/bytes", fm) || (rs && !_mi(b.steady_state_minute, bp + "/steady_state_minute", fm))) { e.push(l + ": " + f); ok = false; }
   return ok ? { name: b.name, sha256: b.sha256, bytes: b.bytes } : null;
-}
-function _rChkGen(art, expScript, lbl, errs) {
-  const g = _rOwn(art, "generator");
-  if (!_rObj(g)) { errs.push(lbl + ": generator must be an object"); return null; }
-  let ok = true;
-  if (typeof g.name !== "string" || !_R_GENS.has(g.name) || g.name !== expScript) { errs.push(lbl + ": generator.name must be " + expScript); ok = false; }
-  if (typeof g.version !== "string" || !g.version) { errs.push(lbl + ": generator.version invalid"); ok = false; }
-  if (!_rIsSha(g.sha256)) { errs.push(lbl + ": generator.sha256 invalid"); ok = false; }
-  return ok ? { name: g.name, sha256: g.sha256 } : null;
-}
-function _rChkIntList(val, path, field, lo, hi, lbl, errs, fm) {
-  if (!Array.isArray(val) || !val.length) { errs.push(lbl + ": " + field + " must be non-empty int list"); return null; }
+};
+const _cgn = (a, es, l, e) => {
+  const g = _ow(a, "generator");
+  if (!_o(g) || !_ts(g.name) || !_R_GENS.has(g.name) || g.name !== es || !_ts(g.version) || !g.version || !_sh(g.sha256)) { e.push(l + ": gen"); return null; }
+  return { name: g.name, sha256: g.sha256 };
+};
+const _cil = (v, p, f, lo, hi, l, e, fm) => {
+  if (!_ar(v) || !v.length) { e.push(l + ": " + f); return null; }
   const out = [], seen = new Set();
-  for (let i = 0; i < val.length; i++) {
-    const x = val[i];
-    if (!_rIsInt(x, path + "/" + i, fm) || typeof x === "bigint" || x < lo || x > hi) { errs.push(lbl + ": " + field + "[" + i + "] out of range"); return null; }
-    if (seen.has(x)) { errs.push(lbl + ": " + field + " duplicate " + x); return null; }
-    if (out.length && x < out[out.length - 1]) { errs.push(lbl + ": " + field + " not sorted ascending"); return null; }
-    seen.add(x);
-    out.push(x);
+  for (let i = 0; i < v.length; i++) {
+    const x = v[i];
+    if (!_in(x, p + "/" + i, fm) || typeof x === "bigint" || x < lo || x > hi || seen.has(x) || (out.length && x < out[out.length - 1])) { e.push(l + ": " + f); return null; }
+    seen.add(x); out.push(x);
   }
   return out;
-}
-function _rChkRqChanges(ch, rq, lbl, sErrs, cErrs) {
-  if (!_rObj(ch)) { sErrs.push(lbl + ": review_queue_changes must be an object"); return; }
-  if (!_rKeysEq(ch, new Set(["entered", "cleared", "still_queued"]))) { sErrs.push(lbl + ": review_queue_changes keys invalid"); return; }
-  for (const k of ["entered", "cleared", "still_queued"]) {
-    const l = ch[k];
-    if (!Array.isArray(l) || l.some(function (x) { return !_rIsId(x); }) || new Set(l).size !== l.length) {
-      sErrs.push(lbl + ": review_queue_changes." + k + " invalid");
-      return;
-    }
-  }
+};
+const _crq = (ch, rq, l, se, ce) => {
+  if (!_o(ch) || !_k(ch, _rS("entered,cleared,still_queued"))) { se.push(l + ": rqc"); return; }
+  for (const k of ["entered", "cleared", "still_queued"]) { const x = ch[k]; if (!_ar(x) || x.some(y => !_id(y)) || new Set(x).size !== x.length) { se.push(l + ": rqc." + k); return; } }
   const ent = new Set(ch.entered), clr = new Set(ch.cleared), stl = new Set(ch.still_queued), cur = new Set(rq);
   let bad = false;
-  ent.forEach(function (j) { if (stl.has(j) || clr.has(j)) bad = true; });
-  stl.forEach(function (j) { if (clr.has(j)) bad = true; });
-  if (bad) cErrs.push(lbl + ": review_queue_changes not disjoint");
+  ent.forEach(j => { if (stl.has(j) || clr.has(j)) bad = true; }); stl.forEach(j => { if (clr.has(j)) bad = true; });
+  if (bad) ce.push(l + ": rqc disj");
   const u = new Set([...ent, ...stl]);
-  if (u.size !== cur.size || rq.some(function (j) { return !u.has(j); })) cErrs.push(lbl + ": entered U still_queued != review_queue");
-  if (!_rEqArr(rq.filter(function (j) { return ent.has(j); }), ch.entered) || !_rEqArr(rq.filter(function (j) { return stl.has(j); }), ch.still_queued)) {
-    cErrs.push(lbl + ": review_queue_changes order mismatch");
-  }
-}
-function _rChkDepIssues(issues, lbl, errs) {
-  if (!Array.isArray(issues)) { errs.push(lbl + ": dependency_issues must be a list"); return null; }
-  const req = new Set(["job_id", "prerequisite_id", "reason"]);
-  for (let i = 0; i < issues.length; i++) {
-    const it = issues[i];
-    if (!_rObj(it) || !_rKeysEq(it, req) || !_rIsId(it.job_id) || !_rIsId(it.prerequisite_id) || typeof it.reason !== "string" || !_R_DEP_REASONS.has(it.reason)) {
-      errs.push(lbl + ": dependency_issues[" + i + "] invalid");
-      return null;
-    }
-  }
-  return issues;
-}
+  if (u.size !== cur.size || rq.some(j => !u.has(j)) || !_ea(rq.filter(j => ent.has(j)), ch.entered) || !_ea(rq.filter(j => stl.has(j)), ch.still_queued)) ce.push(l + ": rqc ord");
+};
+const _cdp = (is, l, e) => {
+  if (!_ar(is)) { e.push(l + ": dep"); return null; }
+  const rk = _rS("job_id,prerequisite_id,reason");
+  for (let i = 0; i < is.length; i++) { const x = is[i]; if (!_o(x) || !_k(x, rk) || !_id(x.job_id) || !_id(x.prerequisite_id) || !_ts(x.reason) || !_R_DEP_REASONS.has(x.reason)) { e.push(l + ": dep[" + i + "]"); return null; } }
+  return is;
+};
 
 function _rValStrictAudit(art, lbl, fm) {
-  const sErrs = [], cErrs = [];
-  _rChkFC9(art, lbl, sErrs);
-  if (art.data_kind !== "synthetic") sErrs.push(lbl + ": data_kind must be 'synthetic'");
-  if (art.audit_module_ref !== "audit.py") sErrs.push(lbl + ": audit_module_ref must be 'audit.py'");
-  const inp = _rChkInput(art, "input", lbl, sErrs, fm, false);
-  const gen = _rChkGen(art, "queue_lifecycle.py", lbl, sErrs);
-  const hasAsOf = _hasOwn(art, "as_of_minute"), hasCmp = _hasOwn(art, "compare_from_minute");
+  const sErrs = [], cErrs = [], se = m => sErrs.push(lbl + ": " + m), ce = m => cErrs.push(lbl + ": " + m);
+  _cfc(art, lbl, sErrs);
+  if (art.data_kind !== "synthetic" || art.audit_module_ref !== "audit.py") se("hdr");
+  const inp = _cin(art, "input", lbl, sErrs, fm, false), gen = _cgn(art, "queue_lifecycle.py", lbl, sErrs);
+  const hasAsOf = _ho(art, "as_of_minute"), hasCmp = _ho(art, "compare_from_minute");
   let asOf = null, cmpFrom = null;
-  if (hasAsOf) { if (_rIsMin(art.as_of_minute, "/as_of_minute", fm)) asOf = art.as_of_minute; else sErrs.push(lbl + ": as_of_minute invalid"); }
-  if (hasCmp) {
-    if (!hasAsOf) sErrs.push(lbl + ": compare_from_minute requires as_of_minute");
-    if (_rIsMin(art.compare_from_minute, "/compare_from_minute", fm)) cmpFrom = art.compare_from_minute; else sErrs.push(lbl + ": compare_from_minute invalid");
-  }
-  if (asOf !== null && cmpFrom !== null && cmpFrom > asOf) cErrs.push(lbl + ": compare_from_minute > as_of_minute");
+  if (hasAsOf) { if (_mi(art.as_of_minute, "/as_of_minute", fm)) asOf = art.as_of_minute; else se("as_of"); }
+  if (hasCmp) { if (!hasAsOf) se("cmp req as_of"); if (_mi(art.compare_from_minute, "/compare_from_minute", fm)) cmpFrom = art.compare_from_minute; else se("cmp"); }
+  if (asOf !== null && cmpFrom !== null && cmpFrom > asOf) ce("cmp>as_of");
   const audits = art.audits;
   let totalJobs = 0, totalQueued = 0;
-  if (!Array.isArray(audits) || !audits.length) {
-    sErrs.push(lbl + ": audits must be a non-empty list");
-  } else {
+  if (!_ar(audits) || !audits.length) se("audits");
+  else {
     const seenSc = new Set(), validSt = hasAsOf ? _R_ST_ASOF : _R_ST_NO_ASOF;
     for (let idx = 0; idx < audits.length; idx++) {
       const rep = audits[idx], rp = "/audits/" + idx;
-      if (!_rObj(rep)) { sErrs.push(lbl + ": audits[" + idx + "] must be object"); continue; }
+      if (!_o(rep) || !_id(rep.scenario)) { se("audits[" + idx + "]"); continue; }
       const scId = rep.scenario;
-      if (!_rIsId(scId)) { sErrs.push(lbl + ": audits[" + idx + "].scenario invalid"); continue; }
-      if (seenSc.has(scId)) cErrs.push(lbl + ": duplicate scenario " + scId);
+      if (seenSc.has(scId)) ce("dup " + scId);
       seenSc.add(scId);
       const jc = rep.job_count, jobs = rep.jobs, sum = rep.summary;
-      if (!_rIsInt(jc, rp + "/job_count", fm) || _rBig(jc) < 1n) sErrs.push(lbl + "/" + scId + ": job_count invalid");
-      if (!Array.isArray(jobs) || !jobs.length) { sErrs.push(lbl + "/" + scId + ": jobs invalid"); continue; }
+      if (!_in(jc, rp + "/job_count", fm) || _bi(jc) < 1n) se(scId + " jc");
+      if (!_ar(jobs) || !jobs.length) { se(scId + " jobs"); continue; }
       totalJobs += jobs.length;
-      if (_rIsInt(jc, rp + "/job_count", fm) && _rBig(jc) !== BigInt(jobs.length)) cErrs.push(lbl + "/" + scId + ": job_count != len(jobs)");
-      if (!_rObj(sum)) { sErrs.push(lbl + "/" + scId + ": summary invalid"); continue; }
-      const sumKeysOk = _rKeysEq(sum, validSt);
-      if (!sumKeysOk || Object.keys(sum).some(function (k) { return !_rIsNonneg(sum[k], rp + "/summary/" + _escapeJsonPointer(k), fm); })) {
-        sErrs.push(lbl + "/" + scId + ": summary keys or counts invalid");
-      }
+      if (_in(jc, rp + "/job_count", fm) && _bi(jc) !== BigInt(jobs.length)) ce(scId + " jc");
+      if (!_o(sum)) { se(scId + " sum"); continue; }
+      const sumKeysOk = _k(sum, validSt);
+      if (!sumKeysOk || Object.keys(sum).some(k => !_nn(sum[k], rp + "/summary/" + _ep(k), fm))) se(scId + " sum");
       const counts = Object.create(null), dueBy = Object.create(null), stBy = Object.create(null), seenJ = new Set();
-      validSt.forEach(function (k) { counts[k] = 0; });
+      validSt.forEach(k => { counts[k] = 0; });
       for (let j = 0; j < jobs.length; j++) {
         const jr = jobs[j], jp = rp + "/jobs/" + j;
-        if (!_rObj(jr)) { sErrs.push(lbl + "/" + scId + ": jobs[" + j + "] must be object"); continue; }
-        const jid = jr.job_id, ready = jr.ready_minute, due = jr.due_minute, st = jr.status;
-        const comp = _rOwnNull(jr, "completed_minute"), delay = _rOwnNull(jr, "delay_minutes"), ev = _rOwnNull(jr, "evidence_recorded");
-        if (!_rIsId(jid) || !_rIsMin(ready, jp + "/ready_minute", fm) || !_rIsMin(due, jp + "/due_minute", fm) || typeof st !== "string" || !validSt.has(st)) {
-          sErrs.push(lbl + "/" + scId + ": jobs[" + j + "] invalid core fields");
-          continue;
-        }
-        if (seenJ.has(jid)) cErrs.push(lbl + "/" + scId + ": duplicate job_id " + jid);
+        if (!_o(jr)) { se(scId + " j" + j); continue; }
+        const jid = jr.job_id, ready = jr.ready_minute, due = jr.due_minute, st = jr.status, comp = _on(jr, "completed_minute"), delay = _on(jr, "delay_minutes"), ev = _on(jr, "evidence_recorded");
+        if (!_id(jid) || !_mi(ready, jp + "/ready_minute", fm) || !_mi(due, jp + "/due_minute", fm) || !_ts(st) || !validSt.has(st)) { se(scId + " j" + j); continue; }
+        if (seenJ.has(jid)) ce(scId + " dup " + jid);
         seenJ.add(jid);
-        if (ready > due) cErrs.push(lbl + "/" + scId + "/" + jid + ": ready_minute > due_minute");
+        if (ready > due) ce(scId + "/" + jid + " r>d");
         let compOk = true;
-        if (comp !== null && !_rIsMin(comp, jp + "/completed_minute", fm)) { sErrs.push(lbl + "/" + scId + "/" + jid + ": invalid completed_minute"); compOk = false; }
-        else if (comp === null && delay !== null) cErrs.push(lbl + "/" + scId + "/" + jid + ": delay must be null when uncompleted");
-        else if (comp !== null) {
-          if (comp < ready) cErrs.push(lbl + "/" + scId + "/" + jid + ": completed_minute < ready_minute");
-          if (!_rIsNonneg(delay, jp + "/delay_minutes", fm) || _rBig(delay) !== BigInt(Math.max(comp - due, 0))) cErrs.push(lbl + "/" + scId + "/" + jid + ": delay mismatch");
-        }
-        if (ev !== null && typeof ev !== "boolean") sErrs.push(lbl + "/" + scId + "/" + jid + ": evidence_recorded must be bool or null");
+        if (comp !== null && !_mi(comp, jp + "/completed_minute", fm)) { se(scId + "/" + jid + " c"); compOk = false; }
+        else if (comp === null && delay !== null) ce(scId + "/" + jid + " d");
+        else if (comp !== null && (comp < ready || !_nn(delay, jp + "/delay_minutes", fm) || _bi(delay) !== BigInt(Math.max(comp - due, 0)))) ce(scId + "/" + jid + " cd");
+        if (ev !== null && !_tb(ev)) se(scId + "/" + jid + " ev");
         else if (compOk) {
-          if (st === "confirmed_on_time" && (comp === null || !_rIsNonneg(delay, jp + "/delay_minutes", fm) || _rBig(delay) !== 0n || ev !== true)) cErrs.push(lbl + "/" + scId + "/" + jid + ": confirmed_on_time mismatch");
-          else if (st === "confirmed_late" && (comp === null || !_rIsNonneg(delay, jp + "/delay_minutes", fm) || _rBig(delay) <= 0n || ev !== true)) cErrs.push(lbl + "/" + scId + "/" + jid + ": confirmed_late mismatch");
-          else if (st === "unconfirmed" && (comp === null || ev !== false)) cErrs.push(lbl + "/" + scId + "/" + jid + ": unconfirmed mismatch");
-          else if (st !== "confirmed_on_time" && st !== "confirmed_late" && st !== "unconfirmed" && (comp !== null || delay !== null || ev !== null)) cErrs.push(lbl + "/" + scId + "/" + jid + ": " + st + " requires null completion/delay/evidence");
+          if (st === "confirmed_on_time" && (comp === null || !_nn(delay, jp + "/delay_minutes", fm) || _bi(delay) !== 0n || ev !== true)) ce(scId + "/" + jid + " st");
+          else if (st === "confirmed_late" && (comp === null || !_nn(delay, jp + "/delay_minutes", fm) || _bi(delay) <= 0n || ev !== true)) ce(scId + "/" + jid + " st");
+          else if (st === "unconfirmed" && (comp === null || ev !== false)) ce(scId + "/" + jid + " st");
+          else if (st !== "confirmed_on_time" && st !== "confirmed_late" && st !== "unconfirmed" && (comp !== null || delay !== null || ev !== null)) ce(scId + "/" + jid + " st");
         }
         dueBy[jid] = due; stBy[jid] = st; counts[st] += 1;
       }
-      if (sumKeysOk) {
-        let match = true;
-        validSt.forEach(function (k) { if (!_rPyEqInt(sum[k], BigInt(counts[k]))) match = false; });
-        if (!match) cErrs.push(lbl + "/" + scId + ": summary counts mismatch");
-      }
+      if (sumKeysOk) { let ok = true; validSt.forEach(k => { if (!_pe(sum[k], BigInt(counts[k]))) ok = false; }); if (!ok) ce(scId + " sum"); }
       let issClean = [];
-      if (_hasOwn(rep, "dependency_issues")) {
-        const pi = _rChkDepIssues(rep.dependency_issues, lbl + "/" + scId, sErrs);
-        if (pi !== null) issClean = pi;
-      }
+      if (_ho(rep, "dependency_issues")) { const pi = _cdp(rep.dependency_issues, lbl + "/" + scId, sErrs); if (pi !== null) issClean = pi; }
       if (hasAsOf) {
         const rq = rep.review_queue;
-        if (!Array.isArray(rq) || rq.some(function (x) { return !_rIsId(x); })) {
-          sErrs.push(lbl + "/" + scId + ": review_queue invalid");
-        } else {
+        if (!_ar(rq) || rq.some(x => !_id(x))) se(scId + " rq");
+        else {
           totalQueued += rq.length;
-          const flagged = new Set(issClean.map(function (i) { return i.job_id; }));
-          const expQ = Object.keys(stBy).filter(function (j) { return stBy[j] === "unconfirmed" || stBy[j] === "overdue" || flagged.has(j); })
-            .sort(function (a, b) { return dueBy[a] !== dueBy[b] ? dueBy[a] - dueBy[b] : (a < b ? -1 : (a > b ? 1 : 0)); });
-          if (!_rEqArr(rq, expQ)) cErrs.push(lbl + "/" + scId + ": review_queue mismatch");
-          if (hasCmp) _rChkRqChanges(rep.review_queue_changes, rq, lbl + "/" + scId, sErrs, cErrs);
+          const fl = new Set(issClean.map(i => i.job_id));
+          const expQ = Object.keys(stBy).filter(j => stBy[j] === "unconfirmed" || stBy[j] === "overdue" || fl.has(j)).sort((a, b) => dueBy[a] !== dueBy[b] ? dueBy[a] - dueBy[b] : (a < b ? -1 : a > b ? 1 : 0));
+          if (!_ea(rq, expQ)) ce(scId + " rq");
+          if (hasCmp) _crq(rep.review_queue_changes, rq, lbl + "/" + scId, sErrs, cErrs);
         }
       }
     }
   }
-  return { schemaErrs: sErrs, consErrs: cErrs, lineage: inp ? { kind: "single", sha256: inp.sha256, bytes: inp.bytes } : null, generator: gen, summary: { scenario_count: Array.isArray(audits) ? audits.length : 0, total_jobs: totalJobs, as_of_minute: asOf, compare_from_minute: cmpFrom, queued_jobs: hasAsOf ? totalQueued : null } };
+  return { schemaErrs: sErrs, consErrs: cErrs, lineage: inp ? { kind: "single", sha256: inp.sha256, bytes: inp.bytes } : null, generator: gen, summary: { scenario_count: _ar(audits) ? audits.length : 0, total_jobs: totalJobs, as_of_minute: asOf, compare_from_minute: cmpFrom, queued_jobs: hasAsOf ? totalQueued : null } };
 }
 
 function _rValQueueLifecycle(art, lbl, fm) {
-  const sErrs = [], cErrs = [];
-  _rChkFC9(art, lbl, sErrs);
-  if (art.audit_module_ref !== "audit.py") sErrs.push(lbl + ": audit_module_ref must be 'audit.py'");
-  if (art.counting_convention !== _R_COUNTING) sErrs.push(lbl + ": counting_convention mismatch");
-  const inp = _rChkInput(art, "input", lbl, sErrs, fm, false);
-  const gen = _rChkGen(art, "queue_lifecycle.py", lbl, sErrs);
+  const sErrs = [], cErrs = [], se = m => sErrs.push(lbl + ": " + m), ce = m => cErrs.push(lbl + ": " + m);
+  _cfc(art, lbl, sErrs);
+  if (art.audit_module_ref !== "audit.py" || art.counting_convention !== _R_COUNTING) se("hdr");
+  const inp = _cin(art, "input", lbl, sErrs, fm, false), gen = _cgn(art, "queue_lifecycle.py", lbl, sErrs);
   const hMin = art.horizon_minute, docSs = art.document_steady_state_minute, obsMin = art.observed_snapshot_minutes, trunc = art.horizon_truncates_events;
-  const hOk = _rIsMin(hMin, "/horizon_minute", fm), ssOk = _rIsMin(docSs, "/document_steady_state_minute", fm), obsOk = _rIsNonneg(obsMin, "/observed_snapshot_minutes", fm);
-  if (!hOk) sErrs.push(lbl + ": horizon_minute invalid");
-  if (!ssOk) sErrs.push(lbl + ": document_steady_state_minute invalid");
-  if (!obsOk) sErrs.push(lbl + ": observed_snapshot_minutes invalid");
-  if (typeof trunc !== "boolean") sErrs.push(lbl + ": horizon_truncates_events must be boolean");
-  if (hOk && obsOk && _rBig(obsMin) !== BigInt(hMin + 1)) cErrs.push(lbl + ": observed_snapshot_minutes != horizon + 1");
-  if (hOk && ssOk && typeof trunc === "boolean" && trunc !== (hMin < docSs)) cErrs.push(lbl + ": horizon_truncates_events mismatch");
-
-  const ds = art.document_summary;
-  const dsKeys = "cascade_only_job_count,irreversible_order_violation_job_count,peak_review_queue_depth_max,persistent_queued_job_count_at_horizon,scenario_count,total_cascade_only_queue_minutes,total_jobs,total_own_cause_queue_minutes,total_queue_job_minutes,total_transitions".split(",");
-  let dsOk = _rObj(ds);
-  if (!dsOk) sErrs.push(lbl + ": document_summary must be object");
-  else dsOk = _rChkNonnegKeys(ds, "/document_summary", dsKeys, lbl, "document_summary.", sErrs, fm);
-
-  const scenarios = art.scenarios;
-  const intSKeys = "cleared_before_or_at_horizon_count,critical_minute_count,ever_queued_job_count,job_count,observed_snapshot_minutes,peak_review_queue_depth,peak_review_queue_total_minutes,scenario_steady_state_minute,total_cascade_only_queue_minutes,total_own_cause_queue_minutes,total_queue_job_minutes,transition_count,unconfirmed_or_missing_jobs_auto_cleared".split(",");
-  if (!Array.isArray(scenarios) || !scenarios.length) {
-    sErrs.push(lbl + ": scenarios must be non-empty list");
-  } else {
+  const hOk = _mi(hMin, "/horizon_minute", fm), ssOk = _mi(docSs, "/document_steady_state_minute", fm), obsOk = _nn(obsMin, "/observed_snapshot_minutes", fm);
+  if (!hOk || !ssOk || !obsOk || !_tb(trunc)) se("hor");
+  if (hOk && obsOk && _bi(obsMin) !== BigInt(hMin + 1)) ce("obs");
+  if (hOk && ssOk && _tb(trunc) && trunc !== (hMin < docSs)) ce("trunc");
+  const ds = art.document_summary, dsKeys = "cascade_only_job_count,irreversible_order_violation_job_count,peak_review_queue_depth_max,persistent_queued_job_count_at_horizon,scenario_count,total_cascade_only_queue_minutes,total_jobs,total_own_cause_queue_minutes,total_queue_job_minutes,total_transitions".split(",");
+  let dsOk = _o(ds) ? _cnk(ds, "/document_summary", dsKeys, lbl, "ds.", sErrs, fm) : (se("ds"), false);
+  const scenarios = art.scenarios, intSKeys = "cleared_before_or_at_horizon_count,critical_minute_count,ever_queued_job_count,job_count,observed_snapshot_minutes,peak_review_queue_depth,peak_review_queue_total_minutes,scenario_steady_state_minute,total_cascade_only_queue_minutes,total_own_cause_queue_minutes,total_queue_job_minutes,transition_count,unconfirmed_or_missing_jobs_auto_cleared".split(",");
+  if (!_ar(scenarios) || !scenarios.length) se("scenarios");
+  else {
     let sumJ = 0n, sumTot = 0n, sumOwn = 0n, sumCas = 0n, maxPk = 0n, sumPers = 0n, sumCJ = 0n, sumIJ = 0n, sumTr = 0n, maxSs = 0n, scOk = true;
     const seen = new Set();
     for (let i = 0; i < scenarios.length; i++) {
       const sc = scenarios[i], sp = "/scenarios/" + i;
-      if (!_rObj(sc)) { sErrs.push(lbl + ": scenarios[" + i + "] must be object"); scOk = false; continue; }
+      if (!_o(sc) || !_id(sc.scenario)) { se("sc" + i); scOk = false; continue; }
       const scId = sc.scenario;
-      if (!_rIsId(scId)) { sErrs.push(lbl + ": scenarios[" + i + "].scenario invalid"); scOk = false; continue; }
-      if (seen.has(scId)) cErrs.push(lbl + ": duplicate scenario " + scId);
+      if (seen.has(scId)) ce("dup " + scId);
       seen.add(scId);
-      if (!_rIsMin(sc.horizon_minute, sp + "/horizon_minute", fm)) sErrs.push(lbl + "/" + scId + ": scenario horizon_minute invalid");
-      else if (hOk && sc.horizon_minute !== hMin) cErrs.push(lbl + "/" + scId + ": scenario horizon_minute mismatch");
+      if (!_mi(sc.horizon_minute, sp + "/horizon_minute", fm)) se(scId + " hor");
+      else if (hOk && sc.horizon_minute !== hMin) ce(scId + " hor");
       const s = sc.summary, ca = sc.cascade_analysis, jls = sc.job_lifecycles, trs = sc.transitions;
-      if (!_rObj(s) || !_rObj(ca) || !Array.isArray(jls) || !Array.isArray(trs)) { sErrs.push(lbl + "/" + scId + ": missing scenario blocks"); scOk = false; continue; }
-      let badS = !_rChkNonnegKeys(s, sp + "/summary", intSKeys, lbl + "/" + scId, "summary.", sErrs, fm);
-      if (!_hasOwn(s, "max_delay_minutes")) { sErrs.push(lbl + "/" + scId + ": missing required 'summary.max_delay_minutes'"); badS = true; }
-      else if (s.max_delay_minutes !== null && !_rIsMin(s.max_delay_minutes, sp + "/summary/max_delay_minutes", fm)) { sErrs.push(lbl + "/" + scId + ": summary.max_delay_minutes invalid"); badS = true; }
+      if (!_o(s) || !_o(ca) || !_ar(jls) || !_ar(trs)) { se(scId + " blk"); scOk = false; continue; }
+      let badS = !_cnk(s, sp + "/summary", intSKeys, lbl + "/" + scId, "s.", sErrs, fm);
+      if (!_ho(s, "max_delay_minutes") || (s.max_delay_minutes !== null && !_mi(s.max_delay_minutes, sp + "/summary/max_delay_minutes", fm))) { se(scId + " md"); badS = true; }
       const pers = s.persistent_queued_jobs_at_horizon, casJ = ca.cascade_only_jobs, irrJ = ca.irreversible_order_violation_jobs, caMin = ca.total_cascade_only_queue_minutes;
-      if (!Array.isArray(pers) || !Array.isArray(casJ) || !Array.isArray(irrJ) || !_rIsNonneg(caMin, sp + "/cascade_analysis/total_cascade_only_queue_minutes", fm)) {
-        sErrs.push(lbl + "/" + scId + ": invalid cascade_analysis or persistent list");
-        scOk = false;
-        continue;
-      }
+      if (!_ar(pers) || !_ar(casJ) || !_ar(irrJ) || !_nn(caMin, sp + "/cascade_analysis/total_cascade_only_queue_minutes", fm)) { se(scId + " ca"); scOk = false; continue; }
       if (badS) { scOk = false; continue; }
-      if (_rBig(s.unconfirmed_or_missing_jobs_auto_cleared) !== 0n) cErrs.push(lbl + "/" + scId + ": auto_cleared must be 0");
-      if (hOk && _rBig(s.observed_snapshot_minutes) !== BigInt(hMin + 1)) cErrs.push(lbl + "/" + scId + ": observed_snapshot_minutes mismatch");
-      if (_rBig(s.job_count) !== BigInt(jls.length)) cErrs.push(lbl + "/" + scId + ": job_count != len(job_lifecycles)");
-      if (_rBig(s.transition_count) !== BigInt(trs.length)) cErrs.push(lbl + "/" + scId + ": transition_count != len(transitions)");
+      if (_bi(s.unconfirmed_or_missing_jobs_auto_cleared) !== 0n || (hOk && _bi(s.observed_snapshot_minutes) !== BigInt(hMin + 1)) || _bi(s.job_count) !== BigInt(jls.length) || _bi(s.transition_count) !== BigInt(trs.length)) ce(scId + " cnt");
       let jOwn = 0n, jCas = 0n, jTot = 0n;
       for (let j = 0; j < jls.length; j++) {
         const jl = jls[j], jp = sp + "/job_lifecycles/" + j;
-        if (!_rObj(jl)) { sErrs.push(lbl + "/" + scId + ": job_lifecycles[" + j + "] must be object"); scOk = false; continue; }
-        if (!_rIsNonneg(jl.queued_minutes, jp + "/queued_minutes", fm) || !_rIsNonneg(jl.own_cause_queued_minutes, jp + "/own_cause_queued_minutes", fm) || !_rIsNonneg(jl.cascade_only_queued_minutes, jp + "/cascade_only_queued_minutes", fm)) {
-          sErrs.push(lbl + "/" + scId + ": job_lifecycles[" + j + "] dwell minutes invalid");
-          scOk = false;
-          continue;
-        }
-        const bq = _rBig(jl.queued_minutes), bo = _rBig(jl.own_cause_queued_minutes), bc = _rBig(jl.cascade_only_queued_minutes);
-        if (bq !== bo + bc) {
-          const jLbl = typeof jl.job_id === "string" ? jl.job_id : _rSafeStr(jl.job_id);
-          cErrs.push(lbl + "/" + scId + "/" + jLbl + ": queued != own + cascade");
-        }
+        if (!_o(jl) || !_nn(jl.queued_minutes, jp + "/queued_minutes", fm) || !_nn(jl.own_cause_queued_minutes, jp + "/own_cause_queued_minutes", fm) || !_nn(jl.cascade_only_queued_minutes, jp + "/cascade_only_queued_minutes", fm)) { se(scId + " jl" + j); scOk = false; continue; }
+        const bq = _bi(jl.queued_minutes), bo = _bi(jl.own_cause_queued_minutes), bc = _bi(jl.cascade_only_queued_minutes);
+        if (bq !== bo + bc) ce(scId + " jl" + j);
         jOwn += bo; jCas += bc; jTot += bq;
       }
-      const sOwn = _rBig(s.total_own_cause_queue_minutes), sCas = _rBig(s.total_cascade_only_queue_minutes), sTot = _rBig(s.total_queue_job_minutes);
-      if (sOwn !== jOwn) cErrs.push(lbl + "/" + scId + ": total_own_cause mismatch");
-      if (sCas !== jCas) cErrs.push(lbl + "/" + scId + ": total_cascade_only mismatch");
-      if (sTot !== jTot || sTot !== sOwn + sCas) cErrs.push(lbl + "/" + scId + ": total_queue_job_minutes mismatch");
-      if (_rBig(caMin) !== sCas) cErrs.push(lbl + "/" + scId + ": cascade_analysis minutes mismatch");
-      sumJ += _rBig(s.job_count); sumTot += sTot; sumOwn += sOwn; sumCas += sCas;
-      if (_rBig(s.peak_review_queue_depth) > maxPk) maxPk = _rBig(s.peak_review_queue_depth);
-      sumPers += BigInt(pers.length); sumCJ += BigInt(casJ.length); sumIJ += BigInt(irrJ.length); sumTr += _rBig(s.transition_count);
-      if (_rBig(s.scenario_steady_state_minute) > maxSs) maxSs = _rBig(s.scenario_steady_state_minute);
+      const sOwn = _bi(s.total_own_cause_queue_minutes), sCas = _bi(s.total_cascade_only_queue_minutes), sTot = _bi(s.total_queue_job_minutes);
+      if (sOwn !== jOwn || sCas !== jCas || sTot !== jTot || sTot !== sOwn + sCas || _bi(caMin) !== sCas) ce(scId + " dwell");
+      sumJ += _bi(s.job_count); sumTot += sTot; sumOwn += sOwn; sumCas += sCas;
+      if (_bi(s.peak_review_queue_depth) > maxPk) maxPk = _bi(s.peak_review_queue_depth);
+      sumPers += BigInt(pers.length); sumCJ += BigInt(casJ.length); sumIJ += BigInt(irrJ.length); sumTr += _bi(s.transition_count);
+      if (_bi(s.scenario_steady_state_minute) > maxSs) maxSs = _bi(s.scenario_steady_state_minute);
     }
     if (scOk && dsOk) {
       const exp = { cascade_only_job_count: sumCJ, irreversible_order_violation_job_count: sumIJ, peak_review_queue_depth_max: maxPk, persistent_queued_job_count_at_horizon: sumPers, scenario_count: BigInt(scenarios.length), total_cascade_only_queue_minutes: sumCas, total_jobs: sumJ, total_own_cause_queue_minutes: sumOwn, total_queue_job_minutes: sumTot, total_transitions: sumTr };
-      for (const k of dsKeys) if (_rBig(ds[k]) !== exp[k]) cErrs.push(lbl + ": document_summary." + k + " mismatch");
-      if (ssOk && BigInt(docSs) !== maxSs) cErrs.push(lbl + ": document_steady_state_minute mismatch");
+      for (const k of dsKeys) if (_bi(ds[k]) !== exp[k]) ce("ds." + k);
+      if (ssOk && BigInt(docSs) !== maxSs) ce("docSs");
     }
   }
-
   let sweep = null;
-  if (!_hasOwn(art, "receipt_latency_sweep")) sErrs.push(lbl + ": missing required 'receipt_latency_sweep'");
+  if (!_ho(art, "receipt_latency_sweep")) se("sweep");
   else sweep = art.receipt_latency_sweep;
   if (sweep !== null) {
-    if (!_rObj(sweep)) {
-      sErrs.push(lbl + ": receipt_latency_sweep must be object or null");
-    } else {
-      if (typeof sweep.scope !== "string" || !_R_SCOPES.has(sweep.scope)) sErrs.push(lbl + ": receipt_latency_sweep.scope invalid");
-      const deltas = _rChkIntList(sweep.deltas_minutes, "/receipt_latency_sweep/deltas_minutes", "receipt_latency_sweep.deltas_minutes", 0, AUDIT_MAX_MINUTE, lbl, sErrs, fm);
-      if (deltas && deltas.length > REPORT_MAX_LATENCY_DELTAS) sErrs.push(lbl + ": deltas_minutes exceeds " + REPORT_MAX_LATENCY_DELTAS);
-      const sh = sweep.sweep_horizon_minute, sobs = sweep.sweep_observed_snapshot_minutes;
-      const shOk = _rIsMin(sh, "/receipt_latency_sweep/sweep_horizon_minute", fm);
-      if (!shOk) sErrs.push(lbl + ": sweep_horizon_minute invalid");
-      if (!_rIsNonneg(sobs, "/receipt_latency_sweep/sweep_observed_snapshot_minutes", fm)) sErrs.push(lbl + ": sweep_observed_snapshot_minutes invalid");
-      else if (shOk && _rBig(sobs) !== BigInt(sh + 1)) cErrs.push(lbl + ": sweep_observed_snapshot_minutes != sweep_horizon + 1");
+    if (!_o(sweep)) se("sweep");
+    else {
+      if (!_ts(sweep.scope) || !_R_SCOPES.has(sweep.scope)) se("sw.scope");
+      const deltas = _cil(sweep.deltas_minutes, "/receipt_latency_sweep/deltas_minutes", "deltas", 0, AUDIT_MAX_MINUTE, lbl, sErrs, fm);
+      if (deltas && deltas.length > REPORT_MAX_LATENCY_DELTAS) se("sw.deltas");
+      const sh = sweep.sweep_horizon_minute, sobs = sweep.sweep_observed_snapshot_minutes, shOk = _mi(sh, "/receipt_latency_sweep/sweep_horizon_minute", fm);
+      if (!shOk || !_nn(sobs, "/receipt_latency_sweep/sweep_observed_snapshot_minutes", fm)) se("sw.hor");
+      else if (_bi(sobs) !== BigInt(sh + 1)) ce("sw.obs");
       const inv = sweep.invariants_verified;
-      const rInv = ["completion_and_delay_invariant", "monotonic_queue_workload", "order_violation_irreversible", "unconfirmed_never_fabricated"];
-      if (!_rObj(inv) || rInv.some(function (k) { return inv[k] !== true; })) sErrs.push(lbl + ": sweep invariants_verified failed");
+      if (!_o(inv) || ["completion_and_delay_invariant", "monotonic_queue_workload", "order_violation_irreversible", "unconfirmed_never_fabricated"].some(k => inv[k] !== true)) se("sw.inv");
       const bq = sweep.baseline_total_queue_job_minutes_at_sweep_horizon, bo = sweep.baseline_total_own_cause_queue_minutes_at_sweep_horizon, bc = sweep.baseline_total_cascade_only_queue_minutes_at_sweep_horizon;
-      const baseOk = _rIsNonneg(bq, "/receipt_latency_sweep/baseline_total_queue_job_minutes_at_sweep_horizon", fm) &&
-        _rIsNonneg(bo, "/receipt_latency_sweep/baseline_total_own_cause_queue_minutes_at_sweep_horizon", fm) &&
-        _rIsNonneg(bc, "/receipt_latency_sweep/baseline_total_cascade_only_queue_minutes_at_sweep_horizon", fm);
-      if (!baseOk) sErrs.push(lbl + ": sweep baseline totals invalid");
-      else if (_rBig(bq) !== _rBig(bo) + _rBig(bc)) cErrs.push(lbl + ": sweep baseline total != own + cascade");
+      const baseOk = _nn(bq, "/receipt_latency_sweep/baseline_total_queue_job_minutes_at_sweep_horizon", fm) && _nn(bo, "/receipt_latency_sweep/baseline_total_own_cause_queue_minutes_at_sweep_horizon", fm) && _nn(bc, "/receipt_latency_sweep/baseline_total_cascade_only_queue_minutes_at_sweep_horizon", fm);
+      if (!baseOk) se("sw.base");
+      else if (_bi(bq) !== _bi(bo) + _bi(bc)) ce("sw.base");
       const rows = sweep.rows;
-      if (!Array.isArray(rows) || (deltas && rows.length !== deltas.length)) {
-        sErrs.push(lbl + ": receipt_latency_sweep.rows length mismatch");
-      } else if (deltas && baseOk) {
-        const bBQ = _rBig(bq), bBO = _rBig(bo), bBC = _rBig(bc);
+      if (!_ar(rows) || (deltas && rows.length !== deltas.length)) se("sw.rows");
+      else if (deltas && baseOk) {
+        const bBQ = _bi(bq), bBO = _bi(bo), bBC = _bi(bc);
         let prevQ = null, prevPk = null;
         for (let r = 0; r < rows.length; r++) {
           const row = rows[r], rp = "/receipt_latency_sweep/rows/" + r;
-          if (!_rObj(row)) { sErrs.push(lbl + ": sweep.rows[" + r + "] must be object"); break; }
-          if (!_rIsInt(row.delta_minutes, rp + "/delta_minutes", fm)) sErrs.push(lbl + ": sweep.rows[" + r + "].delta_minutes invalid");
-          else if (_rBig(row.delta_minutes) !== BigInt(deltas[r])) cErrs.push(lbl + ": sweep.rows[" + r + "].delta_minutes mismatch");
-          const net = _rOwnNull(row, "net_queue_minutes_per_shifted_handoff_minute");
-          if (net !== null && (!_rIsFin(net) || net < 0)) sErrs.push(lbl + ": sweep.rows[" + r + "] net ratio invalid");
-          const tq = row.total_queue_job_minutes, to = row.total_own_cause_queue_minutes, tc = row.total_cascade_only_queue_minutes;
-          const eq = row.extra_queue_job_minutes_vs_baseline, eo = row.extra_own_cause_queue_minutes_vs_baseline, ec = row.extra_cascade_only_queue_minutes_vs_baseline, pk = row.peak_review_queue_depth_max;
-          if (!_rIsNonneg(tq, rp + "/total_queue_job_minutes", fm) || !_rIsNonneg(to, rp + "/total_own_cause_queue_minutes", fm) || !_rIsNonneg(tc, rp + "/total_cascade_only_queue_minutes", fm) || !_rIsNonneg(eq, rp + "/extra_queue_job_minutes_vs_baseline", fm) || !_rIsNonneg(pk, rp + "/peak_review_queue_depth_max", fm) || !_rIsInt(eo, rp + "/extra_own_cause_queue_minutes_vs_baseline", fm) || !_rIsInt(ec, rp + "/extra_cascade_only_queue_minutes_vs_baseline", fm)) {
-            sErrs.push(lbl + ": sweep.rows[" + r + "] integer fields invalid");
-            continue;
-          }
-          if (net !== null && _rIsFin(net) && net > eq) cErrs.push(lbl + ": sweep.rows[" + r + "] net ratio > extra queue minutes");
-          const btq = _rBig(tq), bto = _rBig(to), btc = _rBig(tc), beq = _rBig(eq), beo = _rBig(eo), bec = _rBig(ec), bpk = _rBig(pk);
-          if (btq !== bto + btc) cErrs.push(lbl + ": sweep.rows[" + r + "] total != own + cascade");
-          if (beq !== btq - bBQ || beo !== bto - bBO || bec !== btc - bBC) cErrs.push(lbl + ": sweep.rows[" + r + "] extra vs baseline mismatch");
-          if (prevQ !== null && btq < prevQ) cErrs.push(lbl + ": sweep.rows[" + r + "] non-monotonic queue minutes");
-          if (prevPk !== null && bpk < prevPk) cErrs.push(lbl + ": sweep.rows[" + r + "] non-monotonic peak depth");
+          if (!_o(row)) { se("sw.r" + r); break; }
+          if (!_in(row.delta_minutes, rp + "/delta_minutes", fm)) se("sw.r" + r + "d");
+          else if (_bi(row.delta_minutes) !== BigInt(deltas[r])) ce("sw.r" + r + "d");
+          const net = _on(row, "net_queue_minutes_per_shifted_handoff_minute");
+          if (net !== null && (!_fi(net) || net < 0)) se("sw.r" + r + "n");
+          const tq = row.total_queue_job_minutes, to = row.total_own_cause_queue_minutes, tc = row.total_cascade_only_queue_minutes, eq = row.extra_queue_job_minutes_vs_baseline, eo = row.extra_own_cause_queue_minutes_vs_baseline, ec = row.extra_cascade_only_queue_minutes_vs_baseline, pk = row.peak_review_queue_depth_max;
+          if (!_nn(tq, rp + "/total_queue_job_minutes", fm) || !_nn(to, rp + "/total_own_cause_queue_minutes", fm) || !_nn(tc, rp + "/total_cascade_only_queue_minutes", fm) || !_nn(eq, rp + "/extra_queue_job_minutes_vs_baseline", fm) || !_nn(pk, rp + "/peak_review_queue_depth_max", fm) || !_in(eo, rp + "/extra_own_cause_queue_minutes_vs_baseline", fm) || !_in(ec, rp + "/extra_cascade_only_queue_minutes_vs_baseline", fm)) { se("sw.r" + r); continue; }
+          if (net !== null && _fi(net) && net > eq) ce("sw.r" + r + "n");
+          const btq = _bi(tq), bto = _bi(to), btc = _bi(tc), beq = _bi(eq), beo = _bi(eo), bec = _bi(ec), bpk = _bi(pk);
+          if (btq !== bto + btc || beq !== btq - bBQ || beo !== bto - bBO || bec !== btc - bBC || (prevQ !== null && btq < prevQ) || (prevPk !== null && bpk < prevPk)) ce("sw.r" + r);
           prevQ = btq; prevPk = bpk;
         }
       }
     }
   }
-  return { schemaErrs: sErrs, consErrs: cErrs, lineage: inp ? { kind: "single", sha256: inp.sha256, bytes: inp.bytes } : null, generator: gen, summary: { horizon_minute: hOk ? hMin : null, document_steady_state_minute: ssOk ? docSs : null, scenario_count: Array.isArray(scenarios) ? scenarios.length : 0, has_latency_sweep: _rObj(sweep) } };
+  return { schemaErrs: sErrs, consErrs: cErrs, lineage: inp ? { kind: "single", sha256: inp.sha256, bytes: inp.bytes } : null, generator: gen, summary: { horizon_minute: hOk ? hMin : null, document_steady_state_minute: ssOk ? docSs : null, scenario_count: _ar(scenarios) ? scenarios.length : 0, has_latency_sweep: _o(sweep) } };
 }
 
 function _rValReviewDecision(art, lbl, fm) {
-  const sErrs = [], cErrs = [];
-  const unk = Object.keys(art).filter(function (k) { return !_R_RD_KEYS.has(k); }).sort();
-  if (unk.length) sErrs.push(lbl + ": unknown fields in review-decision/1: " + unk.join(", "));
-  const miss = [];
-  _R_RD_KEYS.forEach(function (k) { if (!_hasOwn(art, k)) miss.push(k); });
-  if (miss.length) sErrs.push(lbl + ": missing required fields in review-decision/1: " + miss.sort().join(", "));
-  _rChkBools(art, _R_RD_FC, lbl, "fail-closed flag ", sErrs);
-  if (typeof art.decision !== "string" || !_R_RD_DECISIONS.has(art.decision)) sErrs.push(lbl + ": decision invalid");
-  if (art.reviewer !== _R_RD_REVIEWER) sErrs.push(lbl + ": reviewer invalid");
-  if (art.notice !== _R_RD_NOTICE) sErrs.push(lbl + ": notice mismatch");
-  if (!_rIsId(art.job_id)) sErrs.push(lbl + ": job_id invalid");
-  if (!_rIsId(art.scenario_id)) sErrs.push(lbl + ": scenario_id invalid");
-  if (!_rIsSha(art.queue_sha256)) sErrs.push(lbl + ": queue_sha256 invalid");
-  if (!_rIsMin(art.as_of_minute, "/as_of_minute", fm)) sErrs.push(lbl + ": as_of_minute invalid");
-  const ev = _rOwnNull(art, "evidence_recorded"), inRq = _rOwnNull(art, "in_review_queue"), st = art.status;
-  if (ev !== null && typeof ev !== "boolean") sErrs.push(lbl + ": evidence_recorded invalid");
-  if (typeof inRq !== "boolean") sErrs.push(lbl + ": in_review_queue invalid");
-  if (typeof st !== "string" || !_R_ST_ASOF.has(st)) {
-    sErrs.push(lbl + ": status invalid");
-  } else {
-    if ((st === "confirmed_on_time" || st === "confirmed_late") && ev !== true) cErrs.push(lbl + ": confirmed status requires evidence_recorded=true");
-    else if (st === "unconfirmed") {
-      if (ev !== false) cErrs.push(lbl + ": unconfirmed requires evidence_recorded=false");
-      if (inRq !== true) cErrs.push(lbl + ": unconfirmed requires in_review_queue=true");
-    } else if (st === "not_ready" || st === "pending" || st === "overdue") {
-      if (ev !== null) cErrs.push(lbl + ": " + st + " requires evidence_recorded=null");
-      if (st === "overdue" && inRq !== true) cErrs.push(lbl + ": overdue requires in_review_queue=true");
-    }
-  }
-  return { schemaErrs: sErrs, consErrs: cErrs, lineage: _rIsSha(art.queue_sha256) ? { kind: "single", sha256: art.queue_sha256, bytes: null } : null, generator: null, summary: { job_id: typeof art.job_id === "string" ? art.job_id : null, scenario_id: typeof art.scenario_id === "string" ? art.scenario_id : null, decision: typeof art.decision === "string" ? art.decision : null, status: typeof st === "string" ? st : null } };
+  const sErrs = [], cErrs = [], se = m => sErrs.push(lbl + ": " + m), ce = m => cErrs.push(lbl + ": " + m);
+  if (!_k(art, _R_RD_KEYS)) se("keys");
+  _cbo(art, _R_RD_FC, lbl, "fc.", sErrs);
+  if (!_ts(art.decision) || !_R_RD_DECISIONS.has(art.decision) || art.reviewer !== _R_RD_REVIEWER || art.notice !== _R_RD_NOTICE || !_id(art.job_id) || !_id(art.scenario_id) || !_sh(art.queue_sha256) || !_mi(art.as_of_minute, "/as_of_minute", fm)) se("fields");
+  const ev = _on(art, "evidence_recorded"), inRq = _on(art, "in_review_queue"), st = art.status;
+  if ((ev !== null && !_tb(ev)) || !_tb(inRq)) se("ev/rq");
+  if (!_ts(st) || !_R_ST_ASOF.has(st)) se("status");
+  else if (((st === "confirmed_on_time" || st === "confirmed_late") && ev !== true) || (st === "unconfirmed" && (ev !== false || inRq !== true)) || ((st === "not_ready" || st === "pending" || st === "overdue") && (ev !== null || (st === "overdue" && inRq !== true)))) ce("status");
+  return { schemaErrs: sErrs, consErrs: cErrs, lineage: _sh(art.queue_sha256) ? { kind: "single", sha256: art.queue_sha256, bytes: null } : null, generator: null, summary: { job_id: _ts(art.job_id) ? art.job_id : null, scenario_id: _ts(art.scenario_id) ? art.scenario_id : null, decision: _ts(art.decision) ? art.decision : null, status: _ts(st) ? st : null } };
 }
 
-function _rValShifts(shifts, lbl, sErrs, fm) {
-  const sKeys = new Set(["duration_minutes", "end_minute", "label", "shift_index", "start_minute"]);
-  const seen = new Set(), parsed = [];
+function _rValShifts(shifts, lbl, sErrs, fm, basePath) {
+  const bp = basePath || "/parameters/shifts", sKeys = _rS("duration_minutes,end_minute,label,shift_index,start_minute"), seen = new Set(), parsed = [];
   for (let i = 0; i < shifts.length; i++) {
-    const sh = shifts[i], sp = "/parameters/shifts/" + i;
-    if (!_rObj(sh) || typeof sh.label !== "string" || !_rIsMin(sh.start_minute, sp + "/start_minute", fm) || !_rIsMin(sh.end_minute, sp + "/end_minute", fm) || !_rIsInt(sh.duration_minutes, sp + "/duration_minutes", fm) || !_rIsInt(sh.shift_index, sp + "/shift_index", fm) || typeof sh.duration_minutes === "bigint" || typeof sh.shift_index === "bigint" || sh.shift_index !== i || sh.duration_minutes !== sh.end_minute - sh.start_minute) {
-      sErrs.push(lbl + ": parameters.shifts[" + i + "] invalid");
-      return { ok: false, maxEnd: 0 };
-    }
-    if (!_R_SHIFT_LBL.test(sh.label) || seen.has(sh.label) || !(0 <= sh.start_minute && sh.start_minute < sh.end_minute && sh.end_minute <= AUDIT_MAX_MINUTE)) {
-      sErrs.push(lbl + ": invalid parameters.shifts entry " + i);
-      return { ok: false, maxEnd: 0 };
-    }
-    seen.add(sh.label);
-    parsed.push([sh.start_minute, sh.end_minute, sh.label, sh]);
+    const sh = shifts[i], sp = bp + "/" + i;
+    if (!_o(sh) || !_ts(sh.label) || !_mi(sh.start_minute, sp + "/start_minute", fm) || !_mi(sh.end_minute, sp + "/end_minute", fm) || !_in(sh.duration_minutes, sp + "/duration_minutes", fm) || !_in(sh.shift_index, sp + "/shift_index", fm) || typeof sh.duration_minutes === "bigint" || typeof sh.shift_index === "bigint" || sh.shift_index !== i || sh.duration_minutes !== sh.end_minute - sh.start_minute || !_R_SHIFT_LBL.test(sh.label) || seen.has(sh.label) || !(0 <= sh.start_minute && sh.start_minute < sh.end_minute && sh.end_minute <= AUDIT_MAX_MINUTE)) { sErrs.push(lbl + ": sh" + i); return { ok: false, maxEnd: 0 }; }
+    seen.add(sh.label); parsed.push([sh.start_minute, sh.end_minute, sh.label]);
   }
-  const sorted = parsed.slice().sort(function (a, b) { return a[0] !== b[0] ? a[0] - b[0] : (a[1] !== b[1] ? a[1] - b[1] : (a[2] < b[2] ? -1 : (a[2] > b[2] ? 1 : 0))); });
+  const sorted = parsed.slice().sort((a, b) => a[0] !== b[0] ? a[0] - b[0] : (a[1] !== b[1] ? a[1] - b[1] : (a[2] < b[2] ? -1 : a[2] > b[2] ? 1 : 0)));
   let maxEnd = 0;
   for (let i = 0; i < sorted.length; i++) {
-    if (i > 0 && sorted[i][0] < sorted[i - 1][1]) { sErrs.push(lbl + ": overlapping shifts"); return { ok: false, maxEnd: 0 }; }
+    if ((i > 0 && sorted[i][0] < sorted[i - 1][1]) || !_k(shifts[i], sKeys) || shifts[i].start_minute !== sorted[i][0] || shifts[i].end_minute !== sorted[i][1] || shifts[i].label !== sorted[i][2]) { sErrs.push(lbl + ": sh norm"); return { ok: false, maxEnd: 0 }; }
     if (sorted[i][1] > maxEnd) maxEnd = sorted[i][1];
-    const orig = shifts[i];
-    if (!_rKeysEq(orig, sKeys) || orig.start_minute !== sorted[i][0] || orig.end_minute !== sorted[i][1] || orig.label !== sorted[i][2]) {
-      sErrs.push(lbl + ": parameters.shifts not canonically normalized");
-      return { ok: false, maxEnd: 0 };
-    }
   }
   return { ok: true, maxEnd: maxEnd };
 }
 
 function _rValReviewTriage(art, lbl, fm) {
-  const sErrs = [], cErrs = [];
-  _rChkFC9(art, lbl, sErrs);
-  const inp = _rChkInput(art, "input", lbl, sErrs, fm, false);
-  const gen = _rChkGen(art, "review_triage.py", lbl, sErrs);
-  const inv = art.invariants;
-  if (!_rObj(inv)) sErrs.push(lbl + ": invariants must be object");
-  else _rChkBools(inv, [["all_triage_within_declared_shifts", true], ["conservation_jobs_exact", true], ["conservation_shift_minutes_exact", true], ["no_overlapping_triage_slots", true], ["software_auto_clears_unconfirmed_or_overdue", false], ["zero_future_peeking_causal_policy", true]], lbl, "invariants.", cErrs);
-
+  const sErrs = [], cErrs = [], se = m => sErrs.push(lbl + ": " + m), ce = m => cErrs.push(lbl + ": " + m);
+  _cfc(art, lbl, sErrs);
+  const inp = _cin(art, "input", lbl, sErrs, fm, false), gen = _cgn(art, "review_triage.py", lbl, sErrs);
+  if (!_o(art.invariants)) se("inv");
+  else _cbo(art.invariants, [["all_triage_within_declared_shifts", true], ["conservation_jobs_exact", true], ["conservation_shift_minutes_exact", true], ["no_overlapping_triage_slots", true], ["software_auto_clears_unconfirmed_or_overdue", false], ["zero_future_peeking_causal_policy", true]], lbl, "inv.", cErrs);
   const par = art.parameters;
   let rate = null, hMin = null, ssMin = null, policy = null;
-  if (!_rObj(par)) {
-    sErrs.push(lbl + ": parameters must be object");
-  } else {
-    if (typeof par.policy !== "string" || !_R_POL_SET.has(par.policy)) sErrs.push(lbl + ": parameters.policy invalid");
-    else policy = par.policy;
-    if (!_rIsInt(par.review_minutes_per_item, "/parameters/review_minutes_per_item", fm) || typeof par.review_minutes_per_item === "bigint" || par.review_minutes_per_item < 1 || par.review_minutes_per_item > REPORT_MAX_REVIEW_MINUTES_TRIAGE) sErrs.push(lbl + ": review_minutes_per_item out of range");
-    else rate = par.review_minutes_per_item;
-    if (!_rIsMin(par.horizon_minute, "/parameters/horizon_minute", fm)) sErrs.push(lbl + ": parameters.horizon_minute invalid");
-    else hMin = par.horizon_minute;
-    if (!_rIsMin(par.steady_state_minute, "/parameters/steady_state_minute", fm)) sErrs.push(lbl + ": parameters.steady_state_minute invalid");
-    else ssMin = par.steady_state_minute;
-    if (typeof par.horizon_truncates_events !== "boolean") sErrs.push(lbl + ": horizon_truncates_events must be boolean");
-    else if (hMin !== null && ssMin !== null && par.horizon_truncates_events !== (hMin < ssMin)) cErrs.push(lbl + ": horizon_truncates_events mismatch");
-    if (!Array.isArray(par.shifts) || par.shifts.length > REPORT_MAX_SHIFTS) sErrs.push(lbl + ": parameters.shifts invalid");
-    else {
-      const shRes = _rValShifts(par.shifts, lbl, sErrs, fm);
-      if (shRes.ok && hMin !== null && shRes.maxEnd > hMin) sErrs.push(lbl + ": shift end_minute exceeds horizon_minute");
-    }
+  if (!_o(par)) se("par");
+  else {
+    if (_ts(par.policy) && _R_POL_SET.has(par.policy)) policy = par.policy; else se("pol");
+    if (_rg(par.review_minutes_per_item, "/parameters/review_minutes_per_item", 1, REPORT_MAX_REVIEW_MINUTES_TRIAGE, fm)) rate = par.review_minutes_per_item; else se("rate");
+    if (_mi(par.horizon_minute, "/parameters/horizon_minute", fm)) hMin = par.horizon_minute; else se("hor");
+    if (_mi(par.steady_state_minute, "/parameters/steady_state_minute", fm)) ssMin = par.steady_state_minute; else se("ss");
+    if (!_tb(par.horizon_truncates_events)) se("trunc");
+    else if (hMin !== null && ssMin !== null && par.horizon_truncates_events !== (hMin < ssMin)) ce("trunc");
+    if (!_ar(par.shifts) || par.shifts.length > REPORT_MAX_SHIFTS) se("shifts");
+    else { const sr = _rValShifts(par.shifts, lbl, sErrs, fm); if (sr.ok && hMin !== null && sr.maxEnd > hMin) se("sh>hor"); }
   }
-
   const sum = art.summary, srs = art.shift_reports, jos = art.job_outcomes, tsch = art.triage_schedule;
   const sKeys = "audit_auto_cleared_count,ever_queued_job_count,idle_shift_minutes,irreversible_triaged_count,irreversible_untriaged_count,never_queued_job_count,organically_cleared_without_triage_count,peak_active_untriaged_depth,persistent_at_horizon_count,total_jobs,total_shift_capacity_minutes,total_triage_minutes,total_triaged_items,triaged_persistent_count,triaged_transient_churn_count,untriaged_persistent_count".split(",");
-  let sumOk = _rObj(sum);
-  if (!sumOk) {
-    sErrs.push(lbl + ": summary must be object");
-  } else {
-    sumOk = _rChkNonnegKeys(sum, "/summary", sKeys, lbl, "summary.", sErrs, fm);
-    const mw = _rOwnNull(sum, "max_wait_minutes"), meanW = _rOwnNull(sum, "mean_wait_minutes"), util = _rOwnNull(sum, "shift_utilization_pct");
-    if (mw !== null && !_rIsMin(mw, "/summary/max_wait_minutes", fm)) { sErrs.push(lbl + ": summary.max_wait_minutes invalid"); sumOk = false; }
-    if (meanW !== null && (!_rIsFin(meanW) || meanW < 0 || meanW > AUDIT_MAX_MINUTE)) { sErrs.push(lbl + ": summary.mean_wait_minutes invalid"); sumOk = false; }
-    if (!_rIsFin(util) || util < 0 || util > 100) { sErrs.push(lbl + ": summary.shift_utilization_pct invalid"); sumOk = false; }
+  let sumOk = _o(sum);
+  if (!sumOk) se("sum");
+  else {
+    sumOk = _cnk(sum, "/summary", sKeys, lbl, "sum.", sErrs, fm);
+    const mw = _on(sum, "max_wait_minutes"), meanW = _on(sum, "mean_wait_minutes"), util = _on(sum, "shift_utilization_pct");
+    if ((mw !== null && !_mi(mw, "/summary/max_wait_minutes", fm)) || (meanW !== null && (!_fi(meanW) || meanW < 0 || meanW > AUDIT_MAX_MINUTE)) || !_fi(util) || util < 0 || util > 100) { se("sum.w"); sumOk = false; }
   }
-  if (!Array.isArray(srs)) sErrs.push(lbl + ": shift_reports must be list");
-  if (!Array.isArray(jos)) sErrs.push(lbl + ": job_outcomes must be list");
-  if (!Array.isArray(tsch)) sErrs.push(lbl + ": triage_schedule must be list");
-
+  if (!_ar(srs) || !_ar(jos) || !_ar(tsch)) se("lists");
   if (sumOk) {
-    if (_rBig(sum.audit_auto_cleared_count) !== 0n) cErrs.push(lbl + ": audit_auto_cleared_count must be 0");
-    const tp = _rBig(sum.triaged_persistent_count), tt = _rBig(sum.triaged_transient_churn_count), up = _rBig(sum.untriaged_persistent_count), oc = _rBig(sum.organically_cleared_without_triage_count);
-    const eq = _rBig(sum.ever_queued_job_count), nq = _rBig(sum.never_queued_job_count), tj = _rBig(sum.total_jobs);
-    const tti = _rBig(sum.total_triaged_items), ttm = _rBig(sum.total_triage_minutes), ism = _rBig(sum.idle_shift_minutes), tscm = _rBig(sum.total_shift_capacity_minutes);
-    if (tp + tt + up + oc !== eq) cErrs.push(lbl + ": 4-way ever-queued conservation failed");
-    if (eq + nq !== tj) cErrs.push(lbl + ": total job conservation failed");
-    if (_rBig(sum.persistent_at_horizon_count) !== tp + up) cErrs.push(lbl + ": persistent_at_horizon_count mismatch");
-    if (tti !== tp + tt) cErrs.push(lbl + ": total_triaged_items mismatch");
-    if (Array.isArray(tsch) && BigInt(tsch.length) !== tti) cErrs.push(lbl + ": len(triage_schedule) != total_triaged_items");
-    if (rate !== null && ttm !== tti * BigInt(rate)) cErrs.push(lbl + ": total_triage_minutes != items * rate");
-    if (ttm + ism !== tscm) cErrs.push(lbl + ": shift minute conservation failed");
-    if (Array.isArray(jos)) {
-      if (BigInt(jos.length) !== tj) cErrs.push(lbl + ": len(job_outcomes) != total_jobs");
+    if (_bi(sum.audit_auto_cleared_count) !== 0n) ce("auto");
+    const tp = _bi(sum.triaged_persistent_count), tt = _bi(sum.triaged_transient_churn_count), up = _bi(sum.untriaged_persistent_count), oc = _bi(sum.organically_cleared_without_triage_count), eq = _bi(sum.ever_queued_job_count), nq = _bi(sum.never_queued_job_count), tj = _bi(sum.total_jobs), tti = _bi(sum.total_triaged_items), ttm = _bi(sum.total_triage_minutes), ism = _bi(sum.idle_shift_minutes), tscm = _bi(sum.total_shift_capacity_minutes);
+    if (tp + tt + up + oc !== eq || eq + nq !== tj || _bi(sum.persistent_at_horizon_count) !== tp + up || tti !== tp + tt || (_ar(tsch) && BigInt(tsch.length) !== tti) || (rate !== null && ttm !== tti * BigInt(rate)) || ttm + ism !== tscm) ce("cons");
+    if (_ar(jos)) {
+      if (BigInt(jos.length) !== tj) ce("jos len");
       const ocCnt = { triaged_persistent: 0n, triaged_transient_churn: 0n, untriaged_persistent: 0n, organically_cleared_without_triage: 0n, never_queued: 0n };
       let badO = false;
-      for (let j = 0; j < jos.length; j++) {
-        if (!_rObj(jos[j]) || typeof jos[j].outcome !== "string" || !_R_OUTCOMES.has(jos[j].outcome)) { sErrs.push(lbl + ": job_outcomes[" + j + "] invalid"); badO = true; break; }
-        ocCnt[jos[j].outcome] += 1n;
-      }
-      if (!badO && (ocCnt.triaged_persistent !== tp || ocCnt.triaged_transient_churn !== tt || ocCnt.untriaged_persistent !== up || ocCnt.organically_cleared_without_triage !== oc || ocCnt.never_queued !== nq)) {
-        cErrs.push(lbl + ": job_outcomes partition mismatch");
-      }
+      for (let j = 0; j < jos.length; j++) { if (!_o(jos[j]) || !_ts(jos[j].outcome) || !_R_OUTCOMES.has(jos[j].outcome)) { se("jo" + j); badO = true; break; } ocCnt[jos[j].outcome] += 1n; }
+      if (!badO && (ocCnt.triaged_persistent !== tp || ocCnt.triaged_transient_churn !== tt || ocCnt.untriaged_persistent !== up || ocCnt.organically_cleared_without_triage !== oc || ocCnt.never_queued !== nq)) ce("jos part");
     }
-    if (Array.isArray(srs)) {
-      if (_rObj(par) && Array.isArray(par.shifts) && srs.length !== par.shifts.length) cErrs.push(lbl + ": len(shift_reports) != len(shifts)");
+    if (_ar(srs)) {
+      if (_o(par) && _ar(par.shifts) && srs.length !== par.shifts.length) ce("srs len");
       let dS = 0n, tS = 0n, iS = 0n, srOk = true;
       for (let sIdx = 0; sIdx < srs.length; sIdx++) {
         const sr = srs[sIdx], sp = "/shift_reports/" + sIdx;
-        if (!_rObj(sr) || !_rIsNonneg(sr.duration_minutes, sp + "/duration_minutes", fm) || !_rIsNonneg(sr.triage_minutes, sp + "/triage_minutes", fm) || !_rIsNonneg(sr.idle_minutes, sp + "/idle_minutes", fm) || !_rIsNonneg(sr.triaged_count, sp + "/triaged_count", fm) || !Array.isArray(sr.triaged_items) || !_rIsFin(sr.utilization_pct) || sr.utilization_pct < 0 || sr.utilization_pct > 100) {
-          sErrs.push(lbl + ": shift_reports[" + sIdx + "] invalid"); srOk = false; break;
-        }
-        const bsd = _rBig(sr.duration_minutes), bst = _rBig(sr.triage_minutes), bsi = _rBig(sr.idle_minutes), btc = _rBig(sr.triaged_count);
-        if (bst + bsi !== bsd) cErrs.push(lbl + ": shift_reports[" + sIdx + "] triage + idle != duration");
-        if (btc !== BigInt(sr.triaged_items.length)) cErrs.push(lbl + ": shift_reports[" + sIdx + "] triaged_count mismatch");
-        if (rate !== null && bst !== btc * BigInt(rate)) cErrs.push(lbl + ": shift_reports[" + sIdx + "] triage_minutes != count * rate");
+        if (!_o(sr) || !_nn(sr.duration_minutes, sp + "/duration_minutes", fm) || !_nn(sr.triage_minutes, sp + "/triage_minutes", fm) || !_nn(sr.idle_minutes, sp + "/idle_minutes", fm) || !_nn(sr.triaged_count, sp + "/triaged_count", fm) || !_ar(sr.triaged_items) || !_fi(sr.utilization_pct) || sr.utilization_pct < 0 || sr.utilization_pct > 100) { se("sr" + sIdx); srOk = false; break; }
+        const bsd = _bi(sr.duration_minutes), bst = _bi(sr.triage_minutes), bsi = _bi(sr.idle_minutes), btc = _bi(sr.triaged_count);
+        if (bst + bsi !== bsd || btc !== BigInt(sr.triaged_items.length) || (rate !== null && bst !== btc * BigInt(rate))) ce("sr" + sIdx);
         dS += bsd; tS += bst; iS += bsi;
       }
-      if (srOk) {
-        if (dS !== tscm) cErrs.push(lbl + ": shift_reports duration sum mismatch");
-        if (tS !== ttm) cErrs.push(lbl + ": shift_reports triage sum mismatch");
-        if (iS !== ism) cErrs.push(lbl + ": shift_reports idle sum mismatch");
-      }
+      if (srOk && (dS !== tscm || tS !== ttm || iS !== ism)) ce("sr sums");
     }
   }
-
   let pc = null;
-  if (!_hasOwn(art, "policy_comparison")) sErrs.push(lbl + ": missing required 'policy_comparison'");
+  if (!_ho(art, "policy_comparison")) se("pc");
   else pc = art.policy_comparison;
   if (pc !== null) {
-    if (!_rObj(pc) || !_rKeysEq(pc, _R_POL_SET)) sErrs.push(lbl + ": policy_comparison must be null or keyed by all 4 policies");
+    if (!_o(pc) || !_k(pc, _R_POL_SET)) se("pc");
     else if (sumOk && policy !== null) {
       const pp = pc[policy];
-      if (!_rObj(pp)) sErrs.push(lbl + ": policy_comparison[" + policy + "] must be object");
-      else {
-        for (const k of ["triaged_persistent_count", "triaged_transient_churn_count", "untriaged_persistent_count", "organically_cleared_without_triage_count", "total_triage_minutes"]) {
-          if (!_rIsNonneg(pp[k], "/policy_comparison/" + policy + "/" + k, fm)) sErrs.push(lbl + ": policy_comparison[" + policy + "]." + k + " invalid");
-          else if (_rBig(pp[k]) !== _rBig(sum[k])) cErrs.push(lbl + ": policy_comparison[" + policy + "]." + k + " != summary." + k);
-        }
+      if (!_o(pp)) se("pc.p");
+      else for (const k of ["triaged_persistent_count", "triaged_transient_churn_count", "untriaged_persistent_count", "organically_cleared_without_triage_count", "total_triage_minutes"]) {
+        if (!_nn(pp[k], "/policy_comparison/" + policy + "/" + k, fm)) se("pc." + k);
+        else if (_bi(pp[k]) !== _bi(sum[k])) ce("pc." + k);
       }
     }
   }
-  return { schemaErrs: sErrs, consErrs: cErrs, lineage: inp ? { kind: "single", sha256: inp.sha256, bytes: inp.bytes } : null, generator: gen, summary: { policy: policy, review_minutes_per_item: rate, horizon_minute: hMin, shift_count: _rObj(par) && Array.isArray(par.shifts) ? par.shifts.length : 0 } };
+  return { schemaErrs: sErrs, consErrs: cErrs, lineage: inp ? { kind: "single", sha256: inp.sha256, bytes: inp.bytes } : null, generator: gen, summary: { policy: policy, review_minutes_per_item: rate, horizon_minute: hMin, shift_count: _o(par) && _ar(par.shifts) ? par.shifts.length : 0 } };
 }
 
 function _rValLifecycleComparison(art, lbl, fm) {
-  const sErrs = [], cErrs = [];
-  _rChkFC9(art, lbl, sErrs);
-  const bInp = _rChkInput(art, "baseline", lbl, sErrs, fm, true);
-  const cInp = _rChkInput(art, "candidate", lbl, sErrs, fm, true);
-  const gen = _rChkGen(art, "review_triage.py", lbl, sErrs);
+  const sErrs = [], cErrs = [], se = m => sErrs.push(lbl + ": " + m), ce = m => cErrs.push(lbl + ": " + m);
+  _cfc(art, lbl, sErrs);
+  const bInp = _cin(art, "baseline", lbl, sErrs, fm, true), cInp = _cin(art, "candidate", lbl, sErrs, fm, true), gen = _cgn(art, "review_triage.py", lbl, sErrs);
   const ch = art.common_horizon_minute, obs = art.observed_snapshot_minutes, cjc = art.changed_job_count;
-  const chOk = _rIsMin(ch, "/common_horizon_minute", fm), obsOk = _rIsNonneg(obs, "/observed_snapshot_minutes", fm), cjcOk = _rIsNonneg(cjc, "/changed_job_count", fm);
-  if (!chOk) sErrs.push(lbl + ": common_horizon_minute invalid");
-  if (!obsOk) sErrs.push(lbl + ": observed_snapshot_minutes invalid");
-  else if (chOk && _rBig(obs) !== BigInt(ch + 1)) cErrs.push(lbl + ": observed_snapshot_minutes != common_horizon + 1");
-  if (!cjcOk) sErrs.push(lbl + ": changed_job_count invalid");
-  if (!_rObj(art.invariants)) sErrs.push(lbl + ": invariants must be object");
-  else _rChkBools(art.invariants, [["common_horizon_enforced", true], ["software_auto_clears_unconfirmed_or_overdue", false], ["zero_fabricated_receipts", true]], lbl, "invariants.", cErrs);
-
+  const chOk = _mi(ch, "/common_horizon_minute", fm), obsOk = _nn(obs, "/observed_snapshot_minutes", fm), cjcOk = _nn(cjc, "/changed_job_count", fm);
+  if (!chOk || !obsOk || !cjcOk) se("hor/cjc");
+  if (chOk && obsOk && _bi(obs) !== BigInt(ch + 1)) ce("obs");
+  if (!_o(art.invariants)) se("inv");
+  else _cbo(art.invariants, [["common_horizon_enforced", true], ["software_auto_clears_unconfirmed_or_overdue", false], ["zero_fabricated_receipts", true]], lbl, "inv.", cErrs);
   const dd = art.document_deltas;
-  if (!_rObj(dd)) sErrs.push(lbl + ": document_deltas must be object");
+  if (!_o(dd) || !_o(dd.baseline_totals) || !_o(dd.candidate_totals) || !_o(dd.deltas)) se("dd");
   else {
     const bt = dd.baseline_totals, ct = dd.candidate_totals, dl = dd.deltas;
-    if (!_rObj(bt) || !_rObj(ct) || !_rObj(dl)) sErrs.push(lbl + ": document_deltas sub-objects missing");
-    else {
-      for (const k of _R_CMP_DOC_KEYS) {
-        if (!_rIsNonneg(bt[k], "/document_deltas/baseline_totals/" + k, fm) || !_rIsNonneg(ct[k], "/document_deltas/candidate_totals/" + k, fm) || !_rIsInt(dl[k], "/document_deltas/deltas/" + k, fm)) sErrs.push(lbl + ": document_deltas." + k + " invalid");
-        else if (_rBig(dl[k]) !== _rBig(ct[k]) - _rBig(bt[k])) cErrs.push(lbl + ": document_deltas.deltas." + k + " mismatch");
-      }
-      if (!_rObj(bt.dwell_by_reason) || !_rObj(ct.dwell_by_reason) || !_rObj(dl.dwell_by_reason)) sErrs.push(lbl + ": dwell_by_reason missing");
-      else {
-        for (const r of AUDIT_DWELL_REASONS) {
-          if (!_rIsNonneg(bt.dwell_by_reason[r], "/document_deltas/baseline_totals/dwell_by_reason/" + r, fm) || !_rIsNonneg(ct.dwell_by_reason[r], "/document_deltas/candidate_totals/dwell_by_reason/" + r, fm) || !_rIsInt(dl.dwell_by_reason[r], "/document_deltas/deltas/dwell_by_reason/" + r, fm)) sErrs.push(lbl + ": dwell_by_reason." + r + " invalid");
-          else if (_rBig(dl.dwell_by_reason[r]) !== _rBig(ct.dwell_by_reason[r]) - _rBig(bt.dwell_by_reason[r])) cErrs.push(lbl + ": dwell_by_reason." + r + " delta mismatch");
-        }
-      }
-      if (bInp && _rIsInt(bt.steady_state_minute, "/document_deltas/baseline_totals/steady_state_minute", fm) && _rBig(bt.steady_state_minute) !== BigInt(art.baseline.steady_state_minute)) cErrs.push(lbl + ": baseline steady_state_minute mismatch");
-      if (cInp && _rIsInt(ct.steady_state_minute, "/document_deltas/candidate_totals/steady_state_minute", fm) && _rBig(ct.steady_state_minute) !== BigInt(art.candidate.steady_state_minute)) cErrs.push(lbl + ": candidate steady_state_minute mismatch");
+    for (const k of _R_CMP_DOC_KEYS) {
+      if (!_nn(bt[k], "/document_deltas/baseline_totals/" + k, fm) || !_nn(ct[k], "/document_deltas/candidate_totals/" + k, fm) || !_in(dl[k], "/document_deltas/deltas/" + k, fm)) se("dd." + k);
+      else if (_bi(dl[k]) !== _bi(ct[k]) - _bi(bt[k])) ce("dd." + k);
     }
+    if (!_o(bt.dwell_by_reason) || !_o(ct.dwell_by_reason) || !_o(dl.dwell_by_reason)) se("dbr");
+    else for (const r of AUDIT_DWELL_REASONS) {
+      if (!_nn(bt.dwell_by_reason[r], "/document_deltas/baseline_totals/dwell_by_reason/" + r, fm) || !_nn(ct.dwell_by_reason[r], "/document_deltas/candidate_totals/dwell_by_reason/" + r, fm) || !_in(dl.dwell_by_reason[r], "/document_deltas/deltas/dwell_by_reason/" + r, fm)) se("dbr." + r);
+      else if (_bi(dl.dwell_by_reason[r]) !== _bi(ct.dwell_by_reason[r]) - _bi(bt.dwell_by_reason[r])) ce("dbr." + r);
+    }
+    if (bInp && _in(bt.steady_state_minute, "/document_deltas/baseline_totals/steady_state_minute", fm) && _bi(bt.steady_state_minute) !== BigInt(art.baseline.steady_state_minute)) ce("b.ss");
+    if (cInp && _in(ct.steady_state_minute, "/document_deltas/candidate_totals/steady_state_minute", fm) && _bi(ct.steady_state_minute) !== BigInt(art.candidate.steady_state_minute)) ce("c.ss");
   }
   const scs = art.scenario_comparisons;
-  if (!Array.isArray(scs)) sErrs.push(lbl + ": scenario_comparisons must be list");
+  if (!_ar(scs)) se("scs");
   else {
     let chg = 0n;
     for (let i = 0; i < scs.length; i++) {
       const sc = scs[i], sp = "/scenario_comparisons/" + i;
-      if (!_rObj(sc)) { sErrs.push(lbl + ": scenario_comparisons[" + i + "] must be object"); continue; }
-      const sb = _rOwnNull(sc, "baseline"), scc = _rOwnNull(sc, "candidate"), sd = sc.deltas, jcs = sc.job_comparisons;
-      if (!_rObj(sd) || !Array.isArray(jcs)) { sErrs.push(lbl + ": scenario_comparisons[" + i + "] missing deltas/job_comparisons"); continue; }
+      if (!_o(sc) || !_o(sc.deltas) || !_ar(sc.job_comparisons)) { se("sc" + i); continue; }
+      const sb = _on(sc, "baseline"), scc = _on(sc, "candidate"), sd = sc.deltas;
       for (const k of _R_CMP_SC_KEYS) {
-        const bv = sb === null ? 0 : (_rObj(sb) ? sb[k] : undefined);
-        const cv = scc === null ? 0 : (_rObj(scc) ? scc[k] : undefined);
-        const bOk = sb === null || (_rObj(sb) && _rIsNonneg(bv, sp + "/baseline/" + k, fm));
-        const cOk = scc === null || (_rObj(scc) && _rIsNonneg(cv, sp + "/candidate/" + k, fm));
-        const dOk = _rIsInt(sd[k], sp + "/deltas/" + k, fm);
-        if (!(bOk && cOk && dOk)) sErrs.push(lbl + ": scenario_comparisons[" + i + "]." + k + " invalid");
-        else if (_rBig(sd[k]) !== _rBig(cv) - _rBig(bv)) cErrs.push(lbl + ": scenario_comparisons[" + i + "].deltas." + k + " mismatch");
+        const bv = sb === null ? 0 : (_o(sb) ? sb[k] : undefined), cv = scc === null ? 0 : (_o(scc) ? scc[k] : undefined);
+        if (!((sb === null || (_o(sb) && _nn(bv, sp + "/baseline/" + k, fm))) && (scc === null || (_o(scc) && _nn(cv, sp + "/candidate/" + k, fm))) && _in(sd[k], sp + "/deltas/" + k, fm))) se("sc" + i + "." + k);
+        else if (_bi(sd[k]) !== _bi(cv) - _bi(bv)) ce("sc" + i + "." + k);
       }
-      for (const jc of jcs) if (_rObj(jc) && jc.changed === true) chg += 1n;
+      for (const jc of sc.job_comparisons) if (_o(jc) && jc.changed === true) chg += 1n;
     }
-    if (cjcOk && chg !== _rBig(cjc)) cErrs.push(lbl + ": changed_job_count mismatch");
+    if (cjcOk && chg !== _bi(cjc)) ce("cjc");
   }
-  return { schemaErrs: sErrs, consErrs: cErrs, lineage: (bInp && cInp) ? { kind: "compare", baselineSha: bInp.sha256, baselineBytes: bInp.bytes, candidateSha: cInp.sha256, candidateBytes: cInp.bytes } : null, generator: gen, summary: { common_horizon_minute: chOk ? ch : null, changed_job_count: cjcOk ? cjc : null, scenario_count: Array.isArray(scs) ? scs.length : 0 } };
+  return { schemaErrs: sErrs, consErrs: cErrs, lineage: (bInp && cInp) ? { kind: "compare", baselineSha: bInp.sha256, baselineBytes: bInp.bytes, candidateSha: cInp.sha256, candidateBytes: cInp.bytes } : null, generator: gen, summary: { common_horizon_minute: chOk ? ch : null, changed_job_count: cjcOk ? cjc : null, scenario_count: _ar(scs) ? scs.length : 0 } };
 }
 
 function _rChkEnvCell(c, cp, slaMax, lbl, sErrs, cErrs, fm) {
-  if (!_rObj(c)) { sErrs.push(lbl + ": cell must be object"); return; }
-  const iks = "audit_py_auto_cleared_count,ever_queued_job_count,never_queued_job_count,organically_cleared_without_triage_count,receipt_delta,review_minutes_per_item,shift_duration,shift_end,shift_start,total_jobs,total_triage_minutes,triaged_persistent_count,triaged_transient_churn_count,untriaged_persistent_count".split(",");
-  for (const k of iks) if (!_rIsNonneg(c[k], cp + "/" + k, fm)) { sErrs.push(lbl + ": cell." + k + " invalid"); return; }
-  if (typeof c.policy !== "string" || !_R_POL_SET.has(c.policy)) sErrs.push(lbl + ": cell.policy invalid");
-  if (c.conservation_jobs_exact !== true) cErrs.push(lbl + ": cell.conservation_jobs_exact must be true");
-  if (_rBig(c.audit_py_auto_cleared_count) !== 0n) cErrs.push(lbl + ": cell.audit_py_auto_cleared_count must be 0");
-  const st = _rBig(c.shift_start), du = _rBig(c.shift_duration), en = _rBig(c.shift_end), tm = _rBig(c.total_triage_minutes);
-  if (en !== st + du) cErrs.push(lbl + ": cell.shift_end != start + duration");
-  if (tm > du) cErrs.push(lbl + ": cell.total_triage_minutes > duration");
-  const tp = _rBig(c.triaged_persistent_count), tt = _rBig(c.triaged_transient_churn_count), up = _rBig(c.untriaged_persistent_count), oc = _rBig(c.organically_cleared_without_triage_count), eq = _rBig(c.ever_queued_job_count), nq = _rBig(c.never_queued_job_count), tj = _rBig(c.total_jobs);
-  if (tm !== (tp + tt) * _rBig(c.review_minutes_per_item)) cErrs.push(lbl + ": cell.total_triage_minutes mismatch");
-  if (tp + tt + up + oc !== eq || eq + nq !== tj) cErrs.push(lbl + ": cell 4-way conservation failed");
-  if (!_rIsFin(c.shift_utilization_ratio) || c.shift_utilization_ratio < 0 || c.shift_utilization_ratio > 1) sErrs.push(lbl + ": cell.shift_utilization_ratio invalid");
-  const mw = _rOwnNull(c, "max_triage_wait_minutes");
-  if (mw !== null && !_rIsNonneg(mw, cp + "/max_triage_wait_minutes", fm)) { sErrs.push(lbl + ": cell.max_triage_wait_minutes invalid"); return; }
-  if ((up > 0n) !== (mw === null)) cErrs.push(lbl + ": cell.max_triage_wait_minutes null mismatch");
-  else if (up === 0n && tp + tt === 0n && _rBig(mw) !== 0n) cErrs.push(lbl + ": cell.max_triage_wait_minutes must be 0");
-  const slaSat = _rOwnNull(c, "sla_satisfied");
-  if (slaMax === null) { if (slaSat !== null) cErrs.push(lbl + ": cell.sla_satisfied must be null"); }
-  else if (typeof slaSat !== "boolean") sErrs.push(lbl + ": cell.sla_satisfied must be boolean");
-  else {
-    const exp = staffingSlaSatisfied(up === 0n ? 0 : 1, (mw === null || typeof mw === "bigint") ? null : mw, slaMax) === true;
-    if (slaSat !== exp) cErrs.push(lbl + ": cell.sla_satisfied mismatch");
+  if (!_o(c)) { sErrs.push(lbl + ": c"); return; }
+  for (const k of "audit_py_auto_cleared_count,ever_queued_job_count,never_queued_job_count,organically_cleared_without_triage_count,receipt_delta,review_minutes_per_item,shift_duration,shift_end,shift_start,total_jobs,total_triage_minutes,triaged_persistent_count,triaged_transient_churn_count,untriaged_persistent_count".split(",")) {
+    if (!_nn(c[k], cp + "/" + k, fm)) { sErrs.push(lbl + ": " + k); return; }
   }
+  if (!_ts(c.policy) || !_R_POL_SET.has(c.policy)) sErrs.push(lbl + ": pol");
+  const st = _bi(c.shift_start), du = _bi(c.shift_duration), en = _bi(c.shift_end), tm = _bi(c.total_triage_minutes), tp = _bi(c.triaged_persistent_count), tt = _bi(c.triaged_transient_churn_count), up = _bi(c.untriaged_persistent_count), oc = _bi(c.organically_cleared_without_triage_count), eq = _bi(c.ever_queued_job_count), nq = _bi(c.never_queued_job_count), tj = _bi(c.total_jobs);
+  if (c.conservation_jobs_exact !== true || _bi(c.audit_py_auto_cleared_count) !== 0n || en !== st + du || tm > du || tm !== (tp + tt) * _bi(c.review_minutes_per_item) || tp + tt + up + oc !== eq || eq + nq !== tj) cErrs.push(lbl + ": cons");
+  if (!_fi(c.shift_utilization_ratio) || c.shift_utilization_ratio < 0 || c.shift_utilization_ratio > 1) sErrs.push(lbl + ": util");
+  const mw = _on(c, "max_triage_wait_minutes");
+  if (mw !== null && !_nn(mw, cp + "/max_triage_wait_minutes", fm)) { sErrs.push(lbl + ": mw"); return; }
+  if (((up > 0n) !== (mw === null)) || (up === 0n && tp + tt === 0n && _bi(mw) !== 0n)) cErrs.push(lbl + ": mw");
+  const slaSat = _on(c, "sla_satisfied");
+  if (slaMax === null) { if (slaSat !== null) cErrs.push(lbl + ": sla"); }
+  else if (!_tb(slaSat)) sErrs.push(lbl + ": sla");
+  else if (slaSat !== (staffingSlaSatisfied(up === 0n ? 0 : 1, (mw === null || typeof mw === "bigint") ? null : mw, slaMax) === true)) cErrs.push(lbl + ": sla");
 }
 
 function _rValStaffingEnvelope(art, lbl, fm) {
-  const sErrs = [], cErrs = [];
-  _rChkFC9(art, lbl, sErrs);
-  const inp = _rChkInput(art, "input", lbl, sErrs, fm, false);
-  const gen = _rChkGen(art, "staffing_envelope.py", lbl, sErrs);
-  if (!_rObj(art.invariants)) sErrs.push(lbl + ": invariants must be object");
-  else _rChkBools(art.invariants, [["all_cells_four_way_job_conservation_exact", true], ["all_cells_zero_audit_py_auto_clear", true], ["audit_py_single_interval_contiguity_verified", true], ["common_horizon_enforced", true], ["receipt_shifting_never_clamps_above_max_minute", true], ["software_auto_clears_unconfirmed_or_overdue", false], ["zero_fabricated_receipts", true]], lbl, "invariants.", cErrs);
-
+  const sErrs = [], cErrs = [], se = m => sErrs.push(lbl + ": " + m), ce = m => cErrs.push(lbl + ": " + m);
+  _cfc(art, lbl, sErrs);
+  const inp = _cin(art, "input", lbl, sErrs, fm, false), gen = _cgn(art, "staffing_envelope.py", lbl, sErrs);
+  if (!_o(art.invariants)) se("inv");
+  else _cbo(art.invariants, [["all_cells_four_way_job_conservation_exact", true], ["all_cells_zero_audit_py_auto_clear", true], ["audit_py_single_interval_contiguity_verified", true], ["common_horizon_enforced", true], ["receipt_shifting_never_clamps_above_max_minute", true], ["software_auto_clears_unconfirmed_or_overdue", false], ["zero_fabricated_receipts", true]], lbl, "inv.", cErrs);
   const par = art.parameters;
   let parOk = true, gridProd = 0, slaMax = null;
-  if (!_rObj(par)) { sErrs.push(lbl + ": parameters must be object"); parOk = false; }
+  if (!_o(par)) { se("par"); parOk = false; }
   else {
-    const starts = _rChkIntList(par.shift_starts, "/parameters/shift_starts", "parameters.shift_starts", 0, AUDIT_MAX_MINUTE, lbl, sErrs, fm);
-    const durs = _rChkIntList(par.shift_durations, "/parameters/shift_durations", "parameters.shift_durations", 1, AUDIT_MAX_MINUTE, lbl, sErrs, fm);
-    const rates = _rChkIntList(par.review_minutes, "/parameters/review_minutes", "parameters.review_minutes", REPORT_MIN_REVIEW_MINUTES_ENVELOPE, REPORT_MAX_REVIEW_MINUTES_ENVELOPE, lbl, sErrs, fm);
-    const deltas = _rChkIntList(par.receipt_deltas, "/parameters/receipt_deltas", "parameters.receipt_deltas", 0, AUDIT_MAX_MINUTE, lbl, sErrs, fm);
+    const starts = _cil(par.shift_starts, "/parameters/shift_starts", "ss", 0, AUDIT_MAX_MINUTE, lbl, sErrs, fm);
+    const durs = _cil(par.shift_durations, "/parameters/shift_durations", "sd", 1, AUDIT_MAX_MINUTE, lbl, sErrs, fm);
+    const rates = _cil(par.review_minutes, "/parameters/review_minutes", "rm", REPORT_MIN_REVIEW_MINUTES_ENVELOPE, REPORT_MAX_REVIEW_MINUTES_ENVELOPE, lbl, sErrs, fm);
+    const deltas = _cil(par.receipt_deltas, "/parameters/receipt_deltas", "rd", 0, AUDIT_MAX_MINUTE, lbl, sErrs, fm);
     const pols = par.policies;
-    const polOk = Array.isArray(pols) && pols.length > 0 && pols.every(function (p) { return typeof p === "string" && _R_POL_SET.has(p); }) && new Set(pols).size === pols.length && _rEqArr(pols, _R_POLICIES.filter(function (p) { return pols.indexOf(p) !== -1; }));
-    if (!polOk) { sErrs.push(lbl + ": parameters.policies invalid"); parOk = false; }
-    if (typeof par.receipt_scope !== "string" || !_R_SCOPES.has(par.receipt_scope)) { sErrs.push(lbl + ": parameters.receipt_scope invalid"); parOk = false; }
-    if (!_hasOwn(par, "sla_max_wait")) { sErrs.push(lbl + ": missing required 'parameters.sla_max_wait'"); parOk = false; }
-    else if (par.sla_max_wait !== null && !_rIsMin(par.sla_max_wait, "/parameters/sla_max_wait", fm)) { sErrs.push(lbl + ": parameters.sla_max_wait invalid"); parOk = false; }
-    else slaMax = par.sla_max_wait;
-    const hmOk = _rIsMin(par.horizon_minute, "/parameters/horizon_minute", fm), mssOk = _rIsMin(par.max_steady_state_minute, "/parameters/max_steady_state_minute", fm);
-    if (!hmOk || !mssOk || typeof par.horizon_truncates_events !== "boolean") { sErrs.push(lbl + ": horizon/steady_state invalid"); parOk = false; }
-    else if (par.horizon_truncates_events !== (par.horizon_minute < par.max_steady_state_minute)) cErrs.push(lbl + ": horizon_truncates_events mismatch");
-    if (!_rIsInt(par.max_grid_cells, "/parameters/max_grid_cells", fm) || typeof par.max_grid_cells === "bigint" || par.max_grid_cells !== REPORT_MAX_GRID_CELLS) { sErrs.push(lbl + ": max_grid_cells must be " + REPORT_MAX_GRID_CELLS); parOk = false; }
-    if (!_rIsInt(par.max_scenario_cells, "/parameters/max_scenario_cells", fm) || typeof par.max_scenario_cells === "bigint" || par.max_scenario_cells !== REPORT_MAX_SCENARIO_CELLS) { sErrs.push(lbl + ": max_scenario_cells must be " + REPORT_MAX_SCENARIO_CELLS); parOk = false; }
+    if (!_ar(pols) || !pols.length || pols.some(p => !_ts(p) || !_R_POL_SET.has(p)) || new Set(pols).size !== pols.length || !_ea(pols, _R_POLICIES.filter(p => pols.indexOf(p) !== -1)) || !_ts(par.receipt_scope) || !_R_SCOPES.has(par.receipt_scope)) { se("pol/sc"); parOk = false; }
+    if (!_ho(par, "sla_max_wait") || (par.sla_max_wait !== null && !_mi(par.sla_max_wait, "/parameters/sla_max_wait", fm))) { se("sla"); parOk = false; } else slaMax = par.sla_max_wait;
+    const hmOk = _mi(par.horizon_minute, "/parameters/horizon_minute", fm), mssOk = _mi(par.max_steady_state_minute, "/parameters/max_steady_state_minute", fm);
+    if (!hmOk || !mssOk || !_tb(par.horizon_truncates_events)) { se("hor"); parOk = false; }
+    else if (par.horizon_truncates_events !== (par.horizon_minute < par.max_steady_state_minute)) ce("trunc");
+    if (!_rg(par.max_grid_cells, "/parameters/max_grid_cells", REPORT_MAX_GRID_CELLS, REPORT_MAX_GRID_CELLS, fm) || !_rg(par.max_scenario_cells, "/parameters/max_scenario_cells", REPORT_MAX_SCENARIO_CELLS, REPORT_MAX_SCENARIO_CELLS, fm)) { se("maxc"); parOk = false; }
     if (!starts || !durs || !rates || !deltas) parOk = false;
     else if (parOk) {
-      const maxEnd = starts[starts.length - 1] + durs[durs.length - 1];
-      if (maxEnd > AUDIT_MAX_MINUTE || (hmOk && maxEnd > par.horizon_minute)) { sErrs.push(lbl + ": max shift end out of bounds"); parOk = false; }
+      if (starts[starts.length - 1] + durs[durs.length - 1] > AUDIT_MAX_MINUTE || (hmOk && starts[starts.length - 1] + durs[durs.length - 1] > par.horizon_minute)) { se("sh>hor"); parOk = false; }
       gridProd = deltas.length * rates.length * starts.length * durs.length * pols.length;
-      if (gridProd > REPORT_MAX_GRID_CELLS) { sErrs.push(lbl + ": grid_cell_count exceeds " + REPORT_MAX_GRID_CELLS); parOk = false; }
-      if (!_rIsNonneg(par.grid_cell_count, "/parameters/grid_cell_count", fm)) { sErrs.push(lbl + ": parameters.grid_cell_count invalid"); parOk = false; }
-      else if (_rBig(par.grid_cell_count) !== BigInt(gridProd)) cErrs.push(lbl + ": parameters.grid_cell_count mismatch");
+      if (gridProd > REPORT_MAX_GRID_CELLS || !_nn(par.grid_cell_count, "/parameters/grid_cell_count", fm)) { se("grid"); parOk = false; }
+      else if (_bi(par.grid_cell_count) !== BigInt(gridProd)) ce("grid");
     }
   }
   const sum = art.summary, doc = art.document, scs = art.scenarios;
-  const sKeys = "audit_py_auto_cleared_total,document_graham_anomaly_count,document_policy_divergence_cell_count,document_review_rate_graham_anomaly_count,evaluated_scenario_cell_count,grid_cell_count,scenario_count,scenario_graham_anomaly_count,scenario_policy_divergence_cell_count,scenario_review_rate_graham_anomaly_count".split(",");
-  if (!_rObj(sum)) sErrs.push(lbl + ": summary must be object");
-  else {
-    _rChkNonnegKeys(sum, "/summary", sKeys, lbl, "summary.", sErrs, fm);
-    if (!_rPyEqInt(sum.audit_py_auto_cleared_total, 0n)) cErrs.push(lbl + ": summary.audit_py_auto_cleared_total must be 0");
+  if (!_o(sum)) se("sum");
+  else { _cnk(sum, "/summary", _R_DIFF_SE_SUM.concat(["audit_py_auto_cleared_total"]), lbl, "sum.", sErrs, fm); if (!_pe(sum.audit_py_auto_cleared_total, 0n)) ce("auto"); }
+  if (!_o(doc) || !_ar(doc.cells)) se("doc.cells");
+  if (!_ar(scs) || !scs.length) se("scs");
+  if (parOk && _o(doc) && _ar(doc.cells)) {
+    if (doc.cells.length !== gridProd) ce("doc len");
+    if (doc.cells.length <= REPORT_MAX_GRID_CELLS) for (let i = 0; i < doc.cells.length; i++) _rChkEnvCell(doc.cells[i], "/document/cells/" + i, slaMax, lbl + "/d" + i, sErrs, cErrs, fm);
   }
-  if (!_rObj(doc) || !Array.isArray(doc.cells)) sErrs.push(lbl + ": document.cells must be list");
-  if (!Array.isArray(scs) || !scs.length) sErrs.push(lbl + ": scenarios must be non-empty list");
-  if (parOk && _rObj(doc) && Array.isArray(doc.cells)) {
-    if (doc.cells.length !== gridProd) cErrs.push(lbl + ": len(document.cells) != grid_cell_count");
-    if (doc.cells.length <= REPORT_MAX_GRID_CELLS) {
-      for (let i = 0; i < doc.cells.length; i++) _rChkEnvCell(doc.cells[i], "/document/cells/" + i, slaMax, lbl + "/doc.cells[" + i + "]", sErrs, cErrs, fm);
-    }
-  }
-  if (parOk && Array.isArray(scs) && scs.length) {
+  if (parOk && _ar(scs) && scs.length) {
     const scTot = gridProd * scs.length;
-    if (scTot > REPORT_MAX_SCENARIO_CELLS) { sErrs.push(lbl + ": scenario cell count exceeds " + REPORT_MAX_SCENARIO_CELLS); parOk = false; }
-    else if (_rObj(sum)) {
-      if (!_rPyEqInt(sum.scenario_count, BigInt(scs.length))) cErrs.push(lbl + ": summary.scenario_count mismatch");
-      if (!_rPyEqInt(sum.grid_cell_count, BigInt(gridProd))) cErrs.push(lbl + ": summary.grid_cell_count mismatch");
-      if (!_rPyEqInt(sum.evaluated_scenario_cell_count, BigInt(scTot))) cErrs.push(lbl + ": summary.evaluated_scenario_cell_count mismatch");
+    if (scTot > REPORT_MAX_SCENARIO_CELLS) { se("scTot"); parOk = false; }
+    else if (_o(sum)) {
+      if (!_pe(sum.scenario_count, BigInt(scs.length)) || !_pe(sum.grid_cell_count, BigInt(gridProd)) || !_pe(sum.evaluated_scenario_cell_count, BigInt(scTot))) ce("sum cnt");
       for (let s = 0; s < scs.length; s++) {
         const sc = scs[s];
-        if (!_rObj(sc) || !Array.isArray(sc.cells)) { sErrs.push(lbl + ": scenarios[" + s + "].cells must be list"); continue; }
-        if (sc.cells.length !== gridProd) cErrs.push(lbl + ": scenarios[" + s + "].cells length mismatch");
-        if (sc.cells.length <= REPORT_MAX_GRID_CELLS) {
-          for (let c = 0; c < sc.cells.length; c++) _rChkEnvCell(sc.cells[c], "/scenarios/" + s + "/cells/" + c, slaMax, lbl + "/sc[" + s + "].cells[" + c + "]", sErrs, cErrs, fm);
-        }
+        if (!_o(sc) || !_ar(sc.cells)) { se("sc" + s); continue; }
+        if (sc.cells.length !== gridProd) ce("sc" + s + " len");
+        if (sc.cells.length <= REPORT_MAX_GRID_CELLS) for (let c = 0; c < sc.cells.length; c++) _rChkEnvCell(sc.cells[c], "/scenarios/" + s + "/cells/" + c, slaMax, lbl + "/s" + s + "c" + c, sErrs, cErrs, fm);
       }
     }
   }
-  return { schemaErrs: sErrs, consErrs: cErrs, lineage: inp ? { kind: "single", sha256: inp.sha256, bytes: inp.bytes } : null, generator: gen, summary: { grid_cell_count: gridProd, scenario_count: Array.isArray(scs) ? scs.length : 0, sla_max_wait: slaMax } };
+  return { schemaErrs: sErrs, consErrs: cErrs, lineage: inp ? { kind: "single", sha256: inp.sha256, bytes: inp.bytes } : null, generator: gen, summary: { grid_cell_count: gridProd, scenario_count: _ar(scs) ? scs.length : 0, sla_max_wait: slaMax } };
 }
 
 function _rValLocalReceipt(art, lbl, fm) {
-  const sErrs = [], cErrs = [];
-  const unk = Object.keys(art).filter(function (k) { return !_R_LI_KEYS.has(k); }).sort();
-  if (unk.length) sErrs.push(lbl + ": unknown fields in local-inspector-receipt/1: " + unk.join(", "));
-  _rChkBools(art, _R_LI_FC, lbl, "fail-closed flag ", sErrs);
-  for (const f of _R_LI_OPT_FALSE) if (_hasOwn(art, f) && art[f] !== false) sErrs.push(lbl + ": optional flag " + f + " must be false");
-  if (!Array.isArray(art.authorizes) || art.authorizes.length !== 0) sErrs.push(lbl + ": authorizes must be []");
-  if (art.bg_gates_status !== "BG-001..015 UNRESOLVED") sErrs.push(lbl + ": bg_gates_status invalid");
-  const snE = _rValName(art.source_name, "source_name");
-  if (snE) sErrs.push(lbl + ": " + snE);
-  const shaOk = _rIsSha(art.input_sha256), bytesOk = _rIsNonneg(art.input_bytes, "/input_bytes", fm);
-  if (!shaOk) sErrs.push(lbl + ": input_sha256 invalid");
-  if (!bytesOk) sErrs.push(lbl + ": input_bytes invalid");
-  if (!_rIsId(art.scenario)) sErrs.push(lbl + ": scenario invalid");
-  const asOk = _rIsMin(art.as_of_minute, "/as_of_minute", fm), cmOk = _rIsMin(art.compare_from_minute, "/compare_from_minute", fm), ssOk = _rIsMin(art.steady_state_minute, "/steady_state_minute", fm);
-  const mdOk = _rIsNonneg(art.max_queue_depth, "/max_queue_depth", fm), tqOk = _rIsNonneg(art.total_queue_job_minutes, "/total_queue_job_minutes", fm);
-  if (!asOk) sErrs.push(lbl + ": as_of_minute invalid");
-  if (!cmOk) sErrs.push(lbl + ": compare_from_minute invalid");
-  if (!ssOk) sErrs.push(lbl + ": steady_state_minute invalid");
-  if (!mdOk) sErrs.push(lbl + ": max_queue_depth invalid");
-  if (!tqOk) sErrs.push(lbl + ": total_queue_job_minutes invalid");
-  const rq = art.review_queue;
-  const rqOk = Array.isArray(rq) && !rq.some(function (x) { return !_rIsId(x); }) && new Set(rq).size === rq.length;
-  if (!rqOk) sErrs.push(lbl + ": review_queue invalid");
-  const issues = _rChkDepIssues(art.dependency_issues, lbl, sErrs);
-  if (asOk && cmOk && art.compare_from_minute > art.as_of_minute) cErrs.push(lbl + ": compare_from_minute > as_of_minute");
+  const sErrs = [], cErrs = [], se = m => sErrs.push(lbl + ": " + m), ce = m => cErrs.push(lbl + ": " + m);
+  if (Object.keys(art).some(k => !_R_LI_KEYS.has(k))) se("unk");
+  _cbo(art, _R_LI_FC, lbl, "fc.", sErrs);
+  for (const f of _R_LI_OPT_FALSE) if (_ho(art, f) && art[f] !== false) se(f);
+  if (!_ar(art.authorizes) || art.authorizes.length || art.bg_gates_status !== "BG-001..015 UNRESOLVED" || _vn(art.source_name, "src")) se("hdr");
+  const shaOk = _sh(art.input_sha256), bytesOk = _nn(art.input_bytes, "/input_bytes", fm), asOk = _mi(art.as_of_minute, "/as_of_minute", fm), cmOk = _mi(art.compare_from_minute, "/compare_from_minute", fm), ssOk = _mi(art.steady_state_minute, "/steady_state_minute", fm), mdOk = _nn(art.max_queue_depth, "/max_queue_depth", fm), tqOk = _nn(art.total_queue_job_minutes, "/total_queue_job_minutes", fm);
+  if (!shaOk || !bytesOk || !_id(art.scenario) || !asOk || !cmOk || !ssOk || !mdOk || !tqOk) se("fields");
+  const rq = art.review_queue, rqOk = _ar(rq) && !rq.some(x => !_id(x)) && new Set(rq).size === rq.length;
+  if (!rqOk) se("rq");
+  const issues = _cdp(art.dependency_issues, lbl, sErrs);
+  if (asOk && cmOk && art.compare_from_minute > art.as_of_minute) ce("cmp>as");
   if (ssOk && mdOk && tqOk) {
-    const bM = _rBig(art.max_queue_depth), bT = _rBig(art.total_queue_job_minutes);
-    if (bM === 0n && bT !== 0n) cErrs.push(lbl + ": max_queue_depth=0 requires total_queue_job_minutes=0");
-    if (bM > 0n && bT < bM) cErrs.push(lbl + ": total_queue_job_minutes < max_queue_depth");
-    if (bT > bM * BigInt(art.steady_state_minute + 1)) cErrs.push(lbl + ": total_queue_job_minutes > max_depth * (steady + 1)");
+    const bM = _bi(art.max_queue_depth), bT = _bi(art.total_queue_job_minutes);
+    if ((bM === 0n && bT !== 0n) || (bM > 0n && bT < bM) || bT > bM * BigInt(art.steady_state_minute + 1)) ce("bounds");
   }
   if (rqOk) {
-    if (mdOk && BigInt(rq.length) > _rBig(art.max_queue_depth)) cErrs.push(lbl + ": len(review_queue) > max_queue_depth");
-    _rChkRqChanges(art.review_queue_changes, rq, lbl, sErrs, cErrs);
-    if (issues) {
-      const rqSet = new Set(rq);
-      for (const iss of issues) if (!rqSet.has(iss.job_id)) cErrs.push(lbl + ": dependency_issues job missing from review_queue");
+    if (mdOk && BigInt(rq.length) > _bi(art.max_queue_depth)) ce("rq>md");
+    _crq(art.review_queue_changes, rq, lbl, sErrs, cErrs);
+    if (issues) { const rs = new Set(rq); for (const i of issues) if (!rs.has(i.job_id)) ce("dep!rq"); }
+  }
+  return { schemaErrs: sErrs, consErrs: cErrs, lineage: (shaOk && bytesOk) ? { kind: "single", sha256: art.input_sha256, bytes: art.input_bytes } : null, generator: null, summary: { scenario: _ts(art.scenario) ? art.scenario : null, as_of_minute: asOk ? art.as_of_minute : null, compare_from_minute: cmOk ? art.compare_from_minute : null, steady_state_minute: ssOk ? art.steady_state_minute : null } };
+}
+
+function _rValBundleExport(a, lbl, fm) {
+  const sErrs = [], cErrs = [], se = m => sErrs.push(lbl + ": " + m), ce = m => cErrs.push(lbl + ": " + m);
+  if (fm.size > 0) se("float");
+  if (!_k(a, _R_EXP_KEYS)) se("keys");
+  _cfc(a, lbl, sErrs); _cgx(a.generator, "artifact_bundle_export.py", false, lbl, "gen", sErrs);
+  _crr(a.repo_root, "artifact_bundle_export.py", lbl, sErrs); _cno(a.notes, lbl, sErrs);
+  const chkH = (o, ks, pf, isB) => {
+    if (!_o(o) || !_k(o, ks) || _vf(o.name, pf) || !_sh(o.sha256) || !_rg(o.bytes, "/" + pf.replace(/\./g, "/") + "/bytes", 0, AUDIT_MAX_LOG_BYTES, fm) || (o.copied_as !== null && _vf(o.copied_as, pf)) || (isB && !_tb(o.shares_primary_bytes))) { se(pf); return null; }
+    return o;
+  };
+  const inp = a.inputs;
+  let hO = null, bO = null, bOk = false;
+  if (!_o(inp) || !_k(inp, _R_EXP_IKEYS)) se("inputs");
+  else {
+    hO = chkH(inp.handoffs, _R_EXP_IHKEYS, "inputs.handoffs", false);
+    if (inp.baseline === null) bOk = true;
+    else {
+      bO = chkH(inp.baseline, _R_EXP_IBKEYS, "inputs.baseline", true); bOk = bO !== null;
+      if (bO && hO && (bO.shares_primary_bytes !== (bO.sha256 === hO.sha256) || (bO.shares_primary_bytes && bO.bytes !== hO.bytes))) ce("shares_primary");
     }
   }
-  return { schemaErrs: sErrs, consErrs: cErrs, lineage: (shaOk && bytesOk) ? { kind: "single", sha256: art.input_sha256, bytes: art.input_bytes } : null, generator: null, summary: { scenario: typeof art.scenario === "string" ? art.scenario : null, as_of_minute: asOk ? art.as_of_minute : null, compare_from_minute: cmOk ? art.compare_from_minute : null, steady_state_minute: ssOk ? art.steady_state_minute : null } };
+  const o = a.options;
+  let optOk = false, optIH = null, optDec = false;
+  if (!_o(o) || !_k(o, _R_EXP_OKEYS)) se("options");
+  else {
+    let ok = true;
+    const asOk = o.as_of_minute === null || _mi(o.as_of_minute, "/options/as_of_minute", fm), cmOk = o.compare_from_minute === null || _mi(o.compare_from_minute, "/options/compare_from_minute", fm);
+    if (!asOk || !cmOk || (o.compare_from_minute !== null && o.as_of_minute === null)) { se("opt as_of"); ok = false; }
+    if (asOk && cmOk && o.compare_from_minute !== null && o.as_of_minute !== null && o.compare_from_minute > o.as_of_minute) ce("cmp>as_of");
+    const dn = (o.decision === null ? 1 : 0) + (o.decision_job_id === null ? 1 : 0) + (o.decision_as_of_minute === null ? 1 : 0);
+    if (dn === 0) { optDec = true; if (!_ts(o.decision) || !_R_RD_DECISIONS.has(o.decision) || !_id(o.decision_job_id) || !_mi(o.decision_as_of_minute, "/options/decision_as_of_minute", fm)) { se("opt dec"); ok = false; } }
+    else if (dn !== 3) { se("opt dec3"); ok = false; }
+    const hOk = o.horizon_minute === null || _rg(o.horizon_minute, "/options/horizon_minute", 1, AUDIT_MAX_MINUTE, fm);
+    if (!_mi(o.doc_steady_state_minute, "/options/doc_steady_state_minute", fm) || !hOk || !_tb(o.include_handoffs) || !_ts(o.triage_policy) || !_R_POL_SET.has(o.triage_policy) || !_rg(o.triage_review_minutes, "/options/triage_review_minutes", 1, REPORT_MAX_REVIEW_MINUTES_TRIAGE, fm)) { se("opt core"); ok = false; }
+    else optIH = o.include_handoffs;
+    const wMax = (hOk && o.horizon_minute !== null) ? o.horizon_minute : AUDIT_MAX_MINUTE;
+    if (!_ar(o.triage_shifts) || o.triage_shifts.length > REPORT_MAX_SHIFTS) { se("opt sh"); ok = false; }
+    else { const sr = _rValShifts(o.triage_shifts, lbl, sErrs, fm, "/options/triage_shifts"); if (!sr.ok || sr.maxEnd > wMax) { if (sr.ok) se("sh>hor"); ok = false; } }
+    const il = (k, lo, hi) => _cil(o[k], "/options/" + k, k, lo, hi, lbl, sErrs, fm);
+    const qld = il("queue_lifecycle_latency_deltas", 0, AUDIT_MAX_MINUTE);
+    if (!qld || qld.length > REPORT_MAX_LATENCY_DELTAS) { if (qld) se("qld"); ok = false; }
+    const ep = o.envelope_policies;
+    if (!_ar(ep) || !ep.length || ep.some(p => !_ts(p) || !_R_POL_SET.has(p)) || new Set(ep).size !== ep.length || !_ea(ep, _R_POLICIES.filter(p => ep.indexOf(p) !== -1)) || !_ts(o.envelope_receipt_scope) || !_R_SCOPES.has(o.envelope_receipt_scope) || (o.envelope_sla_max_wait !== null && !_mi(o.envelope_sla_max_wait, "/options/envelope_sla_max_wait", fm))) { se("opt env"); ok = false; }
+    const es = il("envelope_shift_starts", 0, AUDIT_MAX_MINUTE), ed = il("envelope_shift_durations", 1, AUDIT_MAX_MINUTE), er = il("envelope_review_minutes", REPORT_MIN_REVIEW_MINUTES_ENVELOPE, REPORT_MAX_REVIEW_MINUTES_ENVELOPE), el2 = il("envelope_receipt_deltas", 0, AUDIT_MAX_MINUTE);
+    if (!es || !ed || !er || !el2) ok = false;
+    else if (ok && (es[es.length - 1] + ed[ed.length - 1] > wMax || es.length * ed.length * er.length * el2.length * ep.length > REPORT_MAX_GRID_CELLS)) { se("env bnd"); ok = false; }
+    optOk = ok;
+  }
+  const bun = a.bundle;
+  let bunOk = false, rCnt = null;
+  if (!_o(bun) || !_k(bun, _R_EXP_BKEYS)) se("bundle");
+  else {
+    let ok = true;
+    if (bun.receipt_excluded_from_out_dir !== true || !_tb(bun.include_handoffs)) { se("b.flags"); ok = false; }
+    else if (optIH !== null && bun.include_handoffs !== optIH) ce("inc_h");
+    const cOk = _rg(bun.report_file_count, "/bundle/report_file_count", 0, REPORT_MAX_ARTIFACTS, fm) && _rg(bun.handoff_file_count, "/bundle/handoff_file_count", 0, REPORT_MAX_ARTIFACTS, fm) && _rg(bun.total_file_count, "/bundle/total_file_count", 0, REPORT_MAX_ARTIFACTS, fm) && _rg(bun.total_bytes, "/bundle/total_bytes", 0, REPORT_MAX_BUNDLE_BYTES, fm);
+    if (!cOk) { se("b.cnt"); ok = false; } else rCnt = bun.report_file_count;
+    const fs = bun.files;
+    if (!_ar(fs) || !fs.length || fs.length > REPORT_MAX_ARTIFACTS) { se("b.files"); ok = false; }
+    else {
+      const seenLo = new Set(), rF = [], hF = [], bF = [];
+      let sumB = 0n, fOk = true;
+      for (let i = 0; i < fs.length; i++) {
+        const f = fs[i];
+        if (!_o(f) || !_k(f, _R_EXP_FKEYS) || _vf(f.name, "f") || !_ts(f.role) || !_R_EXP_ROLES.has(f.role) || !_sh(f.sha256) || !_rg(f.bytes, "/bundle/files/" + i + "/bytes", 0, f.role === "report" ? REPORT_MAX_ARTIFACT_BYTES : AUDIT_MAX_LOG_BYTES, fm)) { se("f" + i); fOk = false; continue; }
+        if (f.role === "report") { if (_R_EXP_RMAP[f.name] !== f.schema) { se("f" + i + "m"); fOk = false; continue; } rF.push(f); }
+        else { if (f.schema !== AUDIT_SCHEMA_ID || _R_EXP_RES_LO.has(f.name.toLowerCase())) { se("f" + i + "h"); fOk = false; continue; } (f.role === "handoffs" ? hF : bF).push(f); }
+        const lo = f.name.toLowerCase(); if (seenLo.has(lo)) ce("dup " + f.name);
+        seenLo.add(lo); sumB += _bi(f.bytes);
+      }
+      if (!fOk) ok = false;
+      else {
+        if (cOk && (bun.report_file_count !== rF.length || bun.handoff_file_count !== hF.length + bF.length || bun.total_file_count !== fs.length || bun.total_file_count !== bun.report_file_count + bun.handoff_file_count || sumB !== _bi(bun.total_bytes))) ce("b.sum");
+        const rN = new Set(rF.map(x => x.name));
+        if (_R_EXP_REQ_FILES.some(rn => !rN.has(rn)) || (optOk && rN.has("03-review-decision.json") !== optDec) || (bOk && rN.has("05-lifecycle-comparison.json") !== (bO !== null))) ce("rset");
+        if (_tb(bun.include_handoffs) && hO && bOk) {
+          if (!bun.include_handoffs) { if (hF.length || bF.length || hO.copied_as !== null || (bO && bO.copied_as !== null)) ce("noh"); }
+          else {
+            if (hF.length !== 1 || hO.copied_as !== hF[0].name || hF[0].sha256 !== hO.sha256 || hF[0].bytes !== hO.bytes) ce("ph");
+            if (!bO) { if (bF.length) ce("exb"); }
+            else if (bO.shares_primary_bytes) { if (bF.length || !hF.length || bO.copied_as !== hF[0].name) ce("shb"); }
+            else if (bF.length !== 1 || bO.copied_as !== bF[0].name || bF[0].sha256 !== bO.sha256 || bF[0].bytes !== bO.bytes) ce("bh");
+          }
+        }
+      }
+    }
+    bunOk = ok;
+  }
+  const sv = a.self_verification;
+  if (!_o(sv) || !_k(sv, _R_EXP_SVKEYS)) se("sv");
+  else {
+    const svOk = _tb(sv.valid) && _tb(sv.unsafe_io) && _rg(sv.error_count, "/self_verification/error_count", 0, REPORT_MAX_ERRORS, fm) && _rg(sv.artifact_count, "/self_verification/artifact_count", 0, REPORT_MAX_ARTIFACTS, fm) && _rg(sv.verified_artifact_count, "/self_verification/verified_artifact_count", 0, REPORT_MAX_ARTIFACTS, fm) && _rg(sv.replayed_artifact_count, "/self_verification/replayed_artifact_count", 0, REPORT_MAX_ARTIFACTS, fm);
+    if (!svOk) se("sv.f");
+    const cOk = _cvc(sv.checks, lbl, "sv.chk", sErrs), lOk = _cvl(sv.lineage, "/self_verification/lineage", lbl, "sv.lin", sErrs, fm);
+    _cgx(sv.verifier_generator, "artifact_bundle_verify.py", false, lbl, "vgen", sErrs);
+    if (svOk && (sv.valid !== true || sv.unsafe_io !== false || sv.error_count !== 0 || (rCnt !== null && (sv.artifact_count !== rCnt || sv.verified_artifact_count !== rCnt || sv.replayed_artifact_count !== rCnt)))) ce("sv.cnt");
+    if (cOk && (_R_VCHK_KEYS.slice(0, 9).some(k => sv.checks[k] !== "pass") || sv.checks.explorer_html === "fail")) ce("sv.chk");
+    if (lOk && hO && bOk && rCnt !== null) {
+      const sl = sv.lineage, okB = bO ? (sl.baseline_sha256 === bO.sha256 && sl.candidate_sha256 === hO.sha256 && sl.compare_artifact_count === 1 && sl.single_source_artifact_count === rCnt - 1) : (sl.baseline_sha256 === null && sl.candidate_sha256 === null && sl.compare_artifact_count === 0 && sl.single_source_artifact_count === rCnt);
+      if (sl.primary_handoffs_sha256 !== hO.sha256 || sl.primary_handoffs_bytes !== hO.bytes || sl.expect_handoffs_sha256 !== hO.sha256 || !okB) ce("sv.lin");
+    }
+  }
+  return { schemaErrs: sErrs, consErrs: cErrs, lineage: (hO && bOk) ? { kind: "export", sha256: hO.sha256, bytes: hO.bytes, baselineSha: bO ? bO.sha256 : null, baselineBytes: bO ? bO.bytes : null } : null, generator: _o(a.generator) && _sh(a.generator.sha256) ? { name: a.generator.name, sha256: a.generator.sha256 } : null, summary: { report_file_count: rCnt, include_handoffs: bunOk ? bun.include_handoffs : null, codrop_matches: null } };
+}
+
+const _cid = (o, p, l, se, ce, fm, z) => {
+  if (!_o(o) || !_k(o, _R_DIFF_IDKEYS) || !_in(o.before, p + "/before", fm) || !_in(o.after, p + "/after", fm) || !_in(o.delta, p + "/delta", fm)) { se.push(l + ": id"); return; }
+  const d = _bi(o.after) - _bi(o.before); if (_bi(o.delta) !== d || (z && d !== 0n)) ce.push(l + ": id");
+};
+const _cnid = (o, p, l, se, ce, fm, z) => {
+  if (!_o(o) || !_k(o, _R_DIFF_NIDKEYS) || !_ts(o.transition) || (o.before !== null && !_in(o.before, p + "/before", fm)) || (o.after !== null && !_in(o.after, p + "/after", fm)) || (o.delta !== null && !_in(o.delta, p + "/delta", fm))) { se.push(l + ": nid"); return; }
+  const b = o.before, a = o.after, et = b === null && a === null ? "unchanged" : b === null ? "null_to_value" : a === null ? "value_to_null" : (_bi(b) === _bi(a) ? "unchanged" : "changed"), ed = b !== null && a !== null ? _bi(a) - _bi(b) : null;
+  if (o.transition !== et || (ed === null ? o.delta !== null : (o.delta === null || _bi(o.delta) !== ed)) || (z && o.transition !== "unchanged")) ce.push(l + ": nid");
+};
+const _cvcv = (o, l, se, ce, z) => { if (!_o(o) || !_k(o, _R_DIFF_VCKEYS) || !_tb(o.changed)) { se.push(l + ": vc"); return; } if (o.changed !== (o.before !== o.after) || (z && o.changed)) ce.push(l + ": vc"); };
+const _csd = (o, l, se, ce, z) => { if (!_o(o) || !_k(o, _R_DIFF_SDKEYS) || !_ar(o.added) || !_ar(o.removed)) { se.push(l + ": sd"); return; } if (z && (o.added.length || o.removed.length)) ce.push(l + ": sd"); };
+const _cidm = (m, ks, p, l, se, ce, fm, z) => { if (!_o(m) || !_k(m, new Set(ks))) { se.push(l + ": map"); return; } for (const k of ks) _cid(m[k], p + "/" + k, l + "." + k, se, ce, fm, z); };
+
+function _rChkDiffSchema(sc, sd, ie, p, lbl, sErrs, cErrs, fm) {
+  const st = ie.status, se = m => sErrs.push(lbl + ": " + m), ce = m => cErrs.push(lbl + ": " + m);
+  if (!_o(sd)) { se(sc); return; }
+  if (sd.status !== st) ce(sc + ".st");
+  if (st === "absent") { if (!_k(sd, _rS("status"))) se("abs"); return; }
+  if (st === "added" || st === "removed") { if (!_k(sd, _rS("after_sha256,before_sha256,status"))) { se(st); return; } if (sd.before_sha256 !== ie.before_sha256 || sd.after_sha256 !== ie.after_sha256) ce(st); return; }
+  const z = st === "identical";
+  const ids = (o, ks, bp) => { for (const k of ks.split(",")) _cid(o[k], bp + "/" + k, lbl + "/" + k, sErrs, cErrs, fm, z); };
+  const nids = (o, ks, bp) => { for (const k of ks.split(",")) _cnid(o[k], bp + "/" + k, lbl + "/" + k, sErrs, cErrs, fm, z); };
+  const vcs = (o, ks) => { for (const k of ks.split(",")) _cvcv(o[k], lbl + "/" + k, sErrs, cErrs, z); };
+  const sds = (o, ks) => { for (const k of ks.split(",")) _csd(o[k], lbl + "/" + k, sErrs, cErrs, z); };
+  if (sc === REPORT_SCHEMA_STRICT_AUDIT) {
+    if (!_k(sd, _rS("as_of_minute,compare_from_minute,scenario_changes,scenarios,status,total_dependency_issues,total_review_queue_count"))) { se("sa"); return; }
+    nids(sd, "as_of_minute,compare_from_minute,total_review_queue_count", p); ids(sd, "total_dependency_issues", p); sds(sd, "scenario_changes");
+    if (!_ar(sd.scenarios)) se("sa.sc"); else if (z && sd.scenarios.some(x => _o(x) && (x.job_count_delta !== 0 || (_ar(x.job_transitions) && x.job_transitions.length)))) ce("sa.id");
+  } else if (sc === REPORT_SCHEMA_QUEUE_LIFECYCLE) {
+    if (!_k(sd, _rS("document_summary_deltas,dwell_by_reason_deltas,horizon_minute,receipt_latency_sweep,scenario_changes,scenarios,status,steady_state_minute"))) { se("ql"); return; }
+    ids(sd, "horizon_minute,steady_state_minute", p); sds(sd, "scenario_changes");
+    _cidm(sd.document_summary_deltas, _R_DIFF_QL_DS, p + "/document_summary_deltas", lbl + "/ds", sErrs, cErrs, fm, z);
+    _cidm(sd.dwell_by_reason_deltas, AUDIT_DWELL_REASONS, p + "/dwell_by_reason_deltas", lbl + "/dbr", sErrs, cErrs, fm, z);
+    if (!_ar(sd.scenarios) || !_o(sd.receipt_latency_sweep)) se("ql.s"); else if (z && sd.receipt_latency_sweep.status !== "absent" && sd.receipt_latency_sweep.status !== "present") ce("ql.sw");
+  } else if (sc === REPORT_SCHEMA_REVIEW_DECISION) {
+    if (!_k(sd, _rS("as_of_minute,decision,evidence_recorded,in_review_queue,job_id,job_status,queue_sha256,scenario_id,status"))) { se("rd"); return; }
+    ids(sd, "as_of_minute", p); vcs(sd, "decision,evidence_recorded,in_review_queue,job_id,job_status,queue_sha256,scenario_id");
+  } else if (sc === REPORT_SCHEMA_REVIEW_TRIAGE) {
+    if (!_k(sd, _rS("job_changes,job_outcome_transitions,outcome_count_deltas,parameters_diff,policy_comparison,shift_changes,shift_deltas,status,summary_deltas"))) { se("rt"); return; }
+    sds(sd, "job_changes,shift_changes");
+    if (!_ar(sd.job_outcome_transitions) || !_ar(sd.shift_deltas) || !_o(sd.policy_comparison)) se("rt.s"); else if (z && sd.job_outcome_transitions.length) ce("rt.tr");
+    _cidm(sd.outcome_count_deltas, _R_DIFF_RT_OC, p + "/outcome_count_deltas", lbl + "/oc", sErrs, cErrs, fm, z);
+    if (!_o(sd.summary_deltas) || !_k(sd.summary_deltas, new Set(_R_DIFF_RT_SUM.concat(["max_wait_minutes"])))) se("rt.sum");
+    else { for (const k of _R_DIFF_RT_SUM) _cid(sd.summary_deltas[k], p + "/summary_deltas/" + k, lbl + "/" + k, sErrs, cErrs, fm, z); _cnid(sd.summary_deltas.max_wait_minutes, p + "/summary_deltas/max_wait_minutes", lbl + "/mw", sErrs, cErrs, fm, z); }
+    const pd = sd.parameters_diff;
+    if (!_o(pd) || !_k(pd, _rS("horizon_minute,policy,review_minutes_per_item,shift_count,shifts_changed,steady_state_minute"))) se("rt.p");
+    else { ids(pd, "horizon_minute,review_minutes_per_item,shift_count,steady_state_minute", p + "/parameters_diff"); vcs(pd, "policy"); if (!_tb(pd.shifts_changed)) se("shc"); else if (z && pd.shifts_changed) ce("shc"); }
+  } else if (sc === REPORT_SCHEMA_LIFECYCLE_COMPARISON) {
+    if (!_k(sd, _rS("baseline_linkage,candidate_linkage,changed_job_count,common_horizon_minute,document_deltas_shift,dwell_by_reason_deltas_shift,status"))) { se("lc"); return; }
+    ids(sd, "changed_job_count,common_horizon_minute", p);
+    for (const lk of ["baseline_linkage", "candidate_linkage"]) { const lo = sd[lk]; if (!_o(lo) || !_k(lo, _rS("after_sha256,before_sha256,changed")) || !_sh(lo.before_sha256) || !_sh(lo.after_sha256) || !_tb(lo.changed)) se(lk); else if (lo.changed !== (lo.before_sha256 !== lo.after_sha256) || (z && lo.changed)) ce(lk); }
+    _cidm(sd.document_deltas_shift, _R_CMP_DOC_KEYS, p + "/document_deltas_shift", lbl + "/lds", sErrs, cErrs, fm, z);
+    _cidm(sd.dwell_by_reason_deltas_shift, AUDIT_DWELL_REASONS, p + "/dwell_by_reason_deltas_shift", lbl + "/ldbr", sErrs, cErrs, fm, z);
+  } else if (sc === REPORT_SCHEMA_STAFFING_ENVELOPE) {
+    if (!_k(sd, _rS("frontier_shifts,matched_cell_diffs,parameters_diff,status,summary_deltas"))) { se("se"); return; }
+    _cidm(sd.summary_deltas, _R_DIFF_SE_SUM, p + "/summary_deltas", lbl + "/ses", sErrs, cErrs, fm, z);
+    const pd = sd.parameters_diff;
+    if (!_o(pd) || !_k(pd, _rS("grid_cell_count,horizon_minute,max_steady_state_minute,policies_diff,receipt_deltas_diff,receipt_scope,review_minutes_diff,shift_durations_diff,shift_starts_diff,sla_max_wait"))) se("se.p");
+    else { ids(pd, "grid_cell_count,horizon_minute,max_steady_state_minute", p + "/parameters_diff"); nids(pd, "sla_max_wait", p + "/parameters_diff"); vcs(pd, "receipt_scope"); sds(pd, "policies_diff,receipt_deltas_diff,review_minutes_diff,shift_durations_diff,shift_starts_diff"); }
+    const mc = sd.matched_cell_diffs, mk = "changed_cell_count,matched_cell_count,sla_false_to_true_count,sla_true_to_false_count".split(",");
+    if (!_o(mc) || !_k(mc, _rS("changed_cell_count,changed_cells,matched_cell_count,sla_false_to_true_count,sla_true_to_false_count")) || !_ar(mc.changed_cells)) se("se.mc");
+    else if (_cnk(mc, p + "/matched_cell_diffs", mk, lbl, "mc.", sErrs, fm) && (_bi(mc.changed_cell_count) !== _bi(mc.changed_cells.length) || _bi(mc.changed_cell_count) > _bi(mc.matched_cell_count) || (z && (_bi(mc.changed_cell_count) !== 0n || _bi(mc.sla_false_to_true_count) !== 0n || _bi(mc.sla_true_to_false_count) !== 0n)))) ce("se.mc");
+    if (!_ar(sd.frontier_shifts)) se("se.fr");
+  } else if (sc === REPORT_SCHEMA_LOCAL_INSPECTOR_RECEIPT) {
+    if (!_k(sd, _rS("as_of_minute,compare_from_minute,dependency_issue_count,max_queue_depth,review_queue_diff,scenario,source_name,status,steady_state_minute,total_queue_job_minutes"))) { se("li"); return; }
+    ids(sd, "as_of_minute,compare_from_minute,dependency_issue_count,max_queue_depth,steady_state_minute,total_queue_job_minutes", p); vcs(sd, "scenario,source_name");
+    const rq = sd.review_queue_diff;
+    if (!_o(rq) || !_k(rq, _rS("count_delta,entered,exited")) || !_in(rq.count_delta, p + "/review_queue_diff/count_delta", fm) || !_ar(rq.entered) || !_ar(rq.exited)) se("li.rq");
+    else if (_bi(rq.count_delta) !== _bi(rq.entered.length - rq.exited.length) || (z && (rq.entered.length || rq.exited.length || _bi(rq.count_delta) !== 0n))) ce("li.rq");
+  }
+}
+
+function _rValBundleDiff(a, lbl, fm) {
+  const sErrs = [], cErrs = [], se = m => sErrs.push(lbl + ": " + m), ce = m => cErrs.push(lbl + ": " + m);
+  if (fm.size > 0) se("float");
+  if (!_k(a, _R_DIFF_KEYS)) se("keys");
+  _cfc(a, lbl, sErrs); _crr(a.repo_root, "artifact_bundle_diff.py", lbl, sErrs); _cno(a.notes, lbl, sErrs);
+  const vOk = _tb(a.valid), uOk = _tb(a.unsafe_io), ecOk = _rg(a.error_count, "/error_count", 0, REPORT_MAX_ERRORS, fm);
+  if (!vOk || !uOk || !_tb(a.errors_truncated)) se("bools");
+  if (!_ar(a.errors) || a.errors.length > REPORT_MAX_ERRORS || a.errors.some(x => !_ts(x)) || !ecOk) se("errs");
+  else if (a.error_count !== a.errors.length) ce("ecnt");
+  _cgx(a.generator, "artifact_bundle_diff.py", a.valid === false && a.unsafe_io === true, lbl, "gen", sErrs);
+  const opt = a.options, optOk = _o(opt) && _k(opt, _R_DIFF_OPTKEYS) && _tb(opt.check_generator_sha256) && _tb(opt.replay);
+  if (!optOk) se("opt");
+  const chk = a.checks, chkOk = _o(chk) && _k(chk, _R_DCHK_SET) && _R_DCHK_KEYS.every(k => _ts(chk[k]) && _R_CHK_VALS.has(chk[k]));
+  if (!chkOk) se("chk");
+  const buns = a.bundles;
+  let bunsOk = _o(buns) && _k(buns, _R_DIFF_BKEYS);
+  if (!bunsOk) se("buns");
+  else for (const side of ["before", "after"]) {
+    const bm = buns[side], bp = "/bundles/" + side;
+    if (!_o(bm) || !_k(bm, _R_DIFF_BMKEYS)) { se("b." + side); bunsOk = false; continue; }
+    let ok = _rg(bm.artifact_count, bp + "/artifact_count", 0, REPORT_MAX_ARTIFACTS, fm) && _rg(bm.handoff_file_count, bp + "/handoff_file_count", 0, REPORT_MAX_ARTIFACTS, fm) && _tb(bm.unsafe_io) && _tb(bm.verified) && _ar(bm.schemas) && bm.schemas.every(x => _ts(x) && _R_ANALYTICAL.has(x)) && new Set(bm.schemas).size === bm.schemas.length;
+    if (!ok) se("b." + side);
+    if (bm.checks !== null && !_cvc(bm.checks, lbl, "b." + side, sErrs)) ok = false;
+    if (bm.lineage !== null && !_cvl(bm.lineage, bp + "/lineage", lbl, "b." + side, sErrs, fm)) ok = false;
+    if (!ok) bunsOk = false;
+    else {
+      if (bm.artifact_count !== bm.schemas.length) ce("b." + side);
+      if (bm.verified && (bm.unsafe_io || !bm.checks || !bm.lineage || _R_VCHK_KEYS.slice(0, 7).some(k => bm.checks[k] !== "pass") || bm.checks.generator_provenance === "fail" || (optOk && opt.replay && bm.checks.deterministic_replay !== "pass") || bm.lineage.single_source_artifact_count + bm.lineage.compare_artifact_count !== bm.artifact_count)) ce("b." + side + ".v");
+    }
+  }
+  const sum = a.summary, sCK = "added_schema_count,changed_schema_count,compared_schema_count,generator_drift_count,identical_schema_count,improvement_count,regression_count,removed_schema_count".split(",");
+  let sumOk = _o(sum) && _k(sum, _R_DIFF_SKEYS);
+  if (!sumOk) se("sum");
+  else { if (!_cnk(sum, "/summary", sCK, lbl, "sum.", sErrs, fm)) sumOk = false; if (sum.identical !== null && !_tb(sum.identical)) { se("sum.id"); sumOk = false; } }
+  const d = a.diff;
+  if (d !== null && !_o(d)) se("diff");
+  if (vOk && uOk && ecOk && chkOk && a.valid !== (a.unsafe_io === false && a.error_count === 0 && _R_DCHK_KEYS.every(k => chk[k] === "pass") && d !== null)) ce("valid");
+  if (a.valid !== true || a.unsafe_io !== false || d === null) ce("diff failed");
+  if (d === null) {
+    if (sumOk && (sum.identical !== null || sCK.some(k => sum[k] !== 0))) ce("null sum");
+    return { schemaErrs: sErrs, consErrs: cErrs, lineage: null, generator: _o(a.generator) && _sh(a.generator.sha256) ? { name: a.generator.name, sha256: a.generator.sha256 } : null, summary: { valid_report: a.valid === true, identical: null, diff_matched_side: null } };
+  }
+  let invOk = false, hldOk = false;
+  if (_o(d)) {
+    if (!_k(d, _R_DIFF_DKEYS)) se("d.keys");
+    if (!_tb(d.identical)) se("d.id");
+    if (bunsOk && a.valid === true && (!buns.before.verified || !buns.after.verified)) ce("b.unv");
+    const inv = d.schema_inventory;
+    let cmpC = 0, idC = 0, chgC = 0, addC = 0, remC = 0;
+    if (!_o(inv) || !_k(inv, _R_ANALYTICAL)) se("inv");
+    else {
+      let ok = true;
+      const bSet = bunsOk ? new Set(buns.before.schemas) : null, aSet = bunsOk ? new Set(buns.after.schemas) : null;
+      for (const sc of REPORT_ANALYTICAL_SCHEMAS) {
+        const ie = inv[sc], ip = "/diff/schema_inventory/" + _ep(sc);
+        if (!_o(ie) || !_k(ie, _R_DIFF_IKEYS) || !_ts(ie.status) || !_R_DIFF_ISTS.has(ie.status)) { se("inv"); ok = false; continue; }
+        const st = ie.status, bH = st === "removed" || st === "identical" || st === "changed", aH = st === "added" || st === "identical" || st === "changed";
+        let eOk = true;
+        if (bH) { if (!_rg(ie.before_bytes, ip + "/before_bytes", 0, REPORT_MAX_ARTIFACT_BYTES, fm) || !_sh(ie.before_sha256) || _vf(ie.before_name, "bn")) { se("inv.b"); eOk = false; } }
+        else if (ie.before_bytes !== null || ie.before_sha256 !== null || ie.before_name !== null) ce("inv.bn");
+        if (aH) { if (!_rg(ie.after_bytes, ip + "/after_bytes", 0, REPORT_MAX_ARTIFACT_BYTES, fm) || !_sh(ie.after_sha256) || _vf(ie.after_name, "an")) { se("inv.a"); eOk = false; } }
+        else if (ie.after_bytes !== null || ie.after_sha256 !== null || ie.after_name !== null) ce("inv.an");
+        if (bH && aH) {
+          if (!_in(ie.bytes_delta, ip + "/bytes_delta", fm)) { se("inv.d"); eOk = false; }
+          else if (eOk && (_bi(ie.bytes_delta) !== _bi(ie.after_bytes - ie.before_bytes) || (st === "identical" && (ie.before_sha256 !== ie.after_sha256 || _bi(ie.bytes_delta) !== 0n)) || (st === "changed" && ie.before_sha256 === ie.after_sha256))) ce("inv.st");
+          cmpC += 1; if (st === "identical") idC += 1; else chgC += 1;
+        } else { if (ie.bytes_delta !== null) ce("inv.dn"); if (st === "added") addC += 1; else if (st === "removed") remC += 1; }
+        if ((bSet && bSet.has(sc) !== bH) || (aSet && aSet.has(sc) !== aH)) ce("inv.b");
+        if (!eOk) ok = false;
+      }
+      invOk = ok;
+      if (ok && sumOk && (sum.compared_schema_count !== cmpC || sum.identical_schema_count !== idC || sum.changed_schema_count !== chgC || sum.added_schema_count !== addC || sum.removed_schema_count !== remC)) ce("sum.c");
+    }
+    const hld = d.handoffs_lineage_diff;
+    let hAnyChg = false;
+    if (!_o(hld) || !_k(hld, _R_DIFF_HROLE_SET)) se("hld");
+    else {
+      let ok = true;
+      for (const rk of _R_DIFF_HROLES) {
+        const he = hld[rk], hp = "/diff/handoffs_lineage_diff/" + rk;
+        if (!_o(he) || !_k(he, _R_DIFF_HKEYS) || !_tb(he.changed) || (he.before_sha256 !== null && !_sh(he.before_sha256)) || (he.after_sha256 !== null && !_sh(he.after_sha256)) || (he.before_bytes !== null && !_nn(he.before_bytes, hp + "/before_bytes", fm)) || (he.after_bytes !== null && !_nn(he.after_bytes, hp + "/after_bytes", fm)) || (he.bytes_delta !== null && !_in(he.bytes_delta, hp + "/bytes_delta", fm))) { se("hld"); ok = false; continue; }
+        const expBd = (he.before_bytes !== null && he.after_bytes !== null) ? (_bi(he.after_bytes) - _bi(he.before_bytes)) : null;
+        const expChg = he.before_sha256 !== he.after_sha256 || (he.before_bytes === null ? he.after_bytes !== null : (he.after_bytes === null || _bi(he.before_bytes) !== _bi(he.after_bytes)));
+        if ((expBd === null ? he.bytes_delta !== null : (he.bytes_delta === null || _bi(he.bytes_delta) !== expBd)) || he.changed !== expChg) ce("hld");
+        if (he.changed) hAnyChg = true;
+      }
+      hldOk = ok;
+      if (ok && bunsOk) for (const sd of ["before", "after"]) {
+        const bl = buns[sd].lineage;
+        if (bl && (hld.primary[sd + "_sha256"] !== bl.primary_handoffs_sha256 || hld.primary[sd + "_bytes"] !== bl.primary_handoffs_bytes || (bl.baseline_sha256 !== null && hld.baseline[sd + "_sha256"] !== bl.baseline_sha256) || (bl.candidate_sha256 !== null && hld.candidate[sd + "_sha256"] !== bl.candidate_sha256))) ce("hld." + sd);
+      }
+    }
+    const gd = d.generator_drift;
+    if (!_ar(gd)) se("gd");
+    else {
+      if (sumOk && gd.length !== sum.generator_drift_count) ce("gd.c");
+      let prev = null;
+      for (let i = 0; i < gd.length; i++) {
+        const ge = gd[i];
+        if (!_o(ge) || !_k(ge, _R_DIFF_GDKEYS) || !_ts(ge.schema) || !_R_ANALYTICAL.has(ge.schema) || !_tb(ge.name_changed) || !_tb(ge.sha256_changed) || !_tb(ge.version_changed)) { se("gd"); continue; }
+        const bg = ge.before === null || _cgx(ge.before, null, false, lbl, "gd.b", sErrs), ag = ge.after === null || _cgx(ge.after, null, false, lbl, "gd.a", sErrs);
+        if (prev !== null && !(prev < ge.schema)) ce("gd.s");
+        prev = ge.schema;
+        if (bg && ag) {
+          const nc = (ge.before ? ge.before.name : null) !== (ge.after ? ge.after.name : null), sc2 = (ge.before ? ge.before.sha256 : null) !== (ge.after ? ge.after.sha256 : null), vc = (ge.before ? ge.before.version : null) !== (ge.after ? ge.after.version : null);
+          if (ge.name_changed !== nc || ge.sha256_changed !== sc2 || ge.version_changed !== vc || (!nc && !sc2 && !vc)) ce("gd.f");
+        }
+        if (invOk && inv[ge.schema].status !== "changed") ce("gd.st");
+      }
+    }
+    for (const [ln, dir, sk] of [["regressions", "regressed", "regression_count"], ["improvements", "improved", "improvement_count"]]) {
+      const lst = d[ln];
+      if (!_ar(lst)) { se(ln); continue; }
+      if (sumOk && lst.length !== sum[sk]) ce(ln);
+      let prev = null;
+      for (let i = 0; i < lst.length; i++) {
+        const le = lst[i], lp = "/diff/" + ln + "/" + i;
+        if (!_o(le) || !_k(le, _R_DIFF_LKEYS) || !_ts(le.schema) || !_R_ANALYTICAL.has(le.schema) || !_ts(le.scope) || !le.scope || !_ts(le.metric) || !le.metric || (le.direction !== "regressed" && le.direction !== "improved")) { se(ln); continue; }
+        if (le.direction !== dir || (invOk && inv[le.schema].status !== "changed")) ce(ln);
+        const cur = [le.schema, le.scope, le.metric];
+        if (prev !== null && (prev[0] !== cur[0] ? prev[0] > cur[0] : (prev[1] !== cur[1] ? prev[1] > cur[1] : prev[2] >= cur[2]))) ce(ln + ".s");
+        prev = cur;
+        const bI = _in(le.before, lp + "/before", fm), aI = _in(le.after, lp + "/after", fm), reg = dir === "regressed";
+        if (bI && aI) { if (!_in(le.delta, lp + "/delta", fm) || _bi(le.delta) !== _bi(le.after) - _bi(le.before) || (reg ? _bi(le.delta) <= 0n : _bi(le.delta) >= 0n)) ce(ln + ".d"); }
+        else if ((le.before === null && aI) || (bI && le.after === null)) { if (le.delta !== null || (reg ? !(bI && le.after === null) : !(le.before === null && aI))) ce(ln + ".f"); }
+        else if (_tb(le.before) && _tb(le.after)) { if (le.delta !== null || (reg ? !(le.before && !le.after) : !(!le.before && le.after))) ce(ln + ".b"); }
+        else ce(ln + ".t");
+      }
+    }
+    if (_tb(d.identical) && sumOk && (d.identical !== sum.identical || (invOk && hldOk && _ar(gd) && _ar(d.regressions) && _ar(d.improvements) && d.identical !== (chgC === 0 && addC === 0 && remC === 0 && !gd.length && !hAnyChg && !d.regressions.length && !d.improvements.length)))) ce("id");
+    if (!_o(d.schemas) || !_k(d.schemas, _R_ANALYTICAL)) se("d.sc");
+    else if (invOk) for (const sc of REPORT_ANALYTICAL_SCHEMAS) _rChkDiffSchema(sc, d.schemas[sc], inv[sc], "/diff/schemas/" + _ep(sc), lbl, sErrs, cErrs, fm);
+  }
+  return { schemaErrs: sErrs, consErrs: cErrs, lineage: (invOk && hldOk) ? { kind: "diff", hld: d.handoffs_lineage_diff, inv: d.schema_inventory, identical: d.identical === true } : null, generator: _o(a.generator) && _sh(a.generator.sha256) ? { name: a.generator.name, sha256: a.generator.sha256 } : null, summary: { valid_report: a.valid === true, identical: _o(d) && _tb(d.identical) ? d.identical : null, diff_matched_side: null } };
 }
 
 function _rBoundErrors(errors) {
@@ -939,167 +1097,179 @@ function _rBoundErrors(errors) {
   }
   return { errors: out, truncated: trunc };
 }
-function _rBytes(b) {
-  if (b instanceof Uint8Array) return b;
-  if (b instanceof ArrayBuffer) return new Uint8Array(b);
-  if (ArrayBuffer.isView(b)) return new Uint8Array(b.buffer, b.byteOffset, b.byteLength);
-  return null;
-}
+const _rBytes = b => b instanceof Uint8Array ? b : b instanceof ArrayBuffer ? new Uint8Array(b) : ArrayBuffer.isView(b) ? new Uint8Array(b.buffer, b.byteOffset, b.byteLength) : null;
 
 function buildLocalInspectorReceipt(sourceName, byteLen, shaHex, scenarioId, lifecycle, asOfMin, cmpMin, curRep, delta) {
-  let cleanSrc = _rValName(sourceName, "source_name") === null ? sourceName : _rSafeDisplayName(sourceName);
-  if (_rValName(cleanSrc, "source_name") !== null) cleanSrc = "local-handoffs.json";
+  let cleanSrc = _vn(sourceName, "src") === null ? sourceName : _rSafeDisplayName(sourceName);
+  if (_vn(cleanSrc, "src") !== null) cleanSrc = "local-handoffs.json";
   return {
-    schema: REPORT_SCHEMA_LOCAL_INSPECTOR_RECEIPT,
-    source_name: cleanSrc,
-    input_bytes: byteLen,
-    input_sha256: shaHex,
-    scenario: scenarioId,
-    as_of_minute: asOfMin,
-    compare_from_minute: cmpMin,
-    steady_state_minute: lifecycle.steady_state_minute,
-    max_queue_depth: lifecycle.max_queue_depth,
-    total_queue_job_minutes: lifecycle.total_queue_job_minutes,
-    review_queue: curRep.review_queue,
-    review_queue_changes: delta,
-    dependency_issues: curRep.dependency_issues,
-    synthetic: true,
-    controls_flight: false,
-    controls_robot: false,
-    physical_operation_authorized: false,
-    construction_authorized: false,
-    site_approved: false,
-    resolves_human_gate: false,
-    human_review_still_required: true,
-    software_auto_clears_unconfirmed_or_overdue: false,
-    bg_gates_status: "BG-001..015 UNRESOLVED",
-    authorizes: []
+    schema: REPORT_SCHEMA_LOCAL_INSPECTOR_RECEIPT, source_name: cleanSrc, input_bytes: byteLen, input_sha256: shaHex,
+    scenario: scenarioId, as_of_minute: asOfMin, compare_from_minute: cmpMin, steady_state_minute: lifecycle.steady_state_minute,
+    max_queue_depth: lifecycle.max_queue_depth, total_queue_job_minutes: lifecycle.total_queue_job_minutes,
+    review_queue: curRep.review_queue, review_queue_changes: delta, dependency_issues: curRep.dependency_issues,
+    synthetic: true, controls_flight: false, controls_robot: false, physical_operation_authorized: false,
+    construction_authorized: false, site_approved: false, resolves_human_gate: false, human_review_still_required: true,
+    software_auto_clears_unconfirmed_or_overdue: false, bg_gates_status: "BG-001..015 UNRESOLVED", authorizes: []
   };
 }
 
 function verifyReportBundle(items, options) {
-  const opts = _rObj(options) ? options : {};
+  const opts = _o(options) ? options : {};
   const checks = { strict_json: "not_evaluated", schema_and_fail_closed: "not_evaluated", hygiene_and_privacy: "not_evaluated", internal_conservation: "not_evaluated", lineage_consistency: "not_evaluated" };
   const emptyLin = { primary_handoffs_sha256: null, primary_handoffs_bytes: null, baseline_sha256: null, candidate_sha256: null, expect_handoffs_sha256: null, single_source_artifact_count: 0, compare_artifact_count: 0, comparison_links: [] };
-  if (!Array.isArray(items) || !items.length) return { valid: false, unsafe_io: false, usage_error: true, checks: checks, artifacts: [], lineage: emptyLin, errors: ["at least one artifact is required"], errors_truncated: false };
-  if (items.length > REPORT_MAX_ARTIFACTS) return { valid: false, unsafe_io: false, usage_error: true, checks: checks, artifacts: [], lineage: emptyLin, errors: ["artifact count (" + items.length + ") exceeds MAX_ARTIFACTS (" + REPORT_MAX_ARTIFACTS + ")"], errors_truncated: false };
+  const uErr = msg => ({ valid: false, unsafe_io: false, usage_error: true, checks: checks, artifacts: [], lineage: emptyLin, errors: [msg], errors_truncated: false });
+  if (!_ar(items) || !items.length) return uErr("at least one artifact required");
+  if (items.length > REPORT_MAX_ARTIFACTS) return uErr("artifact count exceeds " + REPORT_MAX_ARTIFACTS);
   const optExpSha = opts.expectedHandoffsSha256 !== undefined ? opts.expectedHandoffsSha256 : null;
-  if (optExpSha !== null && !_rIsSha(optExpSha)) return { valid: false, unsafe_io: false, usage_error: true, checks: checks, artifacts: [], lineage: emptyLin, errors: ["expectedHandoffsSha256 invalid"], errors_truncated: false };
+  if (optExpSha !== null && !_sh(optExpSha)) return uErr("expectedHandoffsSha256 invalid");
+  const isB = x => typeof x === "number" && Number.isSafeInteger(x) && x >= 0;
+  const optHSha = _sh(opts.handoffsSha256) ? opts.handoffsSha256 : null, optHBytes = isB(opts.handoffsBytes) ? opts.handoffsBytes : null;
+  const optBSha = _sh(opts.baselineSha256) ? opts.baselineSha256 : null, optBBytes = isB(opts.baselineBytes) ? opts.baselineBytes : null;
+  const optCSha = _sh(opts.candidateSha256) ? opts.candidateSha256 : null, optCBytes = isB(opts.candidateBytes) ? opts.candidateBytes : null;
+  const optHFiles = _ar(opts.handoffFiles) ? opts.handoffFiles.filter(h => _o(h) && _sh(h.sha256) && isB(h.bytes)).map(h => ({ name: _ts(h.name) ? _rSafeDisplayName(h.name) : null, bytes: h.bytes, sha256: h.sha256 })) : [];
 
-  const optHSha = _rIsSha(opts.handoffsSha256) ? opts.handoffsSha256 : null;
-  const optHBytes = (typeof opts.handoffsBytes === "number" && Number.isSafeInteger(opts.handoffsBytes) && opts.handoffsBytes >= 0) ? opts.handoffsBytes : null;
-  const optBSha = _rIsSha(opts.baselineSha256) ? opts.baselineSha256 : null;
-  const optBBytes = (typeof opts.baselineBytes === "number" && Number.isSafeInteger(opts.baselineBytes) && opts.baselineBytes >= 0) ? opts.baselineBytes : null;
-  const optCSha = _rIsSha(opts.candidateSha256) ? opts.candidateSha256 : null;
-  const optCBytes = (typeof opts.candidateBytes === "number" && Number.isSafeInteger(opts.candidateBytes) && opts.candidateBytes >= 0) ? opts.candidateBytes : null;
-
-  let evalJson = false, sawUnsafeFile = false, sawJsonErr = false, sawUnsafeJson = false;
-  let schemaF = 0, hygF = 0, hygCnt = 0, consF = 0, linF = 0;
-  const errs = [], recs = [], parsedArts = [], singles = [], compares = [];
-
+  let evalJson = false, sawUnsafeFile = false, sawJsonErr = false, sawUnsafeJson = false, schemaF = 0, hygF = 0, hygCnt = 0, consF = 0, linF = 0;
+  const errs = [], recs = [], parsedArts = [], singles = [], compares = [], exportsList = [], diffsList = [], analyticalRecs = [];
   for (let idx = 0; idx < items.length; idx++) {
     const it = items[idx] || {}, disp = _rSafeDisplayName(it.name || ("artifact-" + idx + ".json")), lbl = "artifact[" + idx + "] (" + disp + ")";
     const rec = { index: idx, name: disp, bytes: null, sha256: null, schema: null, valid: false, summary: null, parsed: null };
     recs.push(rec);
     const raw = _rBytes(it.bytes);
-    if (!raw) { sawUnsafeFile = true; errs.push(lbl + ": invalid binary payload"); continue; }
-    if (raw.byteLength > REPORT_MAX_ARTIFACT_BYTES) { sawUnsafeFile = true; errs.push(lbl + ": exceeds " + REPORT_MAX_ARTIFACT_BYTES + "-byte limit"); continue; }
-    rec.bytes = raw.byteLength;
-    rec.sha256 = sha256Hex(raw);
-    evalJson = true;
+    if (!raw || raw.byteLength > REPORT_MAX_ARTIFACT_BYTES) { sawUnsafeFile = true; errs.push(lbl + ": payload/size invalid"); continue; }
+    rec.bytes = raw.byteLength; rec.sha256 = sha256Hex(raw); evalJson = true;
     let pObj, fm;
-    try {
-      const p = parseStrictJsonBytes(raw, REPORT_MAX_ARTIFACT_BYTES);
-      pObj = p.value; fm = p.floatMarkers;
-    } catch (e) {
-      sawJsonErr = true;
-      if (e && _R_UNSAFE_JSON.has(e.kind)) sawUnsafeJson = true;
-      errs.push(lbl + ": " + (e && typeof e.message === "string" ? e.message : _rSafeStr(e)));
-      continue;
-    }
-
+    try { const p = parseStrictJsonBytes(raw, REPORT_MAX_ARTIFACT_BYTES); pObj = p.value; fm = p.floatMarkers; }
+    catch (e) { sawJsonErr = true; if (e && _R_UNSAFE_JSON.has(e.kind)) sawUnsafeJson = true; errs.push(lbl + ": " + (e && _ts(e.message) ? e.message : _rSafeStr(e))); continue; }
     let hygOk = true;
     const priv = _rFindForbiddenPrivacyKeys(pObj, 20);
-    if (priv.length) {
-      hygOk = false; hygF += priv.length;
-      for (const ptr of priv) errs.push(lbl + ": forbidden privacy/coordinate key at '" + ptr + "'");
-    }
-    const rawTxt = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(raw);
-    const leak = _rFindHostPathLeak(_rCanonForScan(pObj)) || _rFindHostPathLeak(rawTxt);
-    if (leak !== null) { hygOk = false; hygF += 1; errs.push(lbl + ": " + leak + " leaked into artifact"); }
+    if (priv.length) { hygOk = false; hygF += priv.length; for (const ptr of priv) errs.push(lbl + ": privacy key " + ptr); }
+    const leak = _rFindHostPathLeak(_rCanonForScan(pObj)) || _rFindHostPathLeak(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(raw));
+    if (leak !== null) { hygOk = false; hygF += 1; errs.push(lbl + ": " + leak); }
     hygCnt += 1;
-
-    if (!_rObj(pObj)) { schemaF += 1; errs.push(lbl + ": top-level JSON must be object"); continue; }
-    const sc = pObj.schema;
-    if (typeof sc !== "string" || !_R_SUPPORTED.has(sc)) { schemaF += 1; errs.push(lbl + ": unsupported or missing schema"); continue; }
-    rec.schema = sc; rec.parsed = pObj;
-
-    const vRes = sc === REPORT_SCHEMA_STRICT_AUDIT ? _rValStrictAudit(pObj, lbl, fm)
-      : sc === REPORT_SCHEMA_QUEUE_LIFECYCLE ? _rValQueueLifecycle(pObj, lbl, fm)
-      : sc === REPORT_SCHEMA_REVIEW_DECISION ? _rValReviewDecision(pObj, lbl, fm)
-      : sc === REPORT_SCHEMA_REVIEW_TRIAGE ? _rValReviewTriage(pObj, lbl, fm)
-      : sc === REPORT_SCHEMA_LIFECYCLE_COMPARISON ? _rValLifecycleComparison(pObj, lbl, fm)
-      : sc === REPORT_SCHEMA_STAFFING_ENVELOPE ? _rValStaffingEnvelope(pObj, lbl, fm)
-      : _rValLocalReceipt(pObj, lbl, fm);
+    if (!_o(pObj) || !_ts(pObj.schema) || !_R_SUPPORTED.has(pObj.schema)) { schemaF += 1; errs.push(lbl + ": unsupported schema"); continue; }
+    const sc = pObj.schema; rec.schema = sc; rec.parsed = pObj;
+    const vRes = sc === REPORT_SCHEMA_STRICT_AUDIT ? _rValStrictAudit(pObj, lbl, fm) : sc === REPORT_SCHEMA_QUEUE_LIFECYCLE ? _rValQueueLifecycle(pObj, lbl, fm) : sc === REPORT_SCHEMA_REVIEW_DECISION ? _rValReviewDecision(pObj, lbl, fm) : sc === REPORT_SCHEMA_REVIEW_TRIAGE ? _rValReviewTriage(pObj, lbl, fm) : sc === REPORT_SCHEMA_LIFECYCLE_COMPARISON ? _rValLifecycleComparison(pObj, lbl, fm) : sc === REPORT_SCHEMA_STAFFING_ENVELOPE ? _rValStaffingEnvelope(pObj, lbl, fm) : sc === REPORT_SCHEMA_LOCAL_INSPECTOR_RECEIPT ? _rValLocalReceipt(pObj, lbl, fm) : sc === REPORT_SCHEMA_BUNDLE_EXPORT ? _rValBundleExport(pObj, lbl, fm) : _rValBundleDiff(pObj, lbl, fm);
     rec.summary = vRes.summary;
     if (vRes.schemaErrs.length) { schemaF += vRes.schemaErrs.length; errs.push(...vRes.schemaErrs); }
     if (vRes.consErrs.length) { consF += vRes.consErrs.length; errs.push(...vRes.consErrs); }
-    if (!vRes.lineage) { linF += 1; errs.push(lbl + ": missing valid source SHA-256 lineage"); }
+    if (_R_ANALYTICAL.has(sc)) analyticalRecs.push(rec);
+    if (!vRes.lineage) { linF += 1; errs.push(lbl + ": missing lineage"); }
     else if (vRes.lineage.kind === "single") singles.push({ idx: idx, lbl: lbl, sha: vRes.lineage.sha256, bytes: vRes.lineage.bytes });
-    else compares.push({ idx: idx, lbl: lbl, bSha: vRes.lineage.baselineSha, bBytes: vRes.lineage.baselineBytes, cSha: vRes.lineage.candidateSha, cBytes: vRes.lineage.candidateBytes });
-
+    else if (vRes.lineage.kind === "compare") compares.push({ idx: idx, lbl: lbl, bSha: vRes.lineage.baselineSha, bBytes: vRes.lineage.baselineBytes, cSha: vRes.lineage.candidateSha, cBytes: vRes.lineage.candidateBytes });
+    else if (vRes.lineage.kind === "export") exportsList.push({ idx: idx, lbl: lbl, rec: rec, sha: vRes.lineage.sha256, bytes: vRes.lineage.bytes, bSha: vRes.lineage.baselineSha, bBytes: vRes.lineage.baselineBytes });
+    else diffsList.push({ idx: idx, lbl: lbl, rec: rec, hld: vRes.lineage.hld, inv: vRes.lineage.inv });
     parsedArts.push({ idx: idx, rec: rec, baseOk: hygOk && !vRes.schemaErrs.length && !vRes.consErrs.length && vRes.lineage !== null });
   }
 
   let pSha = optExpSha, pBytes = null;
   const badLin = new Set();
-  if (optHSha !== null) {
-    if (pSha !== null && optHSha !== pSha) { linF += 1; errs.push("lineage: handoffs SHA-256 != expected SHA-256"); }
-    else pSha = optHSha;
-    if (optHBytes !== null) pBytes = optHBytes;
-  }
+  if (optHSha !== null) { if (pSha !== null && optHSha !== pSha) { linF += 1; errs.push("lineage: handoffs SHA mismatch"); } else pSha = optHSha; if (optHBytes !== null) pBytes = optHBytes; }
   if (opts.handoffsFailed === true) linF += 1;
   if (opts.baselineFailed === true) linF += 1;
   if (opts.candidateFailed === true) linF += 1;
 
   for (const s of singles) {
-    if (pSha === null) pSha = s.sha;
-    else if (s.sha !== pSha) { linF += 1; badLin.add(s.idx); errs.push(s.lbl + ": source SHA-256 (" + s.sha.slice(0, 12) + ") mismatches primary (" + pSha.slice(0, 12) + ")"); }
-    if (s.bytes !== null) {
-      if (pBytes === null) pBytes = s.bytes;
-      else if (_rBig(s.bytes) !== _rBig(pBytes)) { linF += 1; badLin.add(s.idx); errs.push(s.lbl + ": source bytes (" + s.bytes + ") mismatches primary (" + pBytes + ")"); }
-    }
+    if (pSha === null) pSha = s.sha; else if (s.sha !== pSha) { linF += 1; badLin.add(s.idx); errs.push(s.lbl + ": SHA mismatch"); }
+    if (s.bytes !== null) { if (pBytes === null) pBytes = s.bytes; else if (_bi(s.bytes) !== _bi(pBytes)) { linF += 1; badLin.add(s.idx); errs.push(s.lbl + ": bytes mismatch"); } }
   }
+  for (const ex of exportsList) {
+    if (pSha === null) pSha = ex.sha; else if (ex.sha !== pSha) { linF += 1; badLin.add(ex.idx); errs.push(ex.lbl + ": primary SHA mismatch"); }
+    if (pBytes === null) pBytes = ex.bytes; else if (_bi(ex.bytes) !== _bi(pBytes)) { linF += 1; badLin.add(ex.idx); errs.push(ex.lbl + ": primary bytes mismatch"); }
+    if (ex.bSha !== null && optBSha !== null && (ex.bSha !== optBSha || (optBBytes !== null && _bi(ex.bBytes) !== _bi(optBBytes)))) { linF += 1; badLin.add(ex.idx); errs.push(ex.lbl + ": baseline mismatch"); }
+    const ep = ex.rec.parsed, mFiles = (_o(ep.bundle) && _ar(ep.bundle.files)) ? ep.bundle.files : [], matches = Object.create(null);
+    for (const mf of mFiles) if (_o(mf) && _ts(mf.name)) matches[mf.name] = "not_codropped";
+    if (analyticalRecs.length && mFiles.length) {
+      const byN = new Map();
+      for (const ar of analyticalRecs) { if (byN.has(ar.name)) { linF += 1; badLin.add(ex.idx); badLin.add(ar.index); errs.push(ex.lbl + ": dup " + ar.name); } else byN.set(ar.name, ar); }
+      const manR = new Set();
+      for (const mf of mFiles) {
+        if (!_o(mf) || mf.role !== "report") continue;
+        manR.add(mf.name); const ar = byN.get(mf.name);
+        if (!ar || ar.bytes !== mf.bytes || ar.sha256 !== mf.sha256 || ar.schema !== mf.schema) { linF += 1; badLin.add(ex.idx); if (ar) badLin.add(ar.index); matches[mf.name] = "mismatch"; errs.push(ex.lbl + ": manifest mismatch " + mf.name); }
+        else matches[mf.name] = "exact";
+      }
+      for (const ar of analyticalRecs) if (!manR.has(ar.name)) { linF += 1; badLin.add(ex.idx); badLin.add(ar.index); errs.push(ex.lbl + ": unmanifested " + ar.name); }
+    }
+    if (optHFiles.length && _o(ep.bundle) && _tb(ep.bundle.include_handoffs)) {
+      if (ep.bundle.include_handoffs) {
+        const hByN = new Map(), manH = new Set();
+        for (const hf of optHFiles) { if (!hf.name || hByN.has(hf.name)) { linF += 1; badLin.add(ex.idx); errs.push(ex.lbl + ": dup handoff"); } else hByN.set(hf.name, hf); }
+        for (const mf of mFiles) {
+          if (!_o(mf) || mf.role === "report") continue;
+          manH.add(mf.name); const hf = hByN.get(mf.name);
+          if (!hf || hf.bytes !== mf.bytes || hf.sha256 !== mf.sha256) { linF += 1; badLin.add(ex.idx); matches[mf.name] = "mismatch"; errs.push(ex.lbl + ": handoff mismatch " + mf.name); }
+          else matches[mf.name] = "exact";
+        }
+        for (const hf of optHFiles) if (!hf.name || !manH.has(hf.name)) { linF += 1; badLin.add(ex.idx); errs.push(ex.lbl + ": extra handoff"); }
+      } else for (const hf of optHFiles) if (!((hf.sha256 === ex.sha && hf.bytes === ex.bytes) || (ex.bSha !== null && hf.sha256 === ex.bSha && hf.bytes === ex.bBytes))) { linF += 1; badLin.add(ex.idx); errs.push(ex.lbl + ": source handoff mismatch"); }
+    }
+    if (ex.rec.summary) ex.rec.summary.codrop_matches = matches;
+  }
+
   const links = [];
   for (const c of compares) {
-    if (optBSha !== null && (c.bSha !== optBSha || (optBBytes !== null && _rBig(c.bBytes) !== _rBig(optBBytes)))) { linF += 1; badLin.add(c.idx); errs.push(c.lbl + ": baseline digest/bytes mismatch"); }
-    if (optCSha !== null && (c.cSha !== optCSha || (optCBytes !== null && _rBig(c.cBytes) !== _rBig(optCBytes)))) { linF += 1; badLin.add(c.idx); errs.push(c.lbl + ": candidate digest/bytes mismatch"); }
+    if (optBSha !== null && (c.bSha !== optBSha || (optBBytes !== null && _bi(c.bBytes) !== _bi(optBBytes)))) { linF += 1; badLin.add(c.idx); errs.push(c.lbl + ": baseline mismatch"); }
+    if (optCSha !== null && (c.cSha !== optCSha || (optCBytes !== null && _bi(c.cBytes) !== _bi(optCBytes)))) { linF += 1; badLin.add(c.idx); errs.push(c.lbl + ": candidate mismatch"); }
     let linked = null;
     if (pSha !== null) {
-      const bm = c.bSha === pSha && (pBytes === null || _rBig(c.bBytes) === _rBig(pBytes));
-      const cm = c.cSha === pSha && (pBytes === null || _rBig(c.cBytes) === _rBig(pBytes));
-      linked = bm || cm;
-      if (!linked) { linF += 1; badLin.add(c.idx); errs.push(c.lbl + ": neither baseline nor candidate links to primary handoffs (" + pSha.slice(0, 12) + ")"); }
+      linked = (c.bSha === pSha && (pBytes === null || _bi(c.bBytes) === _bi(pBytes))) || (c.cSha === pSha && (pBytes === null || _bi(c.cBytes) === _bi(pBytes)));
+      if (!linked) { linF += 1; badLin.add(c.idx); errs.push(c.lbl + ": unlinked compare"); }
     }
     links.push({ label: c.lbl, baseline_sha256: c.bSha, baseline_bytes: c.bBytes, candidate_sha256: c.cSha, candidate_bytes: c.cBytes, linked_to_primary: linked });
   }
-  for (const pa of parsedArts) pa.rec.valid = pa.baseOk && !badLin.has(pa.idx);
 
-  const allOk = parsedArts.length === items.length && !sawUnsafeFile && !sawJsonErr;
+  let diffMatchedSide = null;
+  if (diffsList.length) {
+    const diffHFiles = optHFiles.length ? optHFiles : (optHSha !== null ? [{ name: null, bytes: optHBytes, sha256: optHSha }] : []);
+    for (const df of diffsList) {
+      const poss = { before: true, after: true }; let checked = false;
+      for (const ar of analyticalRecs) {
+        checked = true; const ie = df.inv[ar.schema];
+        const mB = Boolean(ie && ie.before_sha256 === ar.sha256 && ie.before_bytes === ar.bytes && ie.before_name === ar.name);
+        const mA = Boolean(ie && ie.after_sha256 === ar.sha256 && ie.after_bytes === ar.bytes && ie.after_name === ar.name);
+        if (!mB) poss.before = false; if (!mA) poss.after = false;
+        if (!mB && !mA) { badLin.add(ar.index); errs.push(df.lbl + ": unmatched " + ar.name); }
+      }
+      for (const ex of exportsList) {
+        checked = true; const ep = ex.rec.parsed, byS = new Map();
+        if (_o(ep.bundle) && _ar(ep.bundle.files)) for (const mf of ep.bundle.files) if (_o(mf) && mf.role === "report") byS.set(mf.schema, mf);
+        for (const sd of ["before", "after"]) {
+          let ok = df.hld.primary[sd + "_sha256"] === ex.sha && df.hld.primary[sd + "_bytes"] === ex.bytes && (ex.bSha !== null ? (df.hld.baseline[sd + "_sha256"] === ex.bSha && df.hld.baseline[sd + "_bytes"] === ex.bBytes && df.hld.candidate[sd + "_sha256"] === ex.sha && df.hld.candidate[sd + "_bytes"] === ex.bytes) : (df.hld.baseline[sd + "_sha256"] === null && df.hld.candidate[sd + "_sha256"] === null));
+          for (const sc of REPORT_ANALYTICAL_SCHEMAS) {
+            const ie = df.inv[sc], mf = byS.get(sc);
+            if (ie[sd + "_sha256"] === null) { if (mf) ok = false; } else if (!mf || mf.sha256 !== ie[sd + "_sha256"] || mf.bytes !== ie[sd + "_bytes"] || mf.name !== ie[sd + "_name"]) ok = false;
+          }
+          if (!ok) poss[sd] = false;
+        }
+      }
+      for (const hf of diffHFiles) {
+        checked = true; let mB = false, mA = false;
+        for (const rk of _R_DIFF_HROLES) {
+          const he = df.hld[rk];
+          if (he.before_sha256 === hf.sha256 && (he.before_bytes === null || hf.bytes === null || _bi(he.before_bytes) === _bi(hf.bytes))) mB = true;
+          if (he.after_sha256 === hf.sha256 && (he.after_bytes === null || hf.bytes === null || _bi(he.after_bytes) === _bi(hf.bytes))) mA = true;
+        }
+        if (!mB) poss.before = false; if (!mA) poss.after = false;
+        if (!mB && !mA) errs.push(df.lbl + ": unmatched handoffs");
+      }
+      if (checked) {
+        if (!poss.before && !poss.after) { linF += 1; badLin.add(df.idx); for (const ar of analyticalRecs) badLin.add(ar.index); for (const ex of exportsList) badLin.add(ex.idx); errs.push(df.lbl + ": side intersection failed"); }
+        else { const side = (poss.before && poss.after) ? "both" : (poss.before ? "before" : "after"); if (df.rec.summary) df.rec.summary.diff_matched_side = side; diffMatchedSide = side; if (pSha === null) { const pk = side === "after" ? "after" : "before"; pSha = df.hld.primary[pk + "_sha256"]; pBytes = df.hld.primary[pk + "_bytes"]; } }
+      } else if (pSha === null && df.hld.primary.before_sha256 !== null && df.hld.primary.before_sha256 === df.hld.primary.after_sha256) { pSha = df.hld.primary.before_sha256; pBytes = df.hld.primary.before_bytes; }
+    }
+  }
+  for (const pa of parsedArts) pa.rec.valid = pa.baseOk && !badLin.has(pa.idx);
+  const allOk = parsedArts.length === items.length && !sawUnsafeFile && !sawJsonErr, hasLin = singles.length > 0 || compares.length > 0 || exportsList.length > 0 || diffsList.length > 0;
   checks.strict_json = sawJsonErr ? "fail" : (evalJson ? "pass" : "not_evaluated");
   checks.schema_and_fail_closed = schemaF > 0 ? "fail" : (allOk ? "pass" : "not_evaluated");
   checks.hygiene_and_privacy = hygF > 0 ? "fail" : (hygCnt === items.length && !sawJsonErr ? "pass" : "not_evaluated");
   checks.internal_conservation = consF > 0 ? "fail" : (allOk && schemaF === 0 ? "pass" : "not_evaluated");
-  checks.lineage_consistency = linF > 0 ? "fail" : (allOk && (singles.length > 0 || compares.length > 0) ? "pass" : "not_evaluated");
-
-  const unsafeIo = Boolean(sawUnsafeFile || sawUnsafeJson);
-  const bounded = _rBoundErrors(errs);
-  const valid = !unsafeIo && bounded.errors.length === 0 && Object.values(checks).every(function (v) { return v === "pass"; });
-  return {
-    valid: valid, unsafe_io: unsafeIo, usage_error: false, checks: checks, artifacts: recs,
-    lineage: { primary_handoffs_sha256: pSha, primary_handoffs_bytes: pBytes, baseline_sha256: optBSha, candidate_sha256: optCSha, expect_handoffs_sha256: optExpSha, single_source_artifact_count: singles.length, compare_artifact_count: compares.length, comparison_links: links },
-    errors: bounded.errors, errors_truncated: bounded.truncated
-  };
+  checks.lineage_consistency = linF > 0 ? "fail" : (allOk && hasLin ? "pass" : "not_evaluated");
+  const unsafeIo = Boolean(sawUnsafeFile || sawUnsafeJson), bounded = _rBoundErrors(errs);
+  const valid = !unsafeIo && !bounded.errors.length && Object.values(checks).every(v => v === "pass");
+  const linOut = { primary_handoffs_sha256: pSha, primary_handoffs_bytes: pBytes, baseline_sha256: optBSha, candidate_sha256: optCSha, expect_handoffs_sha256: optExpSha, single_source_artifact_count: singles.length, compare_artifact_count: compares.length, comparison_links: links };
+  if (recs.some(r => r.schema === REPORT_SCHEMA_BUNDLE_DIFF)) linOut.diff_matched_side = diffMatchedSide;
+  return { valid: valid, unsafe_io: unsafeIo, usage_error: false, checks: checks, artifacts: recs, lineage: linOut, errors: bounded.errors, errors_truncated: bounded.truncated };
 }
 
 function verifyReportArtifactBytes(inputBytes, sourceName) {
@@ -1108,6 +1278,8 @@ function verifyReportArtifactBytes(inputBytes, sourceName) {
   return { valid: res.valid, unsafe_io: res.unsafe_io, schema: a ? a.schema : null, sha256: a ? a.sha256 : null, bytes: a ? a.bytes : null, checks: res.checks, errors: res.errors, summary: a ? a.summary : null, lineage: res.lineage, parsed: a ? a.parsed : null };
 }
 """
+
+REPORT_VERIFY_JS: str = "\n" + _compact_js(_REPORT_VERIFY_JS_SRC) + "\n"
 
 
 REPORT_INSPECTOR_CSS: str = r"""    .bundle-panel { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--border); }
@@ -1523,6 +1695,135 @@ REPORT_INSPECTOR_UI_JS: str = r"""// Section 10: Offline Local Handoff & Multi-K
         ["review_queue", safeJoin(p.review_queue)],
         ["dependency_issues", Array.isArray(p.dependency_issues) ? p.dependency_issues.length : 0], ["fail-closed flags", flagsTxt]
       ]);
+    } else if (artRec.schema === REPORT_SCHEMA_BUNDLE_EXPORT) {
+      const b = _rObj(p.bundle) ? p.bundle : {}, sv = _rObj(p.self_verification) ? p.self_verification : {}, inp = _rObj(p.inputs) ? p.inputs : {}, opt = _rObj(p.options) ? p.options : {};
+      const svOk = sv.valid === true && sv.unsafe_io === false && sv.error_count === 0;
+      appendKpis(reportDetail, [
+        ["Report Files", safeText(b.report_file_count)],
+        ["Handoff Copies", safeText(b.handoff_file_count) + (b.include_handoffs ? " (included)" : " (excluded)")],
+        ["Total Bytes", typeof b.total_bytes === "number" ? b.total_bytes.toLocaleString("en-US") + " B" : safeText(b.total_bytes)],
+        ["Self-Verify", svOk ? ("PASS (" + safeText(sv.replayed_artifact_count) + "/" + safeText(sv.artifact_count) + " replayed)") : "FAIL"]
+      ]);
+      const hIn = _rObj(inp.handoffs) ? inp.handoffs : null, bIn = _rObj(inp.baseline) ? inp.baseline : null;
+      const g = _rObj(p.generator) ? p.generator : null, vg = _rObj(sv.verifier_generator) ? sv.verifier_generator : null;
+      appendKvGrid(reportDetail, [
+        ["inputs.handoffs", hIn ? (safeText(hIn.name) + " (" + safeText(hIn.bytes) + " B, sha=" + safeText(hIn.sha256).slice(0, 16) + "\u2026" + (hIn.copied_as ? ", copy=" + safeText(hIn.copied_as) : "") + ")") : "\u2014"],
+        ["inputs.baseline", bIn ? (safeText(bIn.name) + " (" + safeText(bIn.bytes) + " B, sha=" + safeText(bIn.sha256).slice(0, 16) + "\u2026, shared=" + safeText(bIn.shares_primary_bytes) + (bIn.copied_as ? ", copy=" + safeText(bIn.copied_as) : "") + ")") : "none"],
+        ["generator", g ? (safeText(g.name) + " v" + safeText(g.version) + " (" + safeText(g.sha256).slice(0, 12) + "\u2026)") : "\u2014"],
+        ["verifier_generator", vg ? (safeText(vg.name) + " v" + safeText(vg.version) + " (" + safeText(vg.sha256).slice(0, 12) + "\u2026)") : "\u2014"],
+        ["receipt_excluded_from_out_dir", safeText(b.receipt_excluded_from_out_dir)],
+        ["BG Gates", safeText(p.bg_gates_status)]
+      ]);
+      if (_rObj(sv.checks)) {
+        reportDetail.appendChild(el("h4", { class: "sub-heading" }, "Self-Verification Checks (10 Checks)"));
+        const crow = el("div", { class: "badge-row", style: "margin-bottom:10px;" });
+        for (const ck of _R_VCHK_KEYS) {
+          const st = safeText(sv.checks[ck]);
+          crow.appendChild(el("span", { class: "badge " + (st === "pass" ? "ok" : (st === "fail" ? "danger" : "")) }, ck + ": " + st.toUpperCase()));
+        }
+        reportDetail.appendChild(crow);
+      }
+      const files = Array.isArray(b.files) ? b.files.filter(_rObj) : [];
+      const cm = artRec.summary && _rObj(artRec.summary.codrop_matches) ? artRec.summary.codrop_matches : null;
+      const fRows = files.map(function (f) {
+        const m = cm && typeof f.name === "string" && _hasOwn(cm, f.name) ? cm[f.name] : "not_codropped";
+        const mb = m === "exact" ? { badge: "EXACT MATCH", cls: "ok" } : (m === "mismatch" ? { badge: "MISMATCH", cls: "danger" } : { badge: "not co-dropped", cls: "" });
+        return [safeText(f.name), safeText(f.role), safeText(f.schema), safeText(f.bytes), typeof f.sha256 === "string" ? f.sha256.slice(0, 16) + "\u2026" : safeText(f.sha256), mb];
+      });
+      reportDetail.appendChild(el("h4", { class: "sub-heading" }, "Exported Bundle File Manifest (" + files.length + " files)"));
+      appendTable(reportDetail, "Export bundle file manifest", ["File", "Role", "Schema", "Bytes", "SHA-256", "Co-Dropped Match"], fRows);
+      reportDetail.appendChild(el("h4", { class: "sub-heading" }, "Export Options Summary"));
+      appendKvGrid(reportDetail, [
+        ["as_of / compare_from", safeText(opt.as_of_minute) + " / " + safeText(opt.compare_from_minute)],
+        ["horizon / steady_state", safeText(opt.horizon_minute) + " / m=" + safeText(opt.doc_steady_state_minute)],
+        ["triage policy / rate", safeText(opt.triage_policy) + " / " + safeText(opt.triage_review_minutes) + "m"],
+        ["decision", opt.decision_job_id ? (safeText(opt.decision_job_id) + " (" + safeText(opt.decision) + " @ m=" + safeText(opt.decision_as_of_minute) + ")") : "none"],
+        ["envelope SLA / scope", safeText(opt.envelope_sla_max_wait) + " / " + safeText(opt.envelope_receipt_scope)],
+        ["envelope policies", safeJoin(opt.envelope_policies)]
+      ]);
+    } else if (artRec.schema === REPORT_SCHEMA_BUNDLE_DIFF) {
+      const s = _rObj(p.summary) ? p.summary : {}, d = _rObj(p.diff) ? p.diff : null, buns = _rObj(p.bundles) ? p.bundles : {};
+      const stB = (p.valid !== true || p.unsafe_io !== false || !d) ? ["DIFF FAILED", "danger"] : (d.identical === true ? ["IDENTICAL", "ok"] : ["CHANGED", "warn"]);
+      head.appendChild(el("span", { class: "badge " + stB[1] }, stB[0]));
+      const mSide = artRec.summary && typeof artRec.summary.diff_matched_side === "string" ? artRec.summary.diff_matched_side : null;
+      const kpis = [
+        ["Compared", safeText(s.compared_schema_count) + " (" + safeText(s.identical_schema_count) + " same / " + safeText(s.changed_schema_count) + " chg)"],
+        ["Added / Removed", safeText(s.added_schema_count) + " / " + safeText(s.removed_schema_count)],
+        ["Regressions", safeText(s.regression_count)],
+        ["Improvements", safeText(s.improvement_count)],
+        ["Generator Drift", safeText(s.generator_drift_count)]
+      ];
+      if (mSide) kpis.push(["Co-Drop Side", mSide.toUpperCase()]);
+      appendKpis(reportDetail, kpis);
+      if (_rObj(p.checks)) {
+        reportDetail.appendChild(el("h4", { class: "sub-heading" }, "Pre-Verification Checks (5 Checks) & Bundle Sides"));
+        const crow = el("div", { class: "badge-row", style: "margin-bottom:10px;" });
+        for (const ck of _R_DCHK_KEYS) {
+          const st = safeText(p.checks[ck]);
+          crow.appendChild(el("span", { class: "badge " + (st === "pass" ? "ok" : (st === "fail" ? "danger" : "")) }, ck + ": " + st.toUpperCase()));
+        }
+        reportDetail.appendChild(crow);
+      }
+      const bRows = ["before", "after"].filter(function (sd) { return _rObj(buns[sd]); }).map(function (sd) {
+        const bm = buns[sd], bl = _rObj(bm.lineage) ? bm.lineage : null;
+        return [sd + (mSide === sd || mSide === "both" ? " (co-dropped)" : ""), { badge: bm.verified === true ? "VERIFIED" : "FAILED", cls: bm.verified === true ? "ok" : "danger" }, safeText(bm.artifact_count), safeText(bm.handoff_file_count), safeText(bm.unsafe_io), bl && typeof bl.primary_handoffs_sha256 === "string" ? bl.primary_handoffs_sha256.slice(0, 16) + "\u2026" : "\u2014"];
+      });
+      appendTable(reportDetail, "Diff before and after bundle summaries", ["Side", "Verified", "Artifacts", "Handoffs", "Unsafe I/O", "Primary SHA-256"], bRows);
+      if (p.valid !== true && Array.isArray(p.errors) && p.errors.length) {
+        reportDetail.appendChild(el("h4", { class: "sub-heading" }, "Diff Report Diagnostic Errors (" + p.errors.length + ")"));
+        appendTable(reportDetail, "Diff diagnostic errors", ["#", "Error"], p.errors.map(function (e, i) { return [String(i + 1), safeText(e)]; }));
+      }
+      if (d) {
+        if (_rObj(d.handoffs_lineage_diff)) {
+          const hRows = _R_DIFF_HROLES.filter(function (rk) { return _rObj(d.handoffs_lineage_diff[rk]); }).map(function (rk) {
+            const he = d.handoffs_lineage_diff[rk];
+            return [rk, typeof he.before_sha256 === "string" ? he.before_sha256.slice(0, 16) + "\u2026" : "\u2014", typeof he.after_sha256 === "string" ? he.after_sha256.slice(0, 16) + "\u2026" : "\u2014", he.bytes_delta === null ? "\u2014" : fmtSign(he.bytes_delta), { badge: he.changed ? "CHANGED" : "UNCHANGED", cls: he.changed ? "warn" : "ok" }];
+          });
+          reportDetail.appendChild(el("h4", { class: "sub-heading" }, "Handoffs Lineage Diff"));
+          appendTable(reportDetail, "Handoffs lineage diff", ["Role", "Before SHA-256", "After SHA-256", "Bytes Delta", "Status"], hRows);
+        }
+        if (_rObj(d.schema_inventory)) {
+          const iRows = REPORT_ANALYTICAL_SCHEMAS.filter(function (sc) { return _rObj(d.schema_inventory[sc]); }).map(function (sc) {
+            const ie = d.schema_inventory[sc], st = safeText(ie.status);
+            const cls = st === "identical" ? "ok" : (st === "changed" ? "warn" : (st === "added" ? "info" : (st === "removed" ? "danger" : "")));
+            return [sc.replace("synthetic-aerial-", ""), { badge: st.toUpperCase(), cls: cls }, ie.before_name ? (safeText(ie.before_name) + " (" + safeText(ie.before_bytes) + ")") : "\u2014", ie.after_name ? (safeText(ie.after_name) + " (" + safeText(ie.after_bytes) + ")") : "\u2014", ie.bytes_delta === null ? "\u2014" : fmtSign(ie.bytes_delta)];
+          });
+          reportDetail.appendChild(el("h4", { class: "sub-heading" }, "7-Schema Inventory Diff"));
+          appendTable(reportDetail, "7-schema inventory diff", ["Schema", "Status", "Before File (B)", "After File (B)", "Bytes Delta"], iRows);
+        }
+        const gd = Array.isArray(d.generator_drift) ? d.generator_drift.filter(_rObj) : [];
+        reportDetail.appendChild(el("h4", { class: "sub-heading" }, "Generator Drift (" + gd.length + ")"));
+        appendTable(reportDetail, "Generator drift", ["Schema", "Before", "After", "Changed Flags"], gd.map(function (ge) {
+          const fg = [ge.name_changed ? "name" : "", ge.version_changed ? "version" : "", ge.sha256_changed ? "sha256" : ""].filter(Boolean).join(", ");
+          const fG = function (g) { return _rObj(g) ? (safeText(g.name) + " v" + safeText(g.version) + " (" + safeText(g.sha256).slice(0, 10) + "\u2026)") : "none"; };
+          return [safeText(ge.schema).replace("synthetic-aerial-", ""), fG(ge.before), fG(ge.after), fg || "none"];
+        }));
+        for (const [title, list, cls] of [["Bookkeeping Regressions", d.regressions, "danger"], ["Bookkeeping Improvements", d.improvements, "ok"]]) {
+          const arr = Array.isArray(list) ? list.filter(_rObj) : [];
+          reportDetail.appendChild(el("h4", { class: "sub-heading" }, title + " (" + arr.length + ")"));
+          appendTable(reportDetail, title, ["Schema", "Scope", "Metric", "Before", "After", "Delta", "Direction"], arr.map(function (e) {
+            return [safeText(e.schema).replace("synthetic-aerial-", ""), safeText(e.scope), safeText(e.metric), safeText(e.before), safeText(e.after), e.delta === null ? "\u2014" : fmtSign(e.delta), { badge: safeText(e.direction), cls: cls }];
+          }));
+        }
+        if (_rObj(d.schemas)) {
+          const mRows = REPORT_ANALYTICAL_SCHEMAS.filter(function (sc) { return _rObj(d.schemas[sc]); }).map(function (sc) {
+            const sd = d.schemas[sc], st = safeText(sd.status);
+            let det = st;
+            if (st === "identical" || st === "changed") {
+              if (sc === REPORT_SCHEMA_STRICT_AUDIT) det = "dep=" + (_rObj(sd.total_dependency_issues) ? fmtSign(sd.total_dependency_issues.delta) : "\u2014") + ", rq=" + (_rObj(sd.total_review_queue_count) ? safeText(sd.total_review_queue_count.delta) : "\u2014");
+              else if (sc === REPORT_SCHEMA_QUEUE_LIFECYCLE && _rObj(sd.document_summary_deltas)) { const x = sd.document_summary_deltas; det = "job-min=" + (_rObj(x.total_queue_job_minutes) ? fmtSign(x.total_queue_job_minutes.delta) : "\u2014") + ", peak=" + (_rObj(x.max_scenario_peak_queue_depth) ? fmtSign(x.max_scenario_peak_queue_depth.delta) : "\u2014") + ", persist=" + (_rObj(x.persistent_queued_job_count_at_horizon) ? fmtSign(x.persistent_queued_job_count_at_horizon.delta) : "\u2014"); }
+              else if (sc === REPORT_SCHEMA_REVIEW_DECISION) det = "decision=" + (_rObj(sd.decision) ? (sd.decision.changed ? safeText(sd.decision.before) + "\u2192" + safeText(sd.decision.after) : "same") : "\u2014");
+              else if (sc === REPORT_SCHEMA_REVIEW_TRIAGE && _rObj(sd.outcome_count_deltas) && _rObj(sd.summary_deltas)) det = "untriaged=" + (_rObj(sd.outcome_count_deltas.untriaged_persistent_count) ? fmtSign(sd.outcome_count_deltas.untriaged_persistent_count.delta) : "\u2014") + ", churn=" + (_rObj(sd.outcome_count_deltas.triaged_transient_churn_count) ? fmtSign(sd.outcome_count_deltas.triaged_transient_churn_count.delta) : "\u2014") + ", triage-min=" + (_rObj(sd.summary_deltas.total_triage_minutes) ? fmtSign(sd.summary_deltas.total_triage_minutes.delta) : "\u2014");
+              else if (sc === REPORT_SCHEMA_LIFECYCLE_COMPARISON) det = "changed-jobs=" + (_rObj(sd.changed_job_count) ? fmtSign(sd.changed_job_count.delta) : "\u2014") + ", horizon=" + (_rObj(sd.common_horizon_minute) ? fmtSign(sd.common_horizon_minute.delta) : "\u2014");
+              else if (sc === REPORT_SCHEMA_STAFFING_ENVELOPE && _rObj(sd.matched_cell_diffs)) { const mc = sd.matched_cell_diffs; det = "changed-cells=" + safeText(mc.changed_cell_count) + "/" + safeText(mc.matched_cell_count) + ", sla T\u2192F=" + safeText(mc.sla_true_to_false_count) + ", F\u2192T=" + safeText(mc.sla_false_to_true_count); }
+              else if (sc === REPORT_SCHEMA_LOCAL_INSPECTOR_RECEIPT) det = "job-min=" + (_rObj(sd.total_queue_job_minutes) ? fmtSign(sd.total_queue_job_minutes.delta) : "\u2014") + ", max-depth=" + (_rObj(sd.max_queue_depth) ? fmtSign(sd.max_queue_depth.delta) : "\u2014");
+            }
+            return [sc.replace("synthetic-aerial-", ""), st, det];
+          });
+          reportDetail.appendChild(el("h4", { class: "sub-heading" }, "Per-Schema Metric Delta Summary"));
+          appendTable(reportDetail, "Per-schema metric delta summary", ["Schema", "Status", "Key Metric Deltas"], mRows);
+        }
+      }
     }
   }
   function renderReportDetailSafe(artRec) {
@@ -1551,6 +1852,11 @@ REPORT_INSPECTOR_UI_JS: str = r"""// Section 10: Offline Local Handoff & Multi-K
     if (lin.primary_handoffs_sha256) parts.push("primary handoffs sha256=" + lin.primary_handoffs_sha256 + (lin.primary_handoffs_bytes !== null ? " (" + lin.primary_handoffs_bytes + " B)" : ""));
     if (loadedHandoffs && loadedHandoffs.length) parts.push((linOk ? "matched against loaded handoffs/1 (" : "checked against loaded handoffs/1 (") + loadedHandoffs.map(function (h) { return h.name; }).join(", ") + ")");
     if (lin.compare_artifact_count > 0) parts.push(lin.compare_artifact_count + (linOk && (lin.comparison_links || []).every(function (c) { return c.linked_to_primary === true; }) ? " comparison artifact(s) linked" : " comparison artifact(s) checked"));
+    if (typeof lin.diff_matched_side === "string") parts.push("matched bundle-diff/1 side: " + lin.diff_matched_side);
+    const hasExpArt = bundleRes.artifacts.some(function (a) { return a.schema === REPORT_SCHEMA_BUNDLE_EXPORT; });
+    const hasDiffArt = bundleRes.artifacts.some(function (a) { return a.schema === REPORT_SCHEMA_BUNDLE_DIFF; });
+    if (hasExpArt && linOk) parts.push("export manifest verified");
+    if (hasDiffArt && !parts.length && linOk) parts.push("bundle-diff/1 internal before/after lineage verified");
     lineageBanner.appendChild(document.createTextNode(parts.length ? parts.join(" | ") : "no valid source lineage extracted"));
 
     bundleTray.textContent = "";
@@ -1591,25 +1897,40 @@ REPORT_INSPECTOR_UI_JS: str = r"""// Section 10: Offline Local Handoff & Multi-K
     }
 
     replayHint.textContent = "";
-    replayHint.appendChild(document.createTextNode("Read-only offline structural, fail-closed, hygiene, conservation, and SHA-256 lineage check only (matching artifact_bundle_verify.py non-replay checks; no analytical solver ported to JavaScript). For cryptographic deterministic --replay verification against unmodified Python engines, run locally:"));
+    replayHint.appendChild(document.createTextNode("Read-only offline structural, fail-closed, hygiene, conservation, and SHA-256 lineage check only (matching artifact_bundle_verify.py non-replay checks; no analytical solver ported to JavaScript). For cryptographic deterministic --replay verification or bundle diffing against unmodified Python engines, run locally:"));
     const roles = handoffRoles || {};
-    const rArgs = bundleRes.artifacts.map(function (a) { return a.name; }).join(" ") || "report.json";
-    const cliParts = ["python3 -B artifact_bundle_verify.py verify", rArgs];
-    if (lin.single_source_artifact_count > 0 || (roles.primary && lin.compare_artifact_count === 0)) {
-      const hName = roles.primary ? roles.primary.name : (loadedHandoffs && loadedHandoffs.length ? loadedHandoffs[0].name : "handoffs.json");
-      cliParts.push("--handoffs " + hName);
+    if (hasDiffArt) {
+      replayHint.appendChild(el("code", null, "python3 -B artifact_bundle_diff.py diff --before-dir <before-dir> --after-dir <after-dir> --replay --check-generator-sha256"));
+    } else {
+      const expArt = bundleRes.artifacts.find(function (a) { return a.schema === REPORT_SCHEMA_BUNDLE_EXPORT && _rObj(a.parsed) && _rObj(a.parsed.bundle) && Array.isArray(a.parsed.bundle.files); });
+      const rArgs = expArt ? expArt.parsed.bundle.files.filter(function (f) { return _rObj(f) && f.role === "report"; }).map(function (f) { return f.name; }).join(" ") : (bundleRes.artifacts.map(function (a) { return a.name; }).join(" ") || "report.json");
+      const cliParts = ["python3 -B artifact_bundle_verify.py verify", rArgs];
+      if (expArt && _rObj(expArt.parsed.inputs) && _rObj(expArt.parsed.inputs.handoffs)) {
+        cliParts.push("--handoffs " + safeText(expArt.parsed.inputs.handoffs.copied_as || expArt.parsed.inputs.handoffs.name));
+        if (_rObj(expArt.parsed.inputs.baseline)) {
+          cliParts.push("--baseline " + safeText(expArt.parsed.inputs.baseline.copied_as || expArt.parsed.inputs.baseline.name));
+          cliParts.push("--candidate " + safeText(expArt.parsed.inputs.handoffs.copied_as || expArt.parsed.inputs.handoffs.name));
+        }
+        cliParts.push("--replay --check-generator-sha256");
+      } else {
+        if (lin.single_source_artifact_count > 0 || (roles.primary && lin.compare_artifact_count === 0)) {
+          const hName = roles.primary ? roles.primary.name : (loadedHandoffs && loadedHandoffs.length ? loadedHandoffs[0].name : "handoffs.json");
+          cliParts.push("--handoffs " + hName);
+        }
+        if (lin.compare_artifact_count > 0) {
+          const bName = roles.baseline ? roles.baseline.name : (roles.primary && roles.primary !== roles.candidate ? roles.primary.name : "baseline.json");
+          const cName = roles.candidate ? roles.candidate.name : "candidate.json";
+          cliParts.push("--baseline " + bName + " --candidate " + cName);
+        }
+        cliParts.push("--replay");
+      }
+      replayHint.appendChild(el("code", null, cliParts.join(" ")));
     }
-    if (lin.compare_artifact_count > 0) {
-      const bName = roles.baseline ? roles.baseline.name : (roles.primary && roles.primary !== roles.candidate ? roles.primary.name : "baseline.json");
-      const cName = roles.candidate ? roles.candidate.name : "candidate.json";
-      cliParts.push("--baseline " + bName + " --candidate " + cName);
-    }
-    cliParts.push("--replay");
-    replayHint.appendChild(el("code", null, cliParts.join(" ")));
   }
 
   function extractSingleSha(p) {
-    if (!_rObj(p) || typeof p.schema !== "string" || !_R_SUPPORTED.has(p.schema) || p.schema === REPORT_SCHEMA_LIFECYCLE_COMPARISON) return null;
+    if (!_rObj(p) || typeof p.schema !== "string" || !_R_SUPPORTED.has(p.schema) || p.schema === REPORT_SCHEMA_LIFECYCLE_COMPARISON || p.schema === REPORT_SCHEMA_BUNDLE_DIFF) return null;
+    if (p.schema === REPORT_SCHEMA_BUNDLE_EXPORT) return (_rObj(p.inputs) && _rObj(p.inputs.handoffs) && _rIsSha(p.inputs.handoffs.sha256)) ? p.inputs.handoffs.sha256 : null;
     if (_rObj(p.input) && _rIsSha(p.input.sha256)) return p.input.sha256;
     if (_rIsSha(p.queue_sha256)) return p.queue_sha256;
     if (_rIsSha(p.input_sha256)) return p.input_sha256;
@@ -1642,10 +1963,13 @@ REPORT_INSPECTOR_UI_JS: str = r"""// Section 10: Offline Local Handoff & Multi-K
       try {
         validateDocument(val, parsed.floatMarkers);
         const prior = (!isTpl && activeBundleState && Array.isArray(activeBundleState.reportItems) && activeBundleState.reportItems.length) ? activeBundleState.reportItems : null;
+        const priorOnlyDiff = Boolean(prior && activeBundleState && activeBundleState.res && activeBundleState.res.artifacts.length && activeBundleState.res.artifacts.every(function (a) { return a.schema === REPORT_SCHEMA_BUNDLE_DIFF; }));
         activateHandoffDoc(val, parsed.floatMarkers, bytes, sourceName, digest, isTpl);
         if (prior) {
           const hEnt = { name: _rSafeDisplayName(sourceName), sha256: digest, byteLen: byteLen };
-          const linked = verifyReportBundle(prior, { handoffsSha256: digest, handoffsBytes: byteLen });
+          const linked = verifyReportBundle(prior, priorOnlyDiff
+            ? { handoffFiles: [{ name: hEnt.name, bytes: byteLen, sha256: digest }] }
+            : { handoffsSha256: digest, handoffsBytes: byteLen });
           setDiagnostic(linked.valid ? "VALID" : "REJECTED", linked.valid ? "ok" : "danger", byteLen, AUDIT_MAX_LOG_BYTES, digest, "schema: " + AUDIT_SCHEMA_ID + " + " + prior.length + " report(s)", linked.valid ? null : linked.errors.join("\n"));
           renderBundleView(linked, [hEnt], prior, { primary: hEnt, baseline: null, candidate: null });
         } else {
@@ -1663,21 +1987,31 @@ REPORT_INSPECTOR_UI_JS: str = r"""// Section 10: Offline Local Handoff & Multi-K
       let linkedH = [], roles = { primary: null, baseline: null, candidate: null }, res;
       if (activeState && activeState.isTemplateClone) {
         const probe = verifyReportBundle(singleItems, {});
-        const pSha = probe.lineage ? probe.lineage.primary_handoffs_sha256 : null;
-        const pBytes = probe.lineage ? probe.lineage.primary_handoffs_bytes : null;
-        const matchesClone = pSha === activeState.sha256 && (pBytes === null || _rBig(pBytes) === BigInt(activeState.byteLen));
-        if (matchesClone) {
-          const hEnt = { name: _rSafeDisplayName(activeState.sourceName), sha256: activeState.sha256, byteLen: activeState.byteLen };
-          linkedH = [hEnt]; roles.primary = hEnt;
-          res = verifyReportBundle(singleItems, { handoffsSha256: activeState.sha256, handoffsBytes: activeState.byteLen });
+        const hEnt = { name: _rSafeDisplayName(activeState.sourceName), sha256: activeState.sha256, byteLen: activeState.byteLen };
+        let matchesClone = false;
+        if (schema === REPORT_SCHEMA_BUNDLE_DIFF) {
+          const dProbe = verifyReportBundle(singleItems, { handoffFiles: [{ name: hEnt.name, bytes: activeState.byteLen, sha256: activeState.sha256 }] });
+          matchesClone = dProbe.valid && Boolean(dProbe.lineage && dProbe.lineage.diff_matched_side);
+          if (matchesClone) { linkedH = [hEnt]; roles.primary = hEnt; res = dProbe; }
         } else {
+          const pSha = probe.lineage ? probe.lineage.primary_handoffs_sha256 : null;
+          const pBytes = probe.lineage ? probe.lineage.primary_handoffs_bytes : null;
+          matchesClone = pSha === activeState.sha256 && (pBytes === null || _rBig(pBytes) === BigInt(activeState.byteLen));
+          if (matchesClone) {
+            linkedH = [hEnt]; roles.primary = hEnt;
+            res = verifyReportBundle(singleItems, { handoffsSha256: activeState.sha256, handoffsBytes: activeState.byteLen });
+          }
+        }
+        if (!matchesClone) {
           resetHandoffResults();
           res = probe;
         }
       } else if (activeState) {
         const hEnt = { name: _rSafeDisplayName(activeState.sourceName), sha256: activeState.sha256, byteLen: activeState.byteLen };
         linkedH = [hEnt]; roles.primary = hEnt;
-        res = verifyReportBundle(singleItems, { handoffsSha256: activeState.sha256, handoffsBytes: activeState.byteLen });
+        res = verifyReportBundle(singleItems, schema === REPORT_SCHEMA_BUNDLE_DIFF
+          ? { handoffFiles: [{ name: hEnt.name, bytes: activeState.byteLen, sha256: activeState.sha256 }] }
+          : { handoffsSha256: activeState.sha256, handoffsBytes: activeState.byteLen });
       } else {
         res = verifyReportBundle(singleItems, {});
       }
@@ -1688,7 +2022,7 @@ REPORT_INSPECTOR_UI_JS: str = r"""// Section 10: Offline Local Handoff & Multi-K
     }
     resetInspectorResults();
     const probe = verifyReportBundle([{ name: sourceName, bytes: bytes }], {});
-    const lines = ["expected '" + AUDIT_SCHEMA_ID + "' or one of the 7 supported analytical report schemas"].concat(probe.errors);
+    const lines = ["expected '" + AUDIT_SCHEMA_ID + "' or one of the 9 supported report/export/diff schemas"].concat(probe.errors);
     setDiagnostic("REJECTED", "danger", byteLen, REPORT_MAX_ARTIFACT_BYTES, digest, "schema: unsupported", lines.join("\n"));
   }
 
@@ -1721,31 +2055,43 @@ REPORT_INSPECTOR_UI_JS: str = r"""// Section 10: Offline Local Handoff & Multi-K
       return;
     }
     const singleShas = new Set(), baseShas = new Set(), candShas = new Set();
-    let hasCompare = false;
+    let hasCompare = false, hasDiff = false, hasNonDiff = false;
     for (const ri of reportItems) {
       const p = ri.parsedSniff;
       if (!_rObj(p) || typeof p.schema !== "string") continue;
+      if (p.schema === REPORT_SCHEMA_BUNDLE_DIFF) { hasDiff = true; continue; }
+      hasNonDiff = true;
       if (p.schema === REPORT_SCHEMA_LIFECYCLE_COMPARISON) {
         hasCompare = true;
         if (_rObj(p.baseline) && _rIsSha(p.baseline.sha256)) baseShas.add(p.baseline.sha256);
         if (_rObj(p.candidate) && _rIsSha(p.candidate.sha256)) candShas.add(p.candidate.sha256);
+      } else if (p.schema === REPORT_SCHEMA_BUNDLE_EXPORT) {
+        if (_rObj(p.inputs) && _rObj(p.inputs.handoffs) && _rIsSha(p.inputs.handoffs.sha256)) singleShas.add(p.inputs.handoffs.sha256);
+        if (_rObj(p.inputs) && _rObj(p.inputs.baseline) && _rIsSha(p.inputs.baseline.sha256)) {
+          hasCompare = true;
+          baseShas.add(p.inputs.baseline.sha256);
+          if (_rObj(p.inputs.handoffs) && _rIsSha(p.inputs.handoffs.sha256)) candShas.add(p.inputs.handoffs.sha256);
+        }
       } else {
         const sSha = extractSingleSha(p);
         if (sSha) singleShas.add(sSha);
       }
     }
     const opts = {}, handoffRoles = { primary: null, baseline: null, candidate: null };
+    if (handoffValid.length) opts.handoffFiles = handoffValid.map(function (h) { return { name: h.name, bytes: h.byteLen, sha256: h.sha256 }; });
     if (handoffErrors.length) opts.handoffsFailed = true;
     if (handoffValid.length === 1) {
       const h = handoffValid[0];
-      opts.handoffsSha256 = h.sha256; opts.handoffsBytes = h.byteLen;
+      if (!hasDiff || hasNonDiff) { opts.handoffsSha256 = h.sha256; opts.handoffsBytes = h.byteLen; }
       handoffRoles.primary = h;
       if (hasCompare) {
         if (baseShas.has(h.sha256)) handoffRoles.baseline = h;
         if (candShas.has(h.sha256)) handoffRoles.candidate = h;
       }
     } else if (handoffValid.length > 1) {
-      if (!hasCompare) {
+      if (hasDiff && !hasNonDiff) {
+        handoffRoles.primary = handoffValid[0];
+      } else if (!hasCompare) {
         handoffErrors.push("multiple handoffs/1 logs (" + handoffValid.length + ") loaded without a lifecycle-comparison/1 artifact; cannot bind extra handoffs logs");
         opts.handoffsFailed = true;
         const pm = handoffValid.filter(function (h) { return singleShas.has(h.sha256); });
@@ -1902,3 +2248,2142 @@ REPORT_INSPECTOR_UI_JS: str = r"""// Section 10: Offline Local Handoff & Multi-K
   setDiagnostic("IDLE", "info", null, AUDIT_MAX_LOG_BYTES, null, "schema: \u2014", null);
 })();
 """
+
+
+# ---------------------------------------------------------------------------
+# Pure-stdlib Python v7 reference oracle (stdlib + cli_hygiene + strict_inputs)
+# Zero circular imports (never imports artifact_bundle_* or build_explorer).
+# ---------------------------------------------------------------------------
+
+MAX_ARTIFACT_BYTES = 4 * 1024 * 1024
+MAX_ARTIFACTS = 32
+MAX_BUNDLE_BYTES = 16 * 1024 * 1024
+MAX_HANDOFFS_BYTES = 1_000_000
+MAX_MINUTE = 10_080
+MAX_FILENAME_UTF8_BYTES = 255
+MAX_LATENCY_DELTAS = 64
+MAX_REVIEW_MINUTES_TRIAGE = 1440
+MAX_SHIFTS = 128
+MIN_REVIEW_MINUTES_ENVELOPE = 1
+MAX_REVIEW_MINUTES_ENVELOPE = 120
+MAX_GRID_CELLS = 512
+MAX_SCENARIO_CELLS = 4096
+
+SCHEMA_HANDOFFS = "synthetic-aerial-handoffs/1"
+SCHEMA_STRICT_AUDIT = "synthetic-aerial-strict-audit/1"
+SCHEMA_QUEUE_LIFECYCLE = "synthetic-aerial-queue-lifecycle/1"
+SCHEMA_REVIEW_DECISION = "synthetic-aerial-review-decision/1"
+SCHEMA_REVIEW_TRIAGE = "synthetic-aerial-review-triage/1"
+SCHEMA_LIFECYCLE_COMPARISON = "synthetic-aerial-lifecycle-comparison/1"
+SCHEMA_STAFFING_ENVELOPE = "synthetic-aerial-staffing-envelope/1"
+SCHEMA_LOCAL_INSPECTOR_RECEIPT = "synthetic-aerial-local-inspector-receipt/1"
+SCHEMA_BUNDLE_EXPORT = "synthetic-aerial-artifact-bundle-export/1"
+SCHEMA_BUNDLE_DIFF = "synthetic-aerial-artifact-bundle-diff/1"
+
+ANALYTICAL_SCHEMAS: tuple[str, ...] = (
+    SCHEMA_STRICT_AUDIT,
+    SCHEMA_QUEUE_LIFECYCLE,
+    SCHEMA_REVIEW_DECISION,
+    SCHEMA_REVIEW_TRIAGE,
+    SCHEMA_LIFECYCLE_COMPARISON,
+    SCHEMA_STAFFING_ENVELOPE,
+    SCHEMA_LOCAL_INSPECTOR_RECEIPT,
+)
+SUPPORTED_REPORT_SCHEMAS: tuple[str, ...] = ANALYTICAL_SCHEMAS + (
+    SCHEMA_BUNDLE_EXPORT,
+    SCHEMA_BUNDLE_DIFF,
+)
+_ANALYTICAL_SET = frozenset(ANALYTICAL_SCHEMAS)
+_SUPPORTED_SET = frozenset(SUPPORTED_REPORT_SCHEMAS)
+_ALLOWED_GENS = frozenset({"queue_lifecycle.py", "review_triage.py", "staffing_envelope.py"})
+_CHECK_VALS = frozenset({"pass", "fail", "not_evaluated"})
+_VERIFY_CHECK_KEYS: tuple[str, ...] = (
+    "strict_regular_file",
+    "no_symlink_parent",
+    "strict_json",
+    "schema_and_fail_closed",
+    "hygiene_and_privacy",
+    "internal_conservation",
+    "lineage_consistency",
+    "generator_provenance",
+    "deterministic_replay",
+    "explorer_html",
+)
+_VERIFY_CHECK_SET = frozenset(_VERIFY_CHECK_KEYS)
+_VERIFY_LINEAGE_KEYS = frozenset(
+    {
+        "baseline_sha256",
+        "candidate_sha256",
+        "compare_artifact_count",
+        "expect_handoffs_sha256",
+        "primary_handoffs_bytes",
+        "primary_handoffs_sha256",
+        "single_source_artifact_count",
+    }
+)
+_DIFF_CHECK_KEYS: tuple[str, ...] = (
+    "strict_regular_file",
+    "no_symlink_parent",
+    "strict_bundle_discovery",
+    "both_bundles_verified",
+    "diff_computed",
+)
+_DIFF_CHECK_SET = frozenset(_DIFF_CHECK_KEYS)
+_DWELL_REASONS: tuple[str, ...] = (
+    "overdue",
+    "unconfirmed",
+    "missing_prerequisite_handoff",
+    "handoff_before_prerequisite",
+    "unconfirmed_prerequisite",
+)
+_POLICIES: tuple[str, ...] = (
+    "audit_queue_order",
+    "root_cause_first",
+    "irreversible_first",
+    "oldest_entry_first",
+)
+_POLICY_SET = frozenset(_POLICIES)
+_SCOPES = frozenset({"all_recorded", "delayed_only"})
+_RD_DECISIONS = frozenset({"acknowledged_in_simulation", "deferred"})
+_RD_REVIEWER = "synthetic_simulation_only"
+_RD_NOTICE = (
+    "Synthetic simulation-only review-decision bookkeeping. It never resolves a human gate, "
+    "never authorizes physical operation, and never converts an unconfirmed survey into a "
+    "confirmed one; human review remains required."
+)
+_ST_NO_ASOF = frozenset({"confirmed_on_time", "confirmed_late", "unconfirmed", "no_record"})
+_ST_ASOF = frozenset(
+    {"confirmed_on_time", "confirmed_late", "unconfirmed", "not_ready", "pending", "overdue"}
+)
+_DEP_REASONS = frozenset(
+    {"missing_prerequisite_handoff", "handoff_before_prerequisite", "unconfirmed_prerequisite"}
+)
+_OUTCOMES = frozenset(
+    {
+        "triaged_persistent",
+        "triaged_transient_churn",
+        "untriaged_persistent",
+        "organically_cleared_without_triage",
+        "never_queued",
+    }
+)
+_CMP_DOC_KEYS: tuple[str, ...] = (
+    "irreversible_order_violation_job_count",
+    "job_count",
+    "max_scenario_peak_queue_depth",
+    "persistent_queued_job_count",
+    "scenario_count",
+    "steady_state_minute",
+    "total_cascade_only_queue_minutes",
+    "total_own_cause_queue_minutes",
+    "total_queue_job_minutes",
+)
+_CMP_SC_KEYS: tuple[str, ...] = (
+    "irreversible_order_violation_job_count",
+    "job_count",
+    "peak_review_queue_depth",
+    "persistent_queued_job_count",
+    "scenario_steady_state_minute",
+    "total_cascade_only_queue_minutes",
+    "total_own_cause_queue_minutes",
+    "total_queue_job_minutes",
+)
+_EXPORT_REPORT_MAP: dict[str, str] = {
+    "01-strict-audit.json": SCHEMA_STRICT_AUDIT,
+    "02-queue-lifecycle.json": SCHEMA_QUEUE_LIFECYCLE,
+    "03-review-decision.json": SCHEMA_REVIEW_DECISION,
+    "04-review-triage.json": SCHEMA_REVIEW_TRIAGE,
+    "05-lifecycle-comparison.json": SCHEMA_LIFECYCLE_COMPARISON,
+    "06-staffing-envelope.json": SCHEMA_STAFFING_ENVELOPE,
+}
+_EXPORT_REQ_FILES: tuple[str, ...] = (
+    "01-strict-audit.json",
+    "02-queue-lifecycle.json",
+    "04-review-triage.json",
+    "06-staffing-envelope.json",
+)
+_EXPORT_RES_LOWER = frozenset(k.lower() for k in _EXPORT_REPORT_MAP)
+_EXPORT_TOP_KEYS = frozenset(
+    {
+        "authorizes",
+        "bg_gates_status",
+        "bundle",
+        "construction_authorized",
+        "controls_flight",
+        "controls_robot",
+        "generator",
+        "human_review_still_required",
+        "inputs",
+        "notes",
+        "options",
+        "physical_operation_authorized",
+        "repo_root",
+        "resolves_human_gate",
+        "schema",
+        "self_verification",
+        "site_approved",
+        "software_auto_clears_unconfirmed_or_overdue",
+        "synthetic",
+    }
+)
+_EXPORT_BUNDLE_KEYS = frozenset(
+    {
+        "files",
+        "handoff_file_count",
+        "include_handoffs",
+        "receipt_excluded_from_out_dir",
+        "report_file_count",
+        "total_bytes",
+        "total_file_count",
+    }
+)
+_EXPORT_FILE_KEYS = frozenset({"bytes", "name", "role", "schema", "sha256"})
+_EXPORT_ROLES = frozenset({"report", "handoffs", "baseline_handoffs"})
+_EXPORT_OPT_KEYS = frozenset(
+    {
+        "as_of_minute",
+        "compare_from_minute",
+        "decision",
+        "decision_as_of_minute",
+        "decision_job_id",
+        "doc_steady_state_minute",
+        "envelope_policies",
+        "envelope_receipt_deltas",
+        "envelope_receipt_scope",
+        "envelope_review_minutes",
+        "envelope_shift_durations",
+        "envelope_shift_starts",
+        "envelope_sla_max_wait",
+        "horizon_minute",
+        "include_handoffs",
+        "queue_lifecycle_latency_deltas",
+        "triage_policy",
+        "triage_review_minutes",
+        "triage_shifts",
+    }
+)
+_EXPORT_SV_KEYS = frozenset(
+    {
+        "artifact_count",
+        "checks",
+        "error_count",
+        "lineage",
+        "replayed_artifact_count",
+        "unsafe_io",
+        "valid",
+        "verified_artifact_count",
+        "verifier_generator",
+    }
+)
+_DIFF_TOP_KEYS = frozenset(
+    {
+        "authorizes",
+        "bg_gates_status",
+        "bundles",
+        "checks",
+        "construction_authorized",
+        "controls_flight",
+        "controls_robot",
+        "diff",
+        "error_count",
+        "errors",
+        "errors_truncated",
+        "generator",
+        "human_review_still_required",
+        "notes",
+        "options",
+        "physical_operation_authorized",
+        "repo_root",
+        "resolves_human_gate",
+        "schema",
+        "site_approved",
+        "software_auto_clears_unconfirmed_or_overdue",
+        "summary",
+        "synthetic",
+        "unsafe_io",
+        "valid",
+    }
+)
+_DIFF_BM_KEYS = frozenset(
+    {
+        "artifact_count",
+        "checks",
+        "handoff_file_count",
+        "lineage",
+        "schemas",
+        "unsafe_io",
+        "verified",
+    }
+)
+_DIFF_SUM_KEYS = frozenset(
+    {
+        "added_schema_count",
+        "changed_schema_count",
+        "compared_schema_count",
+        "generator_drift_count",
+        "identical",
+        "identical_schema_count",
+        "improvement_count",
+        "regression_count",
+        "removed_schema_count",
+    }
+)
+_DIFF_DIFF_KEYS = frozenset(
+    {
+        "generator_drift",
+        "handoffs_lineage_diff",
+        "identical",
+        "improvements",
+        "regressions",
+        "schema_inventory",
+        "schemas",
+    }
+)
+_DIFF_INV_KEYS = frozenset(
+    {
+        "after_bytes",
+        "after_name",
+        "after_sha256",
+        "before_bytes",
+        "before_name",
+        "before_sha256",
+        "bytes_delta",
+        "status",
+    }
+)
+_DIFF_INV_STATUSES = frozenset({"absent", "added", "removed", "identical", "changed"})
+_DIFF_HLD_KEYS = frozenset(
+    {"after_bytes", "after_sha256", "before_bytes", "before_sha256", "bytes_delta", "changed"}
+)
+_DIFF_HROLES: tuple[str, ...] = ("primary", "baseline", "candidate")
+_DIFF_GD_KEYS = frozenset(
+    {"after", "before", "name_changed", "schema", "sha256_changed", "version_changed"}
+)
+_DIFF_LEDGER_KEYS = frozenset(
+    {"after", "before", "delta", "direction", "metric", "schema", "scope"}
+)
+_DIFF_QL_DS_KEYS: tuple[str, ...] = (
+    "cascade_only_job_count",
+    "irreversible_order_violation_job_count",
+    "max_scenario_peak_queue_depth",
+    "persistent_queued_job_count_at_horizon",
+    "scenario_count",
+    "total_cascade_only_queue_minutes",
+    "total_jobs",
+    "total_own_cause_queue_minutes",
+    "total_queue_job_minutes",
+    "total_transitions",
+)
+_DIFF_RT_OC_KEYS: tuple[str, ...] = (
+    "never_queued_job_count",
+    "organically_cleared_without_triage_count",
+    "triaged_persistent_count",
+    "triaged_transient_churn_count",
+    "untriaged_persistent_count",
+)
+_DIFF_RT_SUM_KEYS: tuple[str, ...] = (
+    "ever_queued_job_count",
+    "idle_shift_minutes",
+    "irreversible_triaged_count",
+    "irreversible_untriaged_count",
+    "peak_active_untriaged_depth",
+    "persistent_at_horizon_count",
+    "total_jobs",
+    "total_shift_capacity_minutes",
+    "total_triage_minutes",
+    "total_triaged_items",
+)
+_DIFF_SE_SUM_KEYS: tuple[str, ...] = (
+    "document_graham_anomaly_count",
+    "document_policy_divergence_cell_count",
+    "document_review_rate_graham_anomaly_count",
+    "evaluated_scenario_cell_count",
+    "grid_cell_count",
+    "scenario_count",
+    "scenario_graham_anomaly_count",
+    "scenario_policy_divergence_cell_count",
+    "scenario_review_rate_graham_anomaly_count",
+)
+_UNSAFE_JSON_KINDS = frozenset(
+    {
+        strict_inputs.KIND_DUPLICATE_KEY,
+        strict_inputs.KIND_NONFINITE,
+        strict_inputs.KIND_INT_DIGITS,
+        strict_inputs.KIND_TOO_DEEP,
+        strict_inputs.KIND_WORK_CAP,
+        strict_inputs.KIND_MEMORY,
+    }
+)
+_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+_SHIFT_LBL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$")
+
+
+def _py_is_int(v: Any) -> bool:
+    return type(v) is int
+
+
+def _py_is_nonneg(v: Any) -> bool:
+    return type(v) is int and v >= 0
+
+
+def _py_is_range(v: Any, lo: int, hi: int) -> bool:
+    return type(v) is int and lo <= v <= hi
+
+
+def _py_is_min(v: Any) -> bool:
+    return _py_is_range(v, 0, MAX_MINUTE)
+
+
+def _py_is_fin(v: Any) -> bool:
+    return (type(v) is int) or (type(v) is float and math.isfinite(v))
+
+
+def _py_is_sha(v: Any) -> bool:
+    return isinstance(v, str) and bool(_SHA256_RE.fullmatch(v))
+
+
+def _py_is_id(v: Any) -> bool:
+    return isinstance(v, str) and bool(_ID_RE.fullmatch(v))
+
+
+def _py_contains_float(obj: Any) -> bool:
+    stack: list[Any] = [obj]
+    while stack:
+        cur = stack.pop()
+        if isinstance(cur, float):
+            return True
+        if isinstance(cur, dict):
+            stack.extend(cur.values())
+        elif isinstance(cur, list):
+            stack.extend(cur)
+    return False
+
+
+def _py_safe_display_name(name: Any) -> str:
+    if not isinstance(name, str) or not name or "\x00" in name:
+        return "<invalid-path>"
+    parts = [p for p in name.replace("\\", "/").split("/") if p]
+    cleaned = cli_hygiene.redact_host_paths(parts[-1] if parts else "<file>")
+    return "<redacted>" if cli_hygiene.find_host_path_leak(cleaned) is not None else cleaned
+
+
+def _py_val_name(name: Any, field: str) -> str | None:
+    try:
+        cli_hygiene.validate_input_name(name, field=field)
+        return None
+    except ValueError as exc:
+        return str(exc)
+
+
+def _py_val_single_file(name: Any, field: str) -> str | None:
+    err = _py_val_name(name, field)
+    if err is not None:
+        return err
+    assert isinstance(name, str)
+    if "/" in name or name in (".", ".."):
+        return f"{field} must be a single clean filename"
+    if len(name.encode("utf-8")) > MAX_FILENAME_UTF8_BYTES:
+        return f"{field} exceeds {MAX_FILENAME_UTF8_BYTES}-byte limit"
+    return None
+
+
+def _py_chk_fc9(art: dict[str, Any], lbl: str, errs: list[str]) -> None:
+    for k, exp in cli_hygiene.FAIL_CLOSED_FLAGS.items():
+        if art.get(k) is not exp:
+            errs.append(f"{lbl}: fail-closed flag {k} must be {exp}")
+    if art.get("authorizes") != [] or not isinstance(art.get("authorizes"), list):
+        errs.append(f"{lbl}: authorizes must be []")
+    if art.get("bg_gates_status") != "BG-001..015 UNRESOLVED":
+        errs.append(f"{lbl}: bg_gates_status must be 'BG-001..015 UNRESOLVED'")
+
+
+def _py_chk_gen_exact(
+    g: Any, exp_name: str | None, allow_null_sha: bool, lbl: str, pfx: str, errs: list[str]
+) -> bool:
+    if not isinstance(g, dict) or set(g.keys()) != {"name", "sha256", "version"}:
+        errs.append(f"{lbl}: {pfx} must be 3-key generator object")
+        return False
+    ok = True
+    if exp_name is not None:
+        if g.get("name") != exp_name:
+            errs.append(f"{lbl}: {pfx}.name invalid")
+            ok = False
+    else:
+        if not isinstance(g.get("name"), str) or g["name"] not in _ALLOWED_GENS:
+            errs.append(f"{lbl}: {pfx}.name invalid")
+            ok = False
+    if not isinstance(g.get("version"), str) or not g["version"]:
+        errs.append(f"{lbl}: {pfx}.version invalid")
+        ok = False
+    if not (allow_null_sha and g.get("sha256") is None) and not _py_is_sha(g.get("sha256")):
+        errs.append(f"{lbl}: {pfx}.sha256 invalid")
+        ok = False
+    return ok
+
+
+def _py_chk_notes(notes: Any, lbl: str, errs: list[str]) -> None:
+    if not isinstance(notes, list) or not notes or any(not isinstance(x, str) or not x for x in notes):
+        errs.append(f"{lbl}: notes must be non-empty list of strings")
+
+
+def _py_chk_repo_root(rr: Any, exp_marker: str, lbl: str, errs: list[str]) -> None:
+    if (
+        not isinstance(rr, dict)
+        or set(rr.keys()) != {"anchored", "marker"}
+        or type(rr.get("anchored")) is not bool
+        or rr.get("marker") != exp_marker
+    ):
+        errs.append(f"{lbl}: repo_root invalid")
+
+
+def _py_chk_vchecks(chk: Any, lbl: str, pfx: str, errs: list[str]) -> bool:
+    if not isinstance(chk, dict) or set(chk.keys()) != _VERIFY_CHECK_SET:
+        errs.append(f"{lbl}: {pfx} must have exact 10 verify check keys")
+        return False
+    for k in _VERIFY_CHECK_KEYS:
+        if not isinstance(chk.get(k), str) or chk[k] not in _CHECK_VALS:
+            errs.append(f"{lbl}: {pfx}.{k} invalid")
+            return False
+    return True
+
+
+def _py_chk_vlin(lin: Any, lbl: str, pfx: str, errs: list[str]) -> bool:
+    if not isinstance(lin, dict) or set(lin.keys()) != _VERIFY_LINEAGE_KEYS:
+        errs.append(f"{lbl}: {pfx} must have exact 7 lineage keys")
+        return False
+    ok = True
+    for k in ("primary_handoffs_sha256", "baseline_sha256", "candidate_sha256", "expect_handoffs_sha256"):
+        if lin[k] is not None and not _py_is_sha(lin[k]):
+            errs.append(f"{lbl}: {pfx}.{k} invalid")
+            ok = False
+    if lin["primary_handoffs_bytes"] is not None and not _py_is_nonneg(lin["primary_handoffs_bytes"]):
+        errs.append(f"{lbl}: {pfx}.primary_handoffs_bytes invalid")
+        ok = False
+    for k in ("single_source_artifact_count", "compare_artifact_count"):
+        if not _py_is_range(lin[k], 0, MAX_ARTIFACTS):
+            errs.append(f"{lbl}: {pfx}.{k} invalid")
+            ok = False
+    return ok
+
+
+def _py_chk_int_list(val: Any, field: str, lo: int, hi: int, lbl: str, errs: list[str]) -> list[int] | None:
+    if not isinstance(val, list) or not val:
+        errs.append(f"{lbl}: {field} must be non-empty int list")
+        return None
+    out: list[int] = []
+    seen: set[int] = set()
+    for i, x in enumerate(val):
+        if not _py_is_range(x, lo, hi):
+            errs.append(f"{lbl}: {field}[{i}] out of range")
+            return None
+        if x in seen:
+            errs.append(f"{lbl}: {field} duplicate {x}")
+            return None
+        if out and x < out[-1]:
+            errs.append(f"{lbl}: {field} not sorted ascending")
+            return None
+        seen.add(x)
+        out.append(x)
+    return out
+
+
+def _py_val_shifts(shifts: list[Any], lbl: str, errs: list[str]) -> tuple[bool, int]:
+    s_keys = {"duration_minutes", "end_minute", "label", "shift_index", "start_minute"}
+    seen: set[str] = set()
+    parsed: list[tuple[int, int, str, dict[str, Any]]] = []
+    for i, sh in enumerate(shifts):
+        if (
+            not isinstance(sh, dict)
+            or not isinstance(sh.get("label"), str)
+            or not _py_is_min(sh.get("start_minute"))
+            or not _py_is_min(sh.get("end_minute"))
+            or not _py_is_int(sh.get("duration_minutes"))
+            or not _py_is_int(sh.get("shift_index"))
+            or sh["shift_index"] != i
+            or sh["duration_minutes"] != sh["end_minute"] - sh["start_minute"]
+        ):
+            errs.append(f"{lbl}: shifts[{i}] invalid")
+            return False, 0
+        if (
+            not _SHIFT_LBL_RE.fullmatch(sh["label"])
+            or sh["label"] in seen
+            or not (0 <= sh["start_minute"] < sh["end_minute"] <= MAX_MINUTE)
+        ):
+            errs.append(f"{lbl}: invalid shifts entry {i}")
+            return False, 0
+        seen.add(sh["label"])
+        parsed.append((sh["start_minute"], sh["end_minute"], sh["label"], sh))
+    ordered = sorted(parsed, key=lambda t: (t[0], t[1], t[2]))
+    max_end = 0
+    for i, item in enumerate(ordered):
+        if i > 0 and item[0] < ordered[i - 1][1]:
+            errs.append(f"{lbl}: overlapping shifts")
+            return False, 0
+        if item[1] > max_end:
+            max_end = item[1]
+        orig = shifts[i]
+        if set(orig.keys()) != s_keys or (orig["start_minute"], orig["end_minute"], orig["label"]) != item[:3]:
+            errs.append(f"{lbl}: shifts not canonically normalized")
+            return False, 0
+    return True, max_end
+
+
+def _py_chk_input(
+    art: dict[str, Any], field: str, lbl: str, errs: list[str], req_ss: bool = False
+) -> dict[str, Any] | None:
+    b = art.get(field)
+    if not isinstance(b, dict):
+        errs.append(f"{lbl}: {field} must be an object")
+        return None
+    ok = True
+    ne = _py_val_name(b.get("name"), f"{field}.name")
+    if ne is not None:
+        errs.append(f"{lbl}: {ne}")
+        ok = False
+    if not _py_is_sha(b.get("sha256")):
+        errs.append(f"{lbl}: {field}.sha256 invalid")
+        ok = False
+    if not _py_is_nonneg(b.get("bytes")):
+        errs.append(f"{lbl}: {field}.bytes invalid")
+        ok = False
+    if req_ss and not _py_is_min(b.get("steady_state_minute")):
+        errs.append(f"{lbl}: {field}.steady_state_minute invalid")
+        ok = False
+    return {"name": b["name"], "sha256": b["sha256"], "bytes": b["bytes"]} if ok else None
+
+
+def _py_chk_gen(art: dict[str, Any], exp_script: str, lbl: str, errs: list[str]) -> dict[str, str] | None:
+    g = art.get("generator")
+    if not isinstance(g, dict):
+        errs.append(f"{lbl}: generator must be an object")
+        return None
+    ok = True
+    if not isinstance(g.get("name"), str) or g["name"] not in _ALLOWED_GENS or g["name"] != exp_script:
+        errs.append(f"{lbl}: generator.name must be {exp_script}")
+        ok = False
+    if not isinstance(g.get("version"), str) or not g["version"]:
+        errs.append(f"{lbl}: generator.version invalid")
+        ok = False
+    if not _py_is_sha(g.get("sha256")):
+        errs.append(f"{lbl}: generator.sha256 invalid")
+        ok = False
+    return {"name": g["name"], "sha256": g["sha256"]} if ok else None
+
+
+def _py_val_analytical_light(sc: str, art: dict[str, Any], lbl: str) -> dict[str, Any]:
+    """Validate analytical schemas (7 schemas) for co-drop parity without circular imports."""
+    s_errs: list[str] = []
+    c_errs: list[str] = []
+    lin: dict[str, Any] | None = None
+    if sc == SCHEMA_REVIEW_DECISION:
+        rd_keys = {
+            "schema", "job_id", "scenario_id", "queue_sha256", "decision", "as_of_minute",
+            "reviewer", "evidence_recorded", "status", "in_review_queue", "notice",
+            "synthetic", "human_review_still_required", "physical_operation_authorized",
+            "resolves_human_gate",
+        }
+        if set(art.keys()) != rd_keys:
+            s_errs.append(f"{lbl}: review-decision/1 keys invalid")
+        for k, exp in (
+            ("synthetic", True), ("human_review_still_required", True),
+            ("physical_operation_authorized", False), ("resolves_human_gate", False),
+        ):
+            if art.get(k) is not exp:
+                s_errs.append(f"{lbl}: fail-closed flag {k} must be {exp}")
+        if not isinstance(art.get("decision"), str) or art["decision"] not in _RD_DECISIONS:
+            s_errs.append(f"{lbl}: decision invalid")
+        if art.get("reviewer") != _RD_REVIEWER or art.get("notice") != _RD_NOTICE:
+            s_errs.append(f"{lbl}: reviewer/notice invalid")
+        if not _py_is_id(art.get("job_id")) or not _py_is_id(art.get("scenario_id")):
+            s_errs.append(f"{lbl}: job_id/scenario_id invalid")
+        if not _py_is_sha(art.get("queue_sha256")) or not _py_is_min(art.get("as_of_minute")):
+            s_errs.append(f"{lbl}: queue_sha256/as_of_minute invalid")
+        ev = art.get("evidence_recorded")
+        in_rq = art.get("in_review_queue")
+        st = art.get("status")
+        if (ev is not None and type(ev) is not bool) or type(in_rq) is not bool or not isinstance(st, str) or st not in _ST_ASOF:
+            s_errs.append(f"{lbl}: evidence_recorded/in_review_queue/status invalid")
+        else:
+            if st in ("confirmed_on_time", "confirmed_late") and ev is not True:
+                c_errs.append(f"{lbl}: confirmed status requires evidence_recorded=true")
+            elif st == "unconfirmed" and (ev is not False or in_rq is not True):
+                c_errs.append(f"{lbl}: unconfirmed mismatch")
+            elif st in ("not_ready", "pending", "overdue") and (ev is not None or (st == "overdue" and in_rq is not True)):
+                c_errs.append(f"{lbl}: {st} mismatch")
+        if _py_is_sha(art.get("queue_sha256")):
+            lin = {"kind": "single", "sha256": art["queue_sha256"], "bytes": None}
+        return {"schema_errs": s_errs, "cons_errs": c_errs, "lineage": lin, "summary": {}}
+    if sc == SCHEMA_LOCAL_INSPECTOR_RECEIPT:
+        li_keys = {
+            "schema", "source_name", "input_bytes", "input_sha256", "scenario", "as_of_minute",
+            "compare_from_minute", "steady_state_minute", "max_queue_depth", "total_queue_job_minutes",
+            "review_queue", "review_queue_changes", "dependency_issues", "bg_gates_status", "authorizes",
+            "synthetic", "controls_flight", "controls_robot", "physical_operation_authorized",
+            "resolves_human_gate", "human_review_still_required", "software_auto_clears_unconfirmed_or_overdue",
+            "construction_authorized", "site_approved",
+        }
+        if not set(art.keys()).issubset(li_keys):
+            s_errs.append(f"{lbl}: unknown fields in local-inspector-receipt/1")
+        for k in ("synthetic", "human_review_still_required"):
+            if art.get(k) is not True:
+                s_errs.append(f"{lbl}: {k} must be true")
+        for k in (
+            "controls_flight", "controls_robot", "physical_operation_authorized",
+            "resolves_human_gate", "software_auto_clears_unconfirmed_or_overdue",
+        ):
+            if art.get(k) is not False:
+                s_errs.append(f"{lbl}: {k} must be false")
+        for k in ("construction_authorized", "site_approved"):
+            if k in art and art[k] is not False:
+                s_errs.append(f"{lbl}: {k} must be false")
+        if art.get("authorizes") != [] or art.get("bg_gates_status") != "BG-001..015 UNRESOLVED":
+            s_errs.append(f"{lbl}: authorizes/bg_gates_status invalid")
+        if _py_val_name(art.get("source_name"), "source_name") is not None:
+            s_errs.append(f"{lbl}: source_name invalid")
+        sha_ok = _py_is_sha(art.get("input_sha256"))
+        bytes_ok = _py_is_nonneg(art.get("input_bytes"))
+        if not sha_ok or not bytes_ok or not _py_is_id(art.get("scenario")):
+            s_errs.append(f"{lbl}: input_sha256/bytes/scenario invalid")
+        if not all(_py_is_min(art.get(k)) for k in ("as_of_minute", "compare_from_minute", "steady_state_minute")):
+            s_errs.append(f"{lbl}: minute fields invalid")
+        elif art["compare_from_minute"] > art["as_of_minute"]:
+            c_errs.append(f"{lbl}: compare_from_minute > as_of_minute")
+        if not _py_is_nonneg(art.get("max_queue_depth")) or not _py_is_nonneg(art.get("total_queue_job_minutes")):
+            s_errs.append(f"{lbl}: depth/job_minutes invalid")
+        if sha_ok and bytes_ok:
+            lin = {"kind": "single", "sha256": art["input_sha256"], "bytes": art["input_bytes"]}
+        return {"schema_errs": s_errs, "cons_errs": c_errs, "lineage": lin, "summary": {}}
+    if sc == SCHEMA_LIFECYCLE_COMPARISON:
+        _py_chk_fc9(art, lbl, s_errs)
+        b_inp = _py_chk_input(art, "baseline", lbl, s_errs, req_ss=True)
+        c_inp = _py_chk_input(art, "candidate", lbl, s_errs, req_ss=True)
+        _py_chk_gen(art, "review_triage.py", lbl, s_errs)
+        if not _py_is_min(art.get("common_horizon_minute")) or not _py_is_nonneg(art.get("observed_snapshot_minutes")) or not _py_is_nonneg(art.get("changed_job_count")):
+            s_errs.append(f"{lbl}: lifecycle-comparison core ints invalid")
+        elif art["observed_snapshot_minutes"] != art["common_horizon_minute"] + 1:
+            c_errs.append(f"{lbl}: observed_snapshot_minutes mismatch")
+        if b_inp and c_inp:
+            lin = {
+                "kind": "compare",
+                "baseline_sha": b_inp["sha256"],
+                "baseline_bytes": b_inp["bytes"],
+                "candidate_sha": c_inp["sha256"],
+                "candidate_bytes": c_inp["bytes"],
+            }
+        return {"schema_errs": s_errs, "cons_errs": c_errs, "lineage": lin, "summary": {}}
+
+    # strict-audit/1, queue-lifecycle/1, review-triage/1, staffing-envelope/1
+    _py_chk_fc9(art, lbl, s_errs)
+    inp = _py_chk_input(art, "input", lbl, s_errs)
+    exp_gen = {
+        SCHEMA_STRICT_AUDIT: "queue_lifecycle.py",
+        SCHEMA_QUEUE_LIFECYCLE: "queue_lifecycle.py",
+        SCHEMA_REVIEW_TRIAGE: "review_triage.py",
+        SCHEMA_STAFFING_ENVELOPE: "staffing_envelope.py",
+    }[sc]
+    _py_chk_gen(art, exp_gen, lbl, s_errs)
+    if sc == SCHEMA_STRICT_AUDIT:
+        if art.get("data_kind") != "synthetic" or art.get("audit_module_ref") != "audit.py":
+            s_errs.append(f"{lbl}: data_kind/audit_module_ref invalid")
+        if not isinstance(art.get("audits"), list) or not art["audits"]:
+            s_errs.append(f"{lbl}: audits must be non-empty list")
+    elif sc == SCHEMA_QUEUE_LIFECYCLE:
+        if art.get("audit_module_ref") != "audit.py" or art.get("counting_convention") != "inclusive_integer_minutes_0_through_horizon":
+            s_errs.append(f"{lbl}: queue-lifecycle headers invalid")
+        if not _py_is_min(art.get("horizon_minute")) or not _py_is_min(art.get("document_steady_state_minute")):
+            s_errs.append(f"{lbl}: horizon/steady_state invalid")
+    elif sc == SCHEMA_REVIEW_TRIAGE:
+        if not isinstance(art.get("parameters"), dict) or not isinstance(art.get("summary"), dict):
+            s_errs.append(f"{lbl}: review-triage parameters/summary invalid")
+    elif sc == SCHEMA_STAFFING_ENVELOPE:
+        if not isinstance(art.get("parameters"), dict) or not isinstance(art.get("summary"), dict) or not isinstance(art.get("document"), dict):
+            s_errs.append(f"{lbl}: staffing-envelope blocks invalid")
+    if inp is not None:
+        lin = {"kind": "single", "sha256": inp["sha256"], "bytes": inp["bytes"]}
+    return {"schema_errs": s_errs, "cons_errs": c_errs, "lineage": lin, "summary": {}}
+
+
+def _py_val_bundle_export(art: dict[str, Any], lbl: str) -> dict[str, Any]:
+    s_errs: list[str] = []
+    c_errs: list[str] = []
+    if _py_contains_float(art):
+        s_errs.append(f"{lbl}: bundle-export/1 must not contain float literals")
+    if set(art.keys()) != _EXPORT_TOP_KEYS:
+        s_errs.append(f"{lbl}: bundle-export/1 must have exact 19 top-level keys")
+    _py_chk_fc9(art, lbl, s_errs)
+    _py_chk_gen_exact(art.get("generator"), "artifact_bundle_export.py", False, lbl, "generator", s_errs)
+    _py_chk_repo_root(art.get("repo_root"), "artifact_bundle_export.py", lbl, s_errs)
+    _py_chk_notes(art.get("notes"), lbl, s_errs)
+
+    inp = art.get("inputs")
+    h_ok = False
+    b_ok = False
+    h_obj: dict[str, Any] | None = None
+    b_obj: dict[str, Any] | None = None
+    if not isinstance(inp, dict) or set(inp.keys()) != {"baseline", "handoffs"}:
+        s_errs.append(f"{lbl}: inputs must have exact keys (baseline, handoffs)")
+    else:
+        h = inp.get("handoffs")
+        if not isinstance(h, dict) or set(h.keys()) != {"bytes", "copied_as", "name", "sha256"}:
+            s_errs.append(f"{lbl}: inputs.handoffs invalid")
+        else:
+            ok = True
+            ne = _py_val_single_file(h["name"], "inputs.handoffs.name")
+            if ne is not None:
+                s_errs.append(f"{lbl}: {ne}")
+                ok = False
+            if not _py_is_sha(h["sha256"]):
+                s_errs.append(f"{lbl}: inputs.handoffs.sha256 invalid")
+                ok = False
+            if not _py_is_range(h["bytes"], 0, MAX_HANDOFFS_BYTES):
+                s_errs.append(f"{lbl}: inputs.handoffs.bytes invalid")
+                ok = False
+            if h["copied_as"] is not None:
+                ce = _py_val_single_file(h["copied_as"], "inputs.handoffs.copied_as")
+                if ce is not None:
+                    s_errs.append(f"{lbl}: {ce}")
+                    ok = False
+            h_ok = ok
+            if ok:
+                h_obj = h
+        b = inp.get("baseline")
+        if b is None:
+            b_ok = True
+        elif not isinstance(b, dict) or set(b.keys()) != {"bytes", "copied_as", "name", "sha256", "shares_primary_bytes"}:
+            s_errs.append(f"{lbl}: inputs.baseline invalid")
+        else:
+            ok = True
+            ne = _py_val_single_file(b["name"], "inputs.baseline.name")
+            if ne is not None:
+                s_errs.append(f"{lbl}: {ne}")
+                ok = False
+            if not _py_is_sha(b["sha256"]):
+                s_errs.append(f"{lbl}: inputs.baseline.sha256 invalid")
+                ok = False
+            if not _py_is_range(b["bytes"], 0, MAX_HANDOFFS_BYTES):
+                s_errs.append(f"{lbl}: inputs.baseline.bytes invalid")
+                ok = False
+            if b["copied_as"] is not None:
+                ce = _py_val_single_file(b["copied_as"], "inputs.baseline.copied_as")
+                if ce is not None:
+                    s_errs.append(f"{lbl}: {ce}")
+                    ok = False
+            if type(b["shares_primary_bytes"]) is not bool:
+                s_errs.append(f"{lbl}: inputs.baseline.shares_primary_bytes must be boolean")
+                ok = False
+            b_ok = ok
+            if ok:
+                b_obj = b
+            if ok and h_ok and h_obj is not None:
+                exp_same = b["sha256"] == h_obj["sha256"]
+                if b["shares_primary_bytes"] is not exp_same:
+                    c_errs.append(f"{lbl}: inputs.baseline.shares_primary_bytes mismatch")
+                if b["shares_primary_bytes"] and b["bytes"] != h_obj["bytes"]:
+                    c_errs.append(f"{lbl}: shared baseline bytes mismatch")
+
+    opt = art.get("options")
+    opt_ok = False
+    opt_inc_h: bool | None = None
+    opt_has_dec = False
+    if not isinstance(opt, dict) or set(opt.keys()) != _EXPORT_OPT_KEYS:
+        s_errs.append(f"{lbl}: options must have exact 19 keys")
+    else:
+        ok = True
+        as_ok = opt["as_of_minute"] is None or _py_is_min(opt["as_of_minute"])
+        if not as_ok:
+            s_errs.append(f"{lbl}: options.as_of_minute invalid")
+            ok = False
+        cmp_ok = opt["compare_from_minute"] is None or _py_is_min(opt["compare_from_minute"])
+        if not cmp_ok:
+            s_errs.append(f"{lbl}: options.compare_from_minute invalid")
+            ok = False
+        if opt["compare_from_minute"] is not None and opt["as_of_minute"] is None:
+            s_errs.append(f"{lbl}: options.compare_from_minute requires as_of_minute")
+            ok = False
+        if as_ok and cmp_ok and opt["compare_from_minute"] is not None and opt["as_of_minute"] is not None:
+            if opt["compare_from_minute"] > opt["as_of_minute"]:
+                c_errs.append(f"{lbl}: options.compare_from_minute > as_of_minute")
+        d_nulls = (opt["decision"] is None, opt["decision_job_id"] is None, opt["decision_as_of_minute"] is None)
+        if all(d_nulls):
+            opt_has_dec = False
+        elif not any(d_nulls):
+            opt_has_dec = True
+            if not isinstance(opt["decision"], str) or opt["decision"] not in _RD_DECISIONS:
+                s_errs.append(f"{lbl}: options.decision invalid")
+                ok = False
+            if not _py_is_id(opt["decision_job_id"]):
+                s_errs.append(f"{lbl}: options.decision_job_id invalid")
+                ok = False
+            if not _py_is_min(opt["decision_as_of_minute"]):
+                s_errs.append(f"{lbl}: options.decision_as_of_minute invalid")
+                ok = False
+        else:
+            s_errs.append(f"{lbl}: options decision triple must be all-null or all-set")
+            ok = False
+        if not _py_is_min(opt["doc_steady_state_minute"]):
+            s_errs.append(f"{lbl}: options.doc_steady_state_minute invalid")
+            ok = False
+        h_min_ok = opt["horizon_minute"] is None or _py_is_range(opt["horizon_minute"], 1, MAX_MINUTE)
+        if not h_min_ok:
+            s_errs.append(f"{lbl}: options.horizon_minute invalid")
+            ok = False
+        win_max = opt["horizon_minute"] if (h_min_ok and opt["horizon_minute"] is not None) else MAX_MINUTE
+        if type(opt["include_handoffs"]) is not bool:
+            s_errs.append(f"{lbl}: options.include_handoffs must be boolean")
+            ok = False
+        else:
+            opt_inc_h = opt["include_handoffs"]
+        if not isinstance(opt["triage_policy"], str) or opt["triage_policy"] not in _POLICY_SET:
+            s_errs.append(f"{lbl}: options.triage_policy invalid")
+            ok = False
+        if not _py_is_range(opt["triage_review_minutes"], 1, MAX_REVIEW_MINUTES_TRIAGE):
+            s_errs.append(f"{lbl}: options.triage_review_minutes invalid")
+            ok = False
+        if not isinstance(opt["triage_shifts"], list) or len(opt["triage_shifts"]) > MAX_SHIFTS:
+            s_errs.append(f"{lbl}: options.triage_shifts invalid")
+            ok = False
+        else:
+            sh_ok, sh_max = _py_val_shifts(opt["triage_shifts"], lbl, s_errs)
+            if not sh_ok:
+                ok = False
+            elif sh_max > win_max:
+                s_errs.append(f"{lbl}: options.triage_shifts exceeds horizon")
+                ok = False
+        qld = _py_chk_int_list(opt["queue_lifecycle_latency_deltas"], "options.queue_lifecycle_latency_deltas", 0, MAX_MINUTE, lbl, s_errs)
+        if qld is None or len(qld) > MAX_LATENCY_DELTAS:
+            if qld is not None:
+                s_errs.append(f"{lbl}: queue_lifecycle_latency_deltas too long")
+            ok = False
+        ep = opt["envelope_policies"]
+        if (
+            not isinstance(ep, list)
+            or not ep
+            or any(not isinstance(p, str) or p not in _POLICY_SET for p in ep)
+            or len(set(ep)) != len(ep)
+            or ep != [p for p in _POLICIES if p in set(ep)]
+        ):
+            s_errs.append(f"{lbl}: options.envelope_policies invalid")
+            ok = False
+        if not isinstance(opt["envelope_receipt_scope"], str) or opt["envelope_receipt_scope"] not in _SCOPES:
+            s_errs.append(f"{lbl}: options.envelope_receipt_scope invalid")
+            ok = False
+        if opt["envelope_sla_max_wait"] is not None and not _py_is_min(opt["envelope_sla_max_wait"]):
+            s_errs.append(f"{lbl}: options.envelope_sla_max_wait invalid")
+            ok = False
+        es = _py_chk_int_list(opt["envelope_shift_starts"], "options.envelope_shift_starts", 0, MAX_MINUTE, lbl, s_errs)
+        ed = _py_chk_int_list(opt["envelope_shift_durations"], "options.envelope_shift_durations", 1, MAX_MINUTE, lbl, s_errs)
+        er = _py_chk_int_list(opt["envelope_review_minutes"], "options.envelope_review_minutes", MIN_REVIEW_MINUTES_ENVELOPE, MAX_REVIEW_MINUTES_ENVELOPE, lbl, s_errs)
+        el = _py_chk_int_list(opt["envelope_receipt_deltas"], "options.envelope_receipt_deltas", 0, MAX_MINUTE, lbl, s_errs)
+        if es is None or ed is None or er is None or el is None:
+            ok = False
+        elif ok:
+            if es[-1] + ed[-1] > win_max:
+                s_errs.append(f"{lbl}: envelope shift window exceeds horizon")
+                ok = False
+            if len(es) * len(ed) * len(er) * len(el) * len(ep) > MAX_GRID_CELLS:
+                s_errs.append(f"{lbl}: envelope grid exceeds {MAX_GRID_CELLS}")
+                ok = False
+        opt_ok = ok
+
+    bun = art.get("bundle")
+    bun_ok = False
+    rep_cnt: int | None = None
+    if not isinstance(bun, dict) or set(bun.keys()) != _EXPORT_BUNDLE_KEYS:
+        s_errs.append(f"{lbl}: bundle must have exact 7 keys")
+    else:
+        ok = True
+        if bun["receipt_excluded_from_out_dir"] is not True:
+            s_errs.append(f"{lbl}: bundle.receipt_excluded_from_out_dir must be true")
+            ok = False
+        if type(bun["include_handoffs"]) is not bool:
+            s_errs.append(f"{lbl}: bundle.include_handoffs must be boolean")
+            ok = False
+        elif opt_inc_h is not None and bun["include_handoffs"] is not opt_inc_h:
+            c_errs.append(f"{lbl}: bundle.include_handoffs != options.include_handoffs")
+        rc_ok = _py_is_range(bun["report_file_count"], 0, MAX_ARTIFACTS)
+        hc_ok = _py_is_range(bun["handoff_file_count"], 0, MAX_ARTIFACTS)
+        tc_ok = _py_is_range(bun["total_file_count"], 0, MAX_ARTIFACTS)
+        tb_ok = _py_is_range(bun["total_bytes"], 0, MAX_BUNDLE_BYTES)
+        if not (rc_ok and hc_ok and tc_ok and tb_ok):
+            s_errs.append(f"{lbl}: bundle counts/total_bytes invalid")
+            ok = False
+        else:
+            rep_cnt = bun["report_file_count"]
+        files = bun["files"]
+        if not isinstance(files, list) or not files or len(files) > MAX_ARTIFACTS:
+            s_errs.append(f"{lbl}: bundle.files must be 1..{MAX_ARTIFACTS} entries")
+            ok = False
+        else:
+            seen_lo: set[str] = set()
+            r_files: list[dict[str, Any]] = []
+            h_files: list[dict[str, Any]] = []
+            b_files: list[dict[str, Any]] = []
+            sum_b = 0
+            f_ok = True
+            for i, f in enumerate(files):
+                if not isinstance(f, dict) or set(f.keys()) != _EXPORT_FILE_KEYS:
+                    s_errs.append(f"{lbl}: bundle.files[{i}] keys invalid")
+                    f_ok = False
+                    continue
+                fe = _py_val_single_file(f["name"], f"bundle.files[{i}].name")
+                if fe is not None:
+                    s_errs.append(f"{lbl}: {fe}")
+                    f_ok = False
+                    continue
+                if not isinstance(f["role"], str) or f["role"] not in _EXPORT_ROLES:
+                    s_errs.append(f"{lbl}: bundle.files[{i}].role invalid")
+                    f_ok = False
+                    continue
+                if not _py_is_sha(f["sha256"]):
+                    s_errs.append(f"{lbl}: bundle.files[{i}].sha256 invalid")
+                    f_ok = False
+                    continue
+                cap = MAX_ARTIFACT_BYTES if f["role"] == "report" else MAX_HANDOFFS_BYTES
+                if not _py_is_range(f["bytes"], 0, cap):
+                    s_errs.append(f"{lbl}: bundle.files[{i}].bytes invalid")
+                    f_ok = False
+                    continue
+                if f["role"] == "report":
+                    if _EXPORT_REPORT_MAP.get(f["name"]) != f["schema"]:
+                        s_errs.append(f"{lbl}: bundle.files[{i}] report (name,schema) invalid")
+                        f_ok = False
+                        continue
+                    r_files.append(f)
+                else:
+                    if f["schema"] != SCHEMA_HANDOFFS or f["name"].lower() in _EXPORT_RES_LOWER:
+                        s_errs.append(f"{lbl}: bundle.files[{i}] handoff file invalid")
+                        f_ok = False
+                        continue
+                    if f["role"] == "handoffs":
+                        h_files.append(f)
+                    else:
+                        b_files.append(f)
+                lo = f["name"].lower()
+                if lo in seen_lo:
+                    c_errs.append(f"{lbl}: duplicate filename in bundle.files: {f['name']}")
+                seen_lo.add(lo)
+                sum_b += f["bytes"]
+            if not f_ok:
+                ok = False
+            else:
+                if rc_ok and hc_ok and tc_ok and tb_ok:
+                    if bun["report_file_count"] != len(r_files):
+                        c_errs.append(f"{lbl}: bundle.report_file_count mismatch")
+                    if bun["handoff_file_count"] != len(h_files) + len(b_files):
+                        c_errs.append(f"{lbl}: bundle.handoff_file_count mismatch")
+                    if bun["total_file_count"] != len(files) or bun["total_file_count"] != bun["report_file_count"] + bun["handoff_file_count"]:
+                        c_errs.append(f"{lbl}: bundle.total_file_count mismatch")
+                    if sum_b != bun["total_bytes"]:
+                        c_errs.append(f"{lbl}: bundle.total_bytes != sum(files.bytes)")
+                r_names = {x["name"] for x in r_files}
+                for rn in _EXPORT_REQ_FILES:
+                    if rn not in r_names:
+                        c_errs.append(f"{lbl}: missing required report {rn}")
+                if opt_ok and ("03-review-decision.json" in r_names) is not opt_has_dec:
+                    c_errs.append(f"{lbl}: 03-review-decision.json presence mismatch")
+                if b_ok and ("05-lifecycle-comparison.json" in r_names) is not (b_obj is not None):
+                    c_errs.append(f"{lbl}: 05-lifecycle-comparison.json presence mismatch")
+                if type(bun["include_handoffs"]) is bool and h_ok and b_ok and h_obj is not None:
+                    if not bun["include_handoffs"]:
+                        if h_files or b_files or h_obj["copied_as"] is not None or (b_obj is not None and b_obj["copied_as"] is not None):
+                            c_errs.append(f"{lbl}: include_handoffs=false forbids handoff copies")
+                    else:
+                        if len(h_files) != 1 or h_obj["copied_as"] != h_files[0]["name"] or h_files[0]["sha256"] != h_obj["sha256"] or h_files[0]["bytes"] != h_obj["bytes"]:
+                            c_errs.append(f"{lbl}: primary handoff copy mismatch")
+                        if b_obj is None:
+                            if b_files:
+                                c_errs.append(f"{lbl}: unexpected baseline_handoffs copy")
+                        elif b_obj["shares_primary_bytes"]:
+                            if b_files or not h_files or b_obj["copied_as"] != h_files[0]["name"]:
+                                c_errs.append(f"{lbl}: shared baseline must reuse single handoff copy")
+                        else:
+                            if len(b_files) != 1 or b_obj["copied_as"] != b_files[0]["name"] or b_files[0]["sha256"] != b_obj["sha256"] or b_files[0]["bytes"] != b_obj["bytes"]:
+                                c_errs.append(f"{lbl}: distinct baseline_handoffs copy mismatch")
+        bun_ok = ok
+
+    sv = art.get("self_verification")
+    if not isinstance(sv, dict) or set(sv.keys()) != _EXPORT_SV_KEYS:
+        s_errs.append(f"{lbl}: self_verification must have exact 9 keys")
+    else:
+        sv_ok = True
+        if type(sv["valid"]) is not bool or type(sv["unsafe_io"]) is not bool:
+            s_errs.append(f"{lbl}: self_verification bool flags invalid")
+            sv_ok = False
+        if not _py_is_range(sv["error_count"], 0, cli_hygiene.MAX_ERRORS):
+            s_errs.append(f"{lbl}: self_verification.error_count invalid")
+            sv_ok = False
+        for k in ("artifact_count", "verified_artifact_count", "replayed_artifact_count"):
+            if not _py_is_range(sv[k], 0, MAX_ARTIFACTS):
+                s_errs.append(f"{lbl}: self_verification.{k} invalid")
+                sv_ok = False
+        c_ok = _py_chk_vchecks(sv["checks"], lbl, "self_verification.checks", s_errs)
+        l_ok = _py_chk_vlin(sv["lineage"], lbl, "self_verification.lineage", s_errs)
+        _py_chk_gen_exact(sv["verifier_generator"], "artifact_bundle_verify.py", False, lbl, "self_verification.verifier_generator", s_errs)
+        if sv_ok:
+            if sv["valid"] is not True or sv["unsafe_io"] is not False or sv["error_count"] != 0:
+                c_errs.append(f"{lbl}: self_verification must report valid=true, unsafe_io=false, error_count=0")
+            if rep_cnt is not None and (sv["artifact_count"] != rep_cnt or sv["verified_artifact_count"] != rep_cnt or sv["replayed_artifact_count"] != rep_cnt):
+                c_errs.append(f"{lbl}: self_verification artifact counts mismatch")
+        if c_ok:
+            for k in _VERIFY_CHECK_KEYS[:9]:
+                if sv["checks"][k] != "pass":
+                    c_errs.append(f"{lbl}: self_verification.checks.{k} must be 'pass'")
+            if sv["checks"]["explorer_html"] == "fail":
+                c_errs.append(f"{lbl}: self_verification.checks.explorer_html failed")
+        if l_ok and h_ok and b_ok and h_obj is not None and rep_cnt is not None:
+            sl = sv["lineage"]
+            if sl["primary_handoffs_sha256"] != h_obj["sha256"] or sl["primary_handoffs_bytes"] != h_obj["bytes"] or sl["expect_handoffs_sha256"] != h_obj["sha256"]:
+                c_errs.append(f"{lbl}: self_verification.lineage primary mismatch")
+            if b_obj is not None:
+                if sl["baseline_sha256"] != b_obj["sha256"] or sl["candidate_sha256"] != h_obj["sha256"] or sl["compare_artifact_count"] != 1 or sl["single_source_artifact_count"] != rep_cnt - 1:
+                    c_errs.append(f"{lbl}: self_verification.lineage baseline/compare mismatch")
+            else:
+                if sl["baseline_sha256"] is not None or sl["candidate_sha256"] is not None or sl["compare_artifact_count"] != 0 or sl["single_source_artifact_count"] != rep_cnt:
+                    c_errs.append(f"{lbl}: self_verification.lineage single-source mismatch")
+
+    lin = (
+        {
+            "kind": "export",
+            "sha256": h_obj["sha256"],
+            "bytes": h_obj["bytes"],
+            "baseline_sha": b_obj["sha256"] if b_obj is not None else None,
+            "baseline_bytes": b_obj["bytes"] if b_obj is not None else None,
+        }
+        if (h_ok and b_ok and h_obj is not None)
+        else None
+    )
+    return {
+        "schema_errs": s_errs,
+        "cons_errs": c_errs,
+        "lineage": lin,
+        "summary": {
+            "report_file_count": rep_cnt,
+            "include_handoffs": bun["include_handoffs"] if bun_ok and isinstance(bun, dict) else None,
+            "codrop_matches": None,
+        },
+    }
+
+
+def _py_chk_id(o: Any, lbl: str, s_errs: list[str], c_errs: list[str], z: bool) -> None:
+    if not isinstance(o, dict) or set(o.keys()) != {"after", "before", "delta"} or not (_py_is_int(o["before"]) and _py_is_int(o["after"]) and _py_is_int(o["delta"])):
+        s_errs.append(f"{lbl}: invalid int delta")
+        return
+    d = o["after"] - o["before"]
+    if o["delta"] != d:
+        c_errs.append(f"{lbl}: delta != after - before")
+    if z and d != 0:
+        c_errs.append(f"{lbl}: non-zero delta on identical schema")
+
+
+def _py_chk_nid(o: Any, lbl: str, s_errs: list[str], c_errs: list[str], z: bool) -> None:
+    if not isinstance(o, dict) or set(o.keys()) != {"after", "before", "delta", "transition"} or not isinstance(o["transition"], str):
+        s_errs.append(f"{lbl}: invalid nullable int delta")
+        return
+    b, a, dl = o["before"], o["after"], o["delta"]
+    if not ((b is None or _py_is_int(b)) and (a is None or _py_is_int(a)) and (dl is None or _py_is_int(dl))):
+        s_errs.append(f"{lbl}: invalid nullable int delta types")
+        return
+    if b is None and a is None:
+        exp_t, exp_d = "unchanged", None
+    elif b is None:
+        exp_t, exp_d = "null_to_value", None
+    elif a is None:
+        exp_t, exp_d = "value_to_null", None
+    else:
+        exp_t, exp_d = ("unchanged" if b == a else "changed"), a - b
+    if o["transition"] != exp_t or dl != exp_d:
+        c_errs.append(f"{lbl}: nullable int delta mismatch")
+    if z and o["transition"] != "unchanged":
+        c_errs.append(f"{lbl}: changed nullable delta on identical schema")
+
+
+def _py_chk_vc(o: Any, lbl: str, s_errs: list[str], c_errs: list[str], z: bool) -> None:
+    if not isinstance(o, dict) or set(o.keys()) != {"after", "before", "changed"} or type(o["changed"]) is not bool:
+        s_errs.append(f"{lbl}: invalid value_change")
+        return
+    exp = (type(o["before"]) is not type(o["after"])) or (o["before"] != o["after"])
+    if o["changed"] is not exp:
+        c_errs.append(f"{lbl}: value_change.changed mismatch")
+    if z and o["changed"]:
+        c_errs.append(f"{lbl}: value changed on identical schema")
+
+
+def _py_chk_sd(o: Any, lbl: str, s_errs: list[str], c_errs: list[str], z: bool) -> None:
+    if not isinstance(o, dict) or set(o.keys()) != {"added", "removed"} or not isinstance(o["added"], list) or not isinstance(o["removed"], list):
+        s_errs.append(f"{lbl}: invalid set_diff")
+        return
+    if z and (o["added"] or o["removed"]):
+        c_errs.append(f"{lbl}: non-empty set_diff on identical schema")
+
+
+def _py_chk_diff_schema(
+    sc: str, sd: Any, inv_ent: dict[str, Any], lbl: str, s_errs: list[str], c_errs: list[str]
+) -> None:
+    st = inv_ent["status"]
+    if not isinstance(sd, dict):
+        s_errs.append(f"{lbl}: diff.schemas[{sc}] must be object")
+        return
+    if sd.get("status") != st:
+        c_errs.append(f"{lbl}: diff.schemas[{sc}].status mismatch")
+    if st == "absent":
+        if set(sd.keys()) != {"status"}:
+            s_errs.append(f"{lbl}: absent schema diff keys invalid")
+        return
+    if st in ("added", "removed"):
+        if set(sd.keys()) != {"after_sha256", "before_sha256", "status"}:
+            s_errs.append(f"{lbl}: {st} schema diff keys invalid")
+            return
+        if sd["before_sha256"] != inv_ent["before_sha256"] or sd["after_sha256"] != inv_ent["after_sha256"]:
+            c_errs.append(f"{lbl}: {st} schema sha256 mismatch")
+        return
+    z = st == "identical"
+    if sc == SCHEMA_STRICT_AUDIT:
+        if set(sd.keys()) != {"as_of_minute", "compare_from_minute", "scenario_changes", "scenarios", "status", "total_dependency_issues", "total_review_queue_count"}:
+            s_errs.append(f"{lbl}: strict-audit diff keys invalid")
+            return
+        _py_chk_nid(sd["as_of_minute"], f"{lbl}/sa.as_of", s_errs, c_errs, z)
+        _py_chk_nid(sd["compare_from_minute"], f"{lbl}/sa.cmp", s_errs, c_errs, z)
+        _py_chk_nid(sd["total_review_queue_count"], f"{lbl}/sa.rq", s_errs, c_errs, z)
+        _py_chk_id(sd["total_dependency_issues"], f"{lbl}/sa.dep", s_errs, c_errs, z)
+        _py_chk_sd(sd["scenario_changes"], f"{lbl}/sa.sc", s_errs, c_errs, z)
+        if not isinstance(sd["scenarios"], list):
+            s_errs.append(f"{lbl}: strict-audit diff.scenarios invalid")
+        elif z and any(isinstance(x, dict) and (x.get("job_count_delta") != 0 or (isinstance(x.get("job_transitions"), list) and len(x["job_transitions"]) > 0)) for x in sd["scenarios"]):
+            c_errs.append(f"{lbl}: strict-audit scenarios changed on identical")
+    elif sc == SCHEMA_QUEUE_LIFECYCLE:
+        if set(sd.keys()) != {"document_summary_deltas", "dwell_by_reason_deltas", "horizon_minute", "receipt_latency_sweep", "scenario_changes", "scenarios", "status", "steady_state_minute"}:
+            s_errs.append(f"{lbl}: queue-lifecycle diff keys invalid")
+            return
+        _py_chk_id(sd["horizon_minute"], f"{lbl}/ql.horizon", s_errs, c_errs, z)
+        _py_chk_id(sd["steady_state_minute"], f"{lbl}/ql.steady", s_errs, c_errs, z)
+        _py_chk_sd(sd["scenario_changes"], f"{lbl}/ql.sc", s_errs, c_errs, z)
+        if not isinstance(sd["document_summary_deltas"], dict) or set(sd["document_summary_deltas"].keys()) != set(_DIFF_QL_DS_KEYS):
+            s_errs.append(f"{lbl}: ql document_summary_deltas invalid")
+        else:
+            for k in _DIFF_QL_DS_KEYS:
+                _py_chk_id(sd["document_summary_deltas"][k], f"{lbl}/ql.ds.{k}", s_errs, c_errs, z)
+        if not isinstance(sd["dwell_by_reason_deltas"], dict) or set(sd["dwell_by_reason_deltas"].keys()) != set(_DWELL_REASONS):
+            s_errs.append(f"{lbl}: ql dwell_by_reason_deltas invalid")
+        else:
+            for r in _DWELL_REASONS:
+                _py_chk_id(sd["dwell_by_reason_deltas"][r], f"{lbl}/ql.dbr.{r}", s_errs, c_errs, z)
+        if not isinstance(sd["scenarios"], list) or not isinstance(sd["receipt_latency_sweep"], dict):
+            s_errs.append(f"{lbl}: ql scenarios/sweep invalid")
+        elif z and sd["receipt_latency_sweep"].get("status") not in ("absent", "present"):
+            c_errs.append(f"{lbl}: ql sweep changed on identical")
+    elif sc == SCHEMA_REVIEW_DECISION:
+        if set(sd.keys()) != {"as_of_minute", "decision", "evidence_recorded", "in_review_queue", "job_id", "job_status", "queue_sha256", "scenario_id", "status"}:
+            s_errs.append(f"{lbl}: review-decision diff keys invalid")
+            return
+        _py_chk_id(sd["as_of_minute"], f"{lbl}/rd.as_of", s_errs, c_errs, z)
+        for k in ("decision", "evidence_recorded", "in_review_queue", "job_id", "job_status", "queue_sha256", "scenario_id"):
+            _py_chk_vc(sd[k], f"{lbl}/rd.{k}", s_errs, c_errs, z)
+    elif sc == SCHEMA_REVIEW_TRIAGE:
+        if set(sd.keys()) != {"job_changes", "job_outcome_transitions", "outcome_count_deltas", "parameters_diff", "policy_comparison", "shift_changes", "shift_deltas", "status", "summary_deltas"}:
+            s_errs.append(f"{lbl}: review-triage diff keys invalid")
+            return
+        _py_chk_sd(sd["job_changes"], f"{lbl}/rt.jobs", s_errs, c_errs, z)
+        _py_chk_sd(sd["shift_changes"], f"{lbl}/rt.shifts", s_errs, c_errs, z)
+        if not isinstance(sd["job_outcome_transitions"], list) or not isinstance(sd["shift_deltas"], list) or not isinstance(sd["policy_comparison"], dict):
+            s_errs.append(f"{lbl}: rt arrays/policy_comparison invalid")
+        elif z and sd["job_outcome_transitions"]:
+            c_errs.append(f"{lbl}: rt transitions on identical")
+        if not isinstance(sd["outcome_count_deltas"], dict) or set(sd["outcome_count_deltas"].keys()) != set(_DIFF_RT_OC_KEYS):
+            s_errs.append(f"{lbl}: rt outcome_count_deltas invalid")
+        else:
+            for k in _DIFF_RT_OC_KEYS:
+                _py_chk_id(sd["outcome_count_deltas"][k], f"{lbl}/rt.oc.{k}", s_errs, c_errs, z)
+        if not isinstance(sd["summary_deltas"], dict) or set(sd["summary_deltas"].keys()) != (set(_DIFF_RT_SUM_KEYS) | {"max_wait_minutes"}):
+            s_errs.append(f"{lbl}: rt summary_deltas invalid")
+        else:
+            for k in _DIFF_RT_SUM_KEYS:
+                _py_chk_id(sd["summary_deltas"][k], f"{lbl}/rt.sum.{k}", s_errs, c_errs, z)
+            _py_chk_nid(sd["summary_deltas"]["max_wait_minutes"], f"{lbl}/rt.max_wait", s_errs, c_errs, z)
+        pd = sd["parameters_diff"]
+        if not isinstance(pd, dict) or set(pd.keys()) != {"horizon_minute", "policy", "review_minutes_per_item", "shift_count", "shifts_changed", "steady_state_minute"}:
+            s_errs.append(f"{lbl}: rt parameters_diff invalid")
+        else:
+            for k in ("horizon_minute", "review_minutes_per_item", "shift_count", "steady_state_minute"):
+                _py_chk_id(pd[k], f"{lbl}/rt.par.{k}", s_errs, c_errs, z)
+            _py_chk_vc(pd["policy"], f"{lbl}/rt.par.policy", s_errs, c_errs, z)
+            if type(pd["shifts_changed"]) is not bool:
+                s_errs.append(f"{lbl}: rt shifts_changed invalid")
+            elif z and pd["shifts_changed"]:
+                c_errs.append(f"{lbl}: rt shifts_changed on identical")
+    elif sc == SCHEMA_LIFECYCLE_COMPARISON:
+        if set(sd.keys()) != {"baseline_linkage", "candidate_linkage", "changed_job_count", "common_horizon_minute", "document_deltas_shift", "dwell_by_reason_deltas_shift", "status"}:
+            s_errs.append(f"{lbl}: lifecycle-comparison diff keys invalid")
+            return
+        _py_chk_id(sd["changed_job_count"], f"{lbl}/lc.chg", s_errs, c_errs, z)
+        _py_chk_id(sd["common_horizon_minute"], f"{lbl}/lc.hor", s_errs, c_errs, z)
+        for lk in ("baseline_linkage", "candidate_linkage"):
+            lo = sd[lk]
+            if not isinstance(lo, dict) or set(lo.keys()) != {"after_sha256", "before_sha256", "changed"} or not _py_is_sha(lo["before_sha256"]) or not _py_is_sha(lo["after_sha256"]) or type(lo["changed"]) is not bool:
+                s_errs.append(f"{lbl}: lc.{lk} invalid")
+            elif lo["changed"] is not (lo["before_sha256"] != lo["after_sha256"]) or (z and lo["changed"]):
+                c_errs.append(f"{lbl}: lc.{lk} mismatch")
+        if not isinstance(sd["document_deltas_shift"], dict) or set(sd["document_deltas_shift"].keys()) != set(_CMP_DOC_KEYS):
+            s_errs.append(f"{lbl}: lc document_deltas_shift invalid")
+        else:
+            for k in _CMP_DOC_KEYS:
+                _py_chk_id(sd["document_deltas_shift"][k], f"{lbl}/lc.ds.{k}", s_errs, c_errs, z)
+        if not isinstance(sd["dwell_by_reason_deltas_shift"], dict) or set(sd["dwell_by_reason_deltas_shift"].keys()) != set(_DWELL_REASONS):
+            s_errs.append(f"{lbl}: lc dwell_by_reason_deltas_shift invalid")
+        else:
+            for r in _DWELL_REASONS:
+                _py_chk_id(sd["dwell_by_reason_deltas_shift"][r], f"{lbl}/lc.dbr.{r}", s_errs, c_errs, z)
+    elif sc == SCHEMA_STAFFING_ENVELOPE:
+        if set(sd.keys()) != {"frontier_shifts", "matched_cell_diffs", "parameters_diff", "status", "summary_deltas"}:
+            s_errs.append(f"{lbl}: staffing-envelope diff keys invalid")
+            return
+        if not isinstance(sd["summary_deltas"], dict) or set(sd["summary_deltas"].keys()) != set(_DIFF_SE_SUM_KEYS):
+            s_errs.append(f"{lbl}: se summary_deltas invalid")
+        else:
+            for k in _DIFF_SE_SUM_KEYS:
+                _py_chk_id(sd["summary_deltas"][k], f"{lbl}/se.sum.{k}", s_errs, c_errs, z)
+        pd = sd["parameters_diff"]
+        if not isinstance(pd, dict) or set(pd.keys()) != {"grid_cell_count", "horizon_minute", "max_steady_state_minute", "policies_diff", "receipt_deltas_diff", "receipt_scope", "review_minutes_diff", "shift_durations_diff", "shift_starts_diff", "sla_max_wait"}:
+            s_errs.append(f"{lbl}: se parameters_diff invalid")
+        else:
+            for k in ("grid_cell_count", "horizon_minute", "max_steady_state_minute"):
+                _py_chk_id(pd[k], f"{lbl}/se.par.{k}", s_errs, c_errs, z)
+            _py_chk_nid(pd["sla_max_wait"], f"{lbl}/se.sla", s_errs, c_errs, z)
+            _py_chk_vc(pd["receipt_scope"], f"{lbl}/se.scope", s_errs, c_errs, z)
+            for k in ("policies_diff", "receipt_deltas_diff", "review_minutes_diff", "shift_durations_diff", "shift_starts_diff"):
+                _py_chk_sd(pd[k], f"{lbl}/se.{k}", s_errs, c_errs, z)
+        mc = sd["matched_cell_diffs"]
+        if (
+            not isinstance(mc, dict)
+            or set(mc.keys()) != {"changed_cell_count", "changed_cells", "matched_cell_count", "sla_false_to_true_count", "sla_true_to_false_count"}
+            or not isinstance(mc["changed_cells"], list)
+            or not all(_py_is_nonneg(mc[k]) for k in ("changed_cell_count", "matched_cell_count", "sla_false_to_true_count", "sla_true_to_false_count"))
+        ):
+            s_errs.append(f"{lbl}: se matched_cell_diffs invalid")
+        else:
+            if mc["changed_cell_count"] != len(mc["changed_cells"]) or mc["changed_cell_count"] > mc["matched_cell_count"]:
+                c_errs.append(f"{lbl}: se matched_cell_diffs count mismatch")
+            if z and (mc["changed_cell_count"] != 0 or mc["sla_false_to_true_count"] != 0 or mc["sla_true_to_false_count"] != 0):
+                c_errs.append(f"{lbl}: se changed cells on identical")
+        if not isinstance(sd["frontier_shifts"], list):
+            s_errs.append(f"{lbl}: se frontier_shifts invalid")
+    elif sc == SCHEMA_LOCAL_INSPECTOR_RECEIPT:
+        if set(sd.keys()) != {"as_of_minute", "compare_from_minute", "dependency_issue_count", "max_queue_depth", "review_queue_diff", "scenario", "source_name", "status", "steady_state_minute", "total_queue_job_minutes"}:
+            s_errs.append(f"{lbl}: local-inspector-receipt diff keys invalid")
+            return
+        for k in ("as_of_minute", "compare_from_minute", "dependency_issue_count", "max_queue_depth", "steady_state_minute", "total_queue_job_minutes"):
+            _py_chk_id(sd[k], f"{lbl}/li.{k}", s_errs, c_errs, z)
+        _py_chk_vc(sd["scenario"], f"{lbl}/li.sc", s_errs, c_errs, z)
+        _py_chk_vc(sd["source_name"], f"{lbl}/li.src", s_errs, c_errs, z)
+        rq = sd["review_queue_diff"]
+        if not isinstance(rq, dict) or set(rq.keys()) != {"count_delta", "entered", "exited"} or not _py_is_int(rq["count_delta"]) or not isinstance(rq["entered"], list) or not isinstance(rq["exited"], list):
+            s_errs.append(f"{lbl}: li review_queue_diff invalid")
+        else:
+            if rq["count_delta"] != len(rq["entered"]) - len(rq["exited"]):
+                c_errs.append(f"{lbl}: li review_queue_diff.count_delta mismatch")
+            if z and (rq["entered"] or rq["exited"] or rq["count_delta"] != 0):
+                c_errs.append(f"{lbl}: li review_queue_diff changed on identical")
+
+
+def _py_val_bundle_diff(art: dict[str, Any], lbl: str) -> dict[str, Any]:
+    s_errs: list[str] = []
+    c_errs: list[str] = []
+    if _py_contains_float(art):
+        s_errs.append(f"{lbl}: bundle-diff/1 must not contain float literals")
+    if set(art.keys()) != _DIFF_TOP_KEYS:
+        s_errs.append(f"{lbl}: bundle-diff/1 must have exact 25 top-level keys")
+    _py_chk_fc9(art, lbl, s_errs)
+    _py_chk_repo_root(art.get("repo_root"), "artifact_bundle_diff.py", lbl, s_errs)
+    _py_chk_notes(art.get("notes"), lbl, s_errs)
+
+    v_ok = type(art.get("valid")) is bool
+    u_ok = type(art.get("unsafe_io")) is bool
+    et_ok = type(art.get("errors_truncated")) is bool
+    if not (v_ok and u_ok and et_ok):
+        s_errs.append(f"{lbl}: valid/unsafe_io/errors_truncated must be booleans")
+    e_arr = art.get("errors")
+    e_arr_ok = isinstance(e_arr, list) and len(e_arr) <= cli_hygiene.MAX_ERRORS and all(isinstance(x, str) for x in e_arr)
+    ec_ok = _py_is_range(art.get("error_count"), 0, cli_hygiene.MAX_ERRORS)
+    if not (e_arr_ok and ec_ok):
+        s_errs.append(f"{lbl}: errors/error_count invalid")
+    elif art["error_count"] != len(e_arr):
+        c_errs.append(f"{lbl}: error_count != len(errors)")
+
+    _py_chk_gen_exact(
+        art.get("generator"),
+        "artifact_bundle_diff.py",
+        art.get("valid") is False and art.get("unsafe_io") is True,
+        lbl,
+        "generator",
+        s_errs,
+    )
+    opt = art.get("options")
+    opt_ok = (
+        isinstance(opt, dict)
+        and set(opt.keys()) == {"check_generator_sha256", "replay"}
+        and type(opt["check_generator_sha256"]) is bool
+        and type(opt["replay"]) is bool
+    )
+    if not opt_ok:
+        s_errs.append(f"{lbl}: options invalid")
+
+    chk = art.get("checks")
+    chk_ok = isinstance(chk, dict) and set(chk.keys()) == _DIFF_CHECK_SET
+    if not chk_ok:
+        s_errs.append(f"{lbl}: checks must have exact 5 diff check keys")
+    else:
+        for k in _DIFF_CHECK_KEYS:
+            if not isinstance(chk[k], str) or chk[k] not in _CHECK_VALS:
+                s_errs.append(f"{lbl}: checks.{k} invalid")
+                chk_ok = False
+
+    buns = art.get("bundles")
+    buns_ok = isinstance(buns, dict) and set(buns.keys()) == {"before", "after"}
+    if not buns_ok:
+        s_errs.append(f"{lbl}: bundles must have exact keys (before, after)")
+    else:
+        for side in ("before", "after"):
+            bm = buns[side]
+            if not isinstance(bm, dict) or set(bm.keys()) != _DIFF_BM_KEYS:
+                s_errs.append(f"{lbl}: bundles.{side} keys invalid")
+                buns_ok = False
+                continue
+            ok = True
+            if (
+                not _py_is_range(bm["artifact_count"], 0, MAX_ARTIFACTS)
+                or not _py_is_range(bm["handoff_file_count"], 0, MAX_ARTIFACTS)
+                or type(bm["unsafe_io"]) is not bool
+                or type(bm["verified"]) is not bool
+            ):
+                s_errs.append(f"{lbl}: bundles.{side} fields invalid")
+                ok = False
+            sc_list = bm["schemas"]
+            if (
+                not isinstance(sc_list, list)
+                or any(not isinstance(x, str) or x not in _ANALYTICAL_SET for x in sc_list)
+                or len(set(sc_list)) != len(sc_list)
+            ):
+                s_errs.append(f"{lbl}: bundles.{side}.schemas invalid")
+                ok = False
+            c_ok = bm["checks"] is None or _py_chk_vchecks(bm["checks"], lbl, f"bundles.{side}.checks", s_errs)
+            l_ok = bm["lineage"] is None or _py_chk_vlin(bm["lineage"], lbl, f"bundles.{side}.lineage", s_errs)
+            if not (c_ok and l_ok):
+                ok = False
+            if not ok:
+                buns_ok = False
+            else:
+                if bm["artifact_count"] != len(sc_list):
+                    c_errs.append(f"{lbl}: bundles.{side}.artifact_count != len(schemas)")
+                if bm["verified"]:
+                    if bm["unsafe_io"] or bm["checks"] is None or bm["lineage"] is None:
+                        c_errs.append(f"{lbl}: verified bundle requires unsafe_io=false, checks, lineage")
+                    else:
+                        for k in _VERIFY_CHECK_KEYS[:7]:
+                            if bm["checks"][k] != "pass":
+                                c_errs.append(f"{lbl}: bundles.{side}.checks.{k} must be pass")
+                        if bm["checks"]["generator_provenance"] == "fail":
+                            c_errs.append(f"{lbl}: bundles.{side}.checks.generator_provenance failed")
+                        if opt_ok and opt["replay"] and bm["checks"]["deterministic_replay"] != "pass":
+                            c_errs.append(f"{lbl}: bundles.{side} replay check not pass")
+                        if bm["lineage"]["single_source_artifact_count"] + bm["lineage"]["compare_artifact_count"] != bm["artifact_count"]:
+                            c_errs.append(f"{lbl}: bundles.{side} lineage count mismatch")
+
+    sm = art.get("summary")
+    sum_ok = isinstance(sm, dict) and set(sm.keys()) == _DIFF_SUM_KEYS
+    if not sum_ok:
+        s_errs.append(f"{lbl}: summary must have exact 9 keys")
+    else:
+        for k in (
+            "added_schema_count", "changed_schema_count", "compared_schema_count",
+            "generator_drift_count", "identical_schema_count", "improvement_count",
+            "regression_count", "removed_schema_count",
+        ):
+            if not _py_is_nonneg(sm[k]):
+                s_errs.append(f"{lbl}: summary.{k} invalid")
+                sum_ok = False
+        if sm["identical"] is not None and type(sm["identical"]) is not bool:
+            s_errs.append(f"{lbl}: summary.identical invalid")
+            sum_ok = False
+
+    d = art.get("diff")
+    if d is not None and not isinstance(d, dict):
+        s_errs.append(f"{lbl}: diff must be object or null")
+    if v_ok and u_ok and ec_ok and chk_ok:
+        exp_v = (
+            art["unsafe_io"] is False
+            and art["error_count"] == 0
+            and all(chk[k] == "pass" for k in _DIFF_CHECK_KEYS)
+            and d is not None
+        )
+        if art["valid"] is not exp_v:
+            c_errs.append(f"{lbl}: top-level valid inconsistent with checks/errors/diff")
+    if art.get("valid") is not True or art.get("unsafe_io") is not False or d is None:
+        c_errs.append(f"{lbl}: bundle-diff report failed or incomplete")
+    if d is None:
+        if sum_ok:
+            if sm["identical"] is not None or any(sm[k] != 0 for k in _DIFF_SUM_KEYS if k != "identical"):
+                c_errs.append(f"{lbl}: null diff requires zeroed summary with identical=null")
+        return {"schema_errs": s_errs, "cons_errs": c_errs, "lineage": None, "summary": {"diff_matched_side": None}}
+
+    inv_ok = False
+    hld_ok = False
+    if isinstance(d, dict):
+        if set(d.keys()) != _DIFF_DIFF_KEYS:
+            s_errs.append(f"{lbl}: diff must have exact 7 keys")
+        if type(d.get("identical")) is not bool:
+            s_errs.append(f"{lbl}: diff.identical must be boolean")
+        if buns_ok and art.get("valid") is True and (not buns["before"]["verified"] or not buns["after"]["verified"]):
+            c_errs.append(f"{lbl}: valid diff requires both bundles verified")
+
+        inv = d.get("schema_inventory")
+        cmp_c = id_c = chg_c = add_c = rem_c = 0
+        if not isinstance(inv, dict) or set(inv.keys()) != _ANALYTICAL_SET:
+            s_errs.append(f"{lbl}: diff.schema_inventory must cover exact 7 analytical schemas")
+        else:
+            ok = True
+            b_set = set(buns["before"]["schemas"]) if buns_ok else None
+            a_set = set(buns["after"]["schemas"]) if buns_ok else None
+            for sc in ANALYTICAL_SCHEMAS:
+                ie = inv[sc]
+                if not isinstance(ie, dict) or set(ie.keys()) != _DIFF_INV_KEYS or not isinstance(ie["status"], str) or ie["status"] not in _DIFF_INV_STATUSES:
+                    s_errs.append(f"{lbl}: schema_inventory[{sc}] invalid")
+                    ok = False
+                    continue
+                st = ie["status"]
+                b_has = st in ("removed", "identical", "changed")
+                a_has = st in ("added", "identical", "changed")
+                e_ok = True
+                if b_has:
+                    if not _py_is_range(ie["before_bytes"], 0, MAX_ARTIFACT_BYTES) or not _py_is_sha(ie["before_sha256"]) or _py_val_single_file(ie["before_name"], "before_name") is not None:
+                        s_errs.append(f"{lbl}: inv[{sc}] before fields invalid")
+                        e_ok = False
+                elif ie["before_bytes"] is not None or ie["before_sha256"] is not None or ie["before_name"] is not None:
+                    c_errs.append(f"{lbl}: inv[{sc}] before fields must be null")
+                if a_has:
+                    if not _py_is_range(ie["after_bytes"], 0, MAX_ARTIFACT_BYTES) or not _py_is_sha(ie["after_sha256"]) or _py_val_single_file(ie["after_name"], "after_name") is not None:
+                        s_errs.append(f"{lbl}: inv[{sc}] after fields invalid")
+                        e_ok = False
+                elif ie["after_bytes"] is not None or ie["after_sha256"] is not None or ie["after_name"] is not None:
+                    c_errs.append(f"{lbl}: inv[{sc}] after fields must be null")
+                if b_has and a_has:
+                    if not _py_is_int(ie["bytes_delta"]):
+                        s_errs.append(f"{lbl}: inv[{sc}].bytes_delta invalid")
+                        e_ok = False
+                    elif e_ok:
+                        if ie["bytes_delta"] != ie["after_bytes"] - ie["before_bytes"]:
+                            c_errs.append(f"{lbl}: inv[{sc}].bytes_delta mismatch")
+                        if st == "identical" and (ie["before_sha256"] != ie["after_sha256"] or ie["bytes_delta"] != 0):
+                            c_errs.append(f"{lbl}: inv[{sc}] identical status mismatch")
+                        if st == "changed" and ie["before_sha256"] == ie["after_sha256"]:
+                            c_errs.append(f"{lbl}: inv[{sc}] changed status on identical sha256")
+                    cmp_c += 1
+                    if st == "identical":
+                        id_c += 1
+                    else:
+                        chg_c += 1
+                else:
+                    if ie["bytes_delta"] is not None:
+                        c_errs.append(f"{lbl}: inv[{sc}].bytes_delta must be null")
+                    if st == "added":
+                        add_c += 1
+                    elif st == "removed":
+                        rem_c += 1
+                if b_set is not None and (sc in b_set) is not b_has:
+                    c_errs.append(f"{lbl}: inv[{sc}] vs bundles.before.schemas mismatch")
+                if a_set is not None and (sc in a_set) is not a_has:
+                    c_errs.append(f"{lbl}: inv[{sc}] vs bundles.after.schemas mismatch")
+                if not e_ok:
+                    ok = False
+            inv_ok = ok
+            if ok and sum_ok:
+                if (
+                    sm["compared_schema_count"] != cmp_c
+                    or sm["identical_schema_count"] != id_c
+                    or sm["changed_schema_count"] != chg_c
+                    or sm["added_schema_count"] != add_c
+                    or sm["removed_schema_count"] != rem_c
+                ):
+                    c_errs.append(f"{lbl}: summary schema counts mismatch")
+
+        hld = d.get("handoffs_lineage_diff")
+        h_any_chg = False
+        if not isinstance(hld, dict) or set(hld.keys()) != set(_DIFF_HROLES):
+            s_errs.append(f"{lbl}: diff.handoffs_lineage_diff must have keys (primary, baseline, candidate)")
+        else:
+            ok = True
+            for rk in _DIFF_HROLES:
+                he = hld[rk]
+                if not isinstance(he, dict) or set(he.keys()) != _DIFF_HLD_KEYS or type(he["changed"]) is not bool:
+                    s_errs.append(f"{lbl}: hld.{rk} invalid")
+                    ok = False
+                    continue
+                if not (
+                    (he["before_sha256"] is None or _py_is_sha(he["before_sha256"]))
+                    and (he["after_sha256"] is None or _py_is_sha(he["after_sha256"]))
+                    and (he["before_bytes"] is None or _py_is_nonneg(he["before_bytes"]))
+                    and (he["after_bytes"] is None or _py_is_nonneg(he["after_bytes"]))
+                    and (he["bytes_delta"] is None or _py_is_int(he["bytes_delta"]))
+                ):
+                    s_errs.append(f"{lbl}: hld.{rk} field types invalid")
+                    ok = False
+                    continue
+                exp_bd = (he["after_bytes"] - he["before_bytes"]) if (he["before_bytes"] is not None and he["after_bytes"] is not None) else None
+                if he["bytes_delta"] != exp_bd:
+                    c_errs.append(f"{lbl}: hld.{rk}.bytes_delta mismatch")
+                exp_chg = he["before_sha256"] != he["after_sha256"] or he["before_bytes"] != he["after_bytes"]
+                if he["changed"] is not exp_chg:
+                    c_errs.append(f"{lbl}: hld.{rk}.changed mismatch")
+                if he["changed"]:
+                    h_any_chg = True
+            hld_ok = ok
+            if ok and buns_ok:
+                for side in ("before", "after"):
+                    bl = buns[side]["lineage"]
+                    if bl is None:
+                        continue
+                    if hld["primary"][f"{side}_sha256"] != bl["primary_handoffs_sha256"] or hld["primary"][f"{side}_bytes"] != bl["primary_handoffs_bytes"]:
+                        c_errs.append(f"{lbl}: hld.primary vs bundles.{side}.lineage mismatch")
+                    if bl["baseline_sha256"] is not None and hld["baseline"][f"{side}_sha256"] != bl["baseline_sha256"]:
+                        c_errs.append(f"{lbl}: hld.baseline vs bundles.{side}.lineage mismatch")
+                    if bl["candidate_sha256"] is not None and hld["candidate"][f"{side}_sha256"] != bl["candidate_sha256"]:
+                        c_errs.append(f"{lbl}: hld.candidate vs bundles.{side}.lineage mismatch")
+
+        gd = d.get("generator_drift")
+        if not isinstance(gd, list):
+            s_errs.append(f"{lbl}: diff.generator_drift must be list")
+        else:
+            if sum_ok and len(gd) != sm["generator_drift_count"]:
+                c_errs.append(f"{lbl}: generator_drift length mismatch")
+            prev_sc: str | None = None
+            for i, ge in enumerate(gd):
+                if (
+                    not isinstance(ge, dict)
+                    or set(ge.keys()) != _DIFF_GD_KEYS
+                    or not isinstance(ge["schema"], str)
+                    or ge["schema"] not in _ANALYTICAL_SET
+                    or type(ge["name_changed"]) is not bool
+                    or type(ge["sha256_changed"]) is not bool
+                    or type(ge["version_changed"]) is not bool
+                ):
+                    s_errs.append(f"{lbl}: generator_drift[{i}] invalid")
+                    continue
+                bg_ok = ge["before"] is None or _py_chk_gen_exact(ge["before"], None, False, lbl, f"generator_drift[{i}].before", s_errs)
+                ag_ok = ge["after"] is None or _py_chk_gen_exact(ge["after"], None, False, lbl, f"generator_drift[{i}].after", s_errs)
+                if prev_sc is not None and not (prev_sc < ge["schema"]):
+                    c_errs.append(f"{lbl}: generator_drift not strictly sorted")
+                prev_sc = ge["schema"]
+                if bg_ok and ag_ok:
+                    nc = (ge["before"]["name"] if ge["before"] else None) != (ge["after"]["name"] if ge["after"] else None)
+                    sc2 = (ge["before"]["sha256"] if ge["before"] else None) != (ge["after"]["sha256"] if ge["after"] else None)
+                    vc = (ge["before"]["version"] if ge["before"] else None) != (ge["after"]["version"] if ge["after"] else None)
+                    if ge["name_changed"] is not nc or ge["sha256_changed"] is not sc2 or ge["version_changed"] is not vc or not (nc or sc2 or vc):
+                        c_errs.append(f"{lbl}: generator_drift[{i}] flags/noop invalid")
+                if inv_ok and inv[ge["schema"]]["status"] != "changed":
+                    c_errs.append(f"{lbl}: generator_drift on non-changed schema {ge['schema']}")
+
+        for l_name, exp_dir, sum_k in (("regressions", "regressed", "regression_count"), ("improvements", "improved", "improvement_count")):
+            lst = d.get(l_name)
+            if not isinstance(lst, list):
+                s_errs.append(f"{lbl}: diff.{l_name} must be list")
+                continue
+            if sum_ok and len(lst) != sm[sum_k]:
+                c_errs.append(f"{lbl}: {l_name} length mismatch")
+            prev_t: tuple[str, str, str] | None = None
+            for i, le in enumerate(lst):
+                if (
+                    not isinstance(le, dict)
+                    or set(le.keys()) != _DIFF_LEDGER_KEYS
+                    or not isinstance(le["schema"], str)
+                    or le["schema"] not in _ANALYTICAL_SET
+                    or not isinstance(le["scope"], str)
+                    or not le["scope"]
+                    or not isinstance(le["metric"], str)
+                    or not le["metric"]
+                    or le["direction"] not in ("regressed", "improved")
+                ):
+                    s_errs.append(f"{lbl}: {l_name}[{i}] invalid")
+                    continue
+                if le["direction"] != exp_dir:
+                    c_errs.append(f"{lbl}: {l_name}[{i}].direction mismatch")
+                if inv_ok and inv[le["schema"]]["status"] != "changed":
+                    c_errs.append(f"{lbl}: {l_name}[{i}] on non-changed schema")
+                cur_t = (le["schema"], le["scope"], le["metric"])
+                if prev_t is not None and not (prev_t < cur_t):
+                    c_errs.append(f"{lbl}: {l_name} not strictly sorted")
+                prev_t = cur_t
+                b_int, a_int = _py_is_int(le["before"]), _py_is_int(le["after"])
+                if b_int and a_int:
+                    if not _py_is_int(le["delta"]):
+                        c_errs.append(f"{lbl}: {l_name}[{i}] integer entry needs int delta")
+                    else:
+                        dl = le["after"] - le["before"]
+                        if le["delta"] != dl or (dl <= 0 if exp_dir == "regressed" else dl >= 0):
+                            c_errs.append(f"{lbl}: {l_name}[{i}] delta/sign mismatch")
+                elif (le["before"] is None and a_int) or (b_int and le["after"] is None):
+                    ok_tr = (b_int and le["after"] is None) if exp_dir == "regressed" else (le["before"] is None and a_int)
+                    if le["delta"] is not None or not ok_tr:
+                        c_errs.append(f"{lbl}: {l_name}[{i}] frontier transition mismatch")
+                elif type(le["before"]) is bool and type(le["after"]) is bool:
+                    ok_fl = (le["before"] is True and le["after"] is False) if exp_dir == "regressed" else (le["before"] is False and le["after"] is True)
+                    if le["delta"] is not None or not ok_fl:
+                        c_errs.append(f"{lbl}: {l_name}[{i}] SLA boolean flip mismatch")
+                else:
+                    c_errs.append(f"{lbl}: {l_name}[{i}] invalid before/after transition")
+
+        if type(d.get("identical")) is bool and sum_ok:
+            if d["identical"] is not sm["identical"]:
+                c_errs.append(f"{lbl}: diff.identical != summary.identical")
+            if inv_ok and hld_ok and isinstance(gd, list) and isinstance(d.get("regressions"), list) and isinstance(d.get("improvements"), list):
+                exp_id = (
+                    chg_c == 0 and add_c == 0 and rem_c == 0 and len(gd) == 0
+                    and not h_any_chg and len(d["regressions"]) == 0 and len(d["improvements"]) == 0
+                )
+                if d["identical"] is not exp_id:
+                    c_errs.append(f"{lbl}: diff.identical formula mismatch")
+
+        d_sc = d.get("schemas")
+        if not isinstance(d_sc, dict) or set(d_sc.keys()) != _ANALYTICAL_SET:
+            s_errs.append(f"{lbl}: diff.schemas must cover exact 7 analytical schemas")
+        elif inv_ok and isinstance(inv, dict):
+            for sc in ANALYTICAL_SCHEMAS:
+                _py_chk_diff_schema(sc, d_sc[sc], inv[sc], lbl, s_errs, c_errs)
+
+    lin = (
+        {"kind": "diff", "hld": d["handoffs_lineage_diff"], "inv": d["schema_inventory"]}
+        if (inv_ok and hld_ok and isinstance(d, dict))
+        else None
+    )
+    return {"schema_errs": s_errs, "cons_errs": c_errs, "lineage": lin, "summary": {"diff_matched_side": None}}
+
+
+def verify_v7_bundle_bytes(
+    items: Sequence[tuple[str, bytes] | dict[str, Any]],
+    *,
+    handoff_files: Sequence[dict[str, Any]] | None = None,
+    handoffs_sha256: str | None = None,
+    handoffs_bytes: int | None = None,
+    baseline_sha256: str | None = None,
+    baseline_bytes: int | None = None,
+    candidate_sha256: str | None = None,
+    candidate_bytes: int | None = None,
+    expected_handoffs_sha256: str | None = None,
+    handoffs_failed: bool = False,
+    baseline_failed: bool = False,
+    candidate_failed: bool = False,
+) -> dict[str, Any]:
+    """Pure-stdlib Python v7 reference oracle matching browser ``verifyReportBundle()``."""
+    checks: dict[str, str] = {
+        "strict_json": "not_evaluated",
+        "schema_and_fail_closed": "not_evaluated",
+        "hygiene_and_privacy": "not_evaluated",
+        "internal_conservation": "not_evaluated",
+        "lineage_consistency": "not_evaluated",
+    }
+    empty_lin: dict[str, Any] = {
+        "primary_handoffs_sha256": None,
+        "primary_handoffs_bytes": None,
+        "baseline_sha256": None,
+        "candidate_sha256": None,
+        "expect_handoffs_sha256": None,
+        "single_source_artifact_count": 0,
+        "compare_artifact_count": 0,
+        "comparison_links": [],
+    }
+    if not items:
+        return {"valid": False, "unsafe_io": False, "usage_error": True, "checks": checks, "artifacts": [], "lineage": empty_lin, "errors": ["at least one artifact is required"], "errors_truncated": False}
+    if len(items) > MAX_ARTIFACTS:
+        return {"valid": False, "unsafe_io": False, "usage_error": True, "checks": checks, "artifacts": [], "lineage": empty_lin, "errors": [f"artifact count ({len(items)}) exceeds MAX_ARTIFACTS ({MAX_ARTIFACTS})"], "errors_truncated": False}
+    if expected_handoffs_sha256 is not None and not _py_is_sha(expected_handoffs_sha256):
+        return {"valid": False, "unsafe_io": False, "usage_error": True, "checks": checks, "artifacts": [], "lineage": empty_lin, "errors": ["expected_handoffs_sha256 invalid"], "errors_truncated": False}
+
+    opt_h_sha = handoffs_sha256 if _py_is_sha(handoffs_sha256) else None
+    opt_h_bytes = handoffs_bytes if _py_is_nonneg(handoffs_bytes) else None
+    opt_b_sha = baseline_sha256 if _py_is_sha(baseline_sha256) else None
+    opt_b_bytes = baseline_bytes if _py_is_nonneg(baseline_bytes) else None
+    opt_c_sha = candidate_sha256 if _py_is_sha(candidate_sha256) else None
+    opt_c_bytes = candidate_bytes if _py_is_nonneg(candidate_bytes) else None
+    opt_h_files: list[dict[str, Any]] = []
+    if handoff_files:
+        for hf in handoff_files:
+            if isinstance(hf, dict) and _py_is_sha(hf.get("sha256")) and _py_is_nonneg(hf.get("bytes")):
+                opt_h_files.append(
+                    {
+                        "name": _py_safe_display_name(hf["name"]) if isinstance(hf.get("name"), str) else None,
+                        "bytes": hf["bytes"],
+                        "sha256": hf["sha256"],
+                    }
+                )
+
+    eval_json = False
+    saw_unsafe_file = False
+    saw_json_err = False
+    saw_unsafe_json = False
+    schema_f = hyg_f = hyg_cnt = cons_f = lin_f = 0
+    errs: list[str] = []
+    recs: list[dict[str, Any]] = []
+    parsed_arts: list[dict[str, Any]] = []
+    singles: list[dict[str, Any]] = []
+    compares: list[dict[str, Any]] = []
+    exports_list: list[dict[str, Any]] = []
+    diffs_list: list[dict[str, Any]] = []
+    analytical_recs: list[dict[str, Any]] = []
+
+    for idx, raw_item in enumerate(items):
+        if isinstance(raw_item, dict):
+            raw_name = raw_item.get("name", f"artifact-{idx}.json")
+            raw_bytes = raw_item.get("bytes")
+        else:
+            raw_name, raw_bytes = raw_item
+        disp = _py_safe_display_name(raw_name)
+        lbl = f"artifact[{idx}] ({disp})"
+        rec: dict[str, Any] = {"index": idx, "name": disp, "bytes": None, "sha256": None, "schema": None, "valid": False, "summary": None, "parsed": None}
+        recs.append(rec)
+        if not isinstance(raw_bytes, (bytes, bytearray)):
+            saw_unsafe_file = True
+            errs.append(f"{lbl}: invalid binary payload")
+            continue
+        payload = bytes(raw_bytes)
+        if len(payload) > MAX_ARTIFACT_BYTES:
+            saw_unsafe_file = True
+            errs.append(f"{lbl}: exceeds {MAX_ARTIFACT_BYTES}-byte limit")
+            continue
+        rec["bytes"] = len(payload)
+        rec["sha256"] = hashlib.sha256(payload).hexdigest()
+        eval_json = True
+        try:
+            p_obj = strict_inputs.parse_strict_json(payload, disp, max_bytes=MAX_ARTIFACT_BYTES)
+        except strict_inputs.StrictInputError as exc:
+            saw_json_err = True
+            if exc.kind in _UNSAFE_JSON_KINDS:
+                saw_unsafe_json = True
+            errs.append(f"{lbl}: {cli_hygiene.redact_host_paths(exc.reason)}")
+            continue
+
+        hyg_ok = True
+        priv = cli_hygiene.find_forbidden_privacy_keys(p_obj, max_hits=20)
+        if priv:
+            hyg_ok = False
+            hyg_f += len(priv)
+            for ptr in priv:
+                errs.append(f"{lbl}: forbidden privacy/coordinate key at {ptr!r}")
+        canon_txt = cli_hygiene.canonical_json_bytes(p_obj).decode("utf-8")
+        raw_txt = payload.decode("utf-8")
+        leak = cli_hygiene.find_host_path_leak(canon_txt) or cli_hygiene.find_host_path_leak(raw_txt)
+        if leak is not None:
+            hyg_ok = False
+            hyg_f += 1
+            errs.append(f"{lbl}: {leak} leaked into artifact")
+        hyg_cnt += 1
+
+        if not isinstance(p_obj, dict):
+            schema_f += 1
+            errs.append(f"{lbl}: top-level JSON must be object")
+            continue
+        sc = p_obj.get("schema")
+        if not isinstance(sc, str) or sc not in _SUPPORTED_SET:
+            schema_f += 1
+            errs.append(f"{lbl}: unsupported or missing schema")
+            continue
+        rec["schema"] = sc
+        rec["parsed"] = p_obj
+
+        if sc == SCHEMA_BUNDLE_EXPORT:
+            v_res = _py_val_bundle_export(p_obj, lbl)
+        elif sc == SCHEMA_BUNDLE_DIFF:
+            v_res = _py_val_bundle_diff(p_obj, lbl)
+        else:
+            v_res = _py_val_analytical_light(sc, p_obj, lbl)
+
+        rec["summary"] = v_res["summary"]
+        if v_res["schema_errs"]:
+            schema_f += len(v_res["schema_errs"])
+            errs.extend(v_res["schema_errs"])
+        if v_res["cons_errs"]:
+            cons_f += len(v_res["cons_errs"])
+            errs.extend(v_res["cons_errs"])
+        if sc in _ANALYTICAL_SET:
+            analytical_recs.append(rec)
+        v_lin = v_res["lineage"]
+        if v_lin is None:
+            lin_f += 1
+            errs.append(f"{lbl}: missing valid source SHA-256 lineage")
+        elif v_lin["kind"] == "single":
+            singles.append({"idx": idx, "lbl": lbl, "sha": v_lin["sha256"], "bytes": v_lin["bytes"]})
+        elif v_lin["kind"] == "compare":
+            compares.append({"idx": idx, "lbl": lbl, "b_sha": v_lin["baseline_sha"], "b_bytes": v_lin["baseline_bytes"], "c_sha": v_lin["candidate_sha"], "c_bytes": v_lin["candidate_bytes"]})
+        elif v_lin["kind"] == "export":
+            exports_list.append({"idx": idx, "lbl": lbl, "rec": rec, "sha": v_lin["sha256"], "bytes": v_lin["bytes"], "b_sha": v_lin["baseline_sha"], "b_bytes": v_lin["baseline_bytes"]})
+        else:
+            diffs_list.append({"idx": idx, "lbl": lbl, "rec": rec, "hld": v_lin["hld"], "inv": v_lin["inv"]})
+        parsed_arts.append({"idx": idx, "rec": rec, "base_ok": hyg_ok and not v_res["schema_errs"] and not v_res["cons_errs"] and v_lin is not None})
+
+    p_sha: str | None = expected_handoffs_sha256
+    p_bytes: int | None = None
+    bad_lin: set[int] = set()
+    if opt_h_sha is not None:
+        if p_sha is not None and opt_h_sha != p_sha:
+            lin_f += 1
+            errs.append("lineage: handoffs SHA-256 != expected SHA-256")
+        else:
+            p_sha = opt_h_sha
+        if opt_h_bytes is not None:
+            p_bytes = opt_h_bytes
+    if handoffs_failed:
+        lin_f += 1
+    if baseline_failed:
+        lin_f += 1
+    if candidate_failed:
+        lin_f += 1
+
+    for s in singles:
+        if p_sha is None:
+            p_sha = s["sha"]
+        elif s["sha"] != p_sha:
+            lin_f += 1
+            bad_lin.add(s["idx"])
+            errs.append(f"{s['lbl']}: source SHA-256 mismatches primary")
+        if s["bytes"] is not None:
+            if p_bytes is None:
+                p_bytes = s["bytes"]
+            elif s["bytes"] != p_bytes:
+                lin_f += 1
+                bad_lin.add(s["idx"])
+                errs.append(f"{s['lbl']}: source bytes mismatches primary")
+
+    for ex in exports_list:
+        if p_sha is None:
+            p_sha = ex["sha"]
+        elif ex["sha"] != p_sha:
+            lin_f += 1
+            bad_lin.add(ex["idx"])
+            errs.append(f"{ex['lbl']}: export inputs.handoffs SHA-256 mismatches primary")
+        if p_bytes is None:
+            p_bytes = ex["bytes"]
+        elif ex["bytes"] != p_bytes:
+            lin_f += 1
+            bad_lin.add(ex["idx"])
+            errs.append(f"{ex['lbl']}: export inputs.handoffs bytes mismatches primary")
+        if ex["b_sha"] is not None and opt_b_sha is not None:
+            if ex["b_sha"] != opt_b_sha or (opt_b_bytes is not None and ex["b_bytes"] != opt_b_bytes):
+                lin_f += 1
+                bad_lin.add(ex["idx"])
+                errs.append(f"{ex['lbl']}: export inputs.baseline mismatches loaded baseline")
+        ep = ex["rec"]["parsed"]
+        bun = ep.get("bundle") if isinstance(ep, dict) else None
+        m_files = bun["files"] if isinstance(bun, dict) and isinstance(bun.get("files"), list) else []
+        matches: dict[str, str] = {mf["name"]: "not_codropped" for mf in m_files if isinstance(mf, dict) and isinstance(mf.get("name"), str)}
+        if analytical_recs and isinstance(bun, dict) and isinstance(bun.get("files"), list):
+            by_name: dict[str, dict[str, Any]] = {}
+            for ar in analytical_recs:
+                if ar["name"] in by_name:
+                    lin_f += 1
+                    bad_lin.add(ex["idx"])
+                    bad_lin.add(ar["index"])
+                    errs.append(f"{ex['lbl']}: duplicate co-dropped report filename {ar['name']!r}")
+                else:
+                    by_name[ar["name"]] = ar
+            man_rep_names: set[str] = set()
+            for mf in m_files:
+                if not isinstance(mf, dict) or mf.get("role") != "report":
+                    continue
+                man_rep_names.add(mf["name"])
+                ar = by_name.get(mf["name"])
+                if ar is None:
+                    lin_f += 1
+                    bad_lin.add(ex["idx"])
+                    matches[mf["name"]] = "mismatch"
+                    errs.append(f"{ex['lbl']}: manifested report {mf['name']!r} missing from co-drop")
+                elif ar["bytes"] != mf["bytes"] or ar["sha256"] != mf["sha256"] or ar["schema"] != mf["schema"]:
+                    lin_f += 1
+                    bad_lin.add(ex["idx"])
+                    bad_lin.add(ar["index"])
+                    matches[mf["name"]] = "mismatch"
+                    errs.append(f"{ex['lbl']}: co-dropped report {mf['name']!r} mismatches manifest")
+                else:
+                    matches[mf["name"]] = "exact"
+            for ar in analytical_recs:
+                if ar["name"] not in man_rep_names:
+                    lin_f += 1
+                    bad_lin.add(ex["idx"])
+                    bad_lin.add(ar["index"])
+                    errs.append(f"{ex['lbl']}: unmanifested co-dropped report {ar['name']!r}")
+        if opt_h_files and isinstance(bun, dict) and type(bun.get("include_handoffs")) is bool:
+            if bun["include_handoffs"]:
+                h_by_name: dict[str, dict[str, Any]] = {}
+                for hf in opt_h_files:
+                    if not hf["name"] or hf["name"] in h_by_name:
+                        lin_f += 1
+                        bad_lin.add(ex["idx"])
+                        errs.append(f"{ex['lbl']}: duplicate/unnamed co-dropped handoff file")
+                    else:
+                        h_by_name[hf["name"]] = hf
+                man_h_names: set[str] = set()
+                for mf in m_files:
+                    if not isinstance(mf, dict) or mf.get("role") == "report":
+                        continue
+                    man_h_names.add(mf["name"])
+                    hf = h_by_name.get(mf["name"])
+                    if hf is None or hf["bytes"] != mf["bytes"] or hf["sha256"] != mf["sha256"]:
+                        lin_f += 1
+                        bad_lin.add(ex["idx"])
+                        matches[mf["name"]] = "mismatch"
+                        errs.append(f"{ex['lbl']}: manifested handoff copy {mf['name']!r} missing or mismatched")
+                    else:
+                        matches[mf["name"]] = "exact"
+                for hf in opt_h_files:
+                    if not hf["name"] or hf["name"] not in man_h_names:
+                        lin_f += 1
+                        bad_lin.add(ex["idx"])
+                        errs.append(f"{ex['lbl']}: unmanifested co-dropped handoff {hf['name']!r}")
+            else:
+                for hf in opt_h_files:
+                    ok_h = hf["sha256"] == ex["sha"] and hf["bytes"] == ex["bytes"]
+                    ok_b = ex["b_sha"] is not None and hf["sha256"] == ex["b_sha"] and hf["bytes"] == ex["b_bytes"]
+                    if not (ok_h or ok_b):
+                        lin_f += 1
+                        bad_lin.add(ex["idx"])
+                        errs.append(f"{ex['lbl']}: co-dropped source handoff does not match inputs")
+        if isinstance(ex["rec"]["summary"], dict):
+            ex["rec"]["summary"]["codrop_matches"] = matches
+
+    links: list[dict[str, Any]] = []
+    for c in compares:
+        if opt_b_sha is not None and (c["b_sha"] != opt_b_sha or (opt_b_bytes is not None and c["b_bytes"] != opt_b_bytes)):
+            lin_f += 1
+            bad_lin.add(c["idx"])
+            errs.append(f"{c['lbl']}: baseline digest/bytes mismatch")
+        if opt_c_sha is not None and (c["c_sha"] != opt_c_sha or (opt_c_bytes is not None and c["c_bytes"] != opt_c_bytes)):
+            lin_f += 1
+            bad_lin.add(c["idx"])
+            errs.append(f"{c['lbl']}: candidate digest/bytes mismatch")
+        linked: bool | None = None
+        if p_sha is not None:
+            bm = c["b_sha"] == p_sha and (p_bytes is None or c["b_bytes"] == p_bytes)
+            cm = c["c_sha"] == p_sha and (p_bytes is None or c["c_bytes"] == p_bytes)
+            linked = bm or cm
+            if not linked:
+                lin_f += 1
+                bad_lin.add(c["idx"])
+                errs.append(f"{c['lbl']}: neither baseline nor candidate links to primary handoffs")
+        links.append({"label": c["lbl"], "baseline_sha256": c["b_sha"], "baseline_bytes": c["b_bytes"], "candidate_sha256": c["c_sha"], "candidate_bytes": c["c_bytes"], "linked_to_primary": linked})
+
+    diff_matched_side: str | None = None
+    if diffs_list:
+        diff_h_files = opt_h_files if opt_h_files else ([{"name": None, "bytes": opt_h_bytes, "sha256": opt_h_sha}] if opt_h_sha is not None else [])
+        for df in diffs_list:
+            poss = {"before": True, "after": True}
+            checked = False
+            for ar in analytical_recs:
+                checked = True
+                ie = df["inv"][ar["schema"]]
+                m_b = ie["before_sha256"] == ar["sha256"] and ie["before_bytes"] == ar["bytes"] and ie["before_name"] == ar["name"]
+                m_a = ie["after_sha256"] == ar["sha256"] and ie["after_bytes"] == ar["bytes"] and ie["after_name"] == ar["name"]
+                if not m_b:
+                    poss["before"] = False
+                if not m_a:
+                    poss["after"] = False
+                if not m_b and not m_a:
+                    bad_lin.add(ar["index"])
+                    errs.append(f"{df['lbl']}: co-dropped {ar['name']!r} matches neither before nor after side")
+            for ex in exports_list:
+                checked = True
+                ep = ex["rec"]["parsed"]
+                m_files = [f for f in ep["bundle"]["files"] if isinstance(f, dict) and f.get("role") == "report"] if isinstance(ep, dict) and isinstance(ep.get("bundle"), dict) and isinstance(ep["bundle"].get("files"), list) else []
+                by_s = {mf["schema"]: mf for mf in m_files}
+                for sd in ("before", "after"):
+                    ok = True
+                    for sc in ANALYTICAL_SCHEMAS:
+                        ie = df["inv"][sc]
+                        mf = by_s.get(sc)
+                        if ie[f"{sd}_sha256"] is None:
+                            if mf is not None:
+                                ok = False
+                        elif mf is None or mf["sha256"] != ie[f"{sd}_sha256"] or mf["bytes"] != ie[f"{sd}_bytes"] or mf["name"] != ie[f"{sd}_name"]:
+                            ok = False
+                    if df["hld"]["primary"][f"{sd}_sha256"] != ex["sha"] or df["hld"]["primary"][f"{sd}_bytes"] != ex["bytes"]:
+                        ok = False
+                    if ex["b_sha"] is not None:
+                        if (
+                            df["hld"]["baseline"][f"{sd}_sha256"] != ex["b_sha"]
+                            or df["hld"]["baseline"][f"{sd}_bytes"] != ex["b_bytes"]
+                            or df["hld"]["candidate"][f"{sd}_sha256"] != ex["sha"]
+                            or df["hld"]["candidate"][f"{sd}_bytes"] != ex["bytes"]
+                        ):
+                            ok = False
+                    elif df["hld"]["baseline"][f"{sd}_sha256"] is not None or df["hld"]["candidate"][f"{sd}_sha256"] is not None:
+                        ok = False
+                    if not ok:
+                        poss[sd] = False
+            for hf in diff_h_files:
+                checked = True
+                m_b = m_a = False
+                for rk in _DIFF_HROLES:
+                    he = df["hld"][rk]
+                    if he["before_sha256"] == hf["sha256"] and (he["before_bytes"] is None or hf["bytes"] is None or he["before_bytes"] == hf["bytes"]):
+                        m_b = True
+                    if he["after_sha256"] == hf["sha256"] and (he["after_bytes"] is None or hf["bytes"] is None or he["after_bytes"] == hf["bytes"]):
+                        m_a = True
+                if not m_b:
+                    poss["before"] = False
+                if not m_a:
+                    poss["after"] = False
+                if not m_b and not m_a:
+                    errs.append(f"{df['lbl']}: co-dropped handoffs matches neither before nor after lineage")
+            if checked:
+                if not poss["before"] and not poss["after"]:
+                    lin_f += 1
+                    bad_lin.add(df["idx"])
+                    for ar in analytical_recs:
+                        bad_lin.add(ar["index"])
+                    for ex in exports_list:
+                        bad_lin.add(ex["idx"])
+                    errs.append(f"{df['lbl']}: co-dropped files fail before/after side intersection")
+                else:
+                    side = "both" if (poss["before"] and poss["after"]) else ("before" if poss["before"] else "after")
+                    if isinstance(df["rec"]["summary"], dict):
+                        df["rec"]["summary"]["diff_matched_side"] = side
+                    diff_matched_side = side
+                    if p_sha is None:
+                        pk = "after" if side == "after" else "before"
+                        p_sha = df["hld"]["primary"][f"{pk}_sha256"]
+                        p_bytes = df["hld"]["primary"][f"{pk}_bytes"]
+            elif p_sha is None and df["hld"]["primary"]["before_sha256"] is not None and df["hld"]["primary"]["before_sha256"] == df["hld"]["primary"]["after_sha256"]:
+                p_sha = df["hld"]["primary"]["before_sha256"]
+                p_bytes = df["hld"]["primary"]["before_bytes"]
+
+    for pa in parsed_arts:
+        pa["rec"]["valid"] = pa["base_ok"] and (pa["idx"] not in bad_lin)
+
+    all_ok = len(parsed_arts) == len(items) and not saw_unsafe_file and not saw_json_err
+    has_lin = bool(singles or compares or exports_list or diffs_list)
+    checks["strict_json"] = "fail" if saw_json_err else ("pass" if eval_json else "not_evaluated")
+    checks["schema_and_fail_closed"] = "fail" if schema_f > 0 else ("pass" if all_ok else "not_evaluated")
+    checks["hygiene_and_privacy"] = "fail" if hyg_f > 0 else ("pass" if (hyg_cnt == len(items) and not saw_json_err) else "not_evaluated")
+    checks["internal_conservation"] = "fail" if cons_f > 0 else ("pass" if (all_ok and schema_f == 0) else "not_evaluated")
+    checks["lineage_consistency"] = "fail" if lin_f > 0 else ("pass" if (all_ok and has_lin) else "not_evaluated")
+
+    unsafe_io = bool(saw_unsafe_file or saw_unsafe_json)
+    bounded, trunc = cli_hygiene.dedupe_and_bound_errors_with_flag([cli_hygiene.redact_host_paths(e) for e in errs])
+    valid = not unsafe_io and len(bounded) == 0 and all(v == "pass" for v in checks.values())
+    lin_out: dict[str, Any] = {
+        "primary_handoffs_sha256": p_sha,
+        "primary_handoffs_bytes": p_bytes,
+        "baseline_sha256": opt_b_sha,
+        "candidate_sha256": opt_c_sha,
+        "expect_handoffs_sha256": expected_handoffs_sha256,
+        "single_source_artifact_count": len(singles),
+        "compare_artifact_count": len(compares),
+        "comparison_links": links,
+    }
+    if any(r["schema"] == SCHEMA_BUNDLE_DIFF for r in recs):
+        lin_out["diff_matched_side"] = diff_matched_side
+    return {
+        "valid": valid,
+        "unsafe_io": unsafe_io,
+        "usage_error": False,
+        "checks": checks,
+        "artifacts": recs,
+        "lineage": lin_out,
+        "errors": bounded,
+        "errors_truncated": trunc,
+    }
