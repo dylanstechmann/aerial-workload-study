@@ -945,8 +945,8 @@ JSON files**, `artifact_bundle_verify.py`, `artifact_bundle_export.py`,
     compact JS validators (`_rValBundleExport`, `_rChkDiffSchema`,
     `_rValBundleDiff`) inside `// BEGIN_AUDIT_ENGINE` .. `// END_AUDIT_ENGINE`
     (with deterministic JS comment/whitespace compaction keeping `engine_js` at
-    `118,064` bytes and `docs/index.html` at `567,231` bytes,
-    `sha256=9849de76e081806b24917b338883f7b9e27456f2a3ef285446bcd99538cc8697`,
+    `120,337` bytes and `docs/index.html` at `569,848` bytes,
+    `sha256=812a182118a75f7954336c1c40cbf2dc44edb8aed754bdb330f5ac8f37a5fb60`,
     strict `default-src 'none'` CSP, zero `innerHTML`, zero external URLs, zero
     host-path leaks, all 36 Section 10 DOM IDs and 8 fail-closed badges
     preserved).
@@ -976,29 +976,33 @@ JSON files**, `artifact_bundle_verify.py`, `artifact_bundle_export.py`,
     per-schema metric delta summary, and CLI diff hint).
 - **Test & browser verification across Python `3.9.18`, `3.11.18`, `3.12.16`,
   and `3.13.18`, Node `v24.18.1`, and offline Chromium `1247`:**
-  - Expanded `test_explorer.py` (`26/26` tests) with 3 Node.js Python-vs-JS v7
-    oracle parity suites (export receipt valid & co-drop parity, bundle diff
-    valid & co-drop parity, and 48 adversarial export/diff/co-drop cases) while
-    passing all existing v4/v5/v6 tests and unmodified
+  - Expanded `test_explorer.py` (`27/27` tests) with 4 Node.js Python-vs-JS v7
+    oracle parity and hardening suites (export receipt valid & co-drop parity,
+    bundle diff valid & co-drop parity, 48 adversarial export/diff/co-drop
+    cases, plus 15 Round 1 hardening parity cases and `_compact_js` unit tests)
+    while passing all existing v4/v5/v6 tests and unmodified
     `tests/test_artifact_bundle_export.py` (`15/15`, including Explorer drop-in
-    compatibility) and `tests/test_artifact_bundle_diff.py` (`8/8`) (`49/49`
+    compatibility) and `tests/test_artifact_bundle_diff.py` (`8/8`) (`50/50`
     combined under Node `v24.18.1`).
   - Verified offline Chromium `1247` on `docs/index.html`: (1) co-dropped export
     receipt + 8-file bundle (`VALID`, `5/5` checks `PASS`, `8/8` `EXACT MATCH`
     manifest badges), (2) real `bundle-diff/1` report with `5` regressions &
-    `2` improvements (`VALID`, `CHANGED` badge, all 7 diff headings & ledger
-    tables rendered), (3) co-dropped `bundle-diff/1` + `after` bundle (`VALID`,
-    `matched bundle-diff/1 side: after`), (4) failed `bundle-diff/1` (`REJECTED`,
-    `DIFF FAILED`, diagnostic errors table), and (5) `Clear Local Data` ->
-    `IDLE`, with `0 px` horizontal overflow across `1280x900` & `390x844` in
-    light & dark themes and `0` console/page/non-`file://` errors.
+    `2` improvements (`VALID`, `CHANGED` badge, all 7 diff headings, signed
+    deltas & ledger tables rendered), (3) co-dropped `bundle-diff/1` + `after`
+    bundle (`VALID`, `matched bundle-diff/1 side: after`), (4) failed
+    `bundle-diff/1` (`REJECTED`, `DIFF FAILED`, diagnostic errors table) and
+    crafted malformed `bundle-export/1` receipts (`name: {}` and host-path
+    names -> `REJECTED` with zero throws and redacted CLI hints), and (5)
+    `Clear Local Data` -> `IDLE`, with `0 px` horizontal overflow across
+    `1280x900` & `390x844` in light & dark themes and `0`
+    console/page/non-`file://` errors.
   - Passed `py_compile`, `build_explorer.py --check`,
     `artifact_bundle_verify.py check`, `artifact_bundle_export.py check`,
     `artifact_bundle_diff.py check`, and `repo_integrity_audit.py check`
     (`immutable=82/82 | frozen=83/83 | jsons=65/65 | py39_ast=70 files (0
     violations) | hygiene=0 violations | cli_gates=17/17`) across all 4 Python
-    interpreters, plus **583/583 unit tests** (`unittest discover -q` on Python
-    `3.12.16`).
+    interpreters, plus the `50/50` Node-enabled explorer/export/diff suite
+    (`test_explorer`, `test_artifact_bundle_export`, `test_artifact_bundle_diff`).
 
 This remains synthetic offline bookkeeping. The frontier below is unchanged:
 Explorer v7 Section 10 performs strictly read-only structural, hygiene,

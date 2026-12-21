@@ -43,25 +43,15 @@ from typing import Any, Sequence
 import cli_hygiene
 import strict_inputs
 
-def strip_js_lines(code: str) -> str:
-    """Strip blank lines, leading/trailing indent, and non-sentinel // comment lines."""
-    out: list[str] = []
-    for raw in code.splitlines():
-        s = raw.strip()
-        if not s:
-            continue
-        if s.startswith("//") and "BEGIN_AUDIT_ENGINE" not in s and "END_AUDIT_ENGINE" not in s:
-            continue
-        out.append(s)
-    return "\n".join(out)
-
-
 def compact_base_engine_js(code: str) -> str:
     """Compact base audit engine JS while preserving BEGIN_AUDIT_ENGINE & staffingSlaSatisfied signature."""
     marker = "function staffingSlaSatisfied(untriaged, maxWait, slaMaxWait)"
     out = _compact_js(code)
     out = out.replace("function staffingSlaSatisfied(untriaged,maxWait,slaMaxWait)", marker)
     return "      // BEGIN_AUDIT_ENGINE\n" + out
+
+
+_REGEX_PREV_KEYWORDS = frozenset({"return", "case", "else", "throw", "typeof", "void", "in", "of"})
 
 
 def _compact_js(code: str) -> str:
@@ -85,21 +75,45 @@ def _compact_js(code: str) -> str:
             end = code.find("\n", i)
             i = n if end == -1 else end
             continue
+        if ch == "/" and i + 1 < n and code[i + 1] == "*":
+            end = code.find("*/", i + 2)
+            if end == -1:
+                raise ValueError("unterminated block comment in _compact_js")
+            has_nl = "\n" in code[i + 2 : end]
+            i = end + 2
+            if out and i < n:
+                prev_c = out[-1]
+                next_c = code[i]
+                if has_nl:
+                    if prev_c != "\n" and not (prev_c in "{;," and next_c != "/"):
+                        out.append("\n")
+                else:
+                    prev_w = prev_c.isalnum() or prev_c in "_$"
+                    next_w = next_c.isalnum() or next_c in "_$"
+                    if (prev_w and next_w) or (prev_c == next_c and prev_c in "+-/"):
+                        out.append(" ")
+            continue
         if ch in ('"', "'"):
             in_str = ch
             out.append(ch)
             i += 1
             continue
+        if ch == "`":
+            raise ValueError("template literals not supported by _compact_js")
         if ch == "/":
             # Detect regex literal from previous emitted non-whitespace char/token.
             j = len(out) - 1
             while j >= 0 and out[j] in " \t\r\n":
                 j -= 1
             prev_c = out[j] if j >= 0 else ""
-            is_ret = False
-            if j >= 5 and "".join(out[j - 5 : j + 1]) == "return":
-                is_ret = j == 5 or not (out[j - 6].isalnum() or out[j - 6] in "_$")
-            if not prev_c or prev_c in "=(,[!&|?:;{}\n" or is_ret:
+            is_arrow = prev_c == ">" and j >= 1 and out[j - 1] == "="
+            is_kw = False
+            if prev_c and (prev_c.isalnum() or prev_c in "_$"):
+                k = j
+                while k >= 0 and (out[k].isalnum() or out[k] in "_$"):
+                    k -= 1
+                is_kw = "".join(out[k + 1 : j + 1]) in _REGEX_PREV_KEYWORDS
+            if not prev_c or prev_c in "=(,[!&|?:;{}" or is_arrow or is_kw:
                 out.append(ch)
                 i += 1
                 in_cls = False
@@ -129,7 +143,7 @@ def _compact_js(code: str) -> str:
             prev_c = out[-1]
             next_c = code[i]
             if saw_nl:
-                if prev_c in "{;," and next_c != "/":
+                if prev_c == "\n" or (prev_c in "{;," and next_c != "/"):
                     pass
                 else:
                     out.append("\n")
@@ -801,8 +815,8 @@ function _rValBundleExport(a, lbl, fm) {
     if (dn === 0) { optDec = true; if (!_ts(o.decision) || !_R_RD_DECISIONS.has(o.decision) || !_id(o.decision_job_id) || !_mi(o.decision_as_of_minute, "/options/decision_as_of_minute", fm)) { se("opt dec"); ok = false; } }
     else if (dn !== 3) { se("opt dec3"); ok = false; }
     const hOk = o.horizon_minute === null || _rg(o.horizon_minute, "/options/horizon_minute", 1, AUDIT_MAX_MINUTE, fm);
+    if (_tb(o.include_handoffs)) optIH = o.include_handoffs;
     if (!_mi(o.doc_steady_state_minute, "/options/doc_steady_state_minute", fm) || !hOk || !_tb(o.include_handoffs) || !_ts(o.triage_policy) || !_R_POL_SET.has(o.triage_policy) || !_rg(o.triage_review_minutes, "/options/triage_review_minutes", 1, REPORT_MAX_REVIEW_MINUTES_TRIAGE, fm)) { se("opt core"); ok = false; }
-    else optIH = o.include_handoffs;
     const wMax = (hOk && o.horizon_minute !== null) ? o.horizon_minute : AUDIT_MAX_MINUTE;
     if (!_ar(o.triage_shifts) || o.triage_shifts.length > REPORT_MAX_SHIFTS) { se("opt sh"); ok = false; }
     else { const sr = _rValShifts(o.triage_shifts, lbl, sErrs, fm, "/options/triage_shifts"); if (!sr.ok || sr.maxEnd > wMax) { if (sr.ok) se("sh>hor"); ok = false; } }
@@ -821,7 +835,8 @@ function _rValBundleExport(a, lbl, fm) {
   if (!_o(bun) || !_k(bun, _R_EXP_BKEYS)) se("bundle");
   else {
     let ok = true;
-    if (bun.receipt_excluded_from_out_dir !== true || !_tb(bun.include_handoffs)) { se("b.flags"); ok = false; }
+    if (bun.receipt_excluded_from_out_dir !== true) { se("b.excl"); ok = false; }
+    if (!_tb(bun.include_handoffs)) { se("b.ih"); ok = false; }
     else if (optIH !== null && bun.include_handoffs !== optIH) ce("inc_h");
     const cOk = _rg(bun.report_file_count, "/bundle/report_file_count", 0, REPORT_MAX_ARTIFACTS, fm) && _rg(bun.handoff_file_count, "/bundle/handoff_file_count", 0, REPORT_MAX_ARTIFACTS, fm) && _rg(bun.total_file_count, "/bundle/total_file_count", 0, REPORT_MAX_ARTIFACTS, fm) && _rg(bun.total_bytes, "/bundle/total_bytes", 0, REPORT_MAX_BUNDLE_BYTES, fm);
     if (!cOk) { se("b.cnt"); ok = false; } else rCnt = bun.report_file_count;
@@ -882,7 +897,7 @@ const _cnid = (o, p, l, se, ce, fm, z) => {
   const b = o.before, a = o.after, et = b === null && a === null ? "unchanged" : b === null ? "null_to_value" : a === null ? "value_to_null" : (_bi(b) === _bi(a) ? "unchanged" : "changed"), ed = b !== null && a !== null ? _bi(a) - _bi(b) : null;
   if (o.transition !== et || (ed === null ? o.delta !== null : (o.delta === null || _bi(o.delta) !== ed)) || (z && o.transition !== "unchanged")) ce.push(l + ": nid");
 };
-const _cvcv = (o, l, se, ce, z) => { if (!_o(o) || !_k(o, _R_DIFF_VCKEYS) || !_tb(o.changed)) { se.push(l + ": vc"); return; } if (o.changed !== (o.before !== o.after) || (z && o.changed)) ce.push(l + ": vc"); };
+const _cvcv = (o, l, se, ce, z) => { if (!_o(o) || !_k(o, _R_DIFF_VCKEYS) || !_tb(o.changed) || (o.before !== null && !_ts(o.before) && !_tb(o.before)) || (o.after !== null && !_ts(o.after) && !_tb(o.after))) { se.push(l + ": vc"); return; } if (o.changed !== (o.before !== o.after) || (z && o.changed)) ce.push(l + ": vc"); };
 const _csd = (o, l, se, ce, z) => { if (!_o(o) || !_k(o, _R_DIFF_SDKEYS) || !_ar(o.added) || !_ar(o.removed)) { se.push(l + ": sd"); return; } if (z && (o.added.length || o.removed.length)) ce.push(l + ": sd"); };
 const _cidm = (m, ks, p, l, se, ce, fm, z) => { if (!_o(m) || !_k(m, new Set(ks))) { se.push(l + ": map"); return; } for (const k of ks) _cid(m[k], p + "/" + k, l + "." + k, se, ce, fm, z); };
 
@@ -900,7 +915,7 @@ function _rChkDiffSchema(sc, sd, ie, p, lbl, sErrs, cErrs, fm) {
   if (sc === REPORT_SCHEMA_STRICT_AUDIT) {
     if (!_k(sd, _rS("as_of_minute,compare_from_minute,scenario_changes,scenarios,status,total_dependency_issues,total_review_queue_count"))) { se("sa"); return; }
     nids(sd, "as_of_minute,compare_from_minute,total_review_queue_count", p); ids(sd, "total_dependency_issues", p); sds(sd, "scenario_changes");
-    if (!_ar(sd.scenarios)) se("sa.sc"); else if (z && sd.scenarios.some(x => _o(x) && (x.job_count_delta !== 0 || (_ar(x.job_transitions) && x.job_transitions.length)))) ce("sa.id");
+    if (!_ar(sd.scenarios)) se("sa.sc"); else if (z && sd.scenarios.some(x => _o(x) && (typeof x.job_count_delta !== "number" || x.job_count_delta !== 0 || (_ar(x.job_transitions) && x.job_transitions.length)))) ce("sa.id");
   } else if (sc === REPORT_SCHEMA_QUEUE_LIFECYCLE) {
     if (!_k(sd, _rS("document_summary_deltas,dwell_by_reason_deltas,horizon_minute,receipt_latency_sweep,scenario_changes,scenarios,status,steady_state_minute"))) { se("ql"); return; }
     ids(sd, "horizon_minute,steady_state_minute", p); sds(sd, "scenario_changes");
@@ -972,7 +987,8 @@ function _rValBundleDiff(a, lbl, fm) {
     if (!ok) bunsOk = false;
     else {
       if (bm.artifact_count !== bm.schemas.length) ce("b." + side);
-      if (bm.verified && (bm.unsafe_io || !bm.checks || !bm.lineage || _R_VCHK_KEYS.slice(0, 7).some(k => bm.checks[k] !== "pass") || bm.checks.generator_provenance === "fail" || (optOk && opt.replay && bm.checks.deterministic_replay !== "pass") || bm.lineage.single_source_artifact_count + bm.lineage.compare_artifact_count !== bm.artifact_count)) ce("b." + side + ".v");
+      const hasGenSc = bm.schemas.some(sc => sc !== REPORT_SCHEMA_REVIEW_DECISION && sc !== REPORT_SCHEMA_LOCAL_INSPECTOR_RECEIPT);
+      if (bm.verified && (bm.unsafe_io || !bm.checks || !bm.lineage || _R_VCHK_KEYS.slice(0, 7).some(k => bm.checks[k] !== "pass") || bm.checks.generator_provenance === "fail" || bm.checks.deterministic_replay === "fail" || bm.checks.explorer_html === "fail" || (optOk && opt.check_generator_sha256 && hasGenSc && bm.checks.generator_provenance !== "pass") || (optOk && opt.replay && bm.checks.deterministic_replay !== "pass") || bm.lineage.single_source_artifact_count + bm.lineage.compare_artifact_count !== bm.artifact_count)) ce("b." + side + ".v");
     }
   }
   const sum = a.summary, sCK = "added_schema_count,changed_schema_count,compared_schema_count,generator_drift_count,identical_schema_count,improvement_count,regression_count,removed_schema_count".split(",");
@@ -1172,7 +1188,11 @@ function verifyReportBundle(items, options) {
     if (pSha === null) pSha = s.sha; else if (s.sha !== pSha) { linF += 1; badLin.add(s.idx); errs.push(s.lbl + ": SHA mismatch"); }
     if (s.bytes !== null) { if (pBytes === null) pBytes = s.bytes; else if (_bi(s.bytes) !== _bi(pBytes)) { linF += 1; badLin.add(s.idx); errs.push(s.lbl + ": bytes mismatch"); } }
   }
-  for (const ex of exportsList) {
+  const isGoodMf = mf => _o(mf) && _ts(mf.name) && _ts(mf.sha256) && _ts(mf.schema) && _ho(mf, "bytes") && (typeof mf.bytes === "number" || typeof mf.bytes === "bigint");
+  if (exportsList.length > 1) {
+    linF += 1; for (const ex of exportsList) badLin.add(ex.idx);
+    errs.push("lineage: duplicate bundle-export/1 receipts (" + exportsList.length + ")");
+  } else for (const ex of exportsList) {
     if (pSha === null) pSha = ex.sha; else if (ex.sha !== pSha) { linF += 1; badLin.add(ex.idx); errs.push(ex.lbl + ": primary SHA mismatch"); }
     if (pBytes === null) pBytes = ex.bytes; else if (_bi(ex.bytes) !== _bi(pBytes)) { linF += 1; badLin.add(ex.idx); errs.push(ex.lbl + ": primary bytes mismatch"); }
     if (ex.bSha !== null && optBSha !== null && (ex.bSha !== optBSha || (optBBytes !== null && _bi(ex.bBytes) !== _bi(optBBytes)))) { linF += 1; badLin.add(ex.idx); errs.push(ex.lbl + ": baseline mismatch"); }
@@ -1183,9 +1203,11 @@ function verifyReportBundle(items, options) {
       for (const ar of analyticalRecs) { if (byN.has(ar.name)) { linF += 1; badLin.add(ex.idx); badLin.add(ar.index); errs.push(ex.lbl + ": dup " + ar.name); } else byN.set(ar.name, ar); }
       const manR = new Set();
       for (const mf of mFiles) {
-        if (!_o(mf) || mf.role !== "report") continue;
+        if (!_o(mf)) { linF += 1; badLin.add(ex.idx); for (const ar of analyticalRecs) badLin.add(ar.index); errs.push(ex.lbl + ": malformed manifest entry"); continue; }
+        if (mf.role !== "report") continue;
+        if (!isGoodMf(mf)) { linF += 1; badLin.add(ex.idx); for (const ar of analyticalRecs) badLin.add(ar.index); errs.push(ex.lbl + ": malformed manifest report entry"); continue; }
         manR.add(mf.name); const ar = byN.get(mf.name);
-        if (!ar || ar.bytes !== mf.bytes || ar.sha256 !== mf.sha256 || ar.schema !== mf.schema) { linF += 1; badLin.add(ex.idx); if (ar) badLin.add(ar.index); matches[mf.name] = "mismatch"; errs.push(ex.lbl + ": manifest mismatch " + mf.name); }
+        if (!ar || _bi(ar.bytes) !== _bi(mf.bytes) || ar.sha256 !== mf.sha256 || ar.schema !== mf.schema) { linF += 1; badLin.add(ex.idx); if (ar) badLin.add(ar.index); matches[mf.name] = "mismatch"; errs.push(ex.lbl + ": manifest mismatch " + mf.name); }
         else matches[mf.name] = "exact";
       }
       for (const ar of analyticalRecs) if (!manR.has(ar.name)) { linF += 1; badLin.add(ex.idx); badLin.add(ar.index); errs.push(ex.lbl + ": unmanifested " + ar.name); }
@@ -1195,13 +1217,26 @@ function verifyReportBundle(items, options) {
         const hByN = new Map(), manH = new Set();
         for (const hf of optHFiles) { if (!hf.name || hByN.has(hf.name)) { linF += 1; badLin.add(ex.idx); errs.push(ex.lbl + ": dup handoff"); } else hByN.set(hf.name, hf); }
         for (const mf of mFiles) {
-          if (!_o(mf) || mf.role === "report") continue;
+          if (!_o(mf)) { linF += 1; badLin.add(ex.idx); errs.push(ex.lbl + ": malformed manifest entry"); continue; }
+          if (mf.role === "report") continue;
+          if (!isGoodMf(mf)) { linF += 1; badLin.add(ex.idx); errs.push(ex.lbl + ": malformed manifest handoff entry"); continue; }
           manH.add(mf.name); const hf = hByN.get(mf.name);
-          if (!hf || hf.bytes !== mf.bytes || hf.sha256 !== mf.sha256) { linF += 1; badLin.add(ex.idx); matches[mf.name] = "mismatch"; errs.push(ex.lbl + ": handoff mismatch " + mf.name); }
+          if (!hf || _bi(hf.bytes) !== _bi(mf.bytes) || hf.sha256 !== mf.sha256) { linF += 1; badLin.add(ex.idx); matches[mf.name] = "mismatch"; errs.push(ex.lbl + ": handoff mismatch " + mf.name); }
           else matches[mf.name] = "exact";
         }
         for (const hf of optHFiles) if (!hf.name || !manH.has(hf.name)) { linF += 1; badLin.add(ex.idx); errs.push(ex.lbl + ": extra handoff"); }
-      } else for (const hf of optHFiles) if (!((hf.sha256 === ex.sha && hf.bytes === ex.bytes) || (ex.bSha !== null && hf.sha256 === ex.bSha && hf.bytes === ex.bBytes))) { linF += 1; badLin.add(ex.idx); errs.push(ex.lbl + ": source handoff mismatch"); }
+      } else {
+        const seenLo = new Set(); let seenP = false, seenB = false;
+        const distinctB = ex.bSha !== null && (ex.bSha !== ex.sha || _bi(ex.bBytes) !== _bi(ex.bytes));
+        for (const hf of optHFiles) {
+          if (hf.name) { const lo = hf.name.toLowerCase(); if (seenLo.has(lo)) { linF += 1; badLin.add(ex.idx); errs.push(ex.lbl + ": dup source handoff name"); continue; } seenLo.add(lo); }
+          const okH = hf.sha256 === ex.sha && _bi(hf.bytes) === _bi(ex.bytes);
+          const okB = distinctB && hf.sha256 === ex.bSha && _bi(hf.bytes) === _bi(ex.bBytes);
+          if (okH) { if (seenP) { linF += 1; badLin.add(ex.idx); errs.push(ex.lbl + ": dup primary handoff binding"); } else seenP = true; }
+          else if (okB) { if (seenB) { linF += 1; badLin.add(ex.idx); errs.push(ex.lbl + ": dup baseline handoff binding"); } else seenB = true; }
+          else { linF += 1; badLin.add(ex.idx); errs.push(ex.lbl + ": source handoff mismatch"); }
+        }
+      }
     }
     if (ex.rec.summary) ex.rec.summary.codrop_matches = matches;
   }
@@ -1219,44 +1254,53 @@ function verifyReportBundle(items, options) {
   }
 
   let diffMatchedSide = null;
-  if (diffsList.length) {
+  if (diffsList.length > 1) {
+    linF += 1; for (const df of diffsList) badLin.add(df.idx);
+    errs.push("lineage: duplicate bundle-diff/1 reports (" + diffsList.length + ")");
+  } else if (diffsList.length === 1) {
     const diffHFiles = optHFiles.length ? optHFiles : (optHSha !== null ? [{ name: null, bytes: optHBytes, sha256: optHSha }] : []);
-    for (const df of diffsList) {
-      const poss = { before: true, after: true }; let checked = false;
-      for (const ar of analyticalRecs) {
-        checked = true; const ie = df.inv[ar.schema];
-        const mB = Boolean(ie && ie.before_sha256 === ar.sha256 && ie.before_bytes === ar.bytes && ie.before_name === ar.name);
-        const mA = Boolean(ie && ie.after_sha256 === ar.sha256 && ie.after_bytes === ar.bytes && ie.after_name === ar.name);
-        if (!mB) poss.before = false; if (!mA) poss.after = false;
-        if (!mB && !mA) { badLin.add(ar.index); errs.push(df.lbl + ": unmatched " + ar.name); }
-      }
-      for (const ex of exportsList) {
-        checked = true; const ep = ex.rec.parsed, byS = new Map();
-        if (_o(ep.bundle) && _ar(ep.bundle.files)) for (const mf of ep.bundle.files) if (_o(mf) && mf.role === "report") byS.set(mf.schema, mf);
-        for (const sd of ["before", "after"]) {
-          let ok = df.hld.primary[sd + "_sha256"] === ex.sha && df.hld.primary[sd + "_bytes"] === ex.bytes && (ex.bSha !== null ? (df.hld.baseline[sd + "_sha256"] === ex.bSha && df.hld.baseline[sd + "_bytes"] === ex.bBytes && df.hld.candidate[sd + "_sha256"] === ex.sha && df.hld.candidate[sd + "_bytes"] === ex.bytes) : (df.hld.baseline[sd + "_sha256"] === null && df.hld.candidate[sd + "_sha256"] === null));
-          for (const sc of REPORT_ANALYTICAL_SCHEMAS) {
-            const ie = df.inv[sc], mf = byS.get(sc);
-            if (ie[sd + "_sha256"] === null) { if (mf) ok = false; } else if (!mf || mf.sha256 !== ie[sd + "_sha256"] || mf.bytes !== ie[sd + "_bytes"] || mf.name !== ie[sd + "_name"]) ok = false;
-          }
-          if (!ok) poss[sd] = false;
-        }
-      }
-      for (const hf of diffHFiles) {
-        checked = true; let mB = false, mA = false;
-        for (const rk of _R_DIFF_HROLES) {
-          const he = df.hld[rk];
-          if (he.before_sha256 === hf.sha256 && (he.before_bytes === null || hf.bytes === null || _bi(he.before_bytes) === _bi(hf.bytes))) mB = true;
-          if (he.after_sha256 === hf.sha256 && (he.after_bytes === null || hf.bytes === null || _bi(he.after_bytes) === _bi(hf.bytes))) mA = true;
-        }
-        if (!mB) poss.before = false; if (!mA) poss.after = false;
-        if (!mB && !mA) errs.push(df.lbl + ": unmatched handoffs");
-      }
-      if (checked) {
-        if (!poss.before && !poss.after) { linF += 1; badLin.add(df.idx); for (const ar of analyticalRecs) badLin.add(ar.index); for (const ex of exportsList) badLin.add(ex.idx); errs.push(df.lbl + ": side intersection failed"); }
-        else { const side = (poss.before && poss.after) ? "both" : (poss.before ? "before" : "after"); if (df.rec.summary) df.rec.summary.diff_matched_side = side; diffMatchedSide = side; if (pSha === null) { const pk = side === "after" ? "after" : "before"; pSha = df.hld.primary[pk + "_sha256"]; pBytes = df.hld.primary[pk + "_bytes"]; } }
-      } else if (pSha === null && df.hld.primary.before_sha256 !== null && df.hld.primary.before_sha256 === df.hld.primary.after_sha256) { pSha = df.hld.primary.before_sha256; pBytes = df.hld.primary.before_bytes; }
+    const df = diffsList[0];
+    const poss = { before: true, after: true }; let checked = false;
+    for (const ar of analyticalRecs) {
+      checked = true; const ie = df.inv[ar.schema];
+      const mB = Boolean(ie && ie.before_sha256 === ar.sha256 && ie.before_bytes === ar.bytes && ie.before_name === ar.name);
+      const mA = Boolean(ie && ie.after_sha256 === ar.sha256 && ie.after_bytes === ar.bytes && ie.after_name === ar.name);
+      if (!mB) poss.before = false; if (!mA) poss.after = false;
+      if (!mB && !mA) { badLin.add(ar.index); errs.push(df.lbl + ": unmatched " + ar.name); }
     }
+    for (const ex of exportsList) {
+      checked = true; const ep = ex.rec.parsed, byS = new Map();
+      let badMf = !(_o(ep.bundle) && _ar(ep.bundle.files));
+      if (!badMf) for (const mf of ep.bundle.files) {
+        if (!_o(mf)) { badMf = true; continue; }
+        if (mf.role !== "report") continue;
+        if (!isGoodMf(mf) || byS.has(mf.schema)) { badMf = true; continue; }
+        byS.set(mf.schema, mf);
+      }
+      if (badMf) { poss.before = false; poss.after = false; badLin.add(ex.idx); errs.push(df.lbl + ": malformed co-dropped export manifest"); continue; }
+      for (const sd of ["before", "after"]) {
+        let ok = df.hld.primary[sd + "_sha256"] === ex.sha && df.hld.primary[sd + "_bytes"] === ex.bytes && (ex.bSha !== null ? (df.hld.baseline[sd + "_sha256"] === ex.bSha && df.hld.baseline[sd + "_bytes"] === ex.bBytes && df.hld.candidate[sd + "_sha256"] === ex.sha && df.hld.candidate[sd + "_bytes"] === ex.bytes) : (df.hld.baseline[sd + "_sha256"] === null && df.hld.candidate[sd + "_sha256"] === null));
+        for (const sc of REPORT_ANALYTICAL_SCHEMAS) {
+          const ie = df.inv[sc], mf = byS.get(sc);
+          if (ie[sd + "_sha256"] === null) { if (mf) ok = false; } else if (!mf || mf.sha256 !== ie[sd + "_sha256"] || _bi(mf.bytes) !== _bi(ie[sd + "_bytes"]) || mf.name !== ie[sd + "_name"]) ok = false;
+        }
+        if (!ok) poss[sd] = false;
+      }
+    }
+    for (const hf of diffHFiles) {
+      checked = true; let mB = false, mA = false;
+      for (const rk of _R_DIFF_HROLES) {
+        const he = df.hld[rk];
+        if (he.before_sha256 === hf.sha256 && (he.before_bytes === null || hf.bytes === null || _bi(he.before_bytes) === _bi(hf.bytes))) mB = true;
+        if (he.after_sha256 === hf.sha256 && (he.after_bytes === null || hf.bytes === null || _bi(he.after_bytes) === _bi(hf.bytes))) mA = true;
+      }
+      if (!mB) poss.before = false; if (!mA) poss.after = false;
+      if (!mB && !mA) errs.push(df.lbl + ": unmatched handoffs");
+    }
+    if (checked) {
+      if (!poss.before && !poss.after) { linF += 1; badLin.add(df.idx); for (const ar of analyticalRecs) badLin.add(ar.index); for (const ex of exportsList) badLin.add(ex.idx); errs.push(df.lbl + ": side intersection failed"); }
+      else { const side = (poss.before && poss.after) ? "both" : (poss.before ? "before" : "after"); if (df.rec.summary) df.rec.summary.diff_matched_side = side; diffMatchedSide = side; if (pSha === null) { const pk = side === "after" ? "after" : "before"; pSha = df.hld.primary[pk + "_sha256"]; pBytes = df.hld.primary[pk + "_bytes"]; } }
+    } else if (pSha === null && df.hld.primary.before_sha256 !== null && df.hld.primary.before_sha256 === df.hld.primary.after_sha256) { pSha = df.hld.primary.before_sha256; pBytes = df.hld.primary.before_bytes; }
   }
   for (const pa of parsedArts) pa.rec.valid = pa.baseOk && !badLin.has(pa.idx);
   const allOk = parsedArts.length === items.length && !sawUnsafeFile && !sawJsonErr, hasLin = singles.length > 0 || compares.length > 0 || exportsList.length > 0 || diffsList.length > 0;
@@ -1810,7 +1854,7 @@ REPORT_INSPECTOR_UI_JS: str = r"""// Section 10: Offline Local Handoff & Multi-K
             const sd = d.schemas[sc], st = safeText(sd.status);
             let det = st;
             if (st === "identical" || st === "changed") {
-              if (sc === REPORT_SCHEMA_STRICT_AUDIT) det = "dep=" + (_rObj(sd.total_dependency_issues) ? fmtSign(sd.total_dependency_issues.delta) : "\u2014") + ", rq=" + (_rObj(sd.total_review_queue_count) ? safeText(sd.total_review_queue_count.delta) : "\u2014");
+              if (sc === REPORT_SCHEMA_STRICT_AUDIT) det = "dep=" + (_rObj(sd.total_dependency_issues) ? fmtSign(sd.total_dependency_issues.delta) : "\u2014") + ", rq=" + (_rObj(sd.total_review_queue_count) ? fmtSign(sd.total_review_queue_count.delta) : "\u2014");
               else if (sc === REPORT_SCHEMA_QUEUE_LIFECYCLE && _rObj(sd.document_summary_deltas)) { const x = sd.document_summary_deltas; det = "job-min=" + (_rObj(x.total_queue_job_minutes) ? fmtSign(x.total_queue_job_minutes.delta) : "\u2014") + ", peak=" + (_rObj(x.max_scenario_peak_queue_depth) ? fmtSign(x.max_scenario_peak_queue_depth.delta) : "\u2014") + ", persist=" + (_rObj(x.persistent_queued_job_count_at_horizon) ? fmtSign(x.persistent_queued_job_count_at_horizon.delta) : "\u2014"); }
               else if (sc === REPORT_SCHEMA_REVIEW_DECISION) det = "decision=" + (_rObj(sd.decision) ? (sd.decision.changed ? safeText(sd.decision.before) + "\u2192" + safeText(sd.decision.after) : "same") : "\u2014");
               else if (sc === REPORT_SCHEMA_REVIEW_TRIAGE && _rObj(sd.outcome_count_deltas) && _rObj(sd.summary_deltas)) det = "untriaged=" + (_rObj(sd.outcome_count_deltas.untriaged_persistent_count) ? fmtSign(sd.outcome_count_deltas.untriaged_persistent_count.delta) : "\u2014") + ", churn=" + (_rObj(sd.outcome_count_deltas.triaged_transient_churn_count) ? fmtSign(sd.outcome_count_deltas.triaged_transient_churn_count.delta) : "\u2014") + ", triage-min=" + (_rObj(sd.summary_deltas.total_triage_minutes) ? fmtSign(sd.summary_deltas.total_triage_minutes.delta) : "\u2014");
@@ -1902,14 +1946,19 @@ REPORT_INSPECTOR_UI_JS: str = r"""// Section 10: Offline Local Handoff & Multi-K
     if (hasDiffArt) {
       replayHint.appendChild(el("code", null, "python3 -B artifact_bundle_diff.py diff --before-dir <before-dir> --after-dir <after-dir> --replay --check-generator-sha256"));
     } else {
-      const expArt = bundleRes.artifacts.find(function (a) { return a.schema === REPORT_SCHEMA_BUNDLE_EXPORT && _rObj(a.parsed) && _rObj(a.parsed.bundle) && Array.isArray(a.parsed.bundle.files); });
-      const rArgs = expArt ? expArt.parsed.bundle.files.filter(function (f) { return _rObj(f) && f.role === "report"; }).map(function (f) { return f.name; }).join(" ") : (bundleRes.artifacts.map(function (a) { return a.name; }).join(" ") || "report.json");
+      const expArt = bundleRes.artifacts.find(function (a) { return a.valid === true && a.schema === REPORT_SCHEMA_BUNDLE_EXPORT && _rObj(a.parsed) && _rObj(a.parsed.bundle) && Array.isArray(a.parsed.bundle.files); });
+      const expNames = expArt ? expArt.parsed.bundle.files.filter(function (f) { return _rObj(f) && f.role === "report" && typeof f.name === "string"; }).map(function (f) { return _rSafeDisplayName(f.name); }) : [];
+      const rArgs = expNames.length ? expNames.join(" ") : (bundleRes.artifacts.map(function (a) { return _rSafeDisplayName(a.name); }).join(" ") || "report.json");
       const cliParts = ["python3 -B artifact_bundle_verify.py verify", rArgs];
       if (expArt && _rObj(expArt.parsed.inputs) && _rObj(expArt.parsed.inputs.handoffs)) {
-        cliParts.push("--handoffs " + safeText(expArt.parsed.inputs.handoffs.copied_as || expArt.parsed.inputs.handoffs.name));
+        const hIn = expArt.parsed.inputs.handoffs;
+        const hCli = typeof hIn.copied_as === "string" ? _rSafeDisplayName(hIn.copied_as) : (typeof hIn.name === "string" ? _rSafeDisplayName(hIn.name) : "handoffs.json");
+        cliParts.push("--handoffs " + hCli);
         if (_rObj(expArt.parsed.inputs.baseline)) {
-          cliParts.push("--baseline " + safeText(expArt.parsed.inputs.baseline.copied_as || expArt.parsed.inputs.baseline.name));
-          cliParts.push("--candidate " + safeText(expArt.parsed.inputs.handoffs.copied_as || expArt.parsed.inputs.handoffs.name));
+          const bIn = expArt.parsed.inputs.baseline;
+          const bCli = typeof bIn.copied_as === "string" ? _rSafeDisplayName(bIn.copied_as) : (typeof bIn.name === "string" ? _rSafeDisplayName(bIn.name) : "baseline.json");
+          cliParts.push("--baseline " + bCli);
+          cliParts.push("--candidate " + hCli);
         }
         cliParts.push("--replay --check-generator-sha256");
       } else {
@@ -2615,7 +2664,7 @@ _UNSAFE_JSON_KINDS = frozenset(
     }
 )
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
-_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
 _SHIFT_LBL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$")
 
 
@@ -2872,7 +2921,11 @@ def _py_chk_gen(art: dict[str, Any], exp_script: str, lbl: str, errs: list[str])
 
 
 def _py_val_analytical_light(sc: str, art: dict[str, Any], lbl: str) -> dict[str, Any]:
-    """Validate analytical schemas (7 schemas) for co-drop parity without circular imports."""
+    """Deliberately shallow analytical validator (headers, fail-closed flags, core fields,
+    and lineage extraction) used by :func:`verify_v7_bundle_bytes` during export/diff co-drop
+    parity without circularly importing ``artifact_bundle_verify.py``. Full 7-schema
+    analytical parity is verified directly against unmodified
+    ``artifact_bundle_verify.verify_bundle(..., replay=False)`` in ``test_explorer.py``."""
     s_errs: list[str] = []
     c_errs: list[str] = []
     lin: dict[str, Any] | None = None
@@ -3399,7 +3452,13 @@ def _py_chk_nid(o: Any, lbl: str, s_errs: list[str], c_errs: list[str], z: bool)
 
 
 def _py_chk_vc(o: Any, lbl: str, s_errs: list[str], c_errs: list[str], z: bool) -> None:
-    if not isinstance(o, dict) or set(o.keys()) != {"after", "before", "changed"} or type(o["changed"]) is not bool:
+    if (
+        not isinstance(o, dict)
+        or set(o.keys()) != {"after", "before", "changed"}
+        or type(o["changed"]) is not bool
+        or (o["before"] is not None and type(o["before"]) not in (str, bool))
+        or (o["after"] is not None and type(o["after"]) not in (str, bool))
+    ):
         s_errs.append(f"{lbl}: invalid value_change")
         return
     exp = (type(o["before"]) is not type(o["after"])) or (o["before"] != o["after"])
@@ -3449,7 +3508,7 @@ def _py_chk_diff_schema(
         _py_chk_sd(sd["scenario_changes"], f"{lbl}/sa.sc", s_errs, c_errs, z)
         if not isinstance(sd["scenarios"], list):
             s_errs.append(f"{lbl}: strict-audit diff.scenarios invalid")
-        elif z and any(isinstance(x, dict) and (x.get("job_count_delta") != 0 or (isinstance(x.get("job_transitions"), list) and len(x["job_transitions"]) > 0)) for x in sd["scenarios"]):
+        elif z and any(isinstance(x, dict) and (type(x.get("job_count_delta")) is not int or x.get("job_count_delta") != 0 or (isinstance(x.get("job_transitions"), list) and len(x["job_transitions"]) > 0)) for x in sd["scenarios"]):
             c_errs.append(f"{lbl}: strict-audit scenarios changed on identical")
     elif sc == SCHEMA_QUEUE_LIFECYCLE:
         if set(sd.keys()) != {"document_summary_deltas", "dwell_by_reason_deltas", "horizon_minute", "receipt_latency_sweep", "scenario_changes", "scenarios", "status", "steady_state_minute"}:
@@ -3683,6 +3742,13 @@ def _py_val_bundle_diff(art: dict[str, Any], lbl: str) -> dict[str, Any]:
                                 c_errs.append(f"{lbl}: bundles.{side}.checks.{k} must be pass")
                         if bm["checks"]["generator_provenance"] == "fail":
                             c_errs.append(f"{lbl}: bundles.{side}.checks.generator_provenance failed")
+                        if bm["checks"]["deterministic_replay"] == "fail":
+                            c_errs.append(f"{lbl}: bundles.{side}.checks.deterministic_replay failed")
+                        if bm["checks"]["explorer_html"] == "fail":
+                            c_errs.append(f"{lbl}: bundles.{side}.checks.explorer_html failed")
+                        has_gen_sc = any(sc not in (SCHEMA_REVIEW_DECISION, SCHEMA_LOCAL_INSPECTOR_RECEIPT) for sc in sc_list)
+                        if opt_ok and opt["check_generator_sha256"] and has_gen_sc and bm["checks"]["generator_provenance"] != "pass":
+                            c_errs.append(f"{lbl}: bundles.{side}.checks.generator_provenance must be pass")
                         if opt_ok and opt["replay"] and bm["checks"]["deterministic_replay"] != "pass":
                             c_errs.append(f"{lbl}: bundles.{side} replay check not pass")
                         if bm["lineage"]["single_source_artifact_count"] + bm["lineage"]["compare_artifact_count"] != bm["artifact_count"]:
@@ -3971,7 +4037,15 @@ def verify_v7_bundle_bytes(
     baseline_failed: bool = False,
     candidate_failed: bool = False,
 ) -> dict[str, Any]:
-    """Pure-stdlib Python v7 reference oracle matching browser ``verifyReportBundle()``."""
+    """Pure-stdlib Python v7 reference oracle matching browser ``verifyReportBundle()``.
+
+    Fully validates ``synthetic-aerial-artifact-bundle-export/1``,
+    ``synthetic-aerial-artifact-bundle-diff/1``, and cross-file co-drop lineage/manifest
+    rules without circularly importing ``artifact_bundle_verify.py``. Analytical schemas
+    (the 7 v6 report schemas) are validated shallowly here for co-drop lineage parity;
+    full 7-schema analytical parity is tested directly against unmodified
+    ``artifact_bundle_verify.verify_bundle(..., replay=False)`` in ``test_explorer.py``.
+    """
     checks: dict[str, str] = {
         "strict_json": "not_evaluated",
         "schema_and_fail_closed": "not_evaluated",
@@ -4150,101 +4224,166 @@ def verify_v7_bundle_bytes(
                 bad_lin.add(s["idx"])
                 errs.append(f"{s['lbl']}: source bytes mismatches primary")
 
-    for ex in exports_list:
-        if p_sha is None:
-            p_sha = ex["sha"]
-        elif ex["sha"] != p_sha:
-            lin_f += 1
+    def _is_good_mf(mf: Any) -> bool:
+        return (
+            isinstance(mf, dict)
+            and isinstance(mf.get("name"), str)
+            and isinstance(mf.get("sha256"), str)
+            and isinstance(mf.get("schema"), str)
+            and type(mf.get("bytes")) is int
+        )
+
+    if len(exports_list) > 1:
+        lin_f += 1
+        for ex in exports_list:
             bad_lin.add(ex["idx"])
-            errs.append(f"{ex['lbl']}: export inputs.handoffs SHA-256 mismatches primary")
-        if p_bytes is None:
-            p_bytes = ex["bytes"]
-        elif ex["bytes"] != p_bytes:
-            lin_f += 1
-            bad_lin.add(ex["idx"])
-            errs.append(f"{ex['lbl']}: export inputs.handoffs bytes mismatches primary")
-        if ex["b_sha"] is not None and opt_b_sha is not None:
-            if ex["b_sha"] != opt_b_sha or (opt_b_bytes is not None and ex["b_bytes"] != opt_b_bytes):
+        errs.append(f"lineage: duplicate bundle-export/1 receipts ({len(exports_list)})")
+    else:
+        for ex in exports_list:
+            if p_sha is None:
+                p_sha = ex["sha"]
+            elif ex["sha"] != p_sha:
                 lin_f += 1
                 bad_lin.add(ex["idx"])
-                errs.append(f"{ex['lbl']}: export inputs.baseline mismatches loaded baseline")
-        ep = ex["rec"]["parsed"]
-        bun = ep.get("bundle") if isinstance(ep, dict) else None
-        m_files = bun["files"] if isinstance(bun, dict) and isinstance(bun.get("files"), list) else []
-        matches: dict[str, str] = {mf["name"]: "not_codropped" for mf in m_files if isinstance(mf, dict) and isinstance(mf.get("name"), str)}
-        if analytical_recs and isinstance(bun, dict) and isinstance(bun.get("files"), list):
-            by_name: dict[str, dict[str, Any]] = {}
-            for ar in analytical_recs:
-                if ar["name"] in by_name:
+                errs.append(f"{ex['lbl']}: export inputs.handoffs SHA-256 mismatches primary")
+            if p_bytes is None:
+                p_bytes = ex["bytes"]
+            elif ex["bytes"] != p_bytes:
+                lin_f += 1
+                bad_lin.add(ex["idx"])
+                errs.append(f"{ex['lbl']}: export inputs.handoffs bytes mismatches primary")
+            if ex["b_sha"] is not None and opt_b_sha is not None:
+                if ex["b_sha"] != opt_b_sha or (opt_b_bytes is not None and ex["b_bytes"] != opt_b_bytes):
                     lin_f += 1
                     bad_lin.add(ex["idx"])
-                    bad_lin.add(ar["index"])
-                    errs.append(f"{ex['lbl']}: duplicate co-dropped report filename {ar['name']!r}")
-                else:
-                    by_name[ar["name"]] = ar
-            man_rep_names: set[str] = set()
-            for mf in m_files:
-                if not isinstance(mf, dict) or mf.get("role") != "report":
-                    continue
-                man_rep_names.add(mf["name"])
-                ar = by_name.get(mf["name"])
-                if ar is None:
-                    lin_f += 1
-                    bad_lin.add(ex["idx"])
-                    matches[mf["name"]] = "mismatch"
-                    errs.append(f"{ex['lbl']}: manifested report {mf['name']!r} missing from co-drop")
-                elif ar["bytes"] != mf["bytes"] or ar["sha256"] != mf["sha256"] or ar["schema"] != mf["schema"]:
-                    lin_f += 1
-                    bad_lin.add(ex["idx"])
-                    bad_lin.add(ar["index"])
-                    matches[mf["name"]] = "mismatch"
-                    errs.append(f"{ex['lbl']}: co-dropped report {mf['name']!r} mismatches manifest")
-                else:
-                    matches[mf["name"]] = "exact"
-            for ar in analytical_recs:
-                if ar["name"] not in man_rep_names:
-                    lin_f += 1
-                    bad_lin.add(ex["idx"])
-                    bad_lin.add(ar["index"])
-                    errs.append(f"{ex['lbl']}: unmanifested co-dropped report {ar['name']!r}")
-        if opt_h_files and isinstance(bun, dict) and type(bun.get("include_handoffs")) is bool:
-            if bun["include_handoffs"]:
-                h_by_name: dict[str, dict[str, Any]] = {}
-                for hf in opt_h_files:
-                    if not hf["name"] or hf["name"] in h_by_name:
+                    errs.append(f"{ex['lbl']}: export inputs.baseline mismatches loaded baseline")
+            ep = ex["rec"]["parsed"]
+            bun = ep.get("bundle") if isinstance(ep, dict) else None
+            m_files = bun["files"] if isinstance(bun, dict) and isinstance(bun.get("files"), list) else []
+            matches: dict[str, str] = {mf["name"]: "not_codropped" for mf in m_files if isinstance(mf, dict) and isinstance(mf.get("name"), str)}
+            if analytical_recs and m_files:
+                by_name: dict[str, dict[str, Any]] = {}
+                for ar in analytical_recs:
+                    if ar["name"] in by_name:
                         lin_f += 1
                         bad_lin.add(ex["idx"])
-                        errs.append(f"{ex['lbl']}: duplicate/unnamed co-dropped handoff file")
+                        bad_lin.add(ar["index"])
+                        errs.append(f"{ex['lbl']}: duplicate co-dropped report filename {ar['name']!r}")
                     else:
-                        h_by_name[hf["name"]] = hf
-                man_h_names: set[str] = set()
+                        by_name[ar["name"]] = ar
+                man_rep_names: set[str] = set()
                 for mf in m_files:
-                    if not isinstance(mf, dict) or mf.get("role") == "report":
+                    if not isinstance(mf, dict):
+                        lin_f += 1
+                        bad_lin.add(ex["idx"])
+                        for ar in analytical_recs:
+                            bad_lin.add(ar["index"])
+                        errs.append(f"{ex['lbl']}: malformed manifest entry")
                         continue
-                    man_h_names.add(mf["name"])
-                    hf = h_by_name.get(mf["name"])
-                    if hf is None or hf["bytes"] != mf["bytes"] or hf["sha256"] != mf["sha256"]:
+                    if mf.get("role") != "report":
+                        continue
+                    if not _is_good_mf(mf):
+                        lin_f += 1
+                        bad_lin.add(ex["idx"])
+                        for ar in analytical_recs:
+                            bad_lin.add(ar["index"])
+                        errs.append(f"{ex['lbl']}: malformed manifest report entry")
+                        continue
+                    man_rep_names.add(mf["name"])
+                    ar = by_name.get(mf["name"])
+                    if ar is None:
                         lin_f += 1
                         bad_lin.add(ex["idx"])
                         matches[mf["name"]] = "mismatch"
-                        errs.append(f"{ex['lbl']}: manifested handoff copy {mf['name']!r} missing or mismatched")
+                        errs.append(f"{ex['lbl']}: manifested report {mf['name']!r} missing from co-drop")
+                    elif ar["bytes"] != mf["bytes"] or ar["sha256"] != mf["sha256"] or ar["schema"] != mf["schema"]:
+                        lin_f += 1
+                        bad_lin.add(ex["idx"])
+                        bad_lin.add(ar["index"])
+                        matches[mf["name"]] = "mismatch"
+                        errs.append(f"{ex['lbl']}: co-dropped report {mf['name']!r} mismatches manifest")
                     else:
                         matches[mf["name"]] = "exact"
-                for hf in opt_h_files:
-                    if not hf["name"] or hf["name"] not in man_h_names:
+                for ar in analytical_recs:
+                    if ar["name"] not in man_rep_names:
                         lin_f += 1
                         bad_lin.add(ex["idx"])
-                        errs.append(f"{ex['lbl']}: unmanifested co-dropped handoff {hf['name']!r}")
-            else:
-                for hf in opt_h_files:
-                    ok_h = hf["sha256"] == ex["sha"] and hf["bytes"] == ex["bytes"]
-                    ok_b = ex["b_sha"] is not None and hf["sha256"] == ex["b_sha"] and hf["bytes"] == ex["b_bytes"]
-                    if not (ok_h or ok_b):
-                        lin_f += 1
-                        bad_lin.add(ex["idx"])
-                        errs.append(f"{ex['lbl']}: co-dropped source handoff does not match inputs")
-        if isinstance(ex["rec"]["summary"], dict):
-            ex["rec"]["summary"]["codrop_matches"] = matches
+                        bad_lin.add(ar["index"])
+                        errs.append(f"{ex['lbl']}: unmanifested co-dropped report {ar['name']!r}")
+            if opt_h_files and isinstance(bun, dict) and type(bun.get("include_handoffs")) is bool:
+                if bun["include_handoffs"]:
+                    h_by_name: dict[str, dict[str, Any]] = {}
+                    for hf in opt_h_files:
+                        if not hf["name"] or hf["name"] in h_by_name:
+                            lin_f += 1
+                            bad_lin.add(ex["idx"])
+                            errs.append(f"{ex['lbl']}: duplicate/unnamed co-dropped handoff file")
+                        else:
+                            h_by_name[hf["name"]] = hf
+                    man_h_names: set[str] = set()
+                    for mf in m_files:
+                        if not isinstance(mf, dict):
+                            lin_f += 1
+                            bad_lin.add(ex["idx"])
+                            errs.append(f"{ex['lbl']}: malformed manifest entry")
+                            continue
+                        if mf.get("role") == "report":
+                            continue
+                        if not _is_good_mf(mf):
+                            lin_f += 1
+                            bad_lin.add(ex["idx"])
+                            errs.append(f"{ex['lbl']}: malformed manifest handoff entry")
+                            continue
+                        man_h_names.add(mf["name"])
+                        hf = h_by_name.get(mf["name"])
+                        if hf is None or hf["bytes"] != mf["bytes"] or hf["sha256"] != mf["sha256"]:
+                            lin_f += 1
+                            bad_lin.add(ex["idx"])
+                            matches[mf["name"]] = "mismatch"
+                            errs.append(f"{ex['lbl']}: manifested handoff copy {mf['name']!r} missing or mismatched")
+                        else:
+                            matches[mf["name"]] = "exact"
+                    for hf in opt_h_files:
+                        if not hf["name"] or hf["name"] not in man_h_names:
+                            lin_f += 1
+                            bad_lin.add(ex["idx"])
+                            errs.append(f"{ex['lbl']}: unmanifested co-dropped handoff {hf['name']!r}")
+                else:
+                    seen_lo: set[str] = set()
+                    seen_p = False
+                    seen_b = False
+                    distinct_b = ex["b_sha"] is not None and (ex["b_sha"] != ex["sha"] or ex["b_bytes"] != ex["bytes"])
+                    for hf in opt_h_files:
+                        if hf["name"]:
+                            lo = hf["name"].lower()
+                            if lo in seen_lo:
+                                lin_f += 1
+                                bad_lin.add(ex["idx"])
+                                errs.append(f"{ex['lbl']}: duplicate source handoff filename")
+                                continue
+                            seen_lo.add(lo)
+                        ok_h = hf["sha256"] == ex["sha"] and hf["bytes"] == ex["bytes"]
+                        ok_b = distinct_b and hf["sha256"] == ex["b_sha"] and hf["bytes"] == ex["b_bytes"]
+                        if ok_h:
+                            if seen_p:
+                                lin_f += 1
+                                bad_lin.add(ex["idx"])
+                                errs.append(f"{ex['lbl']}: duplicate primary handoff binding")
+                            else:
+                                seen_p = True
+                        elif ok_b:
+                            if seen_b:
+                                lin_f += 1
+                                bad_lin.add(ex["idx"])
+                                errs.append(f"{ex['lbl']}: duplicate baseline handoff binding")
+                            else:
+                                seen_b = True
+                        else:
+                            lin_f += 1
+                            bad_lin.add(ex["idx"])
+                            errs.append(f"{ex['lbl']}: co-dropped source handoff does not match inputs")
+            if isinstance(ex["rec"]["summary"], dict):
+                ex["rec"]["summary"]["codrop_matches"] = matches
 
     links: list[dict[str, Any]] = []
     for c in compares:
@@ -4268,88 +4407,110 @@ def verify_v7_bundle_bytes(
         links.append({"label": c["lbl"], "baseline_sha256": c["b_sha"], "baseline_bytes": c["b_bytes"], "candidate_sha256": c["c_sha"], "candidate_bytes": c["c_bytes"], "linked_to_primary": linked})
 
     diff_matched_side: str | None = None
-    if diffs_list:
-        diff_h_files = opt_h_files if opt_h_files else ([{"name": None, "bytes": opt_h_bytes, "sha256": opt_h_sha}] if opt_h_sha is not None else [])
+    if len(diffs_list) > 1:
+        lin_f += 1
         for df in diffs_list:
-            poss = {"before": True, "after": True}
-            checked = False
-            for ar in analytical_recs:
-                checked = True
-                ie = df["inv"][ar["schema"]]
-                m_b = ie["before_sha256"] == ar["sha256"] and ie["before_bytes"] == ar["bytes"] and ie["before_name"] == ar["name"]
-                m_a = ie["after_sha256"] == ar["sha256"] and ie["after_bytes"] == ar["bytes"] and ie["after_name"] == ar["name"]
-                if not m_b:
-                    poss["before"] = False
-                if not m_a:
-                    poss["after"] = False
-                if not m_b and not m_a:
+            bad_lin.add(df["idx"])
+        errs.append(f"lineage: duplicate bundle-diff/1 reports ({len(diffs_list)})")
+    elif len(diffs_list) == 1:
+        diff_h_files = opt_h_files if opt_h_files else ([{"name": None, "bytes": opt_h_bytes, "sha256": opt_h_sha}] if opt_h_sha is not None else [])
+        df = diffs_list[0]
+        poss = {"before": True, "after": True}
+        checked = False
+        for ar in analytical_recs:
+            checked = True
+            ie = df["inv"][ar["schema"]]
+            m_b = ie["before_sha256"] == ar["sha256"] and ie["before_bytes"] == ar["bytes"] and ie["before_name"] == ar["name"]
+            m_a = ie["after_sha256"] == ar["sha256"] and ie["after_bytes"] == ar["bytes"] and ie["after_name"] == ar["name"]
+            if not m_b:
+                poss["before"] = False
+            if not m_a:
+                poss["after"] = False
+            if not m_b and not m_a:
+                bad_lin.add(ar["index"])
+                errs.append(f"{df['lbl']}: co-dropped {ar['name']!r} matches neither before nor after side")
+        for ex in exports_list:
+            checked = True
+            ep = ex["rec"]["parsed"]
+            by_s: dict[str, dict[str, Any]] = {}
+            bad_mf = not (isinstance(ep, dict) and isinstance(ep.get("bundle"), dict) and isinstance(ep["bundle"].get("files"), list))
+            if not bad_mf:
+                for mf in ep["bundle"]["files"]:
+                    if not isinstance(mf, dict):
+                        bad_mf = True
+                        continue
+                    if mf.get("role") != "report":
+                        continue
+                    if not _is_good_mf(mf) or mf["schema"] in by_s:
+                        bad_mf = True
+                        continue
+                    by_s[mf["schema"]] = mf
+            if bad_mf:
+                poss["before"] = False
+                poss["after"] = False
+                bad_lin.add(ex["idx"])
+                errs.append(f"{df['lbl']}: malformed co-dropped export manifest")
+                continue
+            for sd in ("before", "after"):
+                ok = True
+                for sc in ANALYTICAL_SCHEMAS:
+                    ie = df["inv"][sc]
+                    mf = by_s.get(sc)
+                    if ie[f"{sd}_sha256"] is None:
+                        if mf is not None:
+                            ok = False
+                    elif mf is None or mf["sha256"] != ie[f"{sd}_sha256"] or mf["bytes"] != ie[f"{sd}_bytes"] or mf["name"] != ie[f"{sd}_name"]:
+                        ok = False
+                if df["hld"]["primary"][f"{sd}_sha256"] != ex["sha"] or df["hld"]["primary"][f"{sd}_bytes"] != ex["bytes"]:
+                    ok = False
+                if ex["b_sha"] is not None:
+                    if (
+                        df["hld"]["baseline"][f"{sd}_sha256"] != ex["b_sha"]
+                        or df["hld"]["baseline"][f"{sd}_bytes"] != ex["b_bytes"]
+                        or df["hld"]["candidate"][f"{sd}_sha256"] != ex["sha"]
+                        or df["hld"]["candidate"][f"{sd}_bytes"] != ex["bytes"]
+                    ):
+                        ok = False
+                elif df["hld"]["baseline"][f"{sd}_sha256"] is not None or df["hld"]["candidate"][f"{sd}_sha256"] is not None:
+                    ok = False
+                if not ok:
+                    poss[sd] = False
+        for hf in diff_h_files:
+            checked = True
+            m_b = m_a = False
+            for rk in _DIFF_HROLES:
+                he = df["hld"][rk]
+                if he["before_sha256"] == hf["sha256"] and (he["before_bytes"] is None or hf["bytes"] is None or he["before_bytes"] == hf["bytes"]):
+                    m_b = True
+                if he["after_sha256"] == hf["sha256"] and (he["after_bytes"] is None or hf["bytes"] is None or he["after_bytes"] == hf["bytes"]):
+                    m_a = True
+            if not m_b:
+                poss["before"] = False
+            if not m_a:
+                poss["after"] = False
+            if not m_b and not m_a:
+                errs.append(f"{df['lbl']}: co-dropped handoffs matches neither before nor after lineage")
+        if checked:
+            if not poss["before"] and not poss["after"]:
+                lin_f += 1
+                bad_lin.add(df["idx"])
+                for ar in analytical_recs:
                     bad_lin.add(ar["index"])
-                    errs.append(f"{df['lbl']}: co-dropped {ar['name']!r} matches neither before nor after side")
-            for ex in exports_list:
-                checked = True
-                ep = ex["rec"]["parsed"]
-                m_files = [f for f in ep["bundle"]["files"] if isinstance(f, dict) and f.get("role") == "report"] if isinstance(ep, dict) and isinstance(ep.get("bundle"), dict) and isinstance(ep["bundle"].get("files"), list) else []
-                by_s = {mf["schema"]: mf for mf in m_files}
-                for sd in ("before", "after"):
-                    ok = True
-                    for sc in ANALYTICAL_SCHEMAS:
-                        ie = df["inv"][sc]
-                        mf = by_s.get(sc)
-                        if ie[f"{sd}_sha256"] is None:
-                            if mf is not None:
-                                ok = False
-                        elif mf is None or mf["sha256"] != ie[f"{sd}_sha256"] or mf["bytes"] != ie[f"{sd}_bytes"] or mf["name"] != ie[f"{sd}_name"]:
-                            ok = False
-                    if df["hld"]["primary"][f"{sd}_sha256"] != ex["sha"] or df["hld"]["primary"][f"{sd}_bytes"] != ex["bytes"]:
-                        ok = False
-                    if ex["b_sha"] is not None:
-                        if (
-                            df["hld"]["baseline"][f"{sd}_sha256"] != ex["b_sha"]
-                            or df["hld"]["baseline"][f"{sd}_bytes"] != ex["b_bytes"]
-                            or df["hld"]["candidate"][f"{sd}_sha256"] != ex["sha"]
-                            or df["hld"]["candidate"][f"{sd}_bytes"] != ex["bytes"]
-                        ):
-                            ok = False
-                    elif df["hld"]["baseline"][f"{sd}_sha256"] is not None or df["hld"]["candidate"][f"{sd}_sha256"] is not None:
-                        ok = False
-                    if not ok:
-                        poss[sd] = False
-            for hf in diff_h_files:
-                checked = True
-                m_b = m_a = False
-                for rk in _DIFF_HROLES:
-                    he = df["hld"][rk]
-                    if he["before_sha256"] == hf["sha256"] and (he["before_bytes"] is None or hf["bytes"] is None or he["before_bytes"] == hf["bytes"]):
-                        m_b = True
-                    if he["after_sha256"] == hf["sha256"] and (he["after_bytes"] is None or hf["bytes"] is None or he["after_bytes"] == hf["bytes"]):
-                        m_a = True
-                if not m_b:
-                    poss["before"] = False
-                if not m_a:
-                    poss["after"] = False
-                if not m_b and not m_a:
-                    errs.append(f"{df['lbl']}: co-dropped handoffs matches neither before nor after lineage")
-            if checked:
-                if not poss["before"] and not poss["after"]:
-                    lin_f += 1
-                    bad_lin.add(df["idx"])
-                    for ar in analytical_recs:
-                        bad_lin.add(ar["index"])
-                    for ex in exports_list:
-                        bad_lin.add(ex["idx"])
-                    errs.append(f"{df['lbl']}: co-dropped files fail before/after side intersection")
-                else:
-                    side = "both" if (poss["before"] and poss["after"]) else ("before" if poss["before"] else "after")
-                    if isinstance(df["rec"]["summary"], dict):
-                        df["rec"]["summary"]["diff_matched_side"] = side
-                    diff_matched_side = side
-                    if p_sha is None:
-                        pk = "after" if side == "after" else "before"
-                        p_sha = df["hld"]["primary"][f"{pk}_sha256"]
-                        p_bytes = df["hld"]["primary"][f"{pk}_bytes"]
-            elif p_sha is None and df["hld"]["primary"]["before_sha256"] is not None and df["hld"]["primary"]["before_sha256"] == df["hld"]["primary"]["after_sha256"]:
-                p_sha = df["hld"]["primary"]["before_sha256"]
-                p_bytes = df["hld"]["primary"]["before_bytes"]
+                for ex in exports_list:
+                    bad_lin.add(ex["idx"])
+                errs.append(f"{df['lbl']}: co-dropped files fail before/after side intersection")
+            else:
+                side = "both" if (poss["before"] and poss["after"]) else ("before" if poss["before"] else "after")
+                if isinstance(df["rec"]["summary"], dict):
+                    df["rec"]["summary"]["diff_matched_side"] = side
+                diff_matched_side = side
+                if p_sha is None:
+                    pk = "after" if side == "after" else "before"
+                    p_sha = df["hld"]["primary"][f"{pk}_sha256"]
+                    p_bytes = df["hld"]["primary"][f"{pk}_bytes"]
+        elif p_sha is None and df["hld"]["primary"]["before_sha256"] is not None and df["hld"]["primary"]["before_sha256"] == df["hld"]["primary"]["after_sha256"]:
+            p_sha = df["hld"]["primary"]["before_sha256"]
+            p_bytes = df["hld"]["primary"]["before_bytes"]
 
     for pa in parsed_arts:
         pa["rec"]["valid"] = pa["base_ok"] and (pa["idx"] not in bad_lin)
