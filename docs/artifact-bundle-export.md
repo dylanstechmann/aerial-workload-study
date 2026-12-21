@@ -46,7 +46,10 @@ before returning success:
 > Audit Explorer v6 Section 10 (`docs/index.html`) with `VALID` and 5-of-5
 > checks `PASS`, while unmodified `artifact_bundle_verify.py verify` takes the
 > `0*.json` analytical report files as positional arguments together with any
-> copied handoff JSON via `--handoffs` / `--baseline` / `--candidate`.
+> copied handoff JSON via `--handoffs` / `--baseline` / `--candidate`, and
+> [artifact_bundle_diff.py](../artifact_bundle_diff.py)
+> ([docs/artifact-bundle-diff.md](artifact-bundle-diff.md)) strictly discovers,
+> pre-verifies, and diffs any two exported `--out-dir` directories directly.
 
 ## Safety, preflight & TOCTOU guarantees
 

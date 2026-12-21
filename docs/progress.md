@@ -1,5 +1,20 @@
 # Progress log
 
+## 2026-12-21 — offline self-verified multi-artifact bundle diff & regression auditor (`agy/artifact-bundle-diff-001`, Wave 12)
+
+### Plan
+
+1. Create Wave 12 branch `agy/artifact-bundle-diff-001` stacked on `agy/artifact-bundle-export-001` (`fb565e5`), keeping `origin/main` untouched and preserving all 83 frozen files, all 65/65 JSON files, `docs/index.html`, `build_explorer.py`, `explorer_report_inspector.py`, `queue_lifecycle.py`, `review_triage.py`, `staffing_envelope.py`, `artifact_bundle_verify.py`, `artifact_bundle_export.py`, `safe_outputs.py`, and `cli_hygiene.py` byte-identically.
+2. Add pure-stdlib Python 3.9–3.13 `artifact_bundle_diff.py` (`diff` and `check` subcommands, `synthetic-aerial-artifact-bundle-diff/1`, `synthetic-aerial-artifact-bundle-diff-check/1`) completing the offline provenance stack (`export` -> `verify` -> `inspect` -> `diff`) with strict read-only directory discovery (`O_RDONLY | O_DIRECTORY | O_NOFOLLOW` + `os.scandir(fd)` + dual ancestor `os.lstat`), fail-closed pre-verification of both bundles via unmodified `artifact_bundle_verify.verify_bundle()`, 100% float-free 7-schema structured diffing with exact Identity and Antisymmetry guarantees, deterministic bookkeeping `regressions` and `improvements` ledgers, and optional `--fail-on-regression` gating.
+3. Wire `("artifact-bundle-diff", "artifact_bundle_diff.py", ("check",))` as the 17th kebab-case CLI gate in `repo_integrity_audit.py` and `.github/workflows/tests.yml`, add `tests/test_artifact_bundle_diff.py`, update `tests/test_repo_integrity_audit.py` (`16 -> 17`), tighten Wave 11's `os.path.abspath` `OSError` rollback test in `tests/test_artifact_bundle_export.py` against a dedicated empty directory, document in `docs/artifact-bundle-diff.md`, sync repository docs, and verify across Python `3.9`, `3.11`, `3.12`, and `3.13`.
+
+### Result
+
+- Added pure-stdlib `artifact_bundle_diff.py`, `tests/test_artifact_bundle_diff.py` (`7` comprehensive test groups covering identity, recursive antisymmetry across cross-handoffs and shift-duration pairs, all 7 schemas including `local-inspector-receipt/1`, nullable optional sections, `--replay --check-generator-sha256`, `--fail-on-regression`, generator drift, 13 adversarial/unsafe-I/O cases, and isolated tampered-pin / symlink-generator `check`), and `docs/artifact-bundle-diff.md`.
+- Wired `("artifact-bundle-diff", "artifact_bundle_diff.py", ("check",))` as the **17th CLI gate** in `repo_integrity_audit.py` and `.github/workflows/tests.yml`, updated `tests/test_repo_integrity_audit.py` (`17/17` gates), tightened `tests/test_artifact_bundle_export.py`'s `abspath` `OSError` rollback guard against a dedicated empty directory, and synced `README.md`, `AGENTS.md`, `docs/repo-integrity-audit.md`, `docs/artifact-bundle-verify.md`, `docs/artifact-bundle-export.md`, `docs/FRONTIER_VS_ESTABLISHED.md`, and `docs/progress.md`.
+- Verified `py_compile`, `artifact_bundle_diff.py check` (`pins=7/7 | identity_antisym=pass | replay_gate=pass | adversarial=4/4 | determinism_hygiene=pass`), `artifact_bundle_export.py check`, `artifact_bundle_verify.py check`, `build_explorer.py --check`, `repo_integrity_audit.py check` (`immutable=82/82 | frozen=83/83 | jsons=65/65 | py39_ast=70 files (0 violations) | hygiene=0 violations | cli_gates=17/17`), and targeted unit suites across Python `3.9.18`, `3.11.18`, `3.12.16`, and `3.13.18`, plus Node `v24.18.1` `test_explorer` + `test_artifact_bundle_export` + `test_artifact_bundle_diff` and **579/579 unit tests** (`unittest discover` on Python `3.12.16`). All 83 frozen files, 65/65 JSONs, `docs/index.html`, `build_explorer.py`, `explorer_report_inspector.py`, `queue_lifecycle.py`, `review_triage.py`, `staffing_envelope.py`, `artifact_bundle_verify.py`, `artifact_bundle_export.py`, `safe_outputs.py`, and `cli_hygiene.py` remained byte-identical.
+- Agent-run; owner review pending. No authorization is claimed.
+
 ## 2026-12-20 — offline self-verifying multi-artifact bundle exporter (`agy/artifact-bundle-export-001`, Wave 11)
 
 ### Plan
