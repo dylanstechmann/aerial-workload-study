@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import contextlib
 import copy
 import hashlib
@@ -18,7 +19,9 @@ import artifact_bundle_diff as abd
 import artifact_bundle_export as abe
 import artifact_bundle_verify as abv
 import cli_hygiene
+import explorer_report_inspector as eri
 import review_triage
+from tests import _node_harness
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -1599,6 +1602,273 @@ class ArtifactBundleDiffTests(unittest.TestCase):
                 _assert_antisymmetric_pair(self, ab_e, ba_e)
                 self.assertFalse(_contains_float(ab_e))
                 self.assertFalse(_contains_float(ba_e))
+
+    @unittest.skipUnless(
+        shutil.which("node"),
+        "node not available for Explorer v7 bundle-diff drop-in compatibility test",
+    )
+    def test_explorer_v7_nodejs_bundle_diff_drop_in_compatibility(self) -> None:
+        html = (ROOT / "docs" / "index.html").read_text(encoding="utf-8")
+        engine_js = _node_harness.extract_audit_engine_js(html)
+
+        # Verify temp-file runner avoids the 131 KiB Linux MAX_ARG_STRLEN (E2BIG) cliff.
+        oversized_probe = _node_harness.run_node_script(
+            ("// " + ("x" * 145_000) + "\n")
+            + "process.stdout.write(JSON.stringify({ ok: true }));\n"
+        )
+        self.assertEqual(oversized_probe.returncode, 0, oversized_probe.stderr)
+        self.assertEqual(json.loads(oversized_probe.stdout), {"ok": True})
+
+        check_keys = (
+            "strict_json",
+            "schema_and_fail_closed",
+            "hygiene_and_privacy",
+            "internal_conservation",
+            "lineage_consistency",
+        )
+        raw_base = BASE_PATH.read_bytes()
+        raw_dep = DEP_PATH.read_bytes()
+        sha_base = hashlib.sha256(raw_base).hexdigest()
+        sha_dep = hashlib.sha256(raw_dep).hexdigest()
+
+        with tempfile.TemporaryDirectory() as directory:
+            tmp = Path(directory).resolve()
+            dir_a = tmp / "bundle-before"
+            dir_b = tmp / "bundle-after"
+            dir_c = tmp / "bundle-other"
+
+            rcpt_a = abe.export_bundle(
+                handoffs_path=BASE_PATH,
+                out_dir=dir_a,
+                include_handoffs=True,
+            )
+            rcpt_b = abe.export_bundle(
+                handoffs_path=DEP_PATH,
+                baseline_path=BASE_PATH,
+                out_dir=dir_b,
+                as_of=55,
+                compare_from=46,
+                decision_job_id="bw-016-restoration-photos",
+                decision="acknowledged_in_simulation",
+                decision_as_of=55,
+                include_handoffs=True,
+            )
+            rcpt_c = abe.export_bundle(
+                handoffs_path=DELAYED_PATH,
+                out_dir=dir_c,
+                include_handoffs=True,
+            )
+
+            diff_id = abd.diff_bundles(
+                before_dir=dir_a,
+                after_dir=dir_a,
+                replay=True,
+                check_generator_sha256=True,
+                repo_root=ROOT,
+            )
+            self.assertIs(diff_id["valid"], True, diff_id["errors"])
+            self.assertIs(diff_id["diff"]["identical"], True)
+
+            diff_ab = abd.diff_bundles(
+                before_dir=dir_a,
+                after_dir=dir_b,
+                replay=True,
+                check_generator_sha256=True,
+                repo_root=ROOT,
+            )
+            self.assertIs(diff_ab["valid"], True, diff_ab["errors"])
+            self.assertIs(diff_ab["diff"]["identical"], False)
+
+            cli_diff_out = tmp / "cli-diff-out.json"
+            cli_proc = subprocess.run(
+                [
+                    sys.executable,
+                    "-B",
+                    "artifact_bundle_diff.py",
+                    "diff",
+                    "--before-dir",
+                    str(dir_a),
+                    "--after-dir",
+                    str(dir_b),
+                    "--replay",
+                    "--check-generator-sha256",
+                    "--out",
+                    str(cli_diff_out),
+                ],
+                cwd=ROOT,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(cli_proc.returncode, 0, cli_proc.stderr)
+            cli_diff_bytes = cli_diff_out.read_bytes()
+
+            id_bytes = cli_hygiene.canonical_json_bytes(diff_id)
+            ab_bytes = cli_hygiene.canonical_json_bytes(diff_ab)
+
+            # Negative tamper payloads
+            tamper_flag_obj = copy.deepcopy(diff_ab)
+            tamper_flag_obj["controls_flight"] = True
+            tamper_flag_bytes = cli_hygiene.canonical_json_bytes(tamper_flag_obj)
+
+            tamper_identical_obj = copy.deepcopy(diff_ab)
+            tamper_identical_obj["diff"]["identical"] = True
+            tamper_identical_bytes = cli_hygiene.canonical_json_bytes(tamper_identical_obj)
+
+            a_reports = [
+                (f["name"], (dir_a / f["name"]).read_bytes())
+                for f in rcpt_a["bundle"]["files"]
+                if f["role"] == "report"
+            ]
+            b_reports = [
+                (f["name"], (dir_b / f["name"]).read_bytes())
+                for f in rcpt_b["bundle"]["files"]
+                if f["role"] == "report"
+            ]
+            c_reports = [
+                (f["name"], (dir_c / f["name"]).read_bytes())
+                for f in rcpt_c["bundle"]["files"]
+                if f["role"] == "report"
+            ]
+            h_a = [{"name": BASE_PATH.name, "bytes": len(raw_base), "sha256": sha_base}]
+            h_b = [
+                {"name": DEP_PATH.name, "bytes": len(raw_dep), "sha256": sha_dep},
+                {"name": BASE_PATH.name, "bytes": len(raw_base), "sha256": sha_base},
+            ]
+
+            # (label, items, opts, expected_valid, expected_diff_matched_side)
+            cases: list[tuple[str, list[tuple[str, bytes]], dict, bool, str | None]] = [
+                ("standalone-identity", [("diff-id.json", id_bytes)], {}, True, None),
+                ("standalone-asymmetric", [("diff-ab.json", ab_bytes)], {}, True, None),
+                ("standalone-cli-out", [("cli-diff-out.json", cli_diff_bytes)], {}, True, None),
+                (
+                    "codrop-identity-both",
+                    [("diff-id.json", id_bytes)] + a_reports,
+                    {
+                        "handoffFiles": h_a,
+                        "handoffsSha256": sha_base,
+                        "handoffsBytes": len(raw_base),
+                    },
+                    True,
+                    "both",
+                ),
+                (
+                    "codrop-before-bundle-and-handoffs",
+                    [("diff-ab.json", ab_bytes)] + a_reports,
+                    {
+                        "handoffFiles": h_a,
+                        "handoffsSha256": sha_base,
+                        "handoffsBytes": len(raw_base),
+                    },
+                    True,
+                    "before",
+                ),
+                (
+                    "codrop-after-bundle-and-handoffs",
+                    [("diff-ab.json", ab_bytes)] + b_reports,
+                    {
+                        "handoffFiles": h_b,
+                        "handoffsSha256": sha_dep,
+                        "handoffsBytes": len(raw_dep),
+                        "baselineSha256": sha_base,
+                        "baselineBytes": len(raw_base),
+                        "candidateSha256": sha_dep,
+                        "candidateBytes": len(raw_dep),
+                    },
+                    True,
+                    "after",
+                ),
+                (
+                    "tamper-fail-closed-flag",
+                    [("tamper-flag.json", tamper_flag_bytes)],
+                    {},
+                    False,
+                    None,
+                ),
+                (
+                    "tamper-identical-conservation",
+                    [("tamper-identical.json", tamper_identical_bytes)],
+                    {},
+                    False,
+                    None,
+                ),
+                (
+                    "tamper-unrelated-codrop-bundle",
+                    [("diff-ab.json", ab_bytes)] + c_reports,
+                    {},
+                    False,
+                    None,
+                ),
+            ]
+
+            batch = []
+            py_by_label = {}
+            expected_by_label = {}
+            for lbl, items, opts, exp_valid, exp_side in cases:
+                py_res = eri.verify_v7_bundle_bytes(
+                    items,
+                    handoff_files=opts.get("handoffFiles"),
+                    handoffs_sha256=opts.get("handoffsSha256"),
+                    handoffs_bytes=opts.get("handoffsBytes"),
+                    baseline_sha256=opts.get("baselineSha256"),
+                    baseline_bytes=opts.get("baselineBytes"),
+                    candidate_sha256=opts.get("candidateSha256"),
+                    candidate_bytes=opts.get("candidateBytes"),
+                )
+                self.assertIs(py_res["valid"], exp_valid, f"{lbl}: {py_res['errors']}")
+                if exp_valid:
+                    self.assertEqual(py_res["lineage"].get("diff_matched_side"), exp_side, lbl)
+                py_by_label[lbl] = py_res
+                expected_by_label[lbl] = (exp_valid, exp_side)
+                batch.append(
+                    {
+                        "label": lbl,
+                        "items": [
+                            {"name": name, "b64": base64.b64encode(raw).decode("ascii")}
+                            for name, raw in items
+                        ],
+                        "options": opts,
+                    }
+                )
+
+            js_harness = (
+                engine_js
+                + "\nconst batch = JSON.parse(require('fs').readFileSync(0, 'utf8'));\n"
+                + "const out = batch.map(c => {\n"
+                + "  const items = c.items.map(it => ({ name: it.name, bytes: Uint8Array.from(Buffer.from(it.b64, 'base64')) }));\n"
+                + "  const res = verifyReportBundle(items, c.options || {});\n"
+                + "  return {\n"
+                + "    label: c.label,\n"
+                + "    valid: res.valid,\n"
+                + "    unsafe_io: res.unsafe_io,\n"
+                + "    checks: res.checks,\n"
+                + "    diff_matched_side: res.lineage && res.lineage.diff_matched_side !== undefined ? res.lineage.diff_matched_side : null,\n"
+                + "    errors: res.errors,\n"
+                + "  };\n"
+                + "});\n"
+                + "process.stdout.write(JSON.stringify(out));\n"
+            )
+            proc = _node_harness.run_node_script(js_harness, stdin_text=json.dumps(batch))
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            js_results = json.loads(proc.stdout)
+            self.assertEqual(len(js_results), len(cases))
+
+            for js_res in js_results:
+                lbl = js_res["label"]
+                py_res = py_by_label[lbl]
+                exp_valid, exp_side = expected_by_label[lbl]
+                with self.subTest(case=lbl):
+                    self.assertIs(js_res["valid"], exp_valid, js_res["errors"])
+                    self.assertEqual(js_res["valid"], py_res["valid"], js_res["errors"])
+                    self.assertEqual(js_res["unsafe_io"], py_res["unsafe_io"])
+                    if exp_valid:
+                        self.assertEqual(js_res["diff_matched_side"], exp_side)
+                    self.assertEqual(
+                        js_res["diff_matched_side"],
+                        py_res["lineage"].get("diff_matched_side"),
+                    )
+                    for ck in check_keys:
+                        self.assertEqual(js_res["checks"][ck], py_res["checks"][ck], f"{lbl}/{ck}")
 
 
 if __name__ == "__main__":

@@ -24,6 +24,7 @@ import review_decision
 import review_triage
 import staffing_envelope
 import strict_inputs
+from tests import _node_harness
 
 
 ROOT = Path(__file__).parent
@@ -43,14 +44,7 @@ def _extract_embedded_json(html_text: str) -> dict:
 
 
 def _extract_audit_engine_js(html_text: str) -> str:
-    match = re.search(
-        r"// BEGIN_AUDIT_ENGINE\n(.*?)// END_AUDIT_ENGINE",
-        html_text,
-        re.DOTALL,
-    )
-    if not match:
-        raise AssertionError("missing // BEGIN_AUDIT_ENGINE .. // END_AUDIT_ENGINE block in HTML")
-    return match.group(1)
+    return _node_harness.extract_audit_engine_js(html_text)
 
 
 class ExplorerTests(unittest.TestCase):
@@ -635,12 +629,9 @@ class ExplorerTests(unittest.TestCase):
                     "as_of": None,
                 })
 
-        proc = subprocess.run(
-            ["node", "-e", js_harness],
-            input=json.dumps({"cases": cases}),
-            capture_output=True,
-            text=True,
-            check=False,
+        proc = _node_harness.run_node_script(
+            js_harness,
+            stdin_text=json.dumps({"cases": cases}),
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
         js_results = json.loads(proc.stdout)
@@ -747,12 +738,9 @@ class ExplorerTests(unittest.TestCase):
             {"label": label, "b64": base64.b64encode(raw).decode("ascii")}
             for label, raw in samples
         ]
-        proc = subprocess.run(
-            ["node", "-e", js_harness],
-            input=json.dumps(payload),
-            capture_output=True,
-            text=True,
-            check=False,
+        proc = _node_harness.run_node_script(
+            js_harness,
+            stdin_text=json.dumps(payload),
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
         js_hashes = json.loads(proc.stdout)
@@ -1081,12 +1069,9 @@ class ExplorerTests(unittest.TestCase):
             {"label": lbl, "b64": base64.b64encode(raw).decode("ascii"), "as_of": as_of}
             for lbl, raw, as_of, _, _ in cases
         ]
-        proc = subprocess.run(
-            ["node", "-e", js_harness],
-            input=json.dumps(js_in),
-            capture_output=True,
-            text=True,
-            check=False,
+        proc = _node_harness.run_node_script(
+            js_harness,
+            stdin_text=json.dumps(js_in),
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
         js_out = json.loads(proc.stdout)
@@ -1119,12 +1104,7 @@ class ExplorerTests(unittest.TestCase):
             + "  nestedMarked: p.floatMarkers.has('/a/b')\n"
             + "}));\n"
         )
-        ptr_proc = subprocess.run(
-            ["node", "-e", ptr_harness],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+        ptr_proc = _node_harness.run_node_script(ptr_harness)
         self.assertEqual(ptr_proc.returncode, 0, ptr_proc.stderr)
         ptr_res = json.loads(ptr_proc.stdout)
         self.assertIs(ptr_res["nestedMarked"], False)
@@ -1164,12 +1144,9 @@ class ExplorerTests(unittest.TestCase):
             + "const out = items.map(it => analyzeLifecycleScenario(it.sc, it.horizon));\n"
             + "process.stdout.write(JSON.stringify(out));\n"
         )
-        proc = subprocess.run(
-            ["node", "-e", js_harness],
-            input=json.dumps([{"sc": sc, "horizon": h} for _, _, sc, h, _ in cases]),
-            capture_output=True,
-            text=True,
-            check=False,
+        proc = _node_harness.run_node_script(
+            js_harness,
+            stdin_text=json.dumps([{"sc": sc, "horizon": h} for _, _, sc, h, _ in cases]),
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
         js_out = json.loads(proc.stdout)
@@ -1305,12 +1282,9 @@ class ExplorerTests(unittest.TestCase):
             + "});\n"
             + "process.stdout.write(JSON.stringify(out));\n"
         )
-        proc = subprocess.run(
-            ["node", "-e", js_harness],
-            input=json.dumps(all_scenarios),
-            capture_output=True,
-            text=True,
-            check=False,
+        proc = _node_harness.run_node_script(
+            js_harness,
+            stdin_text=json.dumps(all_scenarios),
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
         js_items = json.loads(proc.stdout)
@@ -1995,12 +1969,9 @@ class ExplorerTests(unittest.TestCase):
             + "].map(c => ({ got: staffingSlaSatisfied(c[0], c[1], c[2]), want: c[3] }));\n"
             + "process.stdout.write(JSON.stringify({ out, jsSpecial }));\n"
         )
-        proc = subprocess.run(
-            ["node", "-e", js_harness],
-            input=json.dumps(cases),
-            capture_output=True,
-            text=True,
-            check=False,
+        proc = _node_harness.run_node_script(
+            js_harness,
+            stdin_text=json.dumps(cases),
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
         payload = json.loads(proc.stdout)
@@ -2119,12 +2090,9 @@ class ExplorerTests(unittest.TestCase):
             + "});\n"
             + "process.stdout.write(JSON.stringify(results));\n"
         )
-        proc = subprocess.run(
-            ["node", "-e", js_harness],
-            input=json.dumps(batch),
-            capture_output=True,
-            text=True,
-            check=False,
+        proc = _node_harness.run_node_script(
+            js_harness,
+            stdin_text=json.dumps(batch),
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
         return json.loads(proc.stdout)
@@ -2701,17 +2669,14 @@ class ExplorerTests(unittest.TestCase):
                 with self.subTest(fixture=rel):
                     h_path = ROOT / rel
                     raw = h_path.read_bytes()
-                    proc = subprocess.run(
-                        ["node", "-e", js_harness],
-                        input=json.dumps({
+                    proc = _node_harness.run_node_script(
+                        js_harness,
+                        stdin_text=json.dumps({
                             "source_name": rel,
                             "b64": base64.b64encode(raw).decode("ascii"),
                             "compare_from": cmp_from,
                             "as_of": as_of,
                         }),
-                        capture_output=True,
-                        text=True,
-                        check=False,
                     )
                     self.assertEqual(proc.returncode, 0, proc.stderr)
                     receipt = json.loads(proc.stdout)
@@ -2743,17 +2708,14 @@ class ExplorerTests(unittest.TestCase):
                 ("/" + "home/alice/handoffs.json", "handoffs.json"),
             )):
                 with self.subTest(bad_source_name=bad_src):
-                    proc = subprocess.run(
-                        ["node", "-e", js_harness],
-                        input=json.dumps({
+                    proc = _node_harness.run_node_script(
+                        js_harness,
+                        stdin_text=json.dumps({
                             "source_name": bad_src,
                             "b64": base64.b64encode(raw).decode("ascii"),
                             "compare_from": 45,
                             "as_of": 50,
                         }),
-                        capture_output=True,
-                        text=True,
-                        check=False,
                     )
                     self.assertEqual(proc.returncode, 0, proc.stderr)
                     receipt = json.loads(proc.stdout)
@@ -2763,11 +2725,8 @@ class ExplorerTests(unittest.TestCase):
                     py_rep = abv.verify_bundle(artifact_paths=[receipt_path], handoffs_path=h_path, replay=True)
                     self.assertTrue(py_rep["valid"], py_rep["errors"])
 
-            canon_probe = subprocess.run(
-                ["node", "-e", engine_js + "\nprocess.stdout.write(_rCanonForScan({a: '\\x7f\\u00e9\\u4e2d'}));\n"],
-                capture_output=True,
-                text=True,
-                check=False,
+            canon_probe = _node_harness.run_node_script(
+                engine_js + "\nprocess.stdout.write(_rCanonForScan({a: '\\x7f\\u00e9\\u4e2d'}));\n"
             )
             self.assertEqual(canon_probe.returncode, 0, canon_probe.stderr)
             self.assertEqual(
