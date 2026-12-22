@@ -148,7 +148,7 @@ def compact_js(source: str) -> str:
                         raise ValueError("unterminated regex literal in compact_js")
                     out.append(c2)
                     if c2 == "\\":
-                        if i + 1 >= n:
+                        if i + 1 >= n or code[i + 1] in "\r\n":
                             raise ValueError("unterminated regex literal in compact_js")
                         i += 1
                         out.append(code[i])

@@ -43,7 +43,7 @@ before returning success:
 > lexically, case-insensitively, and via device/inode `samestat` for bind
 > mounts). All files written into `--out-dir` (analytical reports plus any
 > optional `--include-handoffs` copies) drop directly into Offline Audit
-> Explorer v7 Section 10 (`docs/index.html`) — either alone or co-dropped with
+> Explorer v8 Section 10 (`docs/index.html`) — either alone or co-dropped with
 > the external `--receipt-out` receipt (`synthetic-aerial-artifact-bundle-export/1`,
 > which additionally renders the 10-check `self_verification` summary and verifies
 > every co-dropped file's `(name, bytes, sha256, schema)` against the manifest) —
@@ -81,7 +81,7 @@ before returning success:
   (case-insensitively) with reserved `01-..06-*.json` report filenames
   (disambiguating `handoffs-<name>` or `baseline-<name>` when `--baseline` and
   primary handoffs share a basename, and omitting duplicate copies when
-  baseline and candidate bytes are identical so Explorer v7 Section 10 binds
+  baseline and candidate bytes are identical so Explorer v8 Section 10 binds
   primary/baseline/candidate cleanly without duplicate-match conflicts).
 - **Safe defaults & explicit bounds (`--horizon 1..10080`):** `--horizon`
   requires an integer in `1..10080` upfront before any I/O. When `--shift`,
@@ -118,7 +118,7 @@ before returning success:
   canonical JSON carrying all 9 `cli_hygiene.FAIL_CLOSED_FLAGS`,
   `authorizes: []`, and `bg_gates_status: "BG-001..015 UNRESOLVED"`. CLI usage
   errors and stderr diagnostics redact host workspace/user paths via
-  `_RedactingArgumentParser` and `cli_hygiene.redact_host_paths()`.
+  `cli_hygiene.RedactingArgumentParser` and `cli_hygiene.redact_host_paths()`.
 
 ## Self-verification gate (`check` — 7 checks)
 
@@ -142,7 +142,7 @@ gate** (`artifact-bundle-export`) in
 python3 -B artifact_bundle_export.py export handoffs-with-delayed-evidence.json \
   --out-dir /tmp/delayed-bundle
 
-# Full 6-report + raw handoffs drop-in bundle for Explorer v7 Section 10
+# Full 6-report + raw handoffs drop-in bundle for Explorer v8 Section 10
 python3 -B artifact_bundle_export.py export handoffs-with-dependencies.json \
   --out-dir /tmp/full-bundle \
   --baseline handoffs.json \

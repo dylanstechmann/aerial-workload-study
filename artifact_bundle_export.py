@@ -21,7 +21,7 @@ Zero-edit drop-in contract: this module NEVER writes its
 ``--out-dir`` (emitting it only to stdout ``--json`` and/or a separate
 ``--receipt-out`` path verified strictly outside ``--out-dir``). All files
 written into ``--out-dir`` (analytical reports plus any optional
-``--include-handoffs`` copies) drop directly into Offline Audit Explorer v7
+``--include-handoffs`` copies) drop directly into Offline Audit Explorer v8
 Section 10 (``docs/index.html``) with ``VALID`` and 5-of-5 checks ``PASS``,
 while ``artifact_bundle_verify.py verify`` takes the ``0*.json``
 analytical reports as positional arguments together with any copied handoff
@@ -121,7 +121,7 @@ _UINT_TOKEN_RE = re.compile(r"^(?:0|[1-9][0-9]{0,8})$")
 
 NOTES: tuple[str, ...] = (
     "additive offline self-verifying multi-artifact bundle exporter built on unmodified repository engines",
-    "never writes the export summary receipt inside --out-dir; all files in --out-dir drop directly into Explorer v6 Section 10, while artifact_bundle_verify.py takes analytical 0*.json reports positionally plus copied handoffs via --handoffs/--baseline/--candidate",
+    "never writes the export summary receipt inside --out-dir; all files in --out-dir drop directly into Explorer v8 Section 10, while artifact_bundle_verify.py takes analytical 0*.json reports positionally plus copied handoffs via --handoffs/--baseline/--candidate",
     "preflights --out-dir and optional --receipt-out before reading inputs and self-verifies every exported bundle with --replay --check-generator-sha256",
     "outputs are 100% float-free deterministic JSON; leaves all 83 frozen files, 65/65 JSON fixtures, and docs/index.html byte-identical",
     "synthetic offline bookkeeping only; BG-001..015 remain UNRESOLVED and human review remains required",
@@ -270,7 +270,7 @@ def _validate_receipt_outside_out_dir(
 
     overlap_msg = (
         "--receipt-out must lie strictly outside --out-dir so exported bundle directories "
-        "remain directly compatible with artifact_bundle_verify.py and Explorer v7 Section 10"
+        "remain directly compatible with artifact_bundle_verify.py and Explorer v8 Section 10"
     )
     safe_outputs.preflight_target_outside_dirs(
         coerced_receipt,
@@ -1841,7 +1841,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_exp.add_argument(
         "--include-handoffs",
         action="store_true",
-        help="Also copy exact raw handoffs JSON(s) into --out-dir for one-step drop into Explorer v7 Section 10.",
+        help="Also copy exact raw handoffs JSON(s) into --out-dir for one-step drop into Explorer v8 Section 10.",
     )
     p_exp.add_argument(
         "--create-parents",

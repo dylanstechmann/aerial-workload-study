@@ -3481,6 +3481,9 @@ class ExplorerTests(unittest.TestCase):
             "const r = /unterminated",
             "const r = /unterminated\\",
             "const r = /raw\nnewline/;",
+            "const r = /unterminated\\\nconst y = 1 / 2;",
+            "const r = /bad\\\n/;",
+            "const r = /bad\\\r/;",
         ):
             with self.subTest(bad_compact_js=bad_js):
                 with self.assertRaises(ValueError):
