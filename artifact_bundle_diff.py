@@ -250,7 +250,7 @@ def _require_int_list(value: Any, label: str) -> list[int]:
     return out
 
 
-def _normalize_generator(value: Any, label: str) -> dict[str, str] | None:
+def normalize_generator(value: Any, label: str) -> dict[str, str] | None:
     """Validate and copy a canonical 3-field generator block (rejecting extra keys or floats)."""
     if value is None:
         return None
@@ -264,6 +264,9 @@ def _normalize_generator(value: Any, label: str) -> dict[str, str] | None:
         "sha256": _require_str(gen_d.get("sha256"), f"{label}.sha256"),
         "version": _require_str(gen_d.get("version"), f"{label}.version"),
     }
+
+
+_normalize_generator = normalize_generator
 
 
 def _sorted_minute_keys(keys: Iterable[Any], label: str) -> list[str]:
@@ -563,7 +566,7 @@ def _scan_regular_json_names(abs_dir: Path, *, side: str) -> list[str]:
     return names
 
 
-def _extract_claimed_lineage(schema: str, parsed: dict[str, Any]) -> tuple[str | None, str | None, str | None]:
+def extract_claimed_lineage(schema: str, parsed: dict[str, Any]) -> tuple[str | None, str | None, str | None]:
     """Return (single_sha, compare_baseline_sha, compare_candidate_sha) from an analytical report."""
     if schema == SCHEMA_REVIEW_DECISION:
         sha = parsed.get("queue_sha256")
@@ -586,7 +589,10 @@ def _extract_claimed_lineage(schema: str, parsed: dict[str, Any]) -> tuple[str |
     return (sha if _is_sha256(sha) else None), None, None
 
 
-def _discover_bundle_dir(
+_extract_claimed_lineage = extract_claimed_lineage
+
+
+def discover_bundle_dir(
     dir_path: Path | str,
     *,
     side: str,
@@ -684,7 +690,7 @@ def _discover_bundle_dir(
     compare_base_sha: str | None = None
     compare_cand_sha: str | None = None
     for art in analytical:
-        s_sha, b_sha, c_sha = _extract_claimed_lineage(art["schema"], art["parsed"])
+        s_sha, b_sha, c_sha = extract_claimed_lineage(art["schema"], art["parsed"])
         if s_sha is not None:
             single_shas.add(s_sha)
         if b_sha is not None:
@@ -2000,7 +2006,7 @@ def _diff_local_inspector_receipt(
 # ---------------------------------------------------------------------------
 
 
-def _extract_bundle_lineage_roles(
+def extract_bundle_lineage_roles(
     discovered: dict[str, Any], verify_report: dict[str, Any]
 ) -> dict[str, tuple[str | None, int | None]]:
     lin = verify_report.get("lineage", {})
@@ -2035,7 +2041,10 @@ def _extract_bundle_lineage_roles(
     }
 
 
-def _summarize_bundle_meta(
+_extract_bundle_lineage_roles = extract_bundle_lineage_roles
+
+
+def summarize_bundle_meta(
     discovered: dict[str, Any] | None,
     verify_report: dict[str, Any] | None,
     *,
@@ -2067,7 +2076,10 @@ def _summarize_bundle_meta(
     }
 
 
-def _check_verify_toctou(
+_summarize_bundle_meta = summarize_bundle_meta
+
+
+def check_verify_toctou(
     side: str, discovered: dict[str, Any], verify_report: dict[str, Any]
 ) -> str | None:
     v_arts = verify_report.get("artifacts", [])
@@ -2077,6 +2089,245 @@ def _check_verify_toctou(
         if ver.get("sha256") != disc["sha256"] or ver.get("bytes") != disc["bytes"]:
             return f"{side}/{disc['name']}: file bytes changed concurrently during verification"
     return None
+
+
+_check_verify_toctou = check_verify_toctou
+_discover_bundle_dir = discover_bundle_dir
+
+
+def diff_verified_bundles(
+    disc_before: dict[str, Any],
+    ver_before: dict[str, Any],
+    disc_after: dict[str, Any],
+    ver_after: dict[str, Any],
+    *,
+    include_schemas: bool = True,
+    schemas: Sequence[str] | None = None,
+) -> dict[str, Any]:
+    """Compute the structured float-free pairwise diff over two pre-discovered, pre-verified bundles.
+
+    Shared by both :func:`diff_bundles` (``include_schemas=True``) and
+    :mod:`artifact_bundle_series` (``include_schemas=False``). Side-effect-only
+    per-schema diff calls still execute for fail-closed structural validation on
+    ``replay=False`` artifacts even when ``include_schemas`` is False.
+    """
+    schema_list = SUPPORTED_ARTIFACT_SCHEMAS if schemas is None else tuple(schemas)
+    schema_inventory: dict[str, Any] = {}
+    generator_drift: list[dict[str, Any]] = []
+    schemas_diff: dict[str, Any] = {}
+    regressions: list[dict[str, Any]] = []
+    improvements: list[dict[str, Any]] = []
+
+    compared_count = 0
+    identical_count = 0
+    changed_count = 0
+    added_count = 0
+    removed_count = 0
+
+    for schema in schema_list:
+        b_rec = disc_before["by_schema"].get(schema)
+        a_rec = disc_after["by_schema"].get(schema)
+
+        if b_rec is None and a_rec is None:
+            schema_inventory[schema] = {
+                "after_bytes": None,
+                "after_name": None,
+                "after_sha256": None,
+                "before_bytes": None,
+                "before_name": None,
+                "before_sha256": None,
+                "bytes_delta": None,
+                "status": "absent",
+            }
+            if include_schemas:
+                schemas_diff[schema] = {"status": "absent"}
+            continue
+
+        if b_rec is None and a_rec is not None:
+            added_count += 1
+            schema_inventory[schema] = {
+                "after_bytes": a_rec["bytes"],
+                "after_name": a_rec["name"],
+                "after_sha256": a_rec["sha256"],
+                "before_bytes": None,
+                "before_name": None,
+                "before_sha256": None,
+                "bytes_delta": None,
+                "status": "added",
+            }
+            if include_schemas:
+                schemas_diff[schema] = {
+                    "after_sha256": a_rec["sha256"],
+                    "before_sha256": None,
+                    "status": "added",
+                }
+            continue
+
+        if b_rec is not None and a_rec is None:
+            removed_count += 1
+            schema_inventory[schema] = {
+                "after_bytes": None,
+                "after_name": None,
+                "after_sha256": None,
+                "before_bytes": b_rec["bytes"],
+                "before_name": b_rec["name"],
+                "before_sha256": b_rec["sha256"],
+                "bytes_delta": None,
+                "status": "removed",
+            }
+            if include_schemas:
+                schemas_diff[schema] = {
+                    "after_sha256": None,
+                    "before_sha256": b_rec["sha256"],
+                    "status": "removed",
+                }
+            continue
+
+        assert b_rec is not None and a_rec is not None
+        compared_count += 1
+        sc_status = "identical" if b_rec["sha256"] == a_rec["sha256"] else "changed"
+        if sc_status == "identical":
+            identical_count += 1
+        else:
+            changed_count += 1
+
+        schema_inventory[schema] = {
+            "after_bytes": a_rec["bytes"],
+            "after_name": a_rec["name"],
+            "after_sha256": a_rec["sha256"],
+            "before_bytes": b_rec["bytes"],
+            "before_name": b_rec["name"],
+            "before_sha256": b_rec["sha256"],
+            "bytes_delta": a_rec["bytes"] - b_rec["bytes"],
+            "status": sc_status,
+        }
+
+        b_gen = normalize_generator(
+            b_rec["parsed"].get("generator"), f"before.{schema}.generator"
+        )
+        a_gen = normalize_generator(
+            a_rec["parsed"].get("generator"), f"after.{schema}.generator"
+        )
+        if b_gen != a_gen:
+            generator_drift.append(
+                {
+                    "after": a_gen,
+                    "before": b_gen,
+                    "name_changed": (
+                        (b_gen["name"] if b_gen is not None else None)
+                        != (a_gen["name"] if a_gen is not None else None)
+                    ),
+                    "schema": schema,
+                    "sha256_changed": (
+                        (b_gen["sha256"] if b_gen is not None else None)
+                        != (a_gen["sha256"] if a_gen is not None else None)
+                    ),
+                    "version_changed": (
+                        (b_gen["version"] if b_gen is not None else None)
+                        != (a_gen["version"] if a_gen is not None else None)
+                    ),
+                }
+            )
+
+        b_art = b_rec["parsed"]
+        a_art = a_rec["parsed"]
+        if schema == SCHEMA_STRICT_AUDIT:
+            sc_diff = _diff_strict_audit(b_art, a_art, status=sc_status)
+        elif schema == SCHEMA_QUEUE_LIFECYCLE:
+            sc_diff = _diff_queue_lifecycle(
+                b_art,
+                a_art,
+                status=sc_status,
+                regressions=regressions,
+                improvements=improvements,
+            )
+        elif schema == SCHEMA_REVIEW_DECISION:
+            sc_diff = _diff_review_decision(b_art, a_art, status=sc_status)
+        elif schema == SCHEMA_REVIEW_TRIAGE:
+            sc_diff = _diff_review_triage(
+                b_art,
+                a_art,
+                status=sc_status,
+                regressions=regressions,
+                improvements=improvements,
+            )
+        elif schema == SCHEMA_LIFECYCLE_COMPARISON:
+            sc_diff = _diff_lifecycle_comparison(b_art, a_art, status=sc_status)
+        elif schema == SCHEMA_STAFFING_ENVELOPE:
+            sc_diff = _diff_staffing_envelope(
+                b_art,
+                a_art,
+                status=sc_status,
+                regressions=regressions,
+                improvements=improvements,
+            )
+        elif schema == SCHEMA_LOCAL_INSPECTOR_RECEIPT:
+            sc_diff = _diff_local_inspector_receipt(
+                b_art,
+                a_art,
+                status=sc_status,
+                regressions=regressions,
+                improvements=improvements,
+            )
+        else:
+            raise ValidationError(f"unsupported artifact schema for diff: {schema!r}")
+
+        if include_schemas:
+            schemas_diff[schema] = sc_diff
+
+    b_roles = extract_bundle_lineage_roles(disc_before, ver_before)
+    a_roles = extract_bundle_lineage_roles(disc_after, ver_after)
+    handoffs_lineage_diff: dict[str, Any] = {}
+    for role in ("primary", "baseline", "candidate"):
+        b_sha, b_b = b_roles[role]
+        a_sha, a_b = a_roles[role]
+        handoffs_lineage_diff[role] = {
+            "after_bytes": a_b,
+            "after_sha256": a_sha,
+            "before_bytes": b_b,
+            "before_sha256": b_sha,
+            "bytes_delta": (a_b - b_b) if (b_b is not None and a_b is not None) else None,
+            "changed": b_sha != a_sha or b_b != a_b,
+        }
+
+    regressions.sort(key=lambda e: (e["schema"], e["scope"], e["metric"]))
+    improvements.sort(key=lambda e: (e["schema"], e["scope"], e["metric"]))
+    generator_drift.sort(key=lambda e: e["schema"])
+
+    bundles_identical = (
+        changed_count == 0
+        and added_count == 0
+        and removed_count == 0
+        and len(generator_drift) == 0
+        and not any(v["changed"] for v in handoffs_lineage_diff.values())
+        and len(regressions) == 0
+        and len(improvements) == 0
+    )
+
+    summary = {
+        "added_schema_count": added_count,
+        "changed_schema_count": changed_count,
+        "compared_schema_count": compared_count,
+        "generator_drift_count": len(generator_drift),
+        "identical": bundles_identical,
+        "identical_schema_count": identical_count,
+        "improvement_count": len(improvements),
+        "regression_count": len(regressions),
+        "removed_schema_count": removed_count,
+    }
+
+    result: dict[str, Any] = {
+        "generator_drift": generator_drift,
+        "handoffs_lineage_diff": handoffs_lineage_diff,
+        "identical": bundles_identical,
+        "improvements": improvements,
+        "regressions": regressions,
+        "schema_inventory": schema_inventory,
+        "summary": summary,
+    }
+    if include_schemas:
+        result["schemas"] = schemas_diff
+    return result
 
 
 def diff_bundles(
@@ -2127,7 +2378,7 @@ def diff_bundles(
         ("after", after_dir, after_handoffs, after_baseline, after_candidate),
     ):
         try:
-            disc = _discover_bundle_dir(
+            disc = discover_bundle_dir(
                 d_path,
                 side=side,
                 explicit_handoffs=h_opt,
@@ -2196,7 +2447,7 @@ def diff_bundles(
                 for err in v_rep.get("errors", []):
                     errors.append(f"{side}: {_redact_host_paths(str(err), resolved_root)}")
             else:
-                toctou_err = _check_verify_toctou(side, disc, v_rep)
+                toctou_err = check_verify_toctou(side, disc, v_rep)
                 if toctou_err is not None:
                     verify_failed = True
                     saw_unsafe_file_io = True
@@ -2232,212 +2483,23 @@ def diff_bundles(
         and not saw_unsafe_discovery
     ):
         try:
-            schema_inventory: dict[str, Any] = {}
-            generator_drift: list[dict[str, Any]] = []
-            schemas_diff: dict[str, Any] = {}
-            regressions: list[dict[str, Any]] = []
-            improvements: list[dict[str, Any]] = []
-
-            compared_count = 0
-            identical_count = 0
-            changed_count = 0
-            added_count = 0
-            removed_count = 0
-
-            for schema in SUPPORTED_ARTIFACT_SCHEMAS:
-                b_rec = disc_before["by_schema"].get(schema)
-                a_rec = disc_after["by_schema"].get(schema)
-
-                if b_rec is None and a_rec is None:
-                    schema_inventory[schema] = {
-                        "after_bytes": None,
-                        "after_name": None,
-                        "after_sha256": None,
-                        "before_bytes": None,
-                        "before_name": None,
-                        "before_sha256": None,
-                        "bytes_delta": None,
-                        "status": "absent",
-                    }
-                    schemas_diff[schema] = {"status": "absent"}
-                    continue
-
-                if b_rec is None and a_rec is not None:
-                    added_count += 1
-                    schema_inventory[schema] = {
-                        "after_bytes": a_rec["bytes"],
-                        "after_name": a_rec["name"],
-                        "after_sha256": a_rec["sha256"],
-                        "before_bytes": None,
-                        "before_name": None,
-                        "before_sha256": None,
-                        "bytes_delta": None,
-                        "status": "added",
-                    }
-                    schemas_diff[schema] = {
-                        "after_sha256": a_rec["sha256"],
-                        "before_sha256": None,
-                        "status": "added",
-                    }
-                    continue
-
-                if b_rec is not None and a_rec is None:
-                    removed_count += 1
-                    schema_inventory[schema] = {
-                        "after_bytes": None,
-                        "after_name": None,
-                        "after_sha256": None,
-                        "before_bytes": b_rec["bytes"],
-                        "before_name": b_rec["name"],
-                        "before_sha256": b_rec["sha256"],
-                        "bytes_delta": None,
-                        "status": "removed",
-                    }
-                    schemas_diff[schema] = {
-                        "after_sha256": None,
-                        "before_sha256": b_rec["sha256"],
-                        "status": "removed",
-                    }
-                    continue
-
-                assert b_rec is not None and a_rec is not None
-                compared_count += 1
-                sc_status = "identical" if b_rec["sha256"] == a_rec["sha256"] else "changed"
-                if sc_status == "identical":
-                    identical_count += 1
-                else:
-                    changed_count += 1
-
-                schema_inventory[schema] = {
-                    "after_bytes": a_rec["bytes"],
-                    "after_name": a_rec["name"],
-                    "after_sha256": a_rec["sha256"],
-                    "before_bytes": b_rec["bytes"],
-                    "before_name": b_rec["name"],
-                    "before_sha256": b_rec["sha256"],
-                    "bytes_delta": a_rec["bytes"] - b_rec["bytes"],
-                    "status": sc_status,
-                }
-
-                b_gen = _normalize_generator(
-                    b_rec["parsed"].get("generator"), f"before.{schema}.generator"
-                )
-                a_gen = _normalize_generator(
-                    a_rec["parsed"].get("generator"), f"after.{schema}.generator"
-                )
-                if b_gen != a_gen:
-                    generator_drift.append(
-                        {
-                            "after": a_gen,
-                            "before": b_gen,
-                            "name_changed": (
-                                (b_gen["name"] if b_gen is not None else None)
-                                != (a_gen["name"] if a_gen is not None else None)
-                            ),
-                            "schema": schema,
-                            "sha256_changed": (
-                                (b_gen["sha256"] if b_gen is not None else None)
-                                != (a_gen["sha256"] if a_gen is not None else None)
-                            ),
-                            "version_changed": (
-                                (b_gen["version"] if b_gen is not None else None)
-                                != (a_gen["version"] if a_gen is not None else None)
-                            ),
-                        }
-                    )
-
-                b_art = b_rec["parsed"]
-                a_art = a_rec["parsed"]
-                if schema == SCHEMA_STRICT_AUDIT:
-                    schemas_diff[schema] = _diff_strict_audit(b_art, a_art, status=sc_status)
-                elif schema == SCHEMA_QUEUE_LIFECYCLE:
-                    schemas_diff[schema] = _diff_queue_lifecycle(
-                        b_art,
-                        a_art,
-                        status=sc_status,
-                        regressions=regressions,
-                        improvements=improvements,
-                    )
-                elif schema == SCHEMA_REVIEW_DECISION:
-                    schemas_diff[schema] = _diff_review_decision(b_art, a_art, status=sc_status)
-                elif schema == SCHEMA_REVIEW_TRIAGE:
-                    schemas_diff[schema] = _diff_review_triage(
-                        b_art,
-                        a_art,
-                        status=sc_status,
-                        regressions=regressions,
-                        improvements=improvements,
-                    )
-                elif schema == SCHEMA_LIFECYCLE_COMPARISON:
-                    schemas_diff[schema] = _diff_lifecycle_comparison(
-                        b_art, a_art, status=sc_status
-                    )
-                elif schema == SCHEMA_STAFFING_ENVELOPE:
-                    schemas_diff[schema] = _diff_staffing_envelope(
-                        b_art,
-                        a_art,
-                        status=sc_status,
-                        regressions=regressions,
-                        improvements=improvements,
-                    )
-                else:
-                    schemas_diff[schema] = _diff_local_inspector_receipt(
-                        b_art,
-                        a_art,
-                        status=sc_status,
-                        regressions=regressions,
-                        improvements=improvements,
-                    )
-
-            b_roles = _extract_bundle_lineage_roles(disc_before, ver_before)
-            a_roles = _extract_bundle_lineage_roles(disc_after, ver_after)
-            handoffs_lineage_diff: dict[str, Any] = {}
-            for role in ("primary", "baseline", "candidate"):
-                b_sha, b_b = b_roles[role]
-                a_sha, a_b = a_roles[role]
-                handoffs_lineage_diff[role] = {
-                    "after_bytes": a_b,
-                    "after_sha256": a_sha,
-                    "before_bytes": b_b,
-                    "before_sha256": b_sha,
-                    "bytes_delta": (a_b - b_b) if (b_b is not None and a_b is not None) else None,
-                    "changed": b_sha != a_sha or b_b != a_b,
-                }
-
-            regressions.sort(key=lambda e: (e["schema"], e["scope"], e["metric"]))
-            improvements.sort(key=lambda e: (e["schema"], e["scope"], e["metric"]))
-            generator_drift.sort(key=lambda e: e["schema"])
-
-            bundles_identical = (
-                changed_count == 0
-                and added_count == 0
-                and removed_count == 0
-                and len(generator_drift) == 0
-                and not any(v["changed"] for v in handoffs_lineage_diff.values())
-                and len(regressions) == 0
-                and len(improvements) == 0
+            computed = diff_verified_bundles(
+                disc_before,
+                ver_before,
+                disc_after,
+                ver_after,
+                include_schemas=True,
             )
-
             diff_section = {
-                "generator_drift": generator_drift,
-                "handoffs_lineage_diff": handoffs_lineage_diff,
-                "identical": bundles_identical,
-                "improvements": improvements,
-                "regressions": regressions,
-                "schema_inventory": schema_inventory,
-                "schemas": schemas_diff,
+                "generator_drift": computed["generator_drift"],
+                "handoffs_lineage_diff": computed["handoffs_lineage_diff"],
+                "identical": computed["identical"],
+                "improvements": computed["improvements"],
+                "regressions": computed["regressions"],
+                "schema_inventory": computed["schema_inventory"],
+                "schemas": computed["schemas"],
             }
-            summary = {
-                "added_schema_count": added_count,
-                "changed_schema_count": changed_count,
-                "compared_schema_count": compared_count,
-                "generator_drift_count": len(generator_drift),
-                "identical": bundles_identical,
-                "identical_schema_count": identical_count,
-                "improvement_count": len(improvements),
-                "regression_count": len(regressions),
-                "removed_schema_count": removed_count,
-            }
+            summary = computed["summary"]
             checks["diff_computed"] = CHECK_PASS
         except (ValidationError, KeyError, TypeError, ValueError) as exc:
             diff_section = None
@@ -2469,13 +2531,13 @@ def diff_bundles(
         "authorizes": [],
         "bg_gates_status": "BG-001..015 UNRESOLVED",
         "bundles": {
-            "after": _summarize_bundle_meta(
+            "after": summarize_bundle_meta(
                 disc_after,
                 ver_after,
                 unsafe_io=side_unsafe_io["after"],
                 toctou_failed=side_toctou_failed["after"],
             ),
-            "before": _summarize_bundle_meta(
+            "before": summarize_bundle_meta(
                 disc_before,
                 ver_before,
                 unsafe_io=side_unsafe_io["before"],
@@ -3099,54 +3161,8 @@ def _emit_check_summary(report: dict[str, Any]) -> None:
         print(f"- {err}", file=sys.stderr)
 
 
-def _is_same_or_within(child: Path, parent: Path) -> bool:
-    try:
-        child.relative_to(parent)
-        return True
-    except ValueError:
-        return False
-
-
-def _is_same_or_within_casefold(child: Path, parent: Path) -> bool:
-    c_parts = tuple(p.lower() for p in child.parts)
-    p_parts = tuple(p.lower() for p in parent.parts)
-    return len(c_parts) >= len(p_parts) and c_parts[: len(p_parts)] == p_parts
-
-
-def _same_existing_dir(left: Path, right: Path) -> bool:
-    try:
-        if left.resolve() == right.resolve():
-            return True
-    except (OSError, ValueError, RuntimeError):
-        pass
-    try:
-        return os.path.samestat(os.lstat(left), os.lstat(right))
-    except (OSError, ValueError):
-        return False
-
-
-def _collect_lexical_and_resolved_paths(raw_path: str) -> list[Path]:
-    """Return unique lexical, lexical-resolved, and POSIX symlink-first resolved paths."""
-    candidates: list[Path] = []
-    try:
-        lex_path: Path | None = Path(os.path.abspath(raw_path))
-    except (OSError, ValueError):
-        lex_path = None
-    if lex_path is not None:
-        candidates.append(lex_path)
-        try:
-            lex_res: Path | None = lex_path.resolve()
-        except (OSError, ValueError, RuntimeError):
-            lex_res = None
-        if lex_res is not None and lex_res not in candidates:
-            candidates.append(lex_res)
-    try:
-        raw_res: Path | None = Path(raw_path).resolve()
-    except (OSError, ValueError, RuntimeError):
-        raw_res = None
-    if raw_res is not None and raw_res not in candidates:
-        candidates.append(raw_res)
-    return candidates
+_same_existing_dir = safe_outputs.same_existing_dir
+_collect_lexical_and_resolved_paths = safe_outputs.collect_lexical_and_resolved_paths
 
 
 def _validate_out_outside_bundle_dirs(
@@ -3155,69 +3171,16 @@ def _validate_out_outside_bundle_dirs(
     after_dir: Path | str,
 ) -> None:
     """Refuse --out paths that lie inside or overlap --before-dir or --after-dir."""
-    out_candidates = _collect_lexical_and_resolved_paths(os.fspath(coerced_out))
-    if not out_candidates:
-        raise safe_outputs.SafeOutputError(
-            coerced_out,
-            "artifact bundle diff report --out path could not be resolved",
-            safe_outputs.KIND_INVALID_PATH,
-        )
     for side, raw_dir in (("before", before_dir), ("after", after_dir)):
-        if not isinstance(raw_dir, (str, os.PathLike)):
-            continue
-        try:
-            raw_s = os.fspath(raw_dir)
-        except TypeError:
-            continue
-        if not isinstance(raw_s, str) or not raw_s or "\x00" in raw_s:
-            continue
-        norm = raw_s.replace("\\", "/") if os.sep == "\\" else raw_s
-        stripped = norm.rstrip("/") or "/"
-        candidates = _collect_lexical_and_resolved_paths(stripped)
-        if not candidates:
-            continue
-
-        overlap_msg = (
-            f"artifact bundle diff report --out must lie strictly outside --{side}-dir "
-            f"so read-only input bundles are never modified"
+        safe_outputs.preflight_target_outside_dirs(
+            coerced_out,
+            [raw_dir],
+            label="artifact bundle diff report --out",
+            overlap_message=(
+                f"artifact bundle diff report --out must lie strictly outside --{side}-dir "
+                f"so read-only input bundles are never modified"
+            ),
         )
-        for cand_dir in candidates:
-            try:
-                dir_stat: os.stat_result | None = os.lstat(cand_dir)
-            except OSError:
-                dir_stat = None
-            dir_name_lower = cand_dir.name.lower()
-
-            for res_out in out_candidates:
-                if (
-                    _is_same_or_within(res_out, cand_dir)
-                    or _is_same_or_within_casefold(res_out, cand_dir)
-                    or _is_same_or_within(cand_dir, res_out)
-                    or _is_same_or_within_casefold(cand_dir, res_out)
-                ):
-                    raise safe_outputs.SafeOutputError(
-                        coerced_out, overlap_msg, safe_outputs.KIND_INVALID_PATH
-                    )
-
-                if dir_stat is not None:
-                    for anc in (res_out, *res_out.parents):
-                        try:
-                            anc_stat = os.lstat(anc)
-                        except OSError:
-                            continue
-                        if os.path.samestat(dir_stat, anc_stat):
-                            raise safe_outputs.SafeOutputError(
-                                coerced_out, overlap_msg, safe_outputs.KIND_INVALID_PATH
-                            )
-
-                if dir_name_lower:
-                    for anc in (res_out, *res_out.parents):
-                        if anc.name and anc.name.lower() == dir_name_lower and _same_existing_dir(
-                            anc.parent, cand_dir.parent
-                        ):
-                            raise safe_outputs.SafeOutputError(
-                                coerced_out, overlap_msg, safe_outputs.KIND_INVALID_PATH
-                            )
 
 
 def _cmd_diff(args: argparse.Namespace) -> int:

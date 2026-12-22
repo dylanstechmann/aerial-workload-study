@@ -1737,7 +1737,7 @@ class ArtifactBundleSeriesTests(unittest.TestCase):
             self.assertEqual(r_gen["checks"]["strict_regular_file"], abs_mod.CHECK_FAIL)
 
             with mock.patch(
-                "artifact_bundle_series.artifact_bundle_diff._check_verify_toctou",
+                "artifact_bundle_series.artifact_bundle_diff.check_verify_toctou",
                 return_value="b0/01-strict-audit.json: file bytes changed concurrently during verification",
             ):
                 r_toc = abs_mod.analyze_series([b0, b1], repo_root=ROOT)

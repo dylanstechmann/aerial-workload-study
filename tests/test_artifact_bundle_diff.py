@@ -1451,7 +1451,7 @@ class ArtifactBundleDiffTests(unittest.TestCase):
                 self.assertIs(rep_mal["bundles"]["before"]["verified"], False)
 
                 with mock.patch(
-                    "artifact_bundle_diff._check_verify_toctou",
+                    "artifact_bundle_diff.check_verify_toctou",
                     side_effect=lambda side, _d, _v: (
                         "after/01-strict-audit.json: file bytes changed concurrently during verification"
                         if side == "after"

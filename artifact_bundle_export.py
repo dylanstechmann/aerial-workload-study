@@ -258,32 +258,6 @@ def _contains_float(obj: Any) -> bool:
     return False
 
 
-def _is_same_or_within(child: Path, parent: Path) -> bool:
-    try:
-        child.relative_to(parent)
-        return True
-    except ValueError:
-        return False
-
-
-def _is_same_or_within_casefold(child: Path, parent: Path) -> bool:
-    c_parts = tuple(p.lower() for p in child.parts)
-    p_parts = tuple(p.lower() for p in parent.parts)
-    return len(c_parts) >= len(p_parts) and c_parts[: len(p_parts)] == p_parts
-
-
-def _same_existing_dir(left: Path, right: Path) -> bool:
-    try:
-        if left.resolve() == right.resolve():
-            return True
-    except OSError:
-        pass
-    try:
-        return os.path.samestat(os.lstat(left), os.lstat(right))
-    except OSError:
-        return False
-
-
 def _validate_receipt_outside_out_dir(
     receipt_out: Path | str,
     out_dir: Path | str,
@@ -305,50 +279,18 @@ def _validate_receipt_outside_out_dir(
     except safe_outputs.SafeOutputError as exc:
         raise UnsafeIOError(exc.reason, exc.kind) from exc
 
-    res_out = Path(os.path.abspath(os.fspath(coerced_out))).resolve()
-    res_receipt = Path(os.path.abspath(os.fspath(coerced_receipt))).resolve()
     overlap_msg = (
         "--receipt-out must lie strictly outside --out-dir so exported bundle directories "
         "remain directly compatible with artifact_bundle_verify.py and Explorer v6 Section 10"
     )
-    if _is_same_or_within(res_receipt, res_out) or _is_same_or_within_casefold(
-        res_receipt, res_out
-    ):
-        raise UsageError(overlap_msg)
-    if _is_same_or_within(res_out, res_receipt) or _is_same_or_within_casefold(
-        res_out, res_receipt
-    ):
-        raise UsageError("--out-dir must not lie beneath --receipt-out")
-
-    # Device/inode check catches bind mounts where distinct lexical paths share the same directory.
-    try:
-        out_stat: os.stat_result | None = os.lstat(res_out)
-    except OSError:
-        out_stat = None
-    if out_stat is not None:
-        for candidate in (res_receipt, *res_receipt.parents):
-            try:
-                anc_stat = os.lstat(candidate)
-            except OSError:
-                continue
-            if os.path.samestat(out_stat, anc_stat):
-                raise UsageError(overlap_msg)
-
-    # Case-insensitive component match under same/bind-mounted parent when targets do not exist yet.
-    out_name_lower = res_out.name.lower()
-    for anc in (res_receipt, *res_receipt.parents):
-        if anc.name and anc.name.lower() == out_name_lower and _same_existing_dir(
-            anc.parent, res_out.parent
-        ):
-            raise UsageError(overlap_msg)
-
-    rcpt_name_lower = res_receipt.name.lower()
-    for anc in (res_out, *res_out.parents):
-        if anc.name and anc.name.lower() == rcpt_name_lower and _same_existing_dir(
-            anc.parent, res_receipt.parent
-        ):
-            raise UsageError("--out-dir must not lie beneath --receipt-out")
-
+    safe_outputs.preflight_target_outside_dirs(
+        coerced_receipt,
+        [coerced_out],
+        label="artifact bundle export receipt",
+        error_cls=UsageError,
+        overlap_message=overlap_msg,
+        reverse_overlap_message="--out-dir must not lie beneath --receipt-out",
+    )
     return coerced_out, coerced_receipt
 
 

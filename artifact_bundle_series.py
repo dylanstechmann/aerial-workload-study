@@ -55,7 +55,7 @@ import re
 import shutil
 import sys
 import tempfile
-from typing import Any, Sequence
+from typing import Any, Iterable, Sequence
 
 import artifact_bundle_diff
 import artifact_bundle_export
@@ -95,7 +95,7 @@ MAX_CHECK_OUTPUT_BYTES = 262_144
 
 LABEL_RE = re.compile(r"^[A-Za-z0-9._-]{1,48}$")
 _CANONICAL_MINUTE_KEY_RE = re.compile(r"0|[1-9][0-9]*")
-_WIN_DRIVE_ROOT_RE = re.compile(r"^[A-Za-z]:[/\\]+$")
+_WIN_DRIVE_ROOT_RE = safe_outputs._WIN_DRIVE_ROOT_RE
 
 CHECK_PASS = "pass"
 CHECK_FAIL = "fail"
@@ -135,11 +135,7 @@ NOTES: tuple[str, ...] = (
 )
 
 # ---------------------------------------------------------------------------
-# Compatibility adapter for unmodified artifact_bundle_diff internals.
-# Wraps the discovery, verification/TOCTOU, metadata, lineage, generator,
-# and --out overlap helpers from artifact_bundle_diff; schema diff evaluators
-# (_diff_*), structural guards (_require_*), and _sorted_minute_keys are
-# called directly inside the validation, pairwise diff, and extraction stages.
+# Schema dispatch guard and localized strict type/minute validators
 # ---------------------------------------------------------------------------
 
 _EXPECTED_SUPPORTED_SCHEMAS: tuple[str, ...] = (
@@ -155,52 +151,6 @@ if SUPPORTED_ARTIFACT_SCHEMAS != _EXPECTED_SUPPORTED_SCHEMAS:
     raise RuntimeError(
         "internal schema dispatch mismatch with artifact_bundle_diff.SUPPORTED_ARTIFACT_SCHEMAS"
     )
-
-
-def _abd_discover_bundle_dir(dir_path: Any, *, side: str) -> dict[str, Any]:
-    return artifact_bundle_diff._discover_bundle_dir(dir_path, side=side)
-
-
-def _abd_extract_claimed_lineage(
-    schema: str, parsed: dict[str, Any]
-) -> tuple[str | None, str | None, str | None]:
-    return artifact_bundle_diff._extract_claimed_lineage(schema, parsed)
-
-
-def _abd_check_verify_toctou(
-    side: str, discovered: dict[str, Any], verify_report: dict[str, Any]
-) -> str | None:
-    return artifact_bundle_diff._check_verify_toctou(side, discovered, verify_report)
-
-
-def _abd_summarize_bundle_meta(
-    discovered: dict[str, Any] | None,
-    verify_report: dict[str, Any] | None,
-    *,
-    unsafe_io: bool,
-    toctou_failed: bool,
-) -> dict[str, Any]:
-    return artifact_bundle_diff._summarize_bundle_meta(
-        discovered, verify_report, unsafe_io=unsafe_io, toctou_failed=toctou_failed
-    )
-
-
-def _abd_extract_lineage_roles(
-    discovered: dict[str, Any], verify_report: dict[str, Any]
-) -> dict[str, tuple[str | None, int | None]]:
-    return artifact_bundle_diff._extract_bundle_lineage_roles(discovered, verify_report)
-
-
-def _abd_normalize_generator(value: Any, label: str) -> dict[str, str] | None:
-    return artifact_bundle_diff._normalize_generator(value, label)
-
-
-def _abd_validate_out_outside_one(coerced_out: Path, raw_target: Path | str) -> None:
-    artifact_bundle_diff._validate_out_outside_bundle_dirs(coerced_out, raw_target, "")
-
-
-def _abd_collect_lexical_and_resolved_paths(raw_path: str) -> list[Path]:
-    return artifact_bundle_diff._collect_lexical_and_resolved_paths(raw_path)
 
 
 def _format_frontier_scope(pol: str, r_delta: int, r_min: int, start_str: str) -> str:
@@ -223,6 +173,60 @@ class ValidationError(ValueError):
 
 class OutputLimitError(ValueError):
     """Raised when serialized JSON output exceeds the configured byte cap."""
+
+
+def _require_int(value: Any, label: str) -> int:
+    if type(value) is not int:
+        raise ValidationError(f"{label} must be an integer")
+    return value
+
+
+def _require_nullable_int(value: Any, label: str) -> int | None:
+    if value is None:
+        return None
+    if type(value) is not int:
+        raise ValidationError(f"{label} must be an integer or null")
+    return value
+
+
+def _require_dict(value: Any, label: str) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        raise ValidationError(f"{label} must be an object")
+    return value
+
+
+def _require_list(value: Any, label: str) -> list[Any]:
+    if not isinstance(value, list):
+        raise ValidationError(f"{label} must be a list")
+    return value
+
+
+def _require_str(value: Any, label: str) -> str:
+    if not isinstance(value, str):
+        raise ValidationError(f"{label} must be a string")
+    return value
+
+
+def _require_nullable_bool(value: Any, label: str) -> bool | None:
+    if value is None:
+        return None
+    if type(value) is not bool:
+        raise ValidationError(f"{label} must be a boolean or null")
+    return value
+
+
+def _sorted_minute_keys(keys: Iterable[Any], label: str) -> list[str]:
+    parsed: list[tuple[int, str]] = []
+    for raw_k in keys:
+        if not isinstance(raw_k, str):
+            raise ValidationError(f"{label} key must be a stringified integer")
+        try:
+            iv = int(raw_k)
+        except ValueError as exc:
+            raise ValidationError(f"{label} key {raw_k!r} is not an integer") from exc
+        parsed.append((iv, raw_k))
+    parsed.sort()
+    return [raw_k for _, raw_k in parsed]
 
 
 def _contains_float(obj: Any) -> bool:
@@ -383,12 +387,12 @@ def _validate_staffing_envelope_bounds(disc: dict[str, Any], *, label: str) -> N
     if env_rec is None:
         return
 
-    req_dict = artifact_bundle_diff._require_dict
-    req_list = artifact_bundle_diff._require_list
-    req_str = artifact_bundle_diff._require_str
-    req_int = artifact_bundle_diff._require_int
-    req_nint = artifact_bundle_diff._require_nullable_int
-    req_nbool = artifact_bundle_diff._require_nullable_bool
+    req_dict = _require_dict
+    req_list = _require_list
+    req_str = _require_str
+    req_int = _require_int
+    req_nint = _require_nullable_int
+    req_nbool = _require_nullable_bool
 
     env_art = req_dict(env_rec["parsed"], f"{label}.staffing-envelope")
     doc = req_dict(env_art.get("document"), f"{label}.staffing-envelope.document")
@@ -522,7 +526,7 @@ def _validate_staffing_envelope_bounds(disc: dict[str, Any], *, label: str) -> N
 
 
 # ---------------------------------------------------------------------------
-# Unmodified artifact_bundle_diff pairwise composition
+# Public artifact_bundle_diff pairwise composition
 # ---------------------------------------------------------------------------
 
 
@@ -532,210 +536,23 @@ def _compute_pair_diff(
     disc_after: dict[str, Any],
     ver_after: dict[str, Any],
 ) -> dict[str, Any]:
-    """Compose unmodified artifact_bundle_diff per-schema diff engines on pre-verified bundles.
+    """Delegate pairwise diffing to :func:`artifact_bundle_diff.diff_verified_bundles`.
 
     Produces bit-exact parity on ``summary``, ``identical``, ``regressions``,
     ``improvements``, ``handoffs_lineage_diff``, ``schema_inventory``, and
     ``generator_drift`` vs :func:`artifact_bundle_diff.diff_bundles`.
     """
-    schema_inventory: dict[str, Any] = {}
-    generator_drift: list[dict[str, Any]] = []
-    regressions: list[dict[str, Any]] = []
-    improvements: list[dict[str, Any]] = []
-
-    compared_count = 0
-    identical_count = 0
-    changed_count = 0
-    added_count = 0
-    removed_count = 0
-
-    for schema in SUPPORTED_ARTIFACT_SCHEMAS:
-        b_rec = disc_before["by_schema"].get(schema)
-        a_rec = disc_after["by_schema"].get(schema)
-
-        if b_rec is None and a_rec is None:
-            schema_inventory[schema] = {
-                "after_bytes": None,
-                "after_name": None,
-                "after_sha256": None,
-                "before_bytes": None,
-                "before_name": None,
-                "before_sha256": None,
-                "bytes_delta": None,
-                "status": "absent",
-            }
-            continue
-
-        if b_rec is None and a_rec is not None:
-            added_count += 1
-            schema_inventory[schema] = {
-                "after_bytes": a_rec["bytes"],
-                "after_name": a_rec["name"],
-                "after_sha256": a_rec["sha256"],
-                "before_bytes": None,
-                "before_name": None,
-                "before_sha256": None,
-                "bytes_delta": None,
-                "status": "added",
-            }
-            continue
-
-        if b_rec is not None and a_rec is None:
-            removed_count += 1
-            schema_inventory[schema] = {
-                "after_bytes": None,
-                "after_name": None,
-                "after_sha256": None,
-                "before_bytes": b_rec["bytes"],
-                "before_name": b_rec["name"],
-                "before_sha256": b_rec["sha256"],
-                "bytes_delta": None,
-                "status": "removed",
-            }
-            continue
-
-        assert b_rec is not None and a_rec is not None
-        compared_count += 1
-        sc_status = "identical" if b_rec["sha256"] == a_rec["sha256"] else "changed"
-        if sc_status == "identical":
-            identical_count += 1
-        else:
-            changed_count += 1
-
-        schema_inventory[schema] = {
-            "after_bytes": a_rec["bytes"],
-            "after_name": a_rec["name"],
-            "after_sha256": a_rec["sha256"],
-            "before_bytes": b_rec["bytes"],
-            "before_name": b_rec["name"],
-            "before_sha256": b_rec["sha256"],
-            "bytes_delta": a_rec["bytes"] - b_rec["bytes"],
-            "status": sc_status,
-        }
-
-        b_gen = _abd_normalize_generator(
-            b_rec["parsed"].get("generator"), f"before.{schema}.generator"
+    try:
+        return artifact_bundle_diff.diff_verified_bundles(
+            disc_before,
+            ver_before,
+            disc_after,
+            ver_after,
+            include_schemas=False,
+            schemas=SUPPORTED_ARTIFACT_SCHEMAS,
         )
-        a_gen = _abd_normalize_generator(
-            a_rec["parsed"].get("generator"), f"after.{schema}.generator"
-        )
-        if b_gen != a_gen:
-            generator_drift.append(
-                {
-                    "after": a_gen,
-                    "before": b_gen,
-                    "name_changed": (
-                        (b_gen["name"] if b_gen is not None else None)
-                        != (a_gen["name"] if a_gen is not None else None)
-                    ),
-                    "schema": schema,
-                    "sha256_changed": (
-                        (b_gen["sha256"] if b_gen is not None else None)
-                        != (a_gen["sha256"] if a_gen is not None else None)
-                    ),
-                    "version_changed": (
-                        (b_gen["version"] if b_gen is not None else None)
-                        != (a_gen["version"] if a_gen is not None else None)
-                    ),
-                }
-            )
-
-        b_art = b_rec["parsed"]
-        a_art = a_rec["parsed"]
-        # Side-effect-only calls (_diff_strict_audit, _diff_review_decision,
-        # _diff_lifecycle_comparison) run intentionally for fail-closed structural
-        # validation on replay=False artifacts, matching artifact_bundle_diff.
-        if schema == SCHEMA_STRICT_AUDIT:
-            artifact_bundle_diff._diff_strict_audit(b_art, a_art, status=sc_status)
-        elif schema == SCHEMA_QUEUE_LIFECYCLE:
-            artifact_bundle_diff._diff_queue_lifecycle(
-                b_art,
-                a_art,
-                status=sc_status,
-                regressions=regressions,
-                improvements=improvements,
-            )
-        elif schema == SCHEMA_REVIEW_DECISION:
-            artifact_bundle_diff._diff_review_decision(b_art, a_art, status=sc_status)
-        elif schema == SCHEMA_REVIEW_TRIAGE:
-            artifact_bundle_diff._diff_review_triage(
-                b_art,
-                a_art,
-                status=sc_status,
-                regressions=regressions,
-                improvements=improvements,
-            )
-        elif schema == SCHEMA_LIFECYCLE_COMPARISON:
-            artifact_bundle_diff._diff_lifecycle_comparison(b_art, a_art, status=sc_status)
-        elif schema == SCHEMA_STAFFING_ENVELOPE:
-            artifact_bundle_diff._diff_staffing_envelope(
-                b_art,
-                a_art,
-                status=sc_status,
-                regressions=regressions,
-                improvements=improvements,
-            )
-        elif schema == SCHEMA_LOCAL_INSPECTOR_RECEIPT:
-            artifact_bundle_diff._diff_local_inspector_receipt(
-                b_art,
-                a_art,
-                status=sc_status,
-                regressions=regressions,
-                improvements=improvements,
-            )
-        else:
-            raise ValidationError(f"unsupported artifact schema for series diff: {schema!r}")
-
-    b_roles = _abd_extract_lineage_roles(disc_before, ver_before)
-    a_roles = _abd_extract_lineage_roles(disc_after, ver_after)
-    handoffs_lineage_diff: dict[str, Any] = {}
-    for role in ("primary", "baseline", "candidate"):
-        b_sha, b_b = b_roles[role]
-        a_sha, a_b = a_roles[role]
-        handoffs_lineage_diff[role] = {
-            "after_bytes": a_b,
-            "after_sha256": a_sha,
-            "before_bytes": b_b,
-            "before_sha256": b_sha,
-            "bytes_delta": (a_b - b_b) if (b_b is not None and a_b is not None) else None,
-            "changed": b_sha != a_sha or b_b != a_b,
-        }
-
-    regressions.sort(key=lambda e: (e["schema"], e["scope"], e["metric"]))
-    improvements.sort(key=lambda e: (e["schema"], e["scope"], e["metric"]))
-    generator_drift.sort(key=lambda e: e["schema"])
-
-    bundles_identical = (
-        changed_count == 0
-        and added_count == 0
-        and removed_count == 0
-        and len(generator_drift) == 0
-        and not any(v["changed"] for v in handoffs_lineage_diff.values())
-        and len(regressions) == 0
-        and len(improvements) == 0
-    )
-
-    summary = {
-        "added_schema_count": added_count,
-        "changed_schema_count": changed_count,
-        "compared_schema_count": compared_count,
-        "generator_drift_count": len(generator_drift),
-        "identical": bundles_identical,
-        "identical_schema_count": identical_count,
-        "improvement_count": len(improvements),
-        "regression_count": len(regressions),
-        "removed_schema_count": removed_count,
-    }
-
-    return {
-        "generator_drift": generator_drift,
-        "handoffs_lineage_diff": handoffs_lineage_diff,
-        "identical": bundles_identical,
-        "improvements": improvements,
-        "regressions": regressions,
-        "schema_inventory": schema_inventory,
-        "summary": summary,
-    }
+    except artifact_bundle_diff.ValidationError as exc:
+        raise ValidationError(str(exc)) from exc
 
 
 # ---------------------------------------------------------------------------
@@ -756,13 +573,13 @@ def _extract_bundle_ledger_metrics(
     Boolean SLA cell map: ``cell_scope -> bool | None`` from
     ``06-staffing-envelope.json`` ``document.cells``.
     """
-    req_dict = artifact_bundle_diff._require_dict
-    req_list = artifact_bundle_diff._require_list
-    req_str = artifact_bundle_diff._require_str
-    req_int = artifact_bundle_diff._require_int
-    req_nint = artifact_bundle_diff._require_nullable_int
-    req_nbool = artifact_bundle_diff._require_nullable_bool
-    sorted_mins = artifact_bundle_diff._sorted_minute_keys
+    req_dict = _require_dict
+    req_list = _require_list
+    req_str = _require_str
+    req_int = _require_int
+    req_nint = _require_nullable_int
+    req_nbool = _require_nullable_bool
+    sorted_mins = _sorted_minute_keys
 
     metrics: dict[tuple[str, str, str], tuple[str, int | None]] = {}
     sla_cells: dict[str, bool | None] = {}
@@ -1373,7 +1190,9 @@ def _bind_external_handoffs_for_bundle(
     compare_base_sha: str | None = None
     compare_cand_sha: str | None = None
     for art in disc["analytical"]:
-        s_sha, b_sha, c_sha = _abd_extract_claimed_lineage(art["schema"], art["parsed"])
+        s_sha, b_sha, c_sha = artifact_bundle_diff.extract_claimed_lineage(
+            art["schema"], art["parsed"]
+        )
         if s_sha is not None:
             single_shas.add(s_sha)
         if b_sha is not None:
@@ -1513,10 +1332,10 @@ def analyze_series(
         if src_unsafe_disc:
             saw_unsafe_discovery = True
 
-    # 1. Strict once-per-bundle discovery via unmodified artifact_bundle_diff._discover_bundle_dir().
+    # 1. Strict once-per-bundle discovery via artifact_bundle_diff.discover_bundle_dir().
     for idx, (label, d_path) in enumerate(normalized):
         try:
-            disc = _abd_discover_bundle_dir(d_path, side=label)
+            disc = artifact_bundle_diff.discover_bundle_dir(d_path, side=label)
         except artifact_bundle_diff.UnsafeIOError as exc:
             discovery_failed = True
             bundle_unsafe_io[idx] = True
@@ -1605,7 +1424,7 @@ def analyze_series(
                         f"file(s) via --handoffs-source PATH"
                     )
             else:
-                toctou_err = _abd_check_verify_toctou(label, disc, v_rep)
+                toctou_err = artifact_bundle_diff.check_verify_toctou(label, disc, v_rep)
                 if toctou_err is not None:
                     verify_failed = True
                     saw_unsafe_file_io = True
@@ -1617,7 +1436,7 @@ def analyze_series(
 
     bundles_meta: list[dict[str, Any]] = []
     for idx, label in enumerate(labels):
-        meta = _abd_summarize_bundle_meta(
+        meta = artifact_bundle_diff.summarize_bundle_meta(
             discovered[idx],
             verified[idx],
             unsafe_io=bundle_unsafe_io[idx],
@@ -2721,39 +2540,15 @@ def _validate_out_outside_inputs(
         targets.append((f"--handoffs-source[{idx}]", raw_src))
 
     for target_desc, raw_target in targets:
-        if isinstance(raw_target, (str, os.PathLike)):
-            try:
-                raw_s = os.fspath(raw_target)
-            except TypeError:
-                raw_s = ""
-            # Preserve Windows drive-root trailing slash (e.g., C:/) so rstrip('/') cannot turn it into relative C:.
-            if os.sep == "\\" and isinstance(raw_s, str) and _WIN_DRIVE_ROOT_RE.fullmatch(raw_s):
-                drive_root = Path(raw_s[:2] + "/")
-                out_candidates = _abd_collect_lexical_and_resolved_paths(os.fspath(coerced_out))
-                if not out_candidates:
-                    raise safe_outputs.SafeOutputError(
-                        coerced_out,
-                        "artifact bundle series report --out path could not be resolved",
-                        safe_outputs.KIND_INVALID_PATH,
-                    )
-                for cand_out in out_candidates:
-                    if cand_out.drive.lower() == drive_root.drive.lower():
-                        raise safe_outputs.SafeOutputError(
-                            coerced_out,
-                            f"artifact bundle series report --out must lie strictly outside {target_desc} "
-                            f"so read-only inputs are never modified",
-                            safe_outputs.KIND_INVALID_PATH,
-                        )
-                continue
-        try:
-            _abd_validate_out_outside_one(coerced_out, raw_target)
-        except safe_outputs.SafeOutputError as exc:
-            raise safe_outputs.SafeOutputError(
-                coerced_out,
+        safe_outputs.preflight_target_outside_dirs(
+            coerced_out,
+            [raw_target],
+            label="artifact bundle series report --out",
+            overlap_message=(
                 f"artifact bundle series report --out must lie strictly outside {target_desc} "
-                f"so read-only inputs are never modified",
-                exc.kind,
-            ) from exc
+                f"so read-only inputs are never modified"
+            ),
+        )
 
 
 def _cmd_analyze(args: argparse.Namespace) -> int:
