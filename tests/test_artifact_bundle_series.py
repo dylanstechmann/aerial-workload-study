@@ -660,6 +660,39 @@ class ArtifactBundleSeriesTests(unittest.TestCase):
                 self.assertEqual(bm["regressing_steps"], 1)
                 self.assertIs(bm["round_trip_zero_net"], True)
 
+            # Real sla_max_wait=None vs sla_max_wait=20 series exercising boolean SLA null transitions
+            b_base_nosla = tmp / "b-base-nosla"
+            _export_bundle(
+                b_base_nosla,
+                handoffs_path=BASE_PATH,
+                shifts=[("shift-01", 55, 75)],
+                envelope_sla_max_wait=None,
+            )
+            bn_fwd = abs_mod.analyze_series(
+                [("s0", b_base), ("s1", b_dep), ("s2", b_base), ("s3", b_base_nosla)],
+                repo_root=ROOT,
+            )
+            bn_rev = abs_mod.analyze_series(
+                [("s3", b_base_nosla), ("s2", b_base), ("s1", b_dep), ("s0", b_base)],
+                repo_root=ROOT,
+            )
+            self.assertIs(bn_fwd["valid"], True, bn_fwd["errors"])
+            _assert_series_reversal_antisymmetry(self, bn_fwd, bn_rev)
+            bn_metrics = bn_fwd["series"]["boolean_cell_summary"]["non_monotonic_boolean_metrics"]
+            self.assertGreater(len(bn_metrics), 0)
+            self.assertTrue(
+                any(
+                    bm["values"] == [True, False, True, None]
+                    and bm["present"] == [True, True, True, True]
+                    and bm["null_transition_steps"] == 1
+                    and bm["improving_steps"] == 1
+                    and bm["regressing_steps"] == 1
+                    and bm["round_trip_zero_net"] is False
+                    for bm in bn_metrics
+                ),
+                bn_metrics,
+            )
+
             # 2. Frontier feasible -> infeasible -> absent -> feasible (partial_presence + schema churn)
             mix_fwd = abs_mod.analyze_series(
                 [("b0", b_base), ("b1", b_dep), ("b2", b_nosla), ("b3", b_base)],
@@ -984,6 +1017,65 @@ class ArtifactBundleSeriesTests(unittest.TestCase):
             def _mut_bad_rate(o):
                 o["document"]["frontiers"][0]["review_minutes_per_item"] = 999
 
+            def _mut_cumulative_zc_dos(o):
+                # 100 unique frontiers x 400 canonical keys = 40,000 cumulative entries (<4 MiB, <100k nodes)
+                base_f = o["document"]["frontiers"][0]
+                zc_400 = {str(m): 30 for m in range(400)}
+                frontiers_100 = []
+                for pol in review_triage.POLICIES:
+                    for delta in range(25):
+                        f = dict(base_f)
+                        f["policy"] = pol
+                        f["receipt_delta"] = delta
+                        f["review_minutes_per_item"] = 10
+                        f["min_shift_duration_for_zero_carryover_by_start"] = dict(zc_400)
+                        f["min_shift_duration_for_sla_by_start"] = None
+                        frontiers_100.append(f)
+                o["document"]["frontiers"] = frontiers_100
+
+            def _mut_cumulative_sla_dos(o):
+                base_f = o["document"]["frontiers"][0]
+                sla_200 = {str(m): 20 for m in range(200)}
+                frontiers_4 = []
+                for idx, pol in enumerate(review_triage.POLICIES):
+                    f = dict(base_f)
+                    f["policy"] = pol
+                    f["receipt_delta"] = idx
+                    f["review_minutes_per_item"] = 10
+                    f["min_shift_duration_for_zero_carryover_by_start"] = {"55": 30}
+                    f["min_shift_duration_for_sla_by_start"] = dict(sla_200)
+                    frontiers_4.append(f)
+                o["document"]["frontiers"] = frontiers_4
+
+            def _mut_huge_cell_shift_duration(o):
+                # 4,300-digit integer whose sum with shift_start stays exactly 4,300 digits
+                huge = int("1" + "0" * 4299)
+                c0 = o["document"]["cells"][0]
+                c0["shift_duration"] = huge
+                c0["shift_end"] = c0["shift_start"] + huge
+
+            def _mut_cell_shift_end_overflow(o):
+                c0 = o["document"]["cells"][0]
+                c0["shift_start"] = 10070
+                c0["shift_duration"] = 20
+                c0["shift_end"] = 10090
+
+            def _mut_zc_val(bad_v):
+                def _fn(o):
+                    o["document"]["frontiers"][0][
+                        "min_shift_duration_for_zero_carryover_by_start"
+                    ]["55"] = bad_v
+
+                return _fn
+
+            def _mut_sla_val(bad_v):
+                def _fn(o):
+                    o["document"]["frontiers"][0]["min_shift_duration_for_sla_by_start"][
+                        "55"
+                    ] = bad_v
+
+                return _fn
+
             malformed_cases = [
                 (
                     "duplicate-frontier",
@@ -999,6 +1091,14 @@ class ArtifactBundleSeriesTests(unittest.TestCase):
                 ),
                 ("oversized-policy-dos", _mut_oversized_policy),
                 ("too-many-frontiers", _mut_too_many_frontiers),
+                ("cumulative-zc-dos-40k", _mut_cumulative_zc_dos),
+                ("cumulative-sla-dos-800", _mut_cumulative_sla_dos),
+                ("cell-4300-digit-shift-duration", _mut_huge_cell_shift_duration),
+                ("cell-shift-end-gt-max-minute", _mut_cell_shift_end_overflow),
+                ("zc-min-dur-zero", _mut_zc_val(0)),
+                ("zc-min-dur-neg", _mut_zc_val(-1)),
+                ("zc-min-dur-gt-max", _mut_zc_val(10081)),
+                ("sla-min-dur-zero", _mut_sla_val(0)),
                 ("key-newline", _mut_bad_key("\n55")),
                 ("key-plus", _mut_bad_key("+55")),
                 ("key-underscore", _mut_bad_key("5_5")),
@@ -1054,7 +1154,8 @@ class ArtifactBundleSeriesTests(unittest.TestCase):
                 include_handoffs=False,
             )
 
-            # Without --handoffs-source, --replay fails closed with actionable guidance
+            # Without --handoffs-source, --replay fails closed with rewritten actionable guidance
+            # (never forwarding nonexistent '--handoffs' / '--baseline' CLI flag wording verbatim)
             rep_no_src = abs_mod.analyze_series([b0, b1], replay=True, repo_root=ROOT)
             self.assertIs(rep_no_src["valid"], False)
             self.assertIs(rep_no_src["unsafe_io"], False)
@@ -1066,6 +1167,9 @@ class ArtifactBundleSeriesTests(unittest.TestCase):
                 ),
                 rep_no_src["errors"],
             )
+            for err in rep_no_src["errors"]:
+                self.assertNotIn("requires --handoffs", err)
+                self.assertNotIn("requires both --baseline and --candidate", err)
 
             # With --handoffs-source supplying both primary and baseline handoffs, --replay passes!
             p_ok = subprocess.run(
@@ -1121,6 +1225,37 @@ class ArtifactBundleSeriesTests(unittest.TestCase):
             self.assertIs(rep_sym_h["valid"], False)
             self.assertIs(rep_sym_h["unsafe_io"], True)
             self.assertIsNone(rep_sym_h["series"])
+
+            # Trailing slash, '.', '..' in --handoffs-source fail closed with unsafe_io=True (exit 2)
+            for bad_h in (f"{BASE_PATH}/", ".", "..", f"{tmp}/."):
+                with self.subTest(bad_handoffs_source=bad_h):
+                    rep_bh = abs_mod.analyze_series(
+                        [b0, b1],
+                        handoffs_sources=[bad_h],
+                        replay=False,
+                        repo_root=ROOT,
+                    )
+                    self.assertIs(rep_bh["valid"], False)
+                    self.assertIs(rep_bh["unsafe_io"], True)
+                    self.assertIsNone(rep_bh["series"])
+
+            # os.getcwd() OSError handled cleanly in _load_handoffs_sources and _generator_sha256_with_kind
+            with mock.patch("artifact_bundle_series.os.getcwd", side_effect=OSError("no cwd")):
+                rep_cwd = abs_mod.analyze_series(
+                    [b0, b1],
+                    handoffs_sources=["handoffs.json"],
+                    replay=False,
+                    repo_root=ROOT,
+                )
+            self.assertIs(rep_cwd["valid"], False)
+            self.assertIs(rep_cwd["unsafe_io"], True)
+
+            with mock.patch("artifact_bundle_series.__file__", "artifact_bundle_series.py"), mock.patch(
+                "artifact_bundle_series.os.getcwd", side_effect=OSError("no cwd")
+            ):
+                sha_cwd, kind_cwd = abs_mod._generator_sha256_with_kind()
+            self.assertIsNone(sha_cwd)
+            self.assertEqual(kind_cwd, abs_mod.strict_inputs.KIND_READ_ERROR)
 
             # --out overlapping --handoffs-source refused at preflight before analyze_series
             local_h = tmp / "local-handoffs.json"
@@ -1318,7 +1453,7 @@ class ArtifactBundleSeriesTests(unittest.TestCase):
 
             # 2. Symlink bundle dir & symlinked parent -> unsafe_io=True, exit 2
             sym_b = tmp / "sym-bundle"
-            os.symlink(b0, sym_b)
+            os.symlink(b0, sym_b, target_is_directory=True)
             r_sym = abs_mod.analyze_series([b0, sym_b], repo_root=ROOT)
             self.assertIs(r_sym["valid"], False)
             self.assertIs(r_sym["unsafe_io"], True)
@@ -1335,7 +1470,7 @@ class ArtifactBundleSeriesTests(unittest.TestCase):
             nested_b = real_parent / "nested"
             shutil.copytree(b0, nested_b)
             sym_parent = tmp / "sym-parent"
-            os.symlink(real_parent, sym_parent)
+            os.symlink(real_parent, sym_parent, target_is_directory=True)
             r_sym_par = abs_mod.analyze_series([b0, sym_parent / "nested"], repo_root=ROOT)
             self.assertIs(r_sym_par["valid"], False)
             self.assertIs(r_sym_par["unsafe_io"], True)
@@ -1399,7 +1534,7 @@ class ArtifactBundleSeriesTests(unittest.TestCase):
 
             # 4. --out overlapping ANY input bundle dir (including sym/.. & casefold) refused BEFORE analyze_series
             sym_to_b1 = tmp / "link-to-b1"
-            os.symlink(b1, sym_to_b1)
+            os.symlink(b1, sym_to_b1, target_is_directory=True)
             overlap_targets = [
                 str(b0 / "report.json"),
                 str(b1 / "sub" / "report.json"),
@@ -1550,6 +1685,23 @@ class ArtifactBundleSeriesTests(unittest.TestCase):
             self.assertNotIn("\x1b", eb_ctl.getvalue())
             self.assertNotIn("\x07", eb_ctl.getvalue())
             self.assertIn("\\x1b", eb_ctl.getvalue())
+            # C1 control characters (0x80..0x9F) escaped in _sanitize_terminal_text and USAGE_ERROR
+            self.assertEqual(abs_mod._sanitize_terminal_text("ok\x9b[31m\x80"), "ok\\x9b[31m\\x80")
+            eb_c1 = io.StringIO()
+            with contextlib.redirect_stderr(eb_c1):
+                rc_c1 = abs_mod.main(
+                    ["analyze", str(b0), str(b1), "--repo-root", str(tmp / "bad\x9broot")]
+                )
+            self.assertEqual(rc_c1, 2)
+            self.assertNotIn("\x9b", eb_c1.getvalue())
+            self.assertIn("\\x9b", eb_c1.getvalue())
+
+            # Windows drive-root regex requires trailing slash(es) so relative 'C:' is excluded
+            self.assertIsNotNone(abs_mod._WIN_DRIVE_ROOT_RE.fullmatch("C:/"))
+            self.assertIsNotNone(abs_mod._WIN_DRIVE_ROOT_RE.fullmatch("C:\\"))
+            self.assertIsNotNone(abs_mod._WIN_DRIVE_ROOT_RE.fullmatch("C:\\\\"))
+            self.assertIsNone(abs_mod._WIN_DRIVE_ROOT_RE.fullmatch("C:"))
+            self.assertIsNone(abs_mod._WIN_DRIVE_ROOT_RE.fullmatch("C:/sub"))
 
             # 6. Output byte cap enforced before writing --out or stdout
             out_cap = tmp / "capped.json"

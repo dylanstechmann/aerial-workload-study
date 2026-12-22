@@ -95,7 +95,7 @@ MAX_CHECK_OUTPUT_BYTES = 262_144
 
 LABEL_RE = re.compile(r"^[A-Za-z0-9._-]{1,48}$")
 _CANONICAL_MINUTE_KEY_RE = re.compile(r"0|[1-9][0-9]*")
-_WIN_DRIVE_ROOT_RE = re.compile(r"^[A-Za-z]:[/\\]*$")
+_WIN_DRIVE_ROOT_RE = re.compile(r"^[A-Za-z]:[/\\]+$")
 
 CHECK_PASS = "pass"
 CHECK_FAIL = "fail"
@@ -136,8 +136,10 @@ NOTES: tuple[str, ...] = (
 
 # ---------------------------------------------------------------------------
 # Compatibility adapter for unmodified artifact_bundle_diff internals.
-# All cross-module calls to private artifact_bundle_diff helpers are isolated
-# here until a future wave exposes a public pairwise-diff API.
+# Wraps the discovery, verification/TOCTOU, metadata, lineage, generator,
+# and --out overlap helpers from artifact_bundle_diff; schema diff evaluators
+# (_diff_*), structural guards (_require_*), and _sorted_minute_keys are
+# called directly inside the validation, pairwise diff, and extraction stages.
 # ---------------------------------------------------------------------------
 
 _EXPECTED_SUPPORTED_SCHEMAS: tuple[str, ...] = (
@@ -197,6 +199,10 @@ def _abd_validate_out_outside_one(coerced_out: Path, raw_target: Path | str) -> 
     artifact_bundle_diff._validate_out_outside_bundle_dirs(coerced_out, raw_target, "")
 
 
+def _abd_collect_lexical_and_resolved_paths(raw_path: str) -> list[Path]:
+    return artifact_bundle_diff._collect_lexical_and_resolved_paths(raw_path)
+
+
 def _format_frontier_scope(pol: str, r_delta: int, r_min: int, start_str: str) -> str:
     return f"frontier:{pol}:d{r_delta}:r{r_min}:start{start_str}"
 
@@ -233,11 +239,11 @@ def _contains_float(obj: Any) -> bool:
 
 
 def _sanitize_terminal_text(text: str) -> str:
-    """Escape ASCII control characters before printing untrusted error lines to stderr."""
+    """Escape C0/DEL/C1 control characters before printing untrusted error lines to stderr."""
     out: list[str] = []
     for ch in text:
         code = ord(ch)
-        if code < 32 or code == 127:
+        if code < 32 or code == 127 or 0x80 <= code <= 0x9F:
             out.append(f"\\x{code:02x}")
         else:
             out.append(ch)
@@ -264,7 +270,13 @@ def _resolve_repo_root(value: Path | str | None) -> Path:
 
 
 def _generator_sha256_with_kind() -> tuple[str | None, str | None]:
-    raw_self = Path(__file__) if os.path.isabs(__file__) else Path(os.getcwd()) / __file__
+    if os.path.isabs(__file__):
+        raw_self = Path(__file__)
+    else:
+        try:
+            raw_self = Path(os.getcwd()) / __file__
+        except OSError:
+            return None, strict_inputs.KIND_READ_ERROR
     return cli_hygiene.generator_sha256_with_kind(raw_self, label=GENERATOR_NAME)
 
 
@@ -389,6 +401,8 @@ def _validate_staffing_envelope_bounds(disc: dict[str, Any], *, label: str) -> N
         )
 
     seen_frontiers: set[tuple[str, int, int]] = set()
+    total_zc_entries = 0
+    total_sla_entries = 0
     for item in frontiers:
         fd = req_dict(item, f"{label}.staffing-envelope.frontier")
         pol = req_str(fd.get("policy"), f"{label}.frontier.policy")
@@ -397,7 +411,7 @@ def _validate_staffing_envelope_bounds(disc: dict[str, Any], *, label: str) -> N
         r_delta = req_int(fd.get("receipt_delta"), f"{label}.frontier.receipt_delta")
         if not 0 <= r_delta <= audit.MAX_MINUTE:
             raise ValidationError(
-                f"{label}: staffing-envelope frontier receipt_delta {r_delta} out of bounds"
+                f"{label}: staffing-envelope frontier receipt_delta out of bounds"
             )
         r_min = req_int(
             fd.get("review_minutes_per_item"), f"{label}.frontier.review_minutes_per_item"
@@ -406,7 +420,7 @@ def _validate_staffing_envelope_bounds(disc: dict[str, Any], *, label: str) -> N
             staffing_envelope.MIN_REVIEW_MINUTES <= r_min <= staffing_envelope.MAX_REVIEW_MINUTES
         ):
             raise ValidationError(
-                f"{label}: staffing-envelope frontier review_minutes_per_item {r_min} out of bounds"
+                f"{label}: staffing-envelope frontier review_minutes_per_item out of bounds"
             )
         fkey = (pol, r_delta, r_min)
         if fkey in seen_frontiers:
@@ -424,11 +438,21 @@ def _validate_staffing_envelope_bounds(disc: dict[str, Any], *, label: str) -> N
                 f"{label}: min_shift_duration_for_zero_carryover_by_start exceeds cap "
                 f"({staffing_envelope.MAX_GRID_CELLS})"
             )
+        total_zc_entries += len(zc)
+        if total_zc_entries > staffing_envelope.MAX_GRID_CELLS:
+            raise ValidationError(
+                f"{label}: cumulative min_shift_duration_for_zero_carryover_by_start entries "
+                f"exceed cap ({staffing_envelope.MAX_GRID_CELLS})"
+            )
         for k, v in zc.items():
             _validate_canonical_minute_key(
                 k, f"{label}.min_shift_duration_for_zero_carryover_by_start"
             )
-            req_nint(v, f"{label}.zc_min_dur")
+            zv = req_nint(v, f"{label}.zc_min_dur")
+            if zv is not None and not 1 <= zv <= audit.MAX_MINUTE:
+                raise ValidationError(
+                    f"{label}: staffing-envelope frontier zc_min_dur out of bounds"
+                )
 
         sla_raw = fd.get("min_shift_duration_for_sla_by_start")
         if sla_raw is not None:
@@ -438,11 +462,21 @@ def _validate_staffing_envelope_bounds(disc: dict[str, Any], *, label: str) -> N
                     f"{label}: min_shift_duration_for_sla_by_start exceeds cap "
                     f"({staffing_envelope.MAX_GRID_CELLS})"
                 )
+            total_sla_entries += len(sla_d)
+            if total_sla_entries > staffing_envelope.MAX_GRID_CELLS:
+                raise ValidationError(
+                    f"{label}: cumulative min_shift_duration_for_sla_by_start entries "
+                    f"exceed cap ({staffing_envelope.MAX_GRID_CELLS})"
+                )
             for k, v in sla_d.items():
                 _validate_canonical_minute_key(
                     k, f"{label}.min_shift_duration_for_sla_by_start"
                 )
-                req_nint(v, f"{label}.sla_min_dur")
+                sv = req_nint(v, f"{label}.sla_min_dur")
+                if sv is not None and not 1 <= sv <= audit.MAX_MINUTE:
+                    raise ValidationError(
+                        f"{label}: staffing-envelope frontier sla_min_dur out of bounds"
+                    )
 
     cells = req_list(doc.get("cells"), f"{label}.staffing-envelope.document.cells")
     if len(cells) > staffing_envelope.MAX_GRID_CELLS:
@@ -459,7 +493,7 @@ def _validate_staffing_envelope_bounds(disc: dict[str, Any], *, label: str) -> N
         r_delta = req_int(cd.get("receipt_delta"), f"{label}.cell.receipt_delta")
         if not 0 <= r_delta <= audit.MAX_MINUTE:
             raise ValidationError(
-                f"{label}: staffing-envelope cell receipt_delta {r_delta} out of bounds"
+                f"{label}: staffing-envelope cell receipt_delta out of bounds"
             )
         r_min = req_int(
             cd.get("review_minutes_per_item"), f"{label}.cell.review_minutes_per_item"
@@ -468,13 +502,17 @@ def _validate_staffing_envelope_bounds(disc: dict[str, Any], *, label: str) -> N
             staffing_envelope.MIN_REVIEW_MINUTES <= r_min <= staffing_envelope.MAX_REVIEW_MINUTES
         ):
             raise ValidationError(
-                f"{label}: staffing-envelope cell review_minutes_per_item {r_min} out of bounds"
+                f"{label}: staffing-envelope cell review_minutes_per_item out of bounds"
             )
         s_start = req_int(cd.get("shift_start"), f"{label}.cell.shift_start")
         s_dur = req_int(cd.get("shift_duration"), f"{label}.cell.shift_duration")
-        if not 0 <= s_start <= audit.MAX_MINUTE or s_dur < 1:
+        if (
+            not 0 <= s_start <= audit.MAX_MINUTE
+            or not 1 <= s_dur <= audit.MAX_MINUTE
+            or s_start + s_dur > audit.MAX_MINUTE
+        ):
             raise ValidationError(
-                f"{label}: staffing-envelope cell shift window ({s_start}, {s_dur}) out of bounds"
+                f"{label}: staffing-envelope cell shift window out of bounds"
             )
         req_nbool(cd.get("sla_satisfied"), f"{label}.cell.sla_satisfied")
         ckey = (r_delta, r_min, s_start, s_dur, pol)
@@ -1243,8 +1281,42 @@ def _load_handoffs_sources(
             errors.append(f"{src_label}: path is invalid")
             continue
 
+        normalized_sep = raw_s.replace("\\", "/") if os.sep == "\\" else raw_s
+        stripped = normalized_sep.rstrip("/")
+        if (
+            normalized_sep.endswith("/")
+            or stripped in ("", ".", "..")
+            or stripped.endswith("/.")
+            or stripped.endswith("/..")
+        ):
+            discovery_failed = True
+            saw_unsafe_file_io = True
+            errors.append(f"{src_label}: path must be a regular non-symlink file")
+            continue
+
         # Preserve uncollapsed '..' ancestors so sym/.. is caught by strict_inputs os.lstat.
-        src_path = Path(raw_s) if os.path.isabs(raw_s) else Path(os.getcwd()) / raw_s
+        if os.path.isabs(raw_s):
+            src_path = Path(raw_s)
+        else:
+            try:
+                src_path = Path(os.getcwd()) / raw_s
+            except OSError as exc:
+                discovery_failed = True
+                saw_unsafe_file_io = True
+                errors.append(
+                    _prefix_label_once(
+                        src_label,
+                        _redact_host_paths(
+                            f"cannot resolve current working directory: {exc}", resolved_root
+                        ),
+                    )
+                )
+                continue
+        if src_path.name in ("", ".", ".."):
+            discovery_failed = True
+            saw_unsafe_file_io = True
+            errors.append(f"{src_label}: path must be a regular non-symlink file")
+            continue
         try:
             parsed, _raw_bytes, digest = strict_inputs.load_strict_json(
                 src_path,
@@ -1516,6 +1588,13 @@ def analyze_series(
                         or "requires both --baseline and --candidate" in err_str
                     ):
                         saw_missing_replay_handoffs = True
+                        err_str = err_str.replace(
+                            "requires --handoffs",
+                            "requires co-located raw handoffs or --handoffs-source PATH",
+                        ).replace(
+                            "requires both --baseline and --candidate",
+                            "requires co-located baseline/candidate raw handoffs or --handoffs-source PATH",
+                        )
                     errors.append(
                         _prefix_label_once(label, _redact_host_paths(err_str, resolved_root))
                     )
@@ -1949,8 +2028,19 @@ def _check_series_reversal_pair(
                 )
                 break
 
-    f_bnm = fser["boolean_cell_summary"]["non_monotonic_boolean_metrics"]
-    r_bnm = rser["boolean_cell_summary"]["non_monotonic_boolean_metrics"]
+    f_bcs = fser["boolean_cell_summary"]
+    r_bcs = rser["boolean_cell_summary"]
+    if (
+        f_bcs["tracked_cell_count"] != r_bcs["tracked_cell_count"]
+        or f_bcs["step_regression_count"] != r_bcs["step_improvement_count"]
+        or f_bcs["step_improvement_count"] != r_bcs["step_regression_count"]
+        or f_bcs["net_regression_count"] != r_bcs["net_improvement_count"]
+        or f_bcs["net_improvement_count"] != r_bcs["net_regression_count"]
+    ):
+        errs.append(f"{label}: boolean_cell_summary counts reversal mismatch")
+
+    f_bnm = f_bcs["non_monotonic_boolean_metrics"]
+    r_bnm = r_bcs["non_monotonic_boolean_metrics"]
     if len(f_bnm) != len(r_bnm):
         errs.append(f"{label}: non_monotonic_boolean_metrics length mismatch")
     else:
@@ -2639,14 +2729,22 @@ def _validate_out_outside_inputs(
             # Preserve Windows drive-root trailing slash (e.g., C:/) so rstrip('/') cannot turn it into relative C:.
             if os.sep == "\\" and isinstance(raw_s, str) and _WIN_DRIVE_ROOT_RE.fullmatch(raw_s):
                 drive_root = Path(raw_s[:2] + "/")
-                out_abs = Path(os.path.abspath(os.fspath(coerced_out)))
-                if out_abs.drive.lower() == drive_root.drive.lower():
+                out_candidates = _abd_collect_lexical_and_resolved_paths(os.fspath(coerced_out))
+                if not out_candidates:
                     raise safe_outputs.SafeOutputError(
                         coerced_out,
-                        f"artifact bundle series report --out must lie strictly outside {target_desc} "
-                        f"so read-only inputs are never modified",
+                        "artifact bundle series report --out path could not be resolved",
                         safe_outputs.KIND_INVALID_PATH,
                     )
+                for cand_out in out_candidates:
+                    if cand_out.drive.lower() == drive_root.drive.lower():
+                        raise safe_outputs.SafeOutputError(
+                            coerced_out,
+                            f"artifact bundle series report --out must lie strictly outside {target_desc} "
+                            f"so read-only inputs are never modified",
+                            safe_outputs.KIND_INVALID_PATH,
+                        )
+                continue
         try:
             _abd_validate_out_outside_one(coerced_out, raw_target)
         except safe_outputs.SafeOutputError as exc:
@@ -2670,7 +2768,10 @@ def _cmd_analyze(args: argparse.Namespace) -> int:
                 f"--handoffs-source exceeds maximum count ({MAX_HANDOFFS_SOURCES})"
             )
     except UsageError as exc:
-        print(f"USAGE_ERROR: {_redact_host_paths(str(exc), repo_root)}", file=sys.stderr)
+        print(
+            f"USAGE_ERROR: {_sanitize_terminal_text(_redact_host_paths(str(exc), repo_root))}",
+            file=sys.stderr,
+        )
         return 2
 
     if args.out is not None:
@@ -2681,7 +2782,7 @@ def _cmd_analyze(args: argparse.Namespace) -> int:
             _validate_out_outside_inputs(coerced_out, bundle_entries, handoffs_sources)
         except (safe_outputs.SafeOutputError, OSError) as exc:
             print(
-                f"REPORT_WRITE_FAILED: {_redact_host_paths(str(exc), repo_root)}",
+                f"REPORT_WRITE_FAILED: {_sanitize_terminal_text(_redact_host_paths(str(exc), repo_root))}",
                 file=sys.stderr,
             )
             return 2
@@ -2695,7 +2796,10 @@ def _cmd_analyze(args: argparse.Namespace) -> int:
             repo_root=repo_root,
         )
     except UsageError as exc:
-        print(f"USAGE_ERROR: {_redact_host_paths(str(exc), repo_root)}", file=sys.stderr)
+        print(
+            f"USAGE_ERROR: {_sanitize_terminal_text(_redact_host_paths(str(exc), repo_root))}",
+            file=sys.stderr,
+        )
         return 2
 
     payload = cli_hygiene.canonical_json_bytes(report)
@@ -2708,7 +2812,7 @@ def _cmd_analyze(args: argparse.Namespace) -> int:
         )
     except OutputLimitError as exc:
         print(
-            f"REPORT_WRITE_FAILED: {_redact_host_paths(str(exc), repo_root)}",
+            f"REPORT_WRITE_FAILED: {_sanitize_terminal_text(_redact_host_paths(str(exc), repo_root))}",
             file=sys.stderr,
         )
         return 2
@@ -2724,7 +2828,7 @@ def _cmd_analyze(args: argparse.Namespace) -> int:
             )
         except (safe_outputs.SafeOutputError, OSError) as exc:
             print(
-                f"REPORT_WRITE_FAILED: {_redact_host_paths(str(exc), repo_root)}",
+                f"REPORT_WRITE_FAILED: {_sanitize_terminal_text(_redact_host_paths(str(exc), repo_root))}",
                 file=sys.stderr,
             )
             return 2
@@ -2752,7 +2856,10 @@ def _cmd_check(args: argparse.Namespace) -> int:
     try:
         repo_root = _resolve_repo_root(args.repo_root)
     except UsageError as exc:
-        print(f"USAGE_ERROR: {_redact_host_paths(str(exc), repo_root)}", file=sys.stderr)
+        print(
+            f"USAGE_ERROR: {_sanitize_terminal_text(_redact_host_paths(str(exc), repo_root))}",
+            file=sys.stderr,
+        )
         return 2
 
     if args.out is not None:
@@ -2764,7 +2871,7 @@ def _cmd_check(args: argparse.Namespace) -> int:
             )
         except (safe_outputs.SafeOutputError, OSError) as exc:
             print(
-                f"REPORT_WRITE_FAILED: {_redact_host_paths(str(exc), repo_root)}",
+                f"REPORT_WRITE_FAILED: {_sanitize_terminal_text(_redact_host_paths(str(exc), repo_root))}",
                 file=sys.stderr,
             )
             return 2
@@ -2772,7 +2879,10 @@ def _cmd_check(args: argparse.Namespace) -> int:
     try:
         report = evaluate_check(repo_root)
     except UsageError as exc:
-        print(f"USAGE_ERROR: {_redact_host_paths(str(exc), repo_root)}", file=sys.stderr)
+        print(
+            f"USAGE_ERROR: {_sanitize_terminal_text(_redact_host_paths(str(exc), repo_root))}",
+            file=sys.stderr,
+        )
         return 2
 
     payload = cli_hygiene.canonical_json_bytes(report)
@@ -2785,7 +2895,7 @@ def _cmd_check(args: argparse.Namespace) -> int:
         )
     except OutputLimitError as exc:
         print(
-            f"REPORT_WRITE_FAILED: {_redact_host_paths(str(exc), repo_root)}",
+            f"REPORT_WRITE_FAILED: {_sanitize_terminal_text(_redact_host_paths(str(exc), repo_root))}",
             file=sys.stderr,
         )
         return 2
@@ -2802,7 +2912,7 @@ def _cmd_check(args: argparse.Namespace) -> int:
             )
         except (safe_outputs.SafeOutputError, OSError) as exc:
             print(
-                f"REPORT_WRITE_FAILED: {_redact_host_paths(str(exc), repo_root)}",
+                f"REPORT_WRITE_FAILED: {_sanitize_terminal_text(_redact_host_paths(str(exc), repo_root))}",
                 file=sys.stderr,
             )
             return 2
@@ -2821,7 +2931,7 @@ class _RedactingArgumentParser(argparse.ArgumentParser):
     """ArgumentParser subclass redacting host paths from CLI usage errors."""
 
     def error(self, message: str) -> None:  # type: ignore[override]
-        super().error(_redact_host_paths(message, REPO_ROOT))
+        super().error(_sanitize_terminal_text(_redact_host_paths(message, REPO_ROOT)))
 
 
 def build_parser() -> argparse.ArgumentParser:
