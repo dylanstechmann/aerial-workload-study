@@ -146,11 +146,11 @@ def compact_js(source: str) -> str:
                 closed_regex = False
                 while i < n:
                     c2 = code[i]
-                    if c2 in "\r\n":
+                    if c2 in "\r\n\u2028\u2029":
                         raise ValueError("unterminated regex literal in compact_js")
                     out.append(c2)
                     if c2 == "\\":
-                        if i + 1 >= n or code[i + 1] in "\r\n":
+                        if i + 1 >= n or code[i + 1] in "\r\n\u2028\u2029":
                             raise ValueError("unterminated regex literal in compact_js")
                         i += 1
                         out.append(code[i])
@@ -1268,8 +1268,11 @@ function _rValBundleSeries(a, lbl, fm) {
       if (!eqH(net.handoffs_lineage_diff, "before", steps[0].handoffs_lineage_diff, "before") || !eqH(net.handoffs_lineage_diff, "after", steps[N - 2].handoffs_lineage_diff, "after")) ce("cont.net.hld");
       slots = [];
       for (let k = 0; k < N; k++) {
-        const src = k === 0 ? steps[0] : steps[k - 1], sd = k === 0 ? "before" : "after", sI = Object.create(null), sH = Object.create(null);
-        for (const sc of REPORT_ANALYTICAL_SCHEMAS) { const z = src.schema_inventory[sc]; sI[sc] = { sha256: z[sd + "_sha256"], bytes: z[sd + "_bytes"], name: z[sd + "_name"] }; }
+        const stI = k === 0 ? 0 : k - 1, src = steps[stI], sd = k === 0 ? "before" : "after", sI = Object.create(null), sH = Object.create(null);
+        for (const sc of REPORT_ANALYTICAL_SCHEMAS) {
+          const z = src.schema_inventory[sc], bp = "/series/steps/" + stI + "/schema_inventory/" + _ep(sc) + "/" + sd + "_bytes";
+          sI[sc] = { sha256: z[sd + "_sha256"], bytes: z[sd + "_bytes"], bytesOk: _nn(z[sd + "_bytes"], bp, fm), name: z[sd + "_name"] };
+        }
         for (const rk of _R_DIFF_HROLES) { const z = src.handoffs_lineage_diff[rk]; sH[rk] = { sha256: z[sd + "_sha256"], bytes: z[sd + "_bytes"] }; }
         slots.push({ index: k, label: labels[k], inv: sI, hld: sH });
       }
@@ -1371,16 +1374,17 @@ function _rValBundleSeries(a, lbl, fm) {
       }
     }
     let lSR = 0, lSI = 0, lNR = 0, lNI = 0;
-    const sSlaR = bunsOk ? Array.from({ length: N - 1 }, () => new Set()) : [], sSlaI = bunsOk ? Array.from({ length: N - 1 }, () => new Set()) : [], slaSc = new Set();
+    const sSlaR = bunsOk ? Array.from({ length: N - 1 }, () => new Set()) : [], sSlaI = bunsOk ? Array.from({ length: N - 1 }, () => new Set()) : [], nSlaR = new Set(), nSlaI = new Set(), allSlaR = new Set(), allSlaI = new Set(), slaSc = new Set();
     if (stepsOk && netOk && bunsOk) {
       const chkLed = (pr, i0, i1, stI) => {
         let nrC = 0, niC = 0;
         for (const [arr, isR] of [[pr.regressions, true], [pr.improvements, false]]) {
           for (const le of arr) {
             if (le.schema === SE && le.metric === "sla_satisfied") {
+              if (!_tb(le.before) || !_tb(le.after)) ce("sla.t");
               slaSc.add(le.scope);
-              if (stI >= 0) { if (isR) { lSR++; sSlaR[stI].add(le.scope); } else { lSI++; sSlaI[stI].add(le.scope); } }
-              else { if (isR) lNR++; else lNI++; }
+              if (stI >= 0) { if (isR) { lSR++; sSlaR[stI].add(le.scope); allSlaR.add(le.scope); } else { lSI++; sSlaI[stI].add(le.scope); allSlaI.add(le.scope); } }
+              else { if (isR) { lNR++; nSlaR.add(le.scope); } else { lNI++; nSlaI.add(le.scope); } }
             } else if (msOk) {
               if (isR) nrC++; else niC++;
               const m = msMap.get(le.schema + "\x00" + le.scope + "\x00" + le.metric), dExp = stI >= 0 ? (m && m.step_deltas[stI]) : (m && m.net_delta);
@@ -1397,26 +1401,37 @@ function _rValBundleSeries(a, lbl, fm) {
     const bcsOk = _o(bcs) && _k(bcs, _R_SER_BCSKEYS) && _cnk(bcs, "/series/boolean_cell_summary", _R_SER_BCSCKS, lbl, "bcs.", sErrs, fm) && _ar(bcs.non_monotonic_boolean_metrics);
     if (!bcsOk) se("bcs");
     else if (bunsOk) {
-      const nmb = bcs.non_monotonic_boolean_metrics;
+      const nmb = bcs.non_monotonic_boolean_metrics, nmbSc = new Set();
       let prevSc = null, nmbOk = true;
       for (let i = 0; i < nmb.length; i++) {
         const e = nmb[i], ep = "/series/boolean_cell_summary/non_monotonic_boolean_metrics/" + i;
         if (!_o(e) || !_k(e, _R_SER_NMBKEYS) || e.schema !== SE || e.direction !== "true_is_better" || e.kind !== "boolean_sla" || e.metric !== "sla_satisfied" || !_ts(e.scope) || !e.scope || !_tb(e.round_trip_zero_net) || !chkC(e, ep, ["improving_steps", "regressing_steps", "unchanged_steps", "null_transition_steps"]) || !_ar(e.present) || e.present.length !== N || !e.present.every(_tb) || !_ar(e.values) || e.values.length !== N || !e.values.every(v => v === null || _tb(v))) { se("nmb" + i); nmbOk = false; continue; }
         if (prevSc !== null && !(prevSc < e.scope)) ce("nmb.s");
-        prevSc = e.scope;
-        for (let k = 0; k < N; k++) if (!e.present[k] && e.values[k] !== null) ce("nmb.pv");
+        prevSc = e.scope; nmbSc.add(e.scope);
+        for (let k = 0; k < N; k++) { if (!e.present[k] && e.values[k] !== null) ce("nmb.pv"); if (e.present[k] && !bScSets[k].has(SE)) ce("nmb.sc"); }
         let imp = 0, reg = 0, unch = 0, nt = 0;
         for (let j = 0; j < N - 1; j++) {
           const p0 = e.present[j], p1 = e.present[j + 1], v0 = e.values[j], v1 = e.values[j + 1];
+          const isR = Boolean(p0 && p1 && v0 === true && v1 === false), isI = Boolean(p0 && p1 && v0 === false && v1 === true);
           if (!p0 || !p1) { if (p0 !== p1) nt++; else unch++; }
-          else if (v0 === true && v1 === false) { reg++; if (stepsOk && netOk && !sSlaR[j].has(e.scope)) ce("nmb.led"); }
-          else if (v0 === false && v1 === true) { imp++; if (stepsOk && netOk && !sSlaI[j].has(e.scope)) ce("nmb.led"); }
-          else if (v0 === v1) unch++; else nt++;
+          else if (isR) reg++; else if (isI) imp++; else if (v0 === v1) unch++; else nt++;
+          if (stepsOk && netOk && (isR !== sSlaR[j].has(e.scope) || isI !== sSlaI[j].has(e.scope))) ce("nmb.led");
+        }
+        if (stepsOk && netOk) {
+          const nR = Boolean(e.present[0] && e.present[N - 1] && e.values[0] === true && e.values[N - 1] === false);
+          const nI = Boolean(e.present[0] && e.present[N - 1] && e.values[0] === false && e.values[N - 1] === true);
+          if (nR !== nSlaR.has(e.scope) || nI !== nSlaI.has(e.scope)) ce("nmb.net");
         }
         if (e.improving_steps !== imp || e.regressing_steps !== reg || e.unchanged_steps !== unch || e.null_transition_steps !== nt || imp <= 0 || reg <= 0 || e.round_trip_zero_net !== Boolean(e.present[0] && e.present[N - 1] && e.values[0] === e.values[N - 1])) ce("nmb" + i);
       }
       if (nmbOk && (B(bcs.non_monotonic_boolean_metric_count) !== BigInt(nmb.length) || B(bcs.tracked_cell_count) < BigInt(nmb.length))) ce("bcs.nmb");
-      if (stepsOk && netOk && (B(bcs.step_regression_count) !== BigInt(lSR) || B(bcs.step_improvement_count) !== BigInt(lSI) || B(bcs.net_regression_count) !== BigInt(lNR) || B(bcs.net_improvement_count) !== BigInt(lNI) || B(bcs.tracked_cell_count) < BigInt(slaSc.size))) ce("bcs.led");
+      if (stepsOk && netOk) {
+        if (B(bcs.step_regression_count) !== BigInt(lSR) || B(bcs.step_improvement_count) !== BigInt(lSI) || B(bcs.net_regression_count) !== BigInt(lNR) || B(bcs.net_improvement_count) !== BigInt(lNI) || B(bcs.tracked_cell_count) < BigInt(slaSc.size)) ce("bcs.led");
+        if (nmbOk) {
+          const expNmb = new Set([...allSlaR].filter(sc => allSlaI.has(sc)));
+          if (nmbSc.size !== expNmb.size || [...expNmb].some(sc => !nmbSc.has(sc))) ce("bcs.nmbset");
+        }
+      }
       if (bScSets.every(s => !s.has(SE)) && B(bcs.tracked_cell_count) !== 0n) ce("bcs.z");
     }
     const cd = ser.campaign_drift, chkIdx = (arr, bp) => _ar(arr) && arr.every((x, i) => RG(x, bp + "/" + i, 0, Math.max(0, N - 2), fm) && (i === 0 || arr[i - 1] < x));
@@ -1670,7 +1685,7 @@ function verifyReportBundle(items, options) {
       slotChk = true; let anyM = false;
       for (let k = 0; k < N; k++) {
         const se = sr.slots[k].inv[ar.schema];
-        if (se && se.sha256 === ar.sha256 && se.bytes !== null && _eqNB(se.bytes, ar.bytes) && se.name === ar.name) anyM = true; else poss[k] = false;
+        if (se && se.sha256 === ar.sha256 && se.bytesOk && _eqNB(se.bytes, ar.bytes) && se.name === ar.name) anyM = true; else poss[k] = false;
       }
       if (!anyM) { badLin.add(ar.index); errs.push(sr.lbl + ": unmatched " + ar.name); }
     }
@@ -1682,7 +1697,7 @@ function verifyReportBundle(items, options) {
         let ok = sl.hld.primary.sha256 === ex.sha && _eqNB(sl.hld.primary.bytes, ex.bytes) && (ex.bSha !== null ? (sl.hld.baseline.sha256 === ex.bSha && _eqNB(sl.hld.baseline.bytes, ex.bBytes) && sl.hld.candidate.sha256 === ex.sha && _eqNB(sl.hld.candidate.bytes, ex.bytes)) : (sl.hld.baseline.sha256 === null && sl.hld.candidate.sha256 === null));
         for (const sc of REPORT_ANALYTICAL_SCHEMAS) {
           const se = sl.inv[sc], mf = byS.get(sc);
-          if (se.sha256 === null) { if (mf) ok = false; } else if (!mf || mf.sha256 !== se.sha256 || !_eqNB(mf.bytes, se.bytes) || mf.name !== se.name) ok = false;
+          if (se.sha256 === null) { if (mf) ok = false; } else if (!mf || mf.sha256 !== se.sha256 || !se.bytesOk || !_eqNB(mf.bytes, se.bytes) || mf.name !== se.name) ok = false;
         }
         if (!ok) poss[k] = false;
       }
@@ -1708,6 +1723,9 @@ function verifyReportBundle(items, options) {
       }
     } else if (pSha === null && sr.slots[0].hld.primary.sha256 !== null && sr.slots.every(s => s.hld.primary.sha256 === sr.slots[0].hld.primary.sha256 && _eqNB(s.hld.primary.bytes, sr.slots[0].hld.primary.bytes))) {
       pSha = sr.slots[0].hld.primary.sha256; pBytes = sr.slots[0].hld.primary.bytes;
+    }
+    if (optExpSha !== null && !sr.slots.some((sl, k) => (!slotChk || poss[k]) && sl.hld.primary.sha256 === optExpSha)) {
+      linF += 1; badLin.add(sr.idx); errs.push(sr.lbl + ": expected handoffs SHA mismatch");
     }
     if (diffsList.length === 1) {
       const df = diffsList[0], dp = df.rec.parsed, ks = ["schema_inventory", "handoffs_lineage_diff", "generator_drift", "regressions", "improvements"];
@@ -2292,7 +2310,8 @@ REPORT_INSPECTOR_UI_JS: str = r"""// Section 10: Offline Local Handoff & Multi-K
       }
     } else if (artRec.schema === REPORT_SCHEMA_BUNDLE_SERIES) {
       const T = safeText, sh = x => T(x).replace("synthetic-aerial-", ""), h4 = t => reportDetail.appendChild(el("h4", { class: "sub-heading" }, t)), bdg = (t, c) => ({ badge: t, cls: c || "" });
-      const pos = v => typeof v === "bigint" ? v > 0n : Number(v) > 0, neg = v => typeof v === "bigint" ? v < 0n : (typeof v === "number" && v < 0);
+      const pos = v => typeof v === "bigint" ? v > 0n : (typeof v === "number" && v > 0), neg = v => typeof v === "bigint" ? v < 0n : (typeof v === "number" && v < 0);
+      const fmtVals = (vs, ps) => Array.isArray(vs) ? vs.map((v, k) => (Array.isArray(ps) && ps[k] === false) ? "absent" : (v === null ? "null" : T(v))).join(" \u2192 ") : "\u2014";
       const s = _rObj(p.summary) ? p.summary : {}, ser = _rObj(p.series) ? p.series : null, buns = Array.isArray(p.bundles) ? p.bundles.filter(_rObj) : [];
       const stB = (p.valid !== true || p.unsafe_io !== false || !ser) ? ["SERIES FAILED", "danger"] : (s.all_identical === true ? ["ALL IDENTICAL", "ok"] : ((pos(s.total_step_regressions) || pos(s.net_regression_count)) ? ["REGRESSION DETECTED", "danger"] : ["PROGRESSION", "ok"]));
       head.appendChild(el("span", { class: "badge " + stB[1] }, stB[0]));
@@ -2320,10 +2339,10 @@ REPORT_INSPECTOR_UI_JS: str = r"""// Section 10: Offline Local Handoff & Multi-K
         reportDetail.appendChild(crow);
       }
       h4("Ordered Campaign Bundles (" + buns.length + ")");
-      appendTable(reportDetail, "Ordered campaign bundles", ["Index", "Label", "Artifacts", "Handoffs", "Verified", "Co-Drop Match"], buns.map(bm => [T(bm.index), T(bm.label), T(bm.artifact_count), T(bm.handoff_file_count), bdg(bm.verified === true ? "VERIFIED" : "FAILED", bm.verified === true ? "ok" : "danger"), mSlots ? bdg(mSet.has(bm.label) ? "CO-DROPPED" : "\u2014", mSet.has(bm.label) ? "ok" : "") : bdg("not co-dropped")]));
+      appendTable(reportDetail, "Ordered campaign bundles", ["Index", "Label", "Artifacts", "Handoffs", "Verified", "Co-Drop Match"], buns.slice(0, 128).map(bm => [T(bm.index), T(bm.label), T(bm.artifact_count), T(bm.handoff_file_count), bdg(bm.verified === true ? "VERIFIED" : "FAILED", bm.verified === true ? "ok" : "danger"), mSlots ? bdg(mSet.has(bm.label) ? "CO-DROPPED" : "\u2014", mSet.has(bm.label) ? "ok" : "") : bdg("not co-dropped")]));
       if (p.valid !== true && Array.isArray(p.errors) && p.errors.length) {
         h4("Series Report Diagnostic Errors (" + p.errors.length + ")");
-        appendTable(reportDetail, "Series diagnostic errors", ["#", "Error"], p.errors.map((e, i) => [String(i + 1), T(e)]));
+        appendTable(reportDetail, "Series diagnostic errors", ["#", "Error"], p.errors.slice(0, 128).map((e, i) => [String(i + 1), T(e)]));
       }
       if (ser) {
         const cd = _rObj(ser.campaign_drift) ? ser.campaign_drift : {}, ta = _rObj(ser.telescoping_audit) ? ser.telescoping_audit : {}, opt = _rObj(p.options) ? p.options : {};
@@ -2336,7 +2355,7 @@ REPORT_INSPECTOR_UI_JS: str = r"""// Section 10: Offline Local Handoff & Multi-K
           ["generator_drift_steps", safeJoin(cd.generator_drift_steps)],
           ["options", "replay=" + T(opt.replay) + ", check_gen=" + T(opt.check_generator_sha256) + ", handoffs=" + T(opt.handoffs_source_count)]
         ]);
-        const msAll = Array.isArray(ser.metric_series) ? ser.metric_series.filter(_rObj) : [], bLbls = buns.map((bm, i) => typeof bm.label === "string" ? bm.label : ("b" + i));
+        const msAll = Array.isArray(ser.metric_series) ? ser.metric_series.filter(_rObj) : [], bLbls = buns.slice(0, REPORT_MAX_SERIES_BUNDLES).map((bm, i) => typeof bm.label === "string" ? bm.label : ("b" + i));
         if (msAll.length && bLbls.length >= 2) {
           const prio = Object.assign(Object.create(null), { non_monotonic: 0, strictly_regressing: 1, monotonically_non_improving: 2, strictly_improving: 3, monotonically_non_worsening: 4, partial_presence: 5, constant: 6 });
           const msS = msAll.slice().sort((a, b) => {
@@ -2359,39 +2378,50 @@ REPORT_INSPECTOR_UI_JS: str = r"""// Section 10: Offline Local Handoff & Multi-K
             if (!m) { svgHost.appendChild(el("p", { class: "mono" }, "No metrics match the selected trajectory filter.")); return; }
             const W = 940, H = 214, pL = 68, pR = 28, pT = 34, pB = 46, cW = W - pL - pR, cH = H - pT - pB, nP = bLbls.length;
             const vals = Array.isArray(m.values) ? m.values : [], pres = Array.isArray(m.present) ? m.present : [], sds = Array.isArray(m.step_deltas) ? m.step_deltas : [];
-            const pts = []; for (let k = 0; k < nP; k++) if (pres[k] === true && vals[k] !== null && vals[k] !== undefined) pts.push(Number(vals[k]));
-            let y0 = pts.length ? Math.min(...pts) : 0, y1 = pts.length ? Math.max(...pts) : 1;
-            if (!Number.isFinite(y0) || !Number.isFinite(y1)) { y0 = 0; y1 = 1; }
-            if (y0 === y1) { y0 = Math.max(0, y0 - 1); y1 += 1; }
-            const sx = k => pL + (nP > 1 ? (k / (nP - 1)) * cW : cW / 2), sy = v => pT + cH - ((v - y0) / (y1 - y0)) * cH;
+            const bVals = [];
+            let minB = null, maxB = null;
+            for (let k = 0; k < nP; k++) {
+              const vb = (pres[k] === true && _isBI(vals[k])) ? _bi(vals[k]) : null;
+              bVals.push(vb);
+              if (vb !== null) { if (minB === null || vb < minB) minB = vb; if (maxB === null || vb > maxB) maxB = vb; }
+            }
+            if (minB === null) { minB = 0n; maxB = 1n; }
+            else if (minB === maxB) { minB = minB === 0n ? 0n : minB - 1n; maxB = maxB + 1n; }
+            const spanB = maxB - minB, sx = k => pL + (nP > 1 ? (k / (nP - 1)) * cW : cW / 2);
+            const syB = vb => pT + cH - (Number(((vb - minB) * 10000n) / spanB) / 10000) * cH;
+            const fmtN = x => { const s = String(x); return s.length > 10 ? (s.slice(0, 9) + "\u2026") : s; };
             const ttl = sh(m.schema) + " | " + T(m.scope) + " | " + T(m.metric);
             const svg = svgEl("svg", { viewBox: "0 0 " + W + " " + H, role: "img", "aria-label": "Metric trajectory: " + ttl + " (" + T(m.trajectory) + ")" });
             const sa = (t, a, x) => svg.appendChild(svgEl(t, a, x));
+            const seenY = new Set();
             for (let t = 0; t <= 4; t++) {
-              const yv = y0 + (y1 - y0) * (t / 4), y = sy(yv);
+              const yv = minB + (spanB * BigInt(t)) / 4n;
+              if (seenY.has(yv)) continue;
+              seenY.add(yv);
+              const y = syB(yv);
               sa("line", { x1: pL, y1: y, x2: W - pR, y2: y, stroke: "var(--border)", "stroke-dasharray": "3 3" });
-              sa("text", { x: pL - 8, y: y + 4, "text-anchor": "end", fill: "var(--muted)", "font-size": "10.5", "font-family": "var(--mono)" }, String(Math.round(yv * 10) / 10));
+              sa("text", { x: pL - 8, y: y + 4, "text-anchor": "end", fill: "var(--muted)", "font-size": "10.5", "font-family": "var(--mono)" }, fmtN(yv));
             }
             for (let k = 0; k < nP; k++) {
               const x = sx(k), lb = bLbls[k].length > 14 ? (bLbls[k].slice(0, 13) + "\u2026") : bLbls[k];
               sa("line", { x1: x, y1: pT, x2: x, y2: pT + cH, stroke: "var(--border)", opacity: "0.45" });
               sa("text", { x, y: H - 22, "text-anchor": k === 0 ? "start" : (k === nP - 1 ? "end" : "middle"), fill: "var(--muted)", "font-size": "10.5", "font-family": "var(--mono)" }, lb);
             }
-            for (let k = 0, prev = null; k < nP; k++) if (pres[k] === true && vals[k] !== null && vals[k] !== undefined) {
-              const cur = [sx(k), sy(Number(vals[k])), k];
+            for (let k = 0, prev = null; k < nP; k++) if (bVals[k] !== null) {
+              const cur = [sx(k), syB(bVals[k]), k];
               if (prev) { const adj = prev[2] === k - 1; sa("line", { x1: prev[0], y1: prev[1], x2: cur[0], y2: cur[1], stroke: adj ? "var(--accent)" : "var(--muted)", "stroke-width": adj ? "2.4" : "1.5", "stroke-dasharray": adj ? "" : "4 4" }); }
               prev = cur;
             }
             for (let k = 0; k < nP; k++) {
-              const x = sx(k), isP = pres[k] === true, v = vals[k];
-              if (isP && v !== null && v !== undefined) {
-                const y = sy(Number(v)), sd = k > 0 ? sds[k - 1] : null, col = pos(sd) ? "var(--danger)" : (neg(sd) ? "var(--ok)" : "var(--accent)");
+              const x = sx(k), vb = bVals[k];
+              if (vb !== null) {
+                const y = syB(vb), sd = k > 0 ? sds[k - 1] : null, col = pos(sd) ? "var(--danger)" : (neg(sd) ? "var(--ok)" : "var(--accent)");
                 const c = sa("circle", { cx: x, cy: y, r: "5", fill: col, stroke: "var(--surface)", "stroke-width": "1.5" });
-                c.appendChild(svgEl("title", null, bLbls[k] + ": " + T(v)));
-                if (nP <= 10) sa("text", { x, y: y - 9, "text-anchor": "middle", fill: "var(--text)", "font-size": "10", "font-family": "var(--mono)" }, T(v));
+                c.appendChild(svgEl("title", null, bLbls[k] + ": " + T(vals[k])));
+                if (nP <= 10) sa("text", { x, y: y - 9, "text-anchor": "middle", fill: "var(--text)", "font-size": "10", "font-family": "var(--mono)" }, fmtN(vb));
               } else {
-                const isInf = isP && v === null, c = sa("circle", { cx: x, cy: pT + 6, r: "5", fill: "var(--surface)", stroke: isInf ? "var(--warn)" : "var(--muted)", "stroke-width": "2", "stroke-dasharray": isInf ? "" : "2 2" });
-                c.appendChild(svgEl("title", null, bLbls[k] + ": " + (isInf ? "infeasible (null)" : "absent")));
+                const isInf = pres[k] === true, c = sa("circle", { cx: x, cy: pT + 6, r: "5", fill: "var(--surface)", stroke: isInf ? "var(--warn)" : "var(--muted)", "stroke-width": "2", "stroke-dasharray": isInf ? "" : "2 2" });
+                c.appendChild(svgEl("title", null, bLbls[k] + ": " + (!isInf ? "absent" : (vals[k] === null ? "infeasible (null)" : "invalid (" + T(vals[k]) + ")"))));
               }
             }
             sa("text", { x: pL, y: 15, fill: "var(--text)", "font-size": "11", "font-weight": "700" }, ttl.length > 74 ? (ttl.slice(0, 73) + "\u2026") : ttl);
@@ -2407,9 +2437,8 @@ REPORT_INSPECTOR_UI_JS: str = r"""// Section 10: Offline Local Handoff & Multi-K
             mirHost.textContent = "";
             mirHost.appendChild(el("h5", { class: "sub-heading", style: "margin-top:8px;" }, "Metric Series Table (" + (list.length > shown.length ? ("first " + shown.length + " of " + list.length) : (list.length + " rows")) + ")"));
             appendTable(mirHost, "Metric series accessible mirror table", ["Schema", "Scope", "Metric", "Trajectory", "Values", "Net Delta", "Telescoping"], shown.map(m => {
-              const vs = Array.isArray(m.values) ? m.values.map((v, k) => (Array.isArray(m.present) && m.present[k] === false) ? "absent" : (v === null ? "null" : T(v))).join(" \u2192 ") : "\u2014";
               const tc = m.trajectory === "non_monotonic" ? "warn" : ((m.trajectory === "strictly_regressing" || m.trajectory === "monotonically_non_improving") ? "danger" : ((m.trajectory === "strictly_improving" || m.trajectory === "monotonically_non_worsening") ? "ok" : ""));
-              return [sh(m.schema), T(m.scope), T(m.metric), bdg(T(m.trajectory), tc), vs, m.net_delta === null ? "\u2014" : { text: fmtSign(m.net_delta), cls: deltaClass(m.net_delta) }, T(m.telescoping_exact)];
+              return [sh(m.schema), T(m.scope), T(m.metric), bdg(T(m.trajectory), tc), fmtVals(m.values, m.present), m.net_delta === null ? "\u2014" : { text: fmtSign(m.net_delta), cls: deltaClass(m.net_delta) }, T(m.telescoping_exact)];
             }));
           };
           fSel.addEventListener("change", upd);
@@ -2417,18 +2446,18 @@ REPORT_INSPECTOR_UI_JS: str = r"""// Section 10: Offline Local Handoff & Multi-K
           upd();
         }
         const trRow = (tag, o) => { const sm = _rObj(o.summary) ? o.summary : {}; return [tag, bdg(o.identical === true ? "IDENTICAL" : "CHANGED", o.identical === true ? "ok" : "warn"), T(sm.identical_schema_count) + "/" + T(sm.changed_schema_count) + "/" + T(sm.added_schema_count) + "/" + T(sm.removed_schema_count), T(sm.regression_count) + " / " + T(sm.improvement_count), T(sm.generator_drift_count), bdg(mTrans === tag ? "DIFF MATCH" : "\u2014", mTrans === tag ? "ok" : "")]; };
-        const trRows = (Array.isArray(ser.steps) ? ser.steps.filter(_rObj) : []).map(st => trRow("step:" + T(st.step_index) + " (" + T(st.from_label) + "->" + T(st.to_label) + ")", st));
+        const trRows = (Array.isArray(ser.steps) ? ser.steps.filter(_rObj).slice(0, 128) : []).map(st => trRow("step:" + T(st.step_index) + " (" + T(st.from_label) + "->" + T(st.to_label) + ")", st));
         if (_rObj(ser.net)) trRows.push(trRow("net (" + T(ser.net.from_label) + "->" + T(ser.net.to_label) + ")", ser.net));
         h4("Steps & Net Transitions (" + trRows.length + ")");
         appendTable(reportDetail, "Series steps and net transitions", ["Transition", "Status", "Schemas (Id/Chg/Add/Rem)", "Reg / Imp", "Gen Drift", "Co-Drop Diff"], trRows);
         const nm = Array.isArray(ser.non_monotonic_metrics) ? ser.non_monotonic_metrics.filter(_rObj) : [];
         h4("Non-Monotonic / Graham Oscillations (" + nm.length + ")");
-        appendTable(reportDetail, "Non-monotonic oscillating metrics", ["Schema", "Scope", "Metric", "Kind", "Values", "Step Deltas", "Net Delta", "Round-Trip Zero-Net"], nm.slice(0, 128).map(e => [sh(e.schema), T(e.scope), T(e.metric), T(e.kind), Array.isArray(e.values) ? e.values.map(T).join(" \u2192 ") : "\u2014", Array.isArray(e.step_deltas) ? e.step_deltas.map(d => d === null ? "null" : fmtSign(d)).join(", ") : "\u2014", e.net_delta === null ? "\u2014" : fmtSign(e.net_delta), bdg(e.round_trip_zero_net === true ? "ZERO-NET CHURN" : "non-zero", e.round_trip_zero_net === true ? "warn" : "")]));
+        appendTable(reportDetail, "Non-monotonic oscillating metrics", ["Schema", "Scope", "Metric", "Kind", "Values", "Step Deltas", "Net Delta", "Round-Trip Zero-Net"], nm.slice(0, 128).map(e => [sh(e.schema), T(e.scope), T(e.metric), T(e.kind), fmtVals(e.values, e.present), Array.isArray(e.step_deltas) ? e.step_deltas.map(d => d === null ? "null" : fmtSign(d)).join(", ") : "\u2014", e.net_delta === null ? "\u2014" : fmtSign(e.net_delta), bdg(e.round_trip_zero_net === true ? "ZERO-NET CHURN" : "non-zero", e.round_trip_zero_net === true ? "warn" : "")]));
         if (_rObj(ser.boolean_cell_summary)) {
           const bcs = ser.boolean_cell_summary, nmb = Array.isArray(bcs.non_monotonic_boolean_metrics) ? bcs.non_monotonic_boolean_metrics.filter(_rObj) : [];
           h4("Boolean SLA Cell Summary");
           appendKvGrid(reportDetail, [["tracked_cell_count", T(bcs.tracked_cell_count)], ["step_reg / imp", T(bcs.step_regression_count) + " / " + T(bcs.step_improvement_count)], ["net_reg / imp", T(bcs.net_regression_count) + " / " + T(bcs.net_improvement_count)], ["non_monotonic_boolean", T(bcs.non_monotonic_boolean_metric_count)]]);
-          appendTable(reportDetail, "Non-monotonic boolean SLA cells", ["Scope", "Values", "Reg / Imp / Unch", "Round-Trip Zero-Net"], nmb.slice(0, 128).map(e => [T(e.scope), Array.isArray(e.values) ? e.values.map(T).join(" \u2192 ") : "\u2014", T(e.regressing_steps) + " / " + T(e.improving_steps) + " / " + T(e.unchanged_steps), bdg(e.round_trip_zero_net === true ? "ZERO-NET FLIP" : "non-zero", e.round_trip_zero_net === true ? "warn" : "")]));
+          appendTable(reportDetail, "Non-monotonic boolean SLA cells", ["Scope", "Values", "Reg / Imp / Unch", "Round-Trip Zero-Net"], nmb.slice(0, 128).map(e => [T(e.scope), fmtVals(e.values, e.present), T(e.regressing_steps) + " / " + T(e.improving_steps) + " / " + T(e.unchanged_steps), bdg(e.round_trip_zero_net === true ? "ZERO-NET FLIP" : "non-zero", e.round_trip_zero_net === true ? "warn" : "")]));
         }
       }
     }
@@ -2508,7 +2537,7 @@ REPORT_INSPECTOR_UI_JS: str = r"""// Section 10: Offline Local Handoff & Multi-K
     }
 
     replayHint.textContent = "";
-    replayHint.appendChild(document.createTextNode("Read-only offline structural, fail-closed, hygiene, conservation, and SHA-256 lineage check only (matching artifact_bundle_verify.py non-replay checks; no analytical solver ported to JavaScript). For cryptographic deterministic --replay verification or bundle diffing against unmodified Python engines, run locally:"));
+    replayHint.appendChild(document.createTextNode("Read-only offline structural, fail-closed, hygiene, conservation, and SHA-256 lineage check only (matching artifact_bundle_verify.py non-replay checks; no analytical solver ported to JavaScript). For cryptographic deterministic --replay verification, bundle diffing, or series analysis against unmodified Python engines, run locally:"));
     const roles = handoffRoles || {};
     if (hasSeriesArt) {
       const serArt = bundleRes.artifacts.find(function (a) { return a.schema === REPORT_SCHEMA_BUNDLE_SERIES && _rObj(a.parsed) && Array.isArray(a.parsed.bundles); });
@@ -5420,6 +5449,10 @@ def _py_val_bundle_series(art: dict[str, Any], lbl: str) -> dict[str, Any]:
         ledger_step_reg = ledger_step_imp = ledger_net_reg = ledger_net_imp = 0
         step_sla_reg: list[set[str]] = [set() for _ in range(n - 1)] if buns_ok else []
         step_sla_imp: list[set[str]] = [set() for _ in range(n - 1)] if buns_ok else []
+        net_sla_reg: set[str] = set()
+        net_sla_imp: set[str] = set()
+        all_sla_reg: set[str] = set()
+        all_sla_imp: set[str] = set()
         sla_scopes: set[str] = set()
         if steps_ok and net_ok and buns_ok:
             assert isinstance(steps, list) and isinstance(net, dict)
@@ -5428,13 +5461,17 @@ def _py_val_bundle_series(art: dict[str, Any], lbl: str) -> dict[str, Any]:
                 for arr, is_r in ((steps[i]["regressions"], True), (steps[i]["improvements"], False)):
                     for le in arr:
                         if le["schema"] == SCHEMA_STAFFING_ENVELOPE and le["metric"] == "sla_satisfied":
+                            if type(le["before"]) is not bool or type(le["after"]) is not bool:
+                                c_errs.append(f"{lbl}: steps[{i}] sla_satisfied before/after must be bool")
                             sla_scopes.add(le["scope"])
                             if is_r:
                                 ledger_step_reg += 1
                                 step_sla_reg[i].add(le["scope"])
+                                all_sla_reg.add(le["scope"])
                             else:
                                 ledger_step_imp += 1
                                 step_sla_imp[i].add(le["scope"])
+                                all_sla_imp.add(le["scope"])
                         elif ms_ok:
                             if is_r:
                                 ns_r += 1
@@ -5456,11 +5493,15 @@ def _py_val_bundle_series(art: dict[str, Any], lbl: str) -> dict[str, Any]:
             for arr, is_r in ((net["regressions"], True), (net["improvements"], False)):
                 for le in arr:
                     if le["schema"] == SCHEMA_STAFFING_ENVELOPE and le["metric"] == "sla_satisfied":
+                        if type(le["before"]) is not bool or type(le["after"]) is not bool:
+                            c_errs.append(f"{lbl}: net sla_satisfied before/after must be bool")
                         sla_scopes.add(le["scope"])
                         if is_r:
                             ledger_net_reg += 1
+                            net_sla_reg.add(le["scope"])
                         else:
                             ledger_net_imp += 1
+                            net_sla_imp.add(le["scope"])
                     elif ms_ok:
                         if is_r:
                             n_ns_r += 1
@@ -5492,6 +5533,7 @@ def _py_val_bundle_series(art: dict[str, Any], lbl: str) -> dict[str, Any]:
             nmb = bcs["non_monotonic_boolean_metrics"]
             prev_sc: str | None = None
             nmb_ok = True
+            nmb_scopes: set[str] = set()
             for i, e in enumerate(nmb):
                 if (
                     not isinstance(e, dict)
@@ -5520,30 +5562,41 @@ def _py_val_bundle_series(art: dict[str, Any], lbl: str) -> dict[str, Any]:
                 if prev_sc is not None and not (prev_sc < e["scope"]):
                     c_errs.append(f"{lbl}: non_monotonic_boolean_metrics not strictly sorted")
                 prev_sc = e["scope"]
+                nmb_scopes.add(e["scope"])
                 for k in range(n):
                     if not e["present"][k] and e["values"][k] is not None:
                         c_errs.append(f"{lbl}: nmb[{i}] present=false non-null")
+                    if e["present"][k] and b_sc_sets is not None and SCHEMA_STAFFING_ENVELOPE not in b_sc_sets[k]:
+                        c_errs.append(f"{lbl}: nmb[{i}] present=true without staffing-envelope in bundle {k}")
                 imp = reg = unch = nt = 0
                 for j in range(n - 1):
                     p0, p1 = e["present"][j], e["present"][j + 1]
                     v0, v1 = e["values"][j], e["values"][j + 1]
+                    is_reg_j = bool(p0 and p1 and v0 is True and v1 is False)
+                    is_imp_j = bool(p0 and p1 and v0 is False and v1 is True)
                     if not p0 or not p1:
                         if p0 != p1:
                             nt += 1
                         else:
                             unch += 1
-                    elif v0 is True and v1 is False:
+                    elif is_reg_j:
                         reg += 1
-                        if steps_ok and net_ok and e["scope"] not in step_sla_reg[j]:
-                            c_errs.append(f"{lbl}: nmb[{i}] regression missing from step ledger")
-                    elif v0 is False and v1 is True:
+                    elif is_imp_j:
                         imp += 1
-                        if steps_ok and net_ok and e["scope"] not in step_sla_imp[j]:
-                            c_errs.append(f"{lbl}: nmb[{i}] improvement missing from step ledger")
                     elif v0 == v1:
                         unch += 1
                     else:
                         nt += 1
+                    if steps_ok and net_ok and (
+                        is_reg_j != (e["scope"] in step_sla_reg[j])
+                        or is_imp_j != (e["scope"] in step_sla_imp[j])
+                    ):
+                        c_errs.append(f"{lbl}: nmb[{i}] step {j} ledger mismatch")
+                if steps_ok and net_ok:
+                    net_reg_e = bool(e["present"][0] and e["present"][n - 1] and e["values"][0] is True and e["values"][n - 1] is False)
+                    net_imp_e = bool(e["present"][0] and e["present"][n - 1] and e["values"][0] is False and e["values"][n - 1] is True)
+                    if net_reg_e != (e["scope"] in net_sla_reg) or net_imp_e != (e["scope"] in net_sla_imp):
+                        c_errs.append(f"{lbl}: nmb[{i}] net endpoint ledger mismatch")
                 exp_rt = bool(e["present"][0] and e["present"][n - 1] and e["values"][0] is e["values"][n - 1])
                 if (e["improving_steps"], e["regressing_steps"], e["unchanged_steps"], e["null_transition_steps"]) != (imp, reg, unch, nt) or imp <= 0 or reg <= 0 or e["round_trip_zero_net"] is not exp_rt:
                     c_errs.append(f"{lbl}: nmb[{i}] counts/round_trip mismatch")
@@ -5558,6 +5611,8 @@ def _py_val_bundle_series(art: dict[str, Any], lbl: str) -> dict[str, Any]:
                     or bcs["tracked_cell_count"] < len(sla_scopes)
                 ):
                     c_errs.append(f"{lbl}: boolean_cell_summary ledger reconciliation mismatch")
+                if nmb_ok and nmb_scopes != (all_sla_reg & all_sla_imp):
+                    c_errs.append(f"{lbl}: non_monotonic_boolean_metrics scope set mismatch")
             if b_sc_sets is not None and all(SCHEMA_STAFFING_ENVELOPE not in s for s in b_sc_sets) and bcs["tracked_cell_count"] != 0:
                 c_errs.append(f"{lbl}: boolean_cell_summary tracked_cell_count must be 0 without staffing-envelope")
 
@@ -6204,7 +6259,7 @@ def verify_v8_bundle_bytes(
                     if se["sha256"] is None:
                         if mf is not None:
                             ok = False
-                    elif mf is None or mf["sha256"] != se["sha256"] or not _py_eq_nb(mf["bytes"], se["bytes"]) or mf["name"] != se["name"]:
+                    elif mf is None or mf["sha256"] != se["sha256"] or not _py_is_nonneg(se["bytes"]) or not _py_eq_nb(mf["bytes"], se["bytes"]) or mf["name"] != se["name"]:
                         ok = False
                 if not ok:
                     poss_s[k] = False
@@ -6252,6 +6307,14 @@ def verify_v8_bundle_bytes(
         ):
             p_sha = sr["slots"][0]["hld"]["primary"]["sha256"]
             p_bytes = sr["slots"][0]["hld"]["primary"]["bytes"]
+
+        if expected_handoffs_sha256 is not None and not any(
+            (not slot_checked or poss_s[k]) and sr["slots"][k]["hld"]["primary"]["sha256"] == expected_handoffs_sha256
+            for k in range(n_slots)
+        ):
+            lin_f += 1
+            bad_lin.add(sr["idx"])
+            errs.append(f"{sr['lbl']}: expected_handoffs_sha256 matches no eligible series slot")
 
         if len(diffs_list) == 1:
             df = diffs_list[0]

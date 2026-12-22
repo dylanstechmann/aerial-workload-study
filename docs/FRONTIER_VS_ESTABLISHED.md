@@ -1251,8 +1251,17 @@ byte-identically:
     co-dropped `bundle-diff/1`, Non-Monotonic / Graham Oscillations table, Boolean
     SLA Cell Summary, diagnostic errors table on failed reports, and
     `artifact_bundle_series.py analyze ... --replay` CLI hint).
-  - Regenerated deterministic `docs/index.html` (`567,617` bytes `< 575,000` B,
-    `sha256=938a9bb52fa450999bc8d4eb99ef6877c173ff08a88aa6737e455d2a9a0f969e`),
+  - Hardened Explorer v8 through Round 1 adversarial review: RFC 6901 `bytesOk`
+    float-spoofing parity on `bundle-series/1` analytical & export co-drop slot
+    matching, exact `BigInt` Y-axis scaling (`10000n` ratio + deduped ticks +
+    safe truncation) in the SVG trajectory plot, complete bidirectional
+    reconciliation of `boolean_cell_summary.non_monotonic_boolean_metrics`
+    (step/net/scope-set parity, boolean ledger types, and `staffing-envelope/1`
+    bundle presence), `expected_handoffs_sha256` eligible-slot enforcement,
+    capped UI tables & `fmtVals` formatting, and `\u2028`/`\u2029` regex
+    line-terminator rejection in `compact_js()`.
+  - Regenerated deterministic `docs/index.html` (`568,892` bytes `< 575,000` B,
+    `sha256=3377be57f06a1e49e8290374f342bb59443d8ea00d813b3fca92da0375a281aa`),
     strict `default-src 'none'` CSP, zero external URLs/host-path leaks, and
     `node --check` exit `0` on the full `<script>` body.
   - Added Python-vs-Node v8 valid, co-drop, and adversarial parity tests in

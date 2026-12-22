@@ -3493,6 +3493,10 @@ class ExplorerTests(unittest.TestCase):
             "const r = /unterminated\\\nconst y = 1 / 2;",
             "const r = /bad\\\n/;",
             "const r = /bad\\\r/;",
+            "const r = /bad\u2028/;",
+            "const r = /bad\\\u2028/;",
+            "const r = /bad\u2029/;",
+            "const r = /bad\\\u2029/;",
         ):
             with self.subTest(bad_compact_js=bad_js):
                 with self.assertRaises(ValueError):
@@ -4199,9 +4203,13 @@ class ExplorerTests(unittest.TestCase):
             "Non-Monotonic / Graham Oscillations",
             "Boolean SLA Cell Summary",
             "artifact_bundle_series.py analyze",
+            "For cryptographic deterministic --replay verification, bundle diffing, or series analysis against unmodified Python engines, run locally:",
+            "10000n",
+            "fmtVals",
         ):
             with self.subTest(v8_marker=marker):
                 self.assertIn(marker, html)
+        self.assertNotIn("Math.min(...pts)", html)
 
     @unittest.skipUnless(shutil.which("node"), "node not available for Explorer v8 bundle-series parity")
     def test_explorer_v8_bundle_series_valid_and_codrop_parity(self):
@@ -4313,6 +4321,7 @@ class ExplorerTests(unittest.TestCase):
             cases = [
                 ("series_id_standalone", [("ser_id.json", to_b(ser_id))], {}, None, None),
                 ("series_osc_standalone", [("ser_osc.json", to_b(ser_osc))], {}, None, None),
+                ("series_osc_expected_sha_match", [("ser_osc.json", to_b(ser_osc))], {"expectedHandoffsSha256": sha_deps}, None, None),
                 ("series_cross_standalone", [("ser_cross.json", to_b(ser_cross))], {}, None, None),
                 ("series_proto_labels_standalone", [("ser_proto.json", to_b(ser_proto))], {}, None, None),
                 ("series_id_codrop_rep", [("ser_id.json", to_b(ser_id)), a_rep0], {}, ["b00", "b01", "b02"], None),
@@ -4339,6 +4348,7 @@ class ExplorerTests(unittest.TestCase):
             for lbl, items, opts, exp_slots, exp_tr in cases:
                 py_res = eri.verify_v8_bundle_bytes(
                     items,
+                    expected_handoffs_sha256=opts.get("expectedHandoffsSha256"),
                     handoff_files=opts.get("handoffFiles"),
                     handoffs_sha256=opts.get("handoffsSha256"),
                     handoffs_bytes=opts.get("handoffsBytes"),
@@ -4405,6 +4415,9 @@ class ExplorerTests(unittest.TestCase):
             dir_good = tmp / "adv_good"
             dir_worse = tmp / "adv_worse"
             dir_other = tmp / "adv_other"
+            dir_sla_fail = tmp / "adv_sla_fail"
+            dir_with_rd = tmp / "adv_with_rd"
+            dir_no_env = tmp / "adv_no_env"
             rcpt_good = abe.export_bundle(
                 handoffs_path=h_deps,
                 out_dir=dir_good,
@@ -4429,6 +4442,30 @@ class ExplorerTests(unittest.TestCase):
                 envelope_sla_max_wait=20,
                 include_handoffs=True,
             )
+            rcpt_sla_fail = abe.export_bundle(
+                handoffs_path=h_deps,
+                out_dir=dir_sla_fail,
+                as_of=55,
+                compare_from=46,
+                shifts=[("shift-01", 55, 75)],
+                envelope_shift_starts=[55],
+                envelope_shift_durations=[20, 30],
+                envelope_review_minutes=[10],
+                envelope_sla_max_wait=5,
+                include_handoffs=True,
+            )
+            rcpt_with_rd = abe.export_bundle(
+                handoffs_path=h_deps,
+                out_dir=dir_with_rd,
+                as_of=55,
+                compare_from=46,
+                decision_job_id="parcel-02",
+                decision="deferred",
+                decision_as_of=55,
+                include_handoffs=True,
+            )
+            shutil.copytree(dir_good, dir_no_env)
+            (dir_no_env / "06-staffing-envelope.json").unlink()
             rcpt_other = abe.export_bundle(handoffs_path=h_del, out_dir=dir_other, include_handoffs=True)
 
             ser_osc = abs_mod.analyze_series(
@@ -4438,6 +4475,42 @@ class ExplorerTests(unittest.TestCase):
                 repo_root=ROOT,
             )
             self.assertTrue(ser_osc["valid"], ser_osc["errors"])
+            ser_sla_osc = abs_mod.analyze_series(
+                [("s0", dir_good), ("s1", dir_sla_fail), ("s2", dir_good)],
+                replay=True,
+                check_generator_sha256=True,
+                repo_root=ROOT,
+            )
+            self.assertTrue(ser_sla_osc["valid"], ser_sla_osc["errors"])
+            self.assertGreater(ser_sla_osc["summary"]["non_monotonic_boolean_metric_count"], 0)
+            ser_sla_noenv = abs_mod.analyze_series(
+                [("s0", dir_good), ("s1", dir_sla_fail), ("s2", dir_good), ("s3", dir_no_env)],
+                replay=True,
+                check_generator_sha256=True,
+                repo_root=ROOT,
+            )
+            self.assertTrue(ser_sla_noenv["valid"], ser_sla_noenv["errors"])
+            ser_sla_4 = abs_mod.analyze_series(
+                [("s0", dir_good), ("s1", dir_sla_fail), ("s2", dir_good), ("s3", dir_sla_fail)],
+                replay=True,
+                check_generator_sha256=True,
+                repo_root=ROOT,
+            )
+            self.assertTrue(ser_sla_4["valid"], ser_sla_4["errors"])
+            ser_rd = abs_mod.analyze_series(
+                [("r0", dir_good), ("r1", dir_with_rd), ("r2", dir_good)],
+                replay=True,
+                check_generator_sha256=True,
+                repo_root=ROOT,
+            )
+            self.assertTrue(ser_rd["valid"], ser_rd["errors"])
+            ser_cross = abs_mod.analyze_series(
+                [("c0", dir_other), ("c1", dir_good)],
+                replay=True,
+                check_generator_sha256=True,
+                repo_root=ROOT,
+            )
+            self.assertTrue(ser_cross["valid"], ser_cross["errors"])
 
             sym_dir = tmp / "sym_bundle"
             os.symlink(dir_good, sym_dir, target_is_directory=True)
@@ -4584,11 +4657,86 @@ class ExplorerTests(unittest.TestCase):
             # 21. Unmatched handoffs co-drop
             cases.append(("codrop_unmatched_handoffs", [("ser.json", to_b(ser_osc))], {"handoffFiles": [{"name": h_main.name, "bytes": len(h_main.read_bytes()), "sha256": hashlib.sha256(h_main.read_bytes()).hexdigest()}]}))
 
+            # 22. R1 C-1: Float-spoofing & bad byte types on unvalidated absent/removed schema_inventory entries during analytical & export co-drops
+            rd_raw = (dir_with_rd / "03-review-decision.json").read_bytes()
+            rd_rep = ("03-review-decision.json", rd_raw)
+            mf_rd = next(f for f in rcpt_with_rd["bundle"]["files"] if f["schema"] == eri.SCHEMA_REVIEW_DECISION)
+            actual_rd = mf_rd["bytes"]
+            for tag, bad_bytes in (
+                ("int_float", float(actual_rd)),
+                ("frac_float", 1.5),
+                ("str_digits", str(actual_rd)),
+                ("none", None),
+                ("neg_int", -1),
+                ("bigint_1e20", 10**20),
+                ("dict", {}),
+            ):
+                c_an = copy.deepcopy(ser_rd)
+                ie0 = c_an["series"]["steps"][0]["schema_inventory"][eri.SCHEMA_REVIEW_DECISION]
+                self.assertEqual(ie0["status"], "added")
+                ie0["before_sha256"] = mf_rd["sha256"]
+                ie0["before_name"] = mf_rd["name"]
+                ie0["before_bytes"] = bad_bytes
+                cases.append((f"r1_c1_analytical_spoof_{tag}", [("ser.json", to_b(c_an)), rd_rep], {}))
+
+                c_ex = copy.deepcopy(ser_rd)
+                ie1 = c_ex["series"]["steps"][1]["schema_inventory"][eri.SCHEMA_REVIEW_DECISION]
+                self.assertEqual(ie1["status"], "removed")
+                ie1["after_sha256"] = mf_rd["sha256"]
+                ie1["after_name"] = mf_rd["name"]
+                ie1["after_bytes"] = bad_bytes
+                cases.append((f"r1_c1_export_spoof_{tag}", [("ser.json", to_b(c_ex)), ("exp.json", to_b(rcpt_with_rd))], {}))
+
+            # 23. R1 I-2: Complete bidirectional reconciliation of boolean_cell_summary.non_monotonic_boolean_metrics
+            c_del_nmb = copy.deepcopy(ser_sla_osc)
+            c_del_nmb["series"]["boolean_cell_summary"]["non_monotonic_boolean_metrics"] = []
+            c_del_nmb["series"]["boolean_cell_summary"]["non_monotonic_boolean_metric_count"] = 0
+            c_del_nmb["summary"]["non_monotonic_boolean_metric_count"] = 0
+            cases.append(("r1_i2_delete_oscillating_boolean_sla_cell", [("ser.json", to_b(c_del_nmb))], {}))
+
+            c_forged_sc = copy.deepcopy(ser_sla_noenv)
+            nmb0 = c_forged_sc["series"]["boolean_cell_summary"]["non_monotonic_boolean_metrics"][0]
+            self.assertEqual(nmb0["present"], [True, True, True, False])
+            nmb0["present"][3] = True
+            nmb0["values"][3] = True
+            nmb0["null_transition_steps"] = 0
+            nmb0["unchanged_steps"] = 1
+            nmb0["round_trip_zero_net"] = True
+            cases.append(("r1_i2_forged_nmb_present_without_envelope", [("ser.json", to_b(c_forged_sc))], {}))
+
+            c_net_drop = copy.deepcopy(ser_sla_4)
+            osc_sc = c_net_drop["series"]["boolean_cell_summary"]["non_monotonic_boolean_metrics"][0]["scope"]
+            net_regs = c_net_drop["series"]["net"]["regressions"]
+            c_net_drop["series"]["net"]["regressions"] = [
+                le for le in net_regs if not (le["schema"] == eri.SCHEMA_STAFFING_ENVELOPE and le["metric"] == "sla_satisfied" and le["scope"] == osc_sc)
+            ]
+            self.assertEqual(len(c_net_drop["series"]["net"]["regressions"]), len(net_regs) - 1)
+            c_net_drop["series"]["net"]["summary"]["regression_count"] -= 1
+            c_net_drop["series"]["boolean_cell_summary"]["net_regression_count"] -= 1
+            c_net_drop["summary"]["net_regression_count"] -= 1
+            c_net_drop["summary"]["boolean_net_regression_count"] -= 1
+            cases.append(("r1_i2_nmb_net_endpoint_mismatch", [("ser.json", to_b(c_net_drop))], {}))
+
+            c_sla_nonbool = copy.deepcopy(ser_sla_osc)
+            for le in c_sla_nonbool["series"]["steps"][0]["regressions"]:
+                if le["schema"] == eri.SCHEMA_STAFFING_ENVELOPE and le["metric"] == "sla_satisfied":
+                    le["before"] = 0
+                    le["after"] = 1
+                    le["delta"] = 1
+                    break
+            cases.append(("r1_i2_sla_ledger_non_bool", [("ser.json", to_b(c_sla_nonbool))], {}))
+
+            # 24. R1 M-1: expected_handoffs_sha256 checked on standalone and ineligible co-drop series slots
+            sha_del = hashlib.sha256(h_del.read_bytes()).hexdigest()
+            cases.append(("r1_m1_standalone_mismatched_expected_sha", [("ser.json", to_b(ser_osc))], {"expectedHandoffsSha256": "0" * 64}))
+            cases.append(("r1_m1_codrop_ineligible_slot_expected_sha", [("ser.json", to_b(ser_cross)), rep_good_0], {"expectedHandoffsSha256": sha_del}))
+
             batch = []
             py_by_label = {}
             for lbl, items, opts in cases:
                 py_res = eri.verify_v8_bundle_bytes(
                     items,
+                    expected_handoffs_sha256=opts.get("expectedHandoffsSha256"),
                     handoff_files=opts.get("handoffFiles"),
                     handoffs_sha256=opts.get("handoffsSha256"),
                     handoffs_bytes=opts.get("handoffsBytes"),
