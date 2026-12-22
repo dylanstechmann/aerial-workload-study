@@ -5,6 +5,8 @@ gate and never asserts survey control, gate acceptance, flight evidence, or a
 real-site finding.
 """
 
+from __future__ import annotations
+
 import argparse
 import hashlib
 import json
@@ -12,6 +14,7 @@ import math
 from pathlib import Path
 import re
 
+import cli_hygiene
 from oce_evidence import (
     MAX_JSON_BYTES as MAX_OCE_BYTES,
     dependency_scope,
@@ -286,7 +289,9 @@ def validate_files(manifest_path, oce_result_path, *, comparison_path=None):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = cli_hygiene.RedactingArgumentParser(
+        description=__doc__, redact_roots=(Path(__file__).resolve().parent,)
+    )
     parser.add_argument(
         "--manifest", type=Path, required=True,
         help="Synthetic survey-evidence manifest JSON",

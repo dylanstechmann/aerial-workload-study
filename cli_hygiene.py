@@ -2,11 +2,17 @@
 """Shared fail-closed CLI hygiene, host-path redaction, and canonical JSON helpers.
 
 Pure Python standard library (Python 3.9-3.13 compatible). Centralizes shared
-unpinned CLI hygiene logic across ``queue_lifecycle.py``, ``review_triage.py``,
-``staffing_envelope.py``, ``artifact_bundle_verify.py``,
-``repo_integrity_audit.py``, and ``build_explorer.py`` while leaving all 83
-frozen files (82 immutable files + ``strict_inputs.py``) and the 65/65 JSON
-inventory byte-identical.
+unpinned CLI hygiene logic across all 18 unpinned CLIs (``queue_lifecycle.py``,
+``review_triage.py``, ``staffing_envelope.py``, ``artifact_bundle_verify.py``,
+``artifact_bundle_export.py``, ``artifact_bundle_diff.py``,
+``artifact_bundle_series.py``, ``repo_integrity_audit.py``,
+``build_explorer.py``, ``domain_rollup_v2.py``, ``sensitivity_sweep.py``,
+``oce_evidence.py``, ``survey_evidence.py``,
+``settlement_operations_contribution.py``, ``settlement_006_contribution.py``,
+``settlement_007_contribution.py``, ``settlement_006_dispatch_audit.py``, and
+``settlement_007_dispatch_audit.py``) plus ``explorer_report_inspector.py``,
+while leaving all 83 frozen files (82 immutable files + ``strict_inputs.py``) and
+the 65/65 JSON inventory byte-identical.
 
 AI-assisted personal hobby and learning prototype (agent-run; owner review
 pending). Synthetic offline bookkeeping only — never authorizes flight,
@@ -15,13 +21,15 @@ robotics, construction, site approval, or closure of any ``BG-001..015`` gate.
 
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import stat
-from typing import Any, Sequence
+import sys
+from typing import Any, NoReturn, Sequence
 
 import strict_inputs
 
@@ -352,3 +360,90 @@ def generator_sha256_with_kind(
         return None, exc.kind
     except (OSError, MemoryError, TypeError, ValueError):
         return None, strict_inputs.KIND_READ_ERROR
+
+
+def sanitize_terminal_text(text: str) -> str:
+    """Escape C0 (< 0x20), DEL (0x7F), and C1 (0x80..0x9F) control chars for safe stderr output."""
+    out: list[str] = []
+    for ch in text:
+        code = ord(ch)
+        if code < 32 or code == 127 or 0x80 <= code <= 0x9F:
+            out.append(f"\\x{code:02x}")
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
+def contains_float(obj: Any) -> bool:
+    """Iteratively return True if ``obj`` contains any ``float`` in dicts, lists, or tuples."""
+    stack: list[Any] = [obj]
+    seen: set[int] = set()
+    while stack:
+        cur = stack.pop()
+        if isinstance(cur, float):
+            return True
+        if isinstance(cur, dict):
+            obj_id = id(cur)
+            if obj_id in seen:
+                continue
+            seen.add(obj_id)
+            stack.extend(cur.keys())
+            stack.extend(cur.values())
+        elif isinstance(cur, (list, tuple)):
+            obj_id = id(cur)
+            if obj_id in seen:
+                continue
+            seen.add(obj_id)
+            stack.extend(cur)
+    return False
+
+
+class RedactingArgumentParser(argparse.ArgumentParser):
+    """ArgumentParser subclass redacting host paths (and control chars) from CLI usage errors.
+
+    Overrides :meth:`add_subparsers` so subcommand parsers automatically inherit
+    ``redact_roots`` and ``sanitize_terminal`` across Python 3.9-3.13 without
+    requiring callers to pass ``parser_class`` manually.
+    """
+
+    def __init__(
+        self,
+        *args: Any,
+        redact_roots: Sequence[Path | str | None] = (),
+        sanitize_terminal: bool = True,
+        **kwargs: Any,
+    ) -> None:
+        if isinstance(redact_roots, (str, os.PathLike)):
+            self._redact_roots: tuple[Path | str | None, ...] = (redact_roots,)
+        else:
+            self._redact_roots = tuple(redact_roots)
+        self._sanitize_terminal: bool = bool(sanitize_terminal)
+        super().__init__(*args, **kwargs)
+
+    def error(self, message: str) -> NoReturn:
+        usage = redact_host_paths(self.format_usage(), *self._redact_roots)
+        prog = redact_host_paths(self.prog, *self._redact_roots)
+        cleaned = redact_host_paths(message, *self._redact_roots)
+        if self._sanitize_terminal:
+            usage = "\n".join(sanitize_terminal_text(line) for line in usage.split("\n"))
+            prog = sanitize_terminal_text(prog)
+            cleaned = sanitize_terminal_text(cleaned)
+        self._print_message(usage, sys.stderr)
+        self.exit(2, f"{prog}: error: {cleaned}\n")
+
+    def add_subparsers(self, **kwargs: Any) -> Any:
+        if kwargs.get("parser_class") is None:
+            roots = self._redact_roots
+            sanitize = self._sanitize_terminal
+            base_cls = getattr(type(self), "_subparser_base", type(self))
+
+            class _BoundSubparser(base_cls):  # type: ignore[valid-type,misc]
+                _subparser_base = base_cls
+
+                def __init__(self, *sp_args: Any, **sp_kwargs: Any) -> None:
+                    sp_kwargs.setdefault("redact_roots", roots)
+                    sp_kwargs.setdefault("sanitize_terminal", sanitize)
+                    super().__init__(*sp_args, **sp_kwargs)
+
+            kwargs["parser_class"] = _BoundSubparser
+        return super().add_subparsers(**kwargs)

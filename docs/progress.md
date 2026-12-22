@@ -1,5 +1,23 @@
 # Progress log
 
+## 2026-12-22 — Node `E2BIG` elimination, `~42 KB` Explorer compaction, shared provenance/overlap contracts & 18-CLI hygiene consolidation (`agy/infra-byte-budget-contracts-001`, Wave 15)
+
+### Plan
+
+1. Create Wave 15 branch `agy/infra-byte-budget-contracts-001` stacked on `agy/artifact-bundle-series-001` (`dff8c73`), keeping `origin/main` untouched and preserving all 83 frozen files (82 immutable + `strict_inputs.py`) and all 65/65 canonical JSON files byte-identically.
+2. Eliminate the Linux `131 KiB` `MAX_ARG_STRLEN` (`E2BIG`) cliff across all 12 `node -e` test invocations via pure-stdlib `tests/_node_harness.py`, add Explorer v7 `bundle-diff/1` drop-in parity to `tests/test_artifact_bundle_diff.py`, and add `tests/test_artifact_bundle_diff.py` to CI's `explorer-parity` job.
+3. Promote public `explorer_report_inspector.compact_js()`, extract and compact post-engine UI JS (`_EXPLORER_UI_JS + _INSPECTOR_UI_JS + _STAFFING_UI_JS`) in `build_explorer.py`, and regenerate `docs/index.html` reclaiming `~42 KB` of headroom under `600,000 B`.
+4. Unify output-outside-input overlap guards in `safe_outputs.preflight_target_outside_dirs()`, promote the public two-phase diff API (`diff_verified_bundles()`, `discover_bundle_dir()`, etc.) in `artifact_bundle_diff.py`, refactor `artifact_bundle_series.py` onto public contracts (zero `artifact_bundle_diff._` calls), and consolidate `cli_hygiene.{RedactingArgumentParser, sanitize_terminal_text, contains_float}` across all 18 unpinned CLIs plus docs sync.
+
+### Result
+
+- Added `tests/_node_harness.py` (`extract_audit_engine_js()`, temp-file `run_node_script()`), migrated all 12 `node -e` call sites across `test_explorer.py` (11) and `tests/test_artifact_bundle_export.py` (1) to zero remaining `node -e` calls, added `test_explorer_v7_nodejs_bundle_diff_drop_in_compatibility` and `test_diff_verified_bundles_fail_closed_validation` in `tests/test_artifact_bundle_diff.py` (`10/10`), and added `tests/test_artifact_bundle_diff.py` to `.github/workflows/tests.yml` `explorer-parity`.
+- Promoted `explorer_report_inspector.compact_js()` (keeping `_compact_js` alias), extracted `_EXPLORER_UI_JS`, compacted `_AFTER_ENGINE_JS`, and regenerated `docs/index.html` (`528,129` bytes, `sha256=143320d20adacd0ea050d395af020f97831953b5ba8cdcb0b2f97e4e725c0258`, reclaiming `42,124` bytes from `570,253` bytes, `node --check` exit `0` on full `<script>` body, `test_explorer.py` `30/30`).
+- Added `collect_lexical_and_resolved_paths()`, `same_existing_dir()`, and `preflight_target_outside_dirs()` (including Python 3.9–3.12 cyclic-symlink `RuntimeError` and bidirectional Windows `C:/` + `\\?\C:` drive-root guards) in `safe_outputs.py` (`tests/test_safe_outputs.py` `25/25`), promoted public two-phase diff contracts (`diff_verified_bundles()`, `discover_bundle_dir()`, `extract_claimed_lineage()`, `check_verify_toctou()`, `summarize_bundle_meta()`, `extract_bundle_lineage_roles()`, `normalize_generator()`) in `artifact_bundle_diff.py`, and refactored `artifact_bundle_export.py` and `artifact_bundle_series.py` onto them (eliminating all 22 `artifact_bundle_diff._` references and ~205 duplicated lines).
+- Added `sanitize_terminal_text()`, iterative `contains_float()`, and subparser-propagating `RedactingArgumentParser` in `cli_hygiene.py`, wired all 18 unpinned CLIs (removing 7 duplicate `_RedactingArgumentParser` classes, consolidating 5 `_contains_float()` copies, and adding early `--out` preflight + `_format_safe_output_error()` redaction across the 5 unpinned settlement CLIs while keeping `oce_evidence.read_json_file()` and `survey_evidence.py`'s `SMOKE_REPORT_SHA256` stdout byte-identical; `tests/test_cli_hygiene.py` `13/13`), and synced `docs/artifact-bundle-verify.md`, `docs/FRONTIER_VS_ESTABLISHED.md`, `docs/progress.md`, `README.md`, and `AGENTS.md`.
+- Verified `py_compile`, `build_explorer.py --check`, `artifact_bundle_verify.py check`, `artifact_bundle_export.py check`, `artifact_bundle_diff.py check`, `artifact_bundle_series.py check`, and `repo_integrity_audit.py static-check` (`immutable=82/82 | frozen=83/83 | jsons=65/65 | py39_ast=73 files (0 violations) | hygiene=0 violations`) across Python `3.9.18`, `3.11.18`, `3.12.16`, and `3.13.18`, plus `repo_integrity_audit.py check` (`cli_gates=18/18`) and **610/610 unit tests** (`unittest discover -q` on Python `3.12.16`).
+- Agent-run; owner review pending. No authorization is claimed.
+
 ## 2026-12-21 — offline multi-bundle campaign & series trend auditor (`agy/artifact-bundle-series-001`, Wave 14)
 
 ### Plan

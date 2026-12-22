@@ -21,15 +21,14 @@ Zero-edit drop-in contract: this module NEVER writes its
 ``--out-dir`` (emitting it only to stdout ``--json`` and/or a separate
 ``--receipt-out`` path verified strictly outside ``--out-dir``). All files
 written into ``--out-dir`` (analytical reports plus any optional
-``--include-handoffs`` copies) drop directly into unmodified Explorer v6
+``--include-handoffs`` copies) drop directly into Offline Audit Explorer v7
 Section 10 (``docs/index.html``) with ``VALID`` and 5-of-5 checks ``PASS``,
-while unmodified ``artifact_bundle_verify.py verify`` takes the ``0*.json``
+while ``artifact_bundle_verify.py verify`` takes the ``0*.json``
 analytical reports as positional arguments together with any copied handoff
 JSON via ``--handoffs`` / ``--baseline`` / ``--candidate``.
 
-Leaves all 83 frozen files (82 immutable files + ``strict_inputs.py``), the
-65/65 JSON inventory, ``docs/index.html``, and all existing analytical and
-verifier modules byte-identical.
+Leaves all 83 frozen files (82 immutable files + ``strict_inputs.py``) and the
+65/65 JSON inventory byte-identical.
 
 AI-assisted personal hobby and learning prototype (agent-run; owner review
 pending). Strictly synthetic offline bookkeeping — never authorizes flight,
@@ -245,43 +244,7 @@ def _generator_sha256_with_kind() -> tuple[str | None, str | None]:
     return cli_hygiene.generator_sha256_with_kind(MODULE_DIR / GENERATOR_NAME, label=GENERATOR_NAME)
 
 
-def _contains_float(obj: Any) -> bool:
-    stack: list[Any] = [obj]
-    while stack:
-        cur = stack.pop()
-        if isinstance(cur, float):
-            return True
-        if isinstance(cur, dict):
-            stack.extend(cur.values())
-        elif isinstance(cur, list):
-            stack.extend(cur)
-    return False
-
-
-def _is_same_or_within(child: Path, parent: Path) -> bool:
-    try:
-        child.relative_to(parent)
-        return True
-    except ValueError:
-        return False
-
-
-def _is_same_or_within_casefold(child: Path, parent: Path) -> bool:
-    c_parts = tuple(p.lower() for p in child.parts)
-    p_parts = tuple(p.lower() for p in parent.parts)
-    return len(c_parts) >= len(p_parts) and c_parts[: len(p_parts)] == p_parts
-
-
-def _same_existing_dir(left: Path, right: Path) -> bool:
-    try:
-        if left.resolve() == right.resolve():
-            return True
-    except OSError:
-        pass
-    try:
-        return os.path.samestat(os.lstat(left), os.lstat(right))
-    except OSError:
-        return False
+_contains_float = cli_hygiene.contains_float
 
 
 def _validate_receipt_outside_out_dir(
@@ -305,50 +268,18 @@ def _validate_receipt_outside_out_dir(
     except safe_outputs.SafeOutputError as exc:
         raise UnsafeIOError(exc.reason, exc.kind) from exc
 
-    res_out = Path(os.path.abspath(os.fspath(coerced_out))).resolve()
-    res_receipt = Path(os.path.abspath(os.fspath(coerced_receipt))).resolve()
     overlap_msg = (
         "--receipt-out must lie strictly outside --out-dir so exported bundle directories "
-        "remain directly compatible with artifact_bundle_verify.py and Explorer v6 Section 10"
+        "remain directly compatible with artifact_bundle_verify.py and Explorer v7 Section 10"
     )
-    if _is_same_or_within(res_receipt, res_out) or _is_same_or_within_casefold(
-        res_receipt, res_out
-    ):
-        raise UsageError(overlap_msg)
-    if _is_same_or_within(res_out, res_receipt) or _is_same_or_within_casefold(
-        res_out, res_receipt
-    ):
-        raise UsageError("--out-dir must not lie beneath --receipt-out")
-
-    # Device/inode check catches bind mounts where distinct lexical paths share the same directory.
-    try:
-        out_stat: os.stat_result | None = os.lstat(res_out)
-    except OSError:
-        out_stat = None
-    if out_stat is not None:
-        for candidate in (res_receipt, *res_receipt.parents):
-            try:
-                anc_stat = os.lstat(candidate)
-            except OSError:
-                continue
-            if os.path.samestat(out_stat, anc_stat):
-                raise UsageError(overlap_msg)
-
-    # Case-insensitive component match under same/bind-mounted parent when targets do not exist yet.
-    out_name_lower = res_out.name.lower()
-    for anc in (res_receipt, *res_receipt.parents):
-        if anc.name and anc.name.lower() == out_name_lower and _same_existing_dir(
-            anc.parent, res_out.parent
-        ):
-            raise UsageError(overlap_msg)
-
-    rcpt_name_lower = res_receipt.name.lower()
-    for anc in (res_out, *res_out.parents):
-        if anc.name and anc.name.lower() == rcpt_name_lower and _same_existing_dir(
-            anc.parent, res_receipt.parent
-        ):
-            raise UsageError("--out-dir must not lie beneath --receipt-out")
-
+    safe_outputs.preflight_target_outside_dirs(
+        coerced_receipt,
+        [coerced_out],
+        label="artifact bundle export receipt",
+        error_cls=UsageError,
+        overlap_message=overlap_msg,
+        reverse_overlap_message="--out-dir must not lie beneath --receipt-out",
+    )
     return coerced_out, coerced_receipt
 
 
@@ -1778,18 +1709,9 @@ def _cmd_check(args: argparse.Namespace) -> int:
     return 2 if report["unsafe_io"] else 1
 
 
-class _RedactingArgumentParser(argparse.ArgumentParser):
-    """ArgumentParser subclass redacting host paths from CLI usage errors."""
-
-    def error(self, message: str) -> None:  # type: ignore[override]
-        super().error(_redact_host_paths(message, REPO_ROOT))
-
-
 def build_parser() -> argparse.ArgumentParser:
-    parser = _RedactingArgumentParser(description=__doc__)
-    sub = parser.add_subparsers(
-        dest="command", required=True, parser_class=_RedactingArgumentParser
-    )
+    parser = cli_hygiene.RedactingArgumentParser(description=__doc__, redact_roots=(REPO_ROOT,))
+    sub = parser.add_subparsers(dest="command", required=True)
 
     p_exp = sub.add_parser(
         "export",
@@ -1919,7 +1841,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_exp.add_argument(
         "--include-handoffs",
         action="store_true",
-        help="Also copy exact raw handoffs JSON(s) into --out-dir for one-step drop into Explorer v6 Section 10.",
+        help="Also copy exact raw handoffs JSON(s) into --out-dir for one-step drop into Explorer v7 Section 10.",
     )
     p_exp.add_argument(
         "--create-parents",

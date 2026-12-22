@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import os
 from pathlib import Path
 import stat
@@ -852,6 +854,273 @@ class EmptyOrNewDirTests(unittest.TestCase):
                 with self.assertRaises(safe_outputs.SafeOutputError) as enoent_ctx:
                     safe_outputs._check_dir_empty(root / "vanished", label="out dir")
                 self.assertEqual(enoent_ctx.exception.kind, safe_outputs.KIND_WRITE_ERROR)
+
+
+class SafeOutputsOverlapGuardTests(unittest.TestCase):
+    def test_collect_lexical_and_resolved_paths_cyclic_symlink_and_sym_dotdot(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            real_a = root / "real-a"
+            real_b = root / "real-b"
+            real_a.mkdir()
+            real_b.mkdir()
+
+            if hasattr(os, "symlink"):
+                # sym -> real-b, so root/sym/../real-a resolves symlink-first to root/real-a
+                # AND lexically to root/real-a; test cross-depth sym -> sub/deep so lexical != resolved!
+                sub_dir = root / "nested" / "deep"
+                sub_dir.mkdir(parents=True)
+                sym = root / "link_deep"
+                os.symlink(sub_dir, sym)
+                tricky = str(sym / ".." / "sibling.json")
+                cands = safe_outputs.collect_lexical_and_resolved_paths(tricky)
+                self.assertIn(Path(os.path.abspath(tricky)), cands)
+                self.assertIn((root / "nested" / "sibling.json").resolve(), cands)
+
+                # Cyclic symlink: Python 3.9-3.12 raises RuntimeError, 3.13+ resolves or OSError.
+                loop_a = root / "loop-a"
+                loop_b = root / "loop-b"
+                os.symlink(loop_b, loop_a)
+                os.symlink(loop_a, loop_b)
+                loop_cands = safe_outputs.collect_lexical_and_resolved_paths(str(loop_a))
+                self.assertIn(Path(os.path.abspath(str(loop_a))), loop_cands)
+
+            # Simulate Python 3.9-3.12 RuntimeError from Path.resolve directly.
+            with mock.patch.object(Path, "resolve", side_effect=RuntimeError("Symlink loop")):
+                cands_rt = safe_outputs.collect_lexical_and_resolved_paths(str(real_a))
+                self.assertEqual(cands_rt, [Path(os.path.abspath(str(real_a)))])
+                self.assertTrue(safe_outputs.same_existing_dir(real_a, real_a))
+                self.assertFalse(safe_outputs.same_existing_dir(real_a, real_b))
+
+            # Partial error: os.path.abspath fails -> Path.resolve() candidate still retained.
+            expected_res = real_a.resolve()
+            with mock.patch(
+                "safe_outputs.os.path.abspath", side_effect=OSError("deleted cwd")
+            ), mock.patch.object(Path, "resolve", return_value=expected_res):
+                cands_abs_fail = safe_outputs.collect_lexical_and_resolved_paths(str(real_a))
+            self.assertEqual(cands_abs_fail, [expected_res])
+
+    def test_preflight_target_outside_dirs_overlap_casefold_samestat_and_sym_dotdot(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            protected = root / "bundle-a"
+            protected.mkdir()
+            other_dir = root / "other"
+            other_dir.mkdir()
+
+            # Non-overlapping target passes.
+            safe_outputs.preflight_target_outside_dirs(
+                other_dir / "report.json", [protected], label="report"
+            )
+
+            # Direct child inside protected fails with SafeOutputError(KIND_INVALID_PATH).
+            with self.assertRaises(safe_outputs.SafeOutputError) as ctx_in:
+                safe_outputs.preflight_target_outside_dirs(
+                    protected / "report.json", [protected], label="report"
+                )
+            self.assertEqual(ctx_in.exception.kind, safe_outputs.KIND_INVALID_PATH)
+
+            # Exact same path fails.
+            with self.assertRaises(safe_outputs.SafeOutputError):
+                safe_outputs.preflight_target_outside_dirs(
+                    protected, [protected], label="report"
+                )
+
+            # Reverse overlap (protected lies inside target) uses reverse_overlap_message & custom error_cls.
+            class _CustomErr(ValueError):
+                pass
+
+            with self.assertRaises(_CustomErr) as ctx_rev:
+                safe_outputs.preflight_target_outside_dirs(
+                    root / "receipt",
+                    [root / "receipt" / "sub-bundle"],
+                    label="receipt",
+                    error_cls=_CustomErr,
+                    overlap_message="forward overlap",
+                    reverse_overlap_message="reverse overlap",
+                )
+            self.assertEqual(str(ctx_rev.exception), "reverse overlap")
+
+            # Casefold non-existent overlap under same existing parent (both directions).
+            with self.assertRaises(_CustomErr) as ctx_cf_fwd:
+                safe_outputs.preflight_target_outside_dirs(
+                    root / "NewDir" / "out.json",
+                    [root / "newdir"],
+                    label="report",
+                    error_cls=_CustomErr,
+                    overlap_message="casefold forward",
+                    reverse_overlap_message="casefold reverse",
+                )
+            self.assertEqual(str(ctx_cf_fwd.exception), "casefold forward")
+
+            with self.assertRaises(_CustomErr) as ctx_cf_rev:
+                safe_outputs.preflight_target_outside_dirs(
+                    root / "Receipt",
+                    [root / "receipt" / "child"],
+                    label="receipt",
+                    error_cls=_CustomErr,
+                    overlap_message="casefold forward",
+                    reverse_overlap_message="casefold reverse",
+                )
+            self.assertEqual(str(ctx_cf_rev.exception), "casefold reverse")
+
+            # os.path.samestat bind-mount style overlap on distinct lexical directories.
+            fake_bind = root / "bind-alias"
+            fake_bind.mkdir()
+            prot_st = os.lstat(protected)
+            real_lstat = os.lstat
+
+            def _bind_lstat(p):
+                if Path(p) == fake_bind:
+                    return prot_st
+                return real_lstat(p)
+
+            with mock.patch("safe_outputs.os.lstat", side_effect=_bind_lstat):
+                with self.assertRaises(safe_outputs.SafeOutputError):
+                    safe_outputs.preflight_target_outside_dirs(
+                        fake_bind / "out.json", [protected], label="report"
+                    )
+
+            # sym/.. symlink-first traversal landing inside protected directory.
+            if hasattr(os, "symlink"):
+                nested_sub = protected / "sub"
+                nested_sub.mkdir()
+                sym_link = other_dir / "escape"
+                os.symlink(nested_sub, sym_link)
+                with self.assertRaises(safe_outputs.SafeOutputError):
+                    safe_outputs.preflight_target_outside_dirs(
+                        sym_link / ".." / "out.json", [protected], label="report"
+                    )
+
+                # Cyclic symlink inside protected list does not crash and still blocks lexical match.
+                cyc_a = root / "cyc-a"
+                cyc_b = root / "cyc-b"
+                os.symlink(cyc_b, cyc_a)
+                os.symlink(cyc_a, cyc_b)
+                with self.assertRaises(safe_outputs.SafeOutputError):
+                    safe_outputs.preflight_target_outside_dirs(
+                        cyc_a / "out.json", [cyc_a], label="report"
+                    )
+
+    def test_preflight_target_outside_dirs_windows_drive_root_guards(self) -> None:
+        # Simulate Windows path separator on POSIX to verify C:/ and \\?\C: drive-root handling.
+        with mock.patch.object(safe_outputs.os, "sep", "\\"):
+            # Matching drive roots must reject (C:/, C:\, C:\\, \\?\C:, \\?\C:\, \\?\C:/, //?/C:/).
+            for prot in (
+                "C:/",
+                "C:\\",
+                "C:\\\\",
+                "\\\\?\\C:",
+                "\\\\?\\C:\\",
+                "\\\\?\\C:/",
+                "//?/C:/",
+            ):
+                for target in ("C:/out/report.json", "c:\\report.json", "\\\\?\\C:\\out.json"):
+                    with self.subTest(protected=prot, target=target):
+                        with self.assertRaises(safe_outputs.SafeOutputError) as ctx:
+                            safe_outputs.preflight_target_outside_dirs(
+                                target, [prot], label="report"
+                            )
+                        self.assertEqual(ctx.exception.kind, safe_outputs.KIND_INVALID_PATH)
+
+            # Different drive letter (D: vs C: or \\?\C:) must NOT falsely reject.
+            for prot in ("C:/", "\\\\?\\C:", "\\\\?\\C:\\"):
+                with self.subTest(different_drive_prot=prot):
+                    safe_outputs.preflight_target_outside_dirs(
+                        "D:/out/report.json", [prot], label="report"
+                    )
+
+            # Extended-length non-root directory vs plain drive path overlap.
+            with self.assertRaises(safe_outputs.SafeOutputError):
+                safe_outputs.preflight_target_outside_dirs(
+                    "C:/bundles/b0/out.json",
+                    ["\\\\?\\C:\\bundles\\b0"],
+                    label="report",
+                )
+
+            # Bare drive-relative 'C:' (no slash) is NOT a whole-drive root.
+            self.assertIsNone(safe_outputs._WIN_DRIVE_ROOT_RE.fullmatch("C:"))
+            self.assertIsNone(safe_outputs._WIN_EXTENDED_DRIVE_ROOT_RE.fullmatch("C:"))
+
+            # I-4: reverse Windows drive-root guard (target="\\?\C:" or "C:/" vs protected="C:/bundles/b0").
+            # Mock distinct non-overlapping resolved paths so ONLY the explicit drive-root guard triggers.
+            def _win_disjoint_candidates(raw_p: str) -> list[Path]:
+                if "bundles" in raw_p:
+                    return [Path("/win-sim-protected/bundles/b0")]
+                return [Path("/win-sim-target/cwd")]
+
+            with mock.patch(
+                "safe_outputs.collect_lexical_and_resolved_paths",
+                side_effect=_win_disjoint_candidates,
+            ):
+                for target_root in ("\\\\?\\C:", "\\\\?\\C:\\", "C:/", "C:\\"):
+                    with self.subTest(target_root=target_root):
+                        with self.assertRaises(safe_outputs.SafeOutputError) as ctx_rev_win:
+                            safe_outputs.preflight_target_outside_dirs(
+                                target_root,
+                                ["C:/bundles/b0"],
+                                label="report",
+                                overlap_message="forward-win",
+                                reverse_overlap_message="reverse-win",
+                            )
+                        self.assertEqual(ctx_rev_win.exception.kind, safe_outputs.KIND_INVALID_PATH)
+                        self.assertEqual(str(ctx_rev_win.exception), "reverse-win")
+
+                # Reverse drive-root guard does not falsely reject a different drive.
+                safe_outputs.preflight_target_outside_dirs(
+                    "\\\\?\\C:",
+                    ["D:/bundles/b0"],
+                    label="report",
+                )
+
+    def test_empty_dir_candidates_fails_closed_and_same_existing_dir_symlink_bind_mount(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            real_a = root / "real-a"
+            real_b = root / "real-b"
+            real_a.mkdir()
+            real_b.mkdir()
+
+            # I-4: valid non-empty protected path whose candidates cannot be resolved fails closed.
+            real_collect = safe_outputs.collect_lexical_and_resolved_paths
+            call_count = {"n": 0}
+
+            def _second_call_empty(raw_p: str):
+                call_count["n"] += 1
+                if call_count["n"] == 1:
+                    return real_collect(raw_p)
+                return []
+
+            with mock.patch(
+                "safe_outputs.collect_lexical_and_resolved_paths",
+                side_effect=_second_call_empty,
+            ):
+                with self.assertRaises(safe_outputs.SafeOutputError) as ctx_empty:
+                    safe_outputs.preflight_target_outside_dirs(
+                        real_a / "out.json",
+                        [real_b],
+                        label="report",
+                        overlap_message="cannot-verify-protected",
+                    )
+            self.assertEqual(ctx_empty.exception.kind, safe_outputs.KIND_INVALID_PATH)
+            self.assertEqual(str(ctx_empty.exception), "cannot-verify-protected")
+
+            # M-1: same_existing_dir matches symlink pointing to bind-mounted dir via os.stat.
+            if hasattr(os, "symlink"):
+                bind_alias = root / "bind-alias"
+                bind_alias.mkdir()
+                sym_to_alias = root / "sym-to-alias"
+                os.symlink(bind_alias, sym_to_alias)
+                real_a_st = os.stat(real_a)
+                real_stat = os.stat
+
+                def _bind_stat(p, *args, **kwargs):
+                    if Path(p) == bind_alias:
+                        return real_a_st
+                    return real_stat(p, *args, **kwargs)
+
+                with mock.patch("safe_outputs.os.stat", side_effect=_bind_stat):
+                    self.assertTrue(safe_outputs.same_existing_dir(sym_to_alias, real_a))
 
 
 if __name__ == "__main__":

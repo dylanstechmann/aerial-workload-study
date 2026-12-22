@@ -6,7 +6,6 @@ import io
 import json
 import os
 from pathlib import Path
-import re
 import shutil
 import subprocess
 import sys
@@ -17,6 +16,7 @@ from unittest import mock
 import artifact_bundle_verify
 import cli_hygiene
 import safe_outputs
+from tests import _node_harness
 
 try:
     import artifact_bundle_export as abe
@@ -40,14 +40,7 @@ def _assert_float_free(case: unittest.TestCase, obj: object, path: str = "$") ->
 
 
 def _extract_explorer_engine_js(html: str) -> str:
-    match = re.search(
-        r"// BEGIN_AUDIT_ENGINE\n(.*?)// END_AUDIT_ENGINE",
-        html,
-        re.DOTALL,
-    )
-    if not match:
-        raise AssertionError("could not locate Explorer v6 engine JS markers in docs/index.html")
-    return match.group(1)
+    return _node_harness.extract_audit_engine_js(html)
 
 
 def _copy_isolated_repo(dst_root: Path) -> Path:
@@ -924,12 +917,9 @@ class ArtifactBundleExportTests(unittest.TestCase):
                 + "});\n"
                 + "process.stdout.write(JSON.stringify(out));\n"
             )
-            proc = subprocess.run(
-                ["node", "-e", js_harness],
-                input=json.dumps(payload_cases),
-                capture_output=True,
-                text=True,
-                check=False,
+            proc = _node_harness.run_node_script(
+                js_harness,
+                stdin_text=json.dumps(payload_cases),
             )
             self.assertEqual(proc.returncode, 0, proc.stderr)
             results = json.loads(proc.stdout)

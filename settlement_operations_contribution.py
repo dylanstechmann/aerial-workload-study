@@ -27,6 +27,7 @@ import sys
 from typing import Any
 
 import audit
+import cli_hygiene
 import safe_outputs
 import settlement_operations as so
 import strict_inputs
@@ -109,6 +110,20 @@ def _load_strict_json_file(
     return parsed, raw
 
 
+def _redact_cli_text(text: str) -> str:
+    return cli_hygiene.sanitize_terminal_text(cli_hygiene.redact_host_paths(text, REPO_ROOT))
+
+
+def _format_safe_output_error(out_path: Path | str, exc: safe_outputs.SafeOutputError) -> str:
+    if exc.kind in (safe_outputs.KIND_SYMLINK, safe_outputs.KIND_SYMLINK_PARENT):
+        msg = f"refusing to write through symlink path: {out_path}"
+    elif exc.kind in (safe_outputs.KIND_NOT_REGULAR, safe_outputs.KIND_INVALID_PATH):
+        msg = f"refusing to write to non-regular file path: {out_path}"
+    else:
+        msg = str(exc)
+    return _redact_cli_text(msg)
+
+
 def _write_json_out(out_path: Path | str, obj: Any) -> int:
     """Atomically write canonical JSON to a regular non-symlink output path."""
     try:
@@ -122,18 +137,13 @@ def _write_json_out(out_path: Path | str, obj: Any) -> int:
             fsync=True,
         )
     except safe_outputs.SafeOutputError as exc:
-        if exc.kind in (safe_outputs.KIND_SYMLINK, safe_outputs.KIND_SYMLINK_PARENT):
-            msg = f"refusing to write through symlink path: {out_path}"
-        elif exc.kind in (safe_outputs.KIND_NOT_REGULAR, safe_outputs.KIND_INVALID_PATH):
-            msg = f"refusing to write to non-regular file path: {out_path}"
-        else:
-            msg = str(exc)
-        print(f"ERROR: {msg}", file=sys.stderr)
+        print(f"ERROR: {_format_safe_output_error(out_path, exc)}", file=sys.stderr)
         return 2
     except (OSError, so.OperationsError) as exc:
-        print(f"ERROR: {exc}", file=sys.stderr)
+        print(f"ERROR: {_redact_cli_text(str(exc))}", file=sys.stderr)
         return 2
-    print(f"Wrote {out_path} ({len(payload)} bytes, sha256={so.sha256_bytes(payload)})")
+    display_out = _redact_cli_text(str(out_path))
+    print(f"Wrote {display_out} ({len(payload)} bytes, sha256={so.sha256_bytes(payload)})")
     return 0
 
 
@@ -319,6 +329,16 @@ def build_operations_contribution(
 
 def _cmd_emit_settlement_003(args: argparse.Namespace) -> int:
     expected_sha = None if args.allow_unpinned_scenario else PINNED_SCENARIO_SHA256
+    if args.out is not None:
+        try:
+            safe_outputs.preflight_atomic_target(
+                args.out,
+                label="settlement-003 contribution output",
+                create_parents=True,
+            )
+        except safe_outputs.SafeOutputError as exc:
+            print(f"ERROR: {_format_safe_output_error(args.out, exc)}", file=sys.stderr)
+            return 2
     try:
         contribution = build_operations_contribution(
             Path(args.scenario),
@@ -330,7 +350,7 @@ def _cmd_emit_settlement_003(args: argparse.Namespace) -> int:
             return _write_json_out(args.out, contribution)
         sys.stdout.write(so.canonical_json(contribution))
     except (OSError, ValueError, so.OperationsError) as exc:
-        print(f"ERROR: {exc}", file=sys.stderr)
+        print(f"ERROR: {_redact_cli_text(str(exc))}", file=sys.stderr)
         return 2
     return 0
 
@@ -346,16 +366,17 @@ def _cmd_validate(args: argparse.Namespace) -> int:
             contrib_path, label="settlement-003 contribution"
         )
     except (OSError, ValueError, so.OperationsError) as exc:
-        print(f"ERROR: {exc}", file=sys.stderr)
+        print(f"ERROR: {_redact_cli_text(str(exc))}", file=sys.stderr)
         return 2
     repo_root = Path(args.repo_root) if args.repo_root else None
+    display_contrib = _redact_cli_text(str(args.contribution))
     if errors := so.validate_contribution(obj, scenario, scenario_sha, repo_root=repo_root):
-        print(f"INVALID: {args.contribution}", file=sys.stderr)
+        print(f"INVALID: {display_contrib}", file=sys.stderr)
         for err in errors:
-            print(f"- {err}", file=sys.stderr)
+            print(f"- {_redact_cli_text(str(err))}", file=sys.stderr)
         return 2
     print(
-        f"OK: {args.contribution} (repo={obj['repo']}, zone={obj['zone_id']}, "
+        f"OK: {display_contrib} (repo={obj['repo']}, zone={obj['zone_id']}, "
         f"tasks={len(obj['tasks'])}, capabilities={len(obj['capabilities'])}, "
         f"longevity_links={len(obj['longevity_links'])})"
     )
@@ -378,11 +399,12 @@ def _cmd_check(args: argparse.Namespace) -> int:
             contrib_path, label="settlement-003 contribution"
         )
     except (OSError, ValueError, so.OperationsError) as exc:
-        print(f"ERROR: {exc}", file=sys.stderr)
+        print(f"ERROR: {_redact_cli_text(str(exc))}", file=sys.stderr)
         return 2
+    display_contrib = _redact_cli_text(str(contrib_path))
     if rebuilt_bytes != committed_bytes:
         print(
-            f"DRIFT: {contrib_path} differs from re-emitted bytes "
+            f"DRIFT: {display_contrib} differs from re-emitted bytes "
             f"(committed={so.sha256_bytes(committed_bytes)}, "
             f"rebuilt={so.sha256_bytes(rebuilt_bytes)})",
             file=sys.stderr,
@@ -391,9 +413,9 @@ def _cmd_check(args: argparse.Namespace) -> int:
     if errors := so.validate_contribution(
         committed_obj, scenario, scenario_sha, repo_root=repo_root
     ):
-        print(f"INVALID: {contrib_path}", file=sys.stderr)
+        print(f"INVALID: {display_contrib}", file=sys.stderr)
         for err in errors:
-            print(f"- {err}", file=sys.stderr)
+            print(f"- {_redact_cli_text(str(err))}", file=sys.stderr)
         return 2
     print(
         f"OK: scenario={scenario_sha[:12]} ({len(scenario['sites'])} sites, "
@@ -406,11 +428,12 @@ def _cmd_check(args: argparse.Namespace) -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     """Build CLI argument parser for settlement-003 operations contribution."""
-    parser = argparse.ArgumentParser(
+    parser = cli_hygiene.RedactingArgumentParser(
         description=(
             "Emit and validate settlement-003 operations-contribution/1 JSON "
             "for aerial-workload-study (zone drone-ops)."
-        )
+        ),
+        redact_roots=(REPO_ROOT,),
     )
     sub = parser.add_subparsers(dest="command", required=True)
 

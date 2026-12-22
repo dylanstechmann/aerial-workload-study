@@ -4,6 +4,8 @@ This adapter reads caller-supplied JSON files only. Evidence receipt never accep
 a quality gate, survey, construction work, or specialist review.
 """
 
+from __future__ import annotations
+
 import argparse
 import ast
 from graphlib import CycleError, TopologicalSorter
@@ -12,6 +14,7 @@ import json
 from pathlib import Path
 import re
 
+import cli_hygiene
 import strict_inputs
 
 
@@ -492,7 +495,9 @@ def validate_files(manifest_path, oce_result_path, *, comparison_path=None):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = cli_hygiene.RedactingArgumentParser(
+        description=__doc__, redact_roots=(Path(__file__).resolve().parent,)
+    )
     parser.add_argument("--manifest", type=Path, required=True, help="Aerial OCE evidence manifest JSON")
     parser.add_argument("--oce-result", type=Path, required=True, help="Offline OCE result/export JSON")
     parser.add_argument("--schedule-comparison", type=Path, help="Optional OCE compare-bunker-schedule JSON")

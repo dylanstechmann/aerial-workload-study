@@ -35,9 +35,10 @@ from __future__ import annotations
 import errno
 import os
 from pathlib import Path
+import re
 import stat
 import tempfile
-from typing import Any
+from typing import Any, Iterable
 
 KIND_INVALID_PATH = "invalid_path"
 KIND_SYMLINK = "symlink"
@@ -798,3 +799,255 @@ def write_exclusive_new_bytes(
     if fsync:
         fsync_directory(coerced.parent)
     return data
+
+
+_WIN_DRIVE_ROOT_RE = re.compile(r"^[A-Za-z]:[/\\]+$")
+_WIN_EXTENDED_DRIVE_ROOT_RE = re.compile(r"^[\\/]{2}[?.][\\/]([A-Za-z]):[\\/]*$")
+_WIN_EXTENDED_DRIVE_PREFIX_RE = re.compile(r"^[\\/]{2}[?.][\\/]([A-Za-z]):")
+_WIN_PLAIN_DRIVE_PREFIX_RE = re.compile(r"^([A-Za-z]):")
+
+
+def _is_same_or_within(child: Path, parent: Path) -> bool:
+    try:
+        child.relative_to(parent)
+        return True
+    except ValueError:
+        return False
+
+
+def _is_same_or_within_casefold(child: Path, parent: Path) -> bool:
+    c_parts = tuple(p.lower() for p in child.parts)
+    p_parts = tuple(p.lower() for p in parent.parts)
+    return len(c_parts) >= len(p_parts) and c_parts[: len(p_parts)] == p_parts
+
+
+def _win_drive_root_letter(raw_path: str) -> str | None:
+    if _WIN_DRIVE_ROOT_RE.fullmatch(raw_path):
+        return raw_path[0].lower() + ":"
+    ext_match = _WIN_EXTENDED_DRIVE_ROOT_RE.fullmatch(raw_path)
+    if ext_match:
+        return ext_match.group(1).lower() + ":"
+    return None
+
+
+def _extract_win_drive_letter(raw_path: str) -> str | None:
+    if not raw_path:
+        return None
+    ext_match = _WIN_EXTENDED_DRIVE_PREFIX_RE.match(raw_path)
+    if ext_match:
+        return ext_match.group(1).lower() + ":"
+    plain_match = _WIN_PLAIN_DRIVE_PREFIX_RE.match(raw_path)
+    if plain_match:
+        return plain_match.group(1).lower() + ":"
+    return None
+
+
+def _strip_win_extended_prefix(raw_path: str) -> str | None:
+    if _WIN_EXTENDED_DRIVE_PREFIX_RE.match(raw_path):
+        return raw_path[4:]
+    return None
+
+
+def same_existing_dir(left: Path, right: Path) -> bool:
+    """Return True when both paths resolve identically (including nonexistent parents) or share an existing directory inode."""
+    left_res: Path | None = None
+    right_res: Path | None = None
+    try:
+        left_res = left.resolve()
+        right_res = right.resolve()
+        if left_res == right_res:
+            return True
+    except (OSError, ValueError, RuntimeError):
+        pass
+    stat_left = left_res if left_res is not None else left
+    stat_right = right_res if right_res is not None else right
+    try:
+        return os.path.samestat(os.stat(stat_left), os.stat(stat_right))
+    except (OSError, ValueError):
+        pass
+    try:
+        return os.path.samestat(os.lstat(left), os.lstat(right))
+    except (OSError, ValueError):
+        return False
+
+
+def collect_lexical_and_resolved_paths(raw_path: str) -> list[Path]:
+    """Return unique lexical, lexical-resolved, and POSIX symlink-first resolved paths."""
+    candidates: list[Path] = []
+    raw_variants = [raw_path]
+    if os.sep == "\\":
+        stripped_ext = _strip_win_extended_prefix(raw_path)
+        if stripped_ext:
+            raw_variants.append(stripped_ext)
+    for variant in raw_variants:
+        norm_v = variant.replace("\\", "/") if os.sep == "\\" else variant
+        try:
+            lex_path: Path | None = Path(os.path.abspath(norm_v))
+        except (OSError, ValueError):
+            lex_path = None
+        if lex_path is not None:
+            if lex_path not in candidates:
+                candidates.append(lex_path)
+            try:
+                lex_res: Path | None = lex_path.resolve()
+            except (OSError, ValueError, RuntimeError):
+                lex_res = None
+            if lex_res is not None and lex_res not in candidates:
+                candidates.append(lex_res)
+        try:
+            raw_res: Path | None = Path(norm_v).resolve()
+        except (OSError, ValueError, RuntimeError):
+            raw_res = None
+        if raw_res is not None and raw_res not in candidates:
+            candidates.append(raw_res)
+    return candidates
+
+
+def preflight_target_outside_dirs(
+    target: Path | str,
+    protected_dirs: Iterable[Path | str],
+    *,
+    label: str = "output",
+    error_cls: type[Exception] | None = None,
+    overlap_message: str | None = None,
+    reverse_overlap_message: str | None = None,
+) -> None:
+    """Refuse output targets overlapping any protected directory or input path.
+
+    Checks lexical, lexical-resolved, symlink-first resolved, casefold,
+    ``os.path.samestat`` bind-mount, Python 3.9-3.12 cyclic-symlink
+    ``RuntimeError``, and Windows ``C:/`` / ``\\\\?\\C:`` drive-root overlaps.
+    """
+    raw_target = ""
+    if isinstance(target, (str, os.PathLike)):
+        try:
+            coerced_raw = os.fspath(target)
+        except TypeError:
+            coerced_raw = ""
+        if isinstance(coerced_raw, str) and coerced_raw and "\x00" not in coerced_raw:
+            raw_target = coerced_raw
+    target_path = Path(raw_target) if raw_target else Path(".")
+
+    def _raise_overlap(message: str) -> None:
+        if error_cls is not None:
+            raise error_cls(message)
+        raise SafeOutputError(target_path, message, KIND_INVALID_PATH)
+
+    out_candidates = collect_lexical_and_resolved_paths(raw_target) if raw_target else []
+    if not out_candidates:
+        _raise_overlap(f"{label} path could not be resolved")
+
+    out_drives: set[str] = set()
+    target_drive_root: str | None = None
+    if os.sep == "\\":
+        target_drive_root = _win_drive_root_letter(raw_target)
+        drv = _extract_win_drive_letter(raw_target)
+        if drv is not None:
+            out_drives.add(drv)
+        for cand_out in out_candidates:
+            for probe in (cand_out.drive, os.fspath(cand_out)):
+                drv_c = _extract_win_drive_letter(probe)
+                if drv_c is not None:
+                    out_drives.add(drv_c)
+
+    fwd_msg = overlap_message or f"{label} must lie strictly outside protected input directories"
+    rev_msg = reverse_overlap_message or fwd_msg
+
+    protected_items: Iterable[Path | str] = (
+        (protected_dirs,)
+        if isinstance(protected_dirs, (str, os.PathLike))
+        else protected_dirs
+    )
+
+    out_stats: list[tuple[Path, os.stat_result | None, str]] = []
+    for res_out in out_candidates:
+        try:
+            o_stat: os.stat_result | None = os.lstat(res_out)
+        except OSError:
+            o_stat = None
+        out_stats.append((res_out, o_stat, res_out.name.lower()))
+
+    for raw_dir in protected_items:
+        if not isinstance(raw_dir, (str, os.PathLike)):
+            continue
+        try:
+            raw_s = os.fspath(raw_dir)
+        except TypeError:
+            continue
+        if not isinstance(raw_s, str) or not raw_s or "\x00" in raw_s:
+            continue
+
+        if os.sep == "\\":
+            prot_drive = _win_drive_root_letter(raw_s)
+            if prot_drive is not None:
+                if prot_drive in out_drives:
+                    _raise_overlap(fwd_msg)
+                continue
+
+        norm = raw_s.replace("\\", "/") if os.sep == "\\" else raw_s
+        stripped = norm.rstrip("/") or "/"
+        dir_candidates = collect_lexical_and_resolved_paths(stripped)
+        if not dir_candidates:
+            _raise_overlap(fwd_msg)
+
+        if os.sep == "\\" and target_drive_root is not None:
+            prot_drives: set[str] = set()
+            drv_raw = _extract_win_drive_letter(raw_s)
+            if drv_raw is not None:
+                prot_drives.add(drv_raw)
+            for cand_dir in dir_candidates:
+                for probe in (cand_dir.drive, os.fspath(cand_dir)):
+                    drv_p = _extract_win_drive_letter(probe)
+                    if drv_p is not None:
+                        prot_drives.add(drv_p)
+            if target_drive_root in prot_drives:
+                _raise_overlap(rev_msg)
+
+        for cand_dir in dir_candidates:
+            try:
+                dir_stat: os.stat_result | None = os.lstat(cand_dir)
+            except OSError:
+                dir_stat = None
+            dir_name_lower = cand_dir.name.lower()
+
+            for res_out, out_stat, out_name_lower in out_stats:
+                if _is_same_or_within(res_out, cand_dir) or _is_same_or_within_casefold(
+                    res_out, cand_dir
+                ):
+                    _raise_overlap(fwd_msg)
+                if _is_same_or_within(cand_dir, res_out) or _is_same_or_within_casefold(
+                    cand_dir, res_out
+                ):
+                    _raise_overlap(rev_msg)
+
+                if dir_stat is not None:
+                    for anc in (res_out, *res_out.parents):
+                        try:
+                            anc_stat = os.lstat(anc)
+                        except OSError:
+                            continue
+                        if os.path.samestat(dir_stat, anc_stat):
+                            _raise_overlap(fwd_msg)
+
+                if out_stat is not None:
+                    for anc in (cand_dir, *cand_dir.parents):
+                        try:
+                            anc_stat = os.lstat(anc)
+                        except OSError:
+                            continue
+                        if os.path.samestat(out_stat, anc_stat):
+                            _raise_overlap(rev_msg)
+
+                if dir_name_lower:
+                    for anc in (res_out, *res_out.parents):
+                        if anc.name and anc.name.lower() == dir_name_lower and same_existing_dir(
+                            anc.parent, cand_dir.parent
+                        ):
+                            _raise_overlap(fwd_msg)
+
+                if out_name_lower:
+                    for anc in (cand_dir, *cand_dir.parents):
+                        if anc.name and anc.name.lower() == out_name_lower and same_existing_dir(
+                            anc.parent, res_out.parent
+                        ):
+                            _raise_overlap(rev_msg)

@@ -1,8 +1,14 @@
+from __future__ import annotations
+
+import contextlib
 import hashlib
+import io
 import os
 from pathlib import Path
 import re
 import stat
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -10,6 +16,8 @@ from unittest import mock
 import cli_hygiene
 import repo_integrity_audit
 import strict_inputs
+
+ROOT = Path(__file__).resolve().parent.parent
 
 
 class _CustomError(ValueError):
@@ -351,6 +359,250 @@ class ValidateInputNameAndErrorsTests(unittest.TestCase):
             d_dir, k_dir = cli_hygiene.generator_sha256_with_kind(sub)
             self.assertIsNone(d_dir)
             self.assertEqual(k_dir, strict_inputs.KIND_NOT_REGULAR)
+
+
+class TerminalSanitizeContainsFloatAndParserTests(unittest.TestCase):
+    def test_sanitize_terminal_text_escapes_c0_del_and_c1(self) -> None:
+        self.assertEqual(cli_hygiene.sanitize_terminal_text("clean text ~ \u00a0 café"), "clean text ~ \u00a0 café")
+        sample = "a\x00\x07\t\n\r\x1b[31m\x7f\x80\x9b2J\x9fz"
+        sanitized = cli_hygiene.sanitize_terminal_text(sample)
+        self.assertEqual(
+            sanitized,
+            "a\\x00\\x07\\x09\\x0a\\x0d\\x1b[31m\\x7f\\x80\\x9b2J\\x9fz",
+        )
+        for ch in ("\x00", "\x07", "\t", "\n", "\r", "\x1b", "\x7f", "\x80", "\x9b", "\x9f"):
+            self.assertNotIn(ch, sanitized)
+
+    def test_contains_float_iterative_dicts_lists_tuples(self) -> None:
+        self.assertTrue(cli_hygiene.contains_float(0.0))
+        self.assertTrue(cli_hygiene.contains_float(float("nan")))
+        self.assertTrue(cli_hygiene.contains_float({"a": 1.5}))
+        self.assertTrue(cli_hygiene.contains_float({1.5: "val"}))
+        self.assertTrue(cli_hygiene.contains_float((1, 2.5)))
+        self.assertTrue(cli_hygiene.contains_float({"a": [1, (2, {3: 4.0})]}))
+
+        self.assertFalse(cli_hygiene.contains_float(None))
+        self.assertFalse(cli_hygiene.contains_float(True))
+        self.assertFalse(cli_hygiene.contains_float(42))
+        self.assertFalse(cli_hygiene.contains_float("3.14"))
+        self.assertFalse(cli_hygiene.contains_float({"a": (1, [2, None, False, "x"])}))
+
+        # Deeply nested structure must not hit RecursionError.
+        deep: object = (1, 2)
+        for _ in range(1500):
+            deep = [deep]
+        self.assertFalse(cli_hygiene.contains_float(deep))
+        deep_f: object = (1, 2.5)
+        for _ in range(1500):
+            deep_f = {"k": deep_f}
+        self.assertTrue(cli_hygiene.contains_float(deep_f))
+
+        # Cyclic list/dict and shared-DAG containers terminate in linear time (I-1).
+        cyc_list: list = []
+        cyc_list.append(cyc_list)
+        self.assertFalse(cli_hygiene.contains_float(cyc_list))
+        cyc_list_f: list = [1.25]
+        cyc_list_f.append(cyc_list_f)
+        self.assertTrue(cli_hygiene.contains_float(cyc_list_f))
+
+        cyc_dict: dict = {}
+        cyc_dict["self"] = cyc_dict
+        self.assertFalse(cli_hygiene.contains_float(cyc_dict))
+        cyc_dict_f: dict = {"leaf": 0.5}
+        cyc_dict_f["self"] = cyc_dict_f
+        self.assertTrue(cli_hygiene.contains_float(cyc_dict_f))
+
+        dag: tuple = (1, 2)
+        for _ in range(40):
+            dag = (dag, dag)
+        self.assertFalse(cli_hygiene.contains_float(dag))
+        dag_f: tuple = (1, 2.5)
+        for _ in range(40):
+            dag_f = (dag_f, dag_f)
+        self.assertTrue(cli_hygiene.contains_float(dag_f))
+
+    def test_redacting_argument_parser_top_level_and_subparsers(self) -> None:
+        fake_root = Path("/" + "workspace/aerial-workload-study")
+        parser = cli_hygiene.RedactingArgumentParser(
+            prog="demo-cli",
+            redact_roots=(fake_root,),
+        )
+        sub = parser.add_subparsers(dest="cmd", required=True)
+        p_run = sub.add_parser("run")
+        p_run.add_argument("--flag")
+
+        bad_choice = "/" + "home/alice/secret\x1b[31m\x9b"
+        bad_arg = "--bad-/" + "home/alice/secret\x1b[31m\x9b"
+        for argv in ([bad_choice], ["run", bad_arg]):
+            with self.subTest(argv=argv):
+                err_buf = io.StringIO()
+                with contextlib.redirect_stderr(err_buf):
+                    with self.assertRaises(SystemExit) as exit_ctx:
+                        parser.parse_args(argv)
+                self.assertEqual(exit_ctx.exception.code, 2)
+                stderr_text = err_buf.getvalue()
+                self.assertIn("<host>", stderr_text)
+                self.assertIsNone(cli_hygiene.find_host_path_leak(stderr_text), stderr_text)
+                self.assertNotIn("alice", stderr_text)
+                self.assertNotIn("\x1b", stderr_text)
+                self.assertNotIn("\x9b", stderr_text)
+                self.assertIn("\\x1b", stderr_text)
+                self.assertIn("\\x9b", stderr_text)
+
+        # sanitize_terminal=False still redacts host paths without escaping control chars.
+        parser_raw = cli_hygiene.RedactingArgumentParser(
+            prog="demo-raw",
+            redact_roots=(fake_root,),
+            sanitize_terminal=False,
+        )
+        err_raw = io.StringIO()
+        with contextlib.redirect_stderr(err_raw):
+            with self.assertRaises(SystemExit) as exit_raw:
+                parser_raw.parse_args(["--bad-/" + "Users/bob/file"])
+        self.assertEqual(exit_raw.exception.code, 2)
+        self.assertIsNone(cli_hygiene.find_host_path_leak(err_raw.getvalue()))
+        self.assertNotIn("bob", err_raw.getvalue())
+
+        # I-2 & M-3: \r, \x0c, \x85 in prog are escaped (not split into raw newlines),
+        # genuine LF stays intact, and _print_message is used.
+        captured_messages: list[str] = []
+
+        class _SpyParser(cli_hygiene.RedactingArgumentParser):
+            def _print_message(self, message, file=None):
+                if message:
+                    captured_messages.append(message)
+                super()._print_message(message, file=file)
+
+        spy_p = _SpyParser(
+            prog="cli\r\x0c\x85name",
+            redact_roots=(fake_root,),
+        )
+        err_ctrl = io.StringIO()
+        with contextlib.redirect_stderr(err_ctrl):
+            with self.assertRaises(SystemExit) as exit_ctrl:
+                spy_p.parse_args(["--bad-/" + "home/alice/x"])
+        self.assertEqual(exit_ctrl.exception.code, 2)
+        ctrl_out = err_ctrl.getvalue()
+        for bad_ch, esc in (("\r", "\\x0d"), ("\x0c", "\\x0c"), ("\x85", "\\x85")):
+            self.assertNotIn(bad_ch, ctrl_out, ctrl_out)
+            self.assertIn(esc, ctrl_out, ctrl_out)
+        self.assertIn("\n", ctrl_out)
+        self.assertTrue(any(m.startswith("usage: ") for m in captured_messages))
+
+        # I-3: parser_class=None and nested subparsers preserve subclass & redaction settings.
+        p_none = _SpyParser(prog="nested-cli", redact_roots=(fake_root,))
+        sub1 = p_none.add_subparsers(dest="lvl1", required=True, parser_class=None)
+        p_lvl1 = sub1.add_parser("group")
+        self.assertIsInstance(p_lvl1, _SpyParser)
+        sub2 = p_lvl1.add_subparsers(dest="lvl2", required=True, parser_class=None)
+        p_lvl2 = sub2.add_parser("leaf")
+        self.assertIsInstance(p_lvl2, _SpyParser)
+        err_nested = io.StringIO()
+        with contextlib.redirect_stderr(err_nested):
+            with self.assertRaises(SystemExit) as exit_nested:
+                p_none.parse_args(["group", "leaf", "--bad-/" + "home/alice/secret\x9b"])
+        self.assertEqual(exit_nested.exception.code, 2)
+        nested_out = err_nested.getvalue()
+        self.assertIn("<host>", nested_out)
+        self.assertNotIn("alice", nested_out)
+        self.assertNotIn("\x9b", nested_out)
+        self.assertIn("\\x9b", nested_out)
+
+    def test_all_18_unpinned_clis_redact_host_paths_on_invalid_flags(self) -> None:
+        bad_flag = "--bad-/" + "home/alice/secret"
+        bad_cmd = "/" + "home/alice/secret"
+        cli_invocations: list[tuple[str, list[str]]] = [
+            # 7 previously duplicating _RedactingArgumentParser
+            ("artifact_bundle_diff.py", [bad_cmd]),
+            ("artifact_bundle_diff.py", ["check", bad_flag]),
+            ("artifact_bundle_export.py", [bad_cmd]),
+            ("artifact_bundle_export.py", ["check", bad_flag]),
+            ("artifact_bundle_series.py", [bad_cmd]),
+            ("artifact_bundle_series.py", ["check", bad_flag]),
+            ("artifact_bundle_verify.py", [bad_cmd]),
+            ("artifact_bundle_verify.py", ["check", bad_flag]),
+            ("build_explorer.py", [bad_flag]),
+            ("domain_rollup_v2.py", ["--receipt", "r.json", "--out", "o.json", bad_flag]),
+            ("sensitivity_sweep.py", [bad_flag]),
+            # 4 analytical/audit CLIs
+            ("queue_lifecycle.py", [bad_cmd]),
+            ("queue_lifecycle.py", ["check", bad_flag]),
+            ("review_triage.py", [bad_cmd]),
+            ("review_triage.py", ["check", bad_flag]),
+            ("staffing_envelope.py", [bad_cmd]),
+            ("staffing_envelope.py", ["check", bad_flag]),
+            ("repo_integrity_audit.py", [bad_cmd]),
+            ("repo_integrity_audit.py", ["check", bad_flag]),
+            # 7 legacy & settlement unpinned CLIs
+            ("oce_evidence.py", ["--manifest", "m.json", "--oce-result", "r.json", bad_flag]),
+            ("survey_evidence.py", ["--manifest", "m.json", "--oce-result", "r.json", bad_flag]),
+            ("settlement_operations_contribution.py", [bad_cmd]),
+            ("settlement_operations_contribution.py", ["emit-settlement-003", bad_flag]),
+            ("settlement_006_contribution.py", [bad_cmd]),
+            ("settlement_006_contribution.py", ["emit-settlement-006", bad_flag]),
+            ("settlement_007_contribution.py", [bad_cmd]),
+            ("settlement_007_contribution.py", ["emit-settlement-007", bad_flag]),
+            ("settlement_006_dispatch_audit.py", [bad_cmd]),
+            ("settlement_006_dispatch_audit.py", ["emit", bad_flag]),
+            ("settlement_007_dispatch_audit.py", [bad_cmd]),
+            ("settlement_007_dispatch_audit.py", ["emit", bad_flag]),
+        ]
+        distinct_scripts = {script for script, _ in cli_invocations}
+        self.assertEqual(len(distinct_scripts), 18)
+
+        for script, cli_args in cli_invocations:
+            with self.subTest(script=script, args=cli_args):
+                proc = subprocess.run(
+                    [sys.executable, "-B", script, *cli_args],
+                    cwd=ROOT,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(proc.returncode, 2, proc.stderr)
+                self.assertIn("<host>", proc.stderr, proc.stderr)
+                self.assertIsNone(
+                    cli_hygiene.find_host_path_leak(proc.stderr),
+                    f"{script} {cli_args} leaked host path: {proc.stderr!r}",
+                )
+                self.assertNotIn("alice", proc.stderr, proc.stderr)
+
+    def test_five_unpinned_settlement_clis_preflight_out_early_and_redact(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            tmp = Path(directory).resolve()
+            non_regular_dir = tmp / "out-is-dir"
+            non_regular_dir.mkdir()
+            missing_scenario = tmp / "definitely-missing-scenario.json"
+
+            settlement_emit_cmds = [
+                ("settlement_operations_contribution.py", "emit-settlement-003"),
+                ("settlement_006_contribution.py", "emit-settlement-006"),
+                ("settlement_007_contribution.py", "emit-settlement-007"),
+                ("settlement_006_dispatch_audit.py", "emit"),
+                ("settlement_007_dispatch_audit.py", "emit"),
+            ]
+            for script, subcmd in settlement_emit_cmds:
+                with self.subTest(script=script):
+                    proc = subprocess.run(
+                        [
+                            sys.executable,
+                            "-B",
+                            script,
+                            subcmd,
+                            "--scenario",
+                            str(missing_scenario),
+                            "--out",
+                            str(non_regular_dir),
+                        ],
+                        cwd=ROOT,
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                    self.assertEqual(proc.returncode, 2, proc.stderr)
+                    # Early --out preflight fails on non-regular target BEFORE missing --scenario!
+                    self.assertIn("non-regular", proc.stderr.lower(), proc.stderr)
+                    self.assertIsNone(cli_hygiene.find_host_path_leak(proc.stderr), proc.stderr)
 
 
 if __name__ == "__main__":

@@ -24,6 +24,7 @@ import review_decision
 import review_triage
 import staffing_envelope
 import strict_inputs
+from tests import _node_harness
 
 
 ROOT = Path(__file__).parent
@@ -43,14 +44,7 @@ def _extract_embedded_json(html_text: str) -> dict:
 
 
 def _extract_audit_engine_js(html_text: str) -> str:
-    match = re.search(
-        r"// BEGIN_AUDIT_ENGINE\n(.*?)// END_AUDIT_ENGINE",
-        html_text,
-        re.DOTALL,
-    )
-    if not match:
-        raise AssertionError("missing // BEGIN_AUDIT_ENGINE .. // END_AUDIT_ENGINE block in HTML")
-    return match.group(1)
+    return _node_harness.extract_audit_engine_js(html_text)
 
 
 class ExplorerTests(unittest.TestCase):
@@ -635,12 +629,9 @@ class ExplorerTests(unittest.TestCase):
                     "as_of": None,
                 })
 
-        proc = subprocess.run(
-            ["node", "-e", js_harness],
-            input=json.dumps({"cases": cases}),
-            capture_output=True,
-            text=True,
-            check=False,
+        proc = _node_harness.run_node_script(
+            js_harness,
+            stdin_text=json.dumps({"cases": cases}),
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
         js_results = json.loads(proc.stdout)
@@ -747,12 +738,9 @@ class ExplorerTests(unittest.TestCase):
             {"label": label, "b64": base64.b64encode(raw).decode("ascii")}
             for label, raw in samples
         ]
-        proc = subprocess.run(
-            ["node", "-e", js_harness],
-            input=json.dumps(payload),
-            capture_output=True,
-            text=True,
-            check=False,
+        proc = _node_harness.run_node_script(
+            js_harness,
+            stdin_text=json.dumps(payload),
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
         js_hashes = json.loads(proc.stdout)
@@ -1081,12 +1069,9 @@ class ExplorerTests(unittest.TestCase):
             {"label": lbl, "b64": base64.b64encode(raw).decode("ascii"), "as_of": as_of}
             for lbl, raw, as_of, _, _ in cases
         ]
-        proc = subprocess.run(
-            ["node", "-e", js_harness],
-            input=json.dumps(js_in),
-            capture_output=True,
-            text=True,
-            check=False,
+        proc = _node_harness.run_node_script(
+            js_harness,
+            stdin_text=json.dumps(js_in),
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
         js_out = json.loads(proc.stdout)
@@ -1119,12 +1104,7 @@ class ExplorerTests(unittest.TestCase):
             + "  nestedMarked: p.floatMarkers.has('/a/b')\n"
             + "}));\n"
         )
-        ptr_proc = subprocess.run(
-            ["node", "-e", ptr_harness],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+        ptr_proc = _node_harness.run_node_script(ptr_harness)
         self.assertEqual(ptr_proc.returncode, 0, ptr_proc.stderr)
         ptr_res = json.loads(ptr_proc.stdout)
         self.assertIs(ptr_res["nestedMarked"], False)
@@ -1164,12 +1144,9 @@ class ExplorerTests(unittest.TestCase):
             + "const out = items.map(it => analyzeLifecycleScenario(it.sc, it.horizon));\n"
             + "process.stdout.write(JSON.stringify(out));\n"
         )
-        proc = subprocess.run(
-            ["node", "-e", js_harness],
-            input=json.dumps([{"sc": sc, "horizon": h} for _, _, sc, h, _ in cases]),
-            capture_output=True,
-            text=True,
-            check=False,
+        proc = _node_harness.run_node_script(
+            js_harness,
+            stdin_text=json.dumps([{"sc": sc, "horizon": h} for _, _, sc, h, _ in cases]),
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
         js_out = json.loads(proc.stdout)
@@ -1305,12 +1282,9 @@ class ExplorerTests(unittest.TestCase):
             + "});\n"
             + "process.stdout.write(JSON.stringify(out));\n"
         )
-        proc = subprocess.run(
-            ["node", "-e", js_harness],
-            input=json.dumps(all_scenarios),
-            capture_output=True,
-            text=True,
-            check=False,
+        proc = _node_harness.run_node_script(
+            js_harness,
+            stdin_text=json.dumps(all_scenarios),
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
         js_items = json.loads(proc.stdout)
@@ -1491,14 +1465,23 @@ class ExplorerTests(unittest.TestCase):
         engine_js = _extract_audit_engine_js(html)
         self.assertIn("function staffingSlaSatisfied(untriaged, maxWait, slaMaxWait)", engine_js)
 
-        # Hardening invariants in Section 11 UI JS (I2, M1-M7).
-        staffing_js = html[html.index("// Section 11: Staffing Envelope"):]
-        render_all_match = re.search(r"function renderAll\(\)\s*\{(.*?)\n        \}", staffing_js, re.S)
-        apply_fx_match = re.search(r"function applyFixture\(idx\)\s*\{(.*?)\n        \}", staffing_js, re.S)
-        self.assertIsNotNone(render_all_match)
-        self.assertIsNotNone(apply_fx_match)
-        self.assertNotIn("renderCallouts(fx)", render_all_match.group(1))
-        self.assertIn("renderCallouts(fx);", apply_fx_match.group(1))
+        # Hardening invariants in Section 11 UI JS (I2, M1-M7): verify both readable source and compacted HTML.
+        staffing_src = be._STAFFING_UI_JS
+        self.assertIn("// Section 11: Staffing Envelope", staffing_src)
+        render_all_src = re.search(r"function renderAll\(\)\s*\{(.*?)\n        \}", staffing_src, re.S)
+        apply_fx_src = re.search(r"function applyFixture\(idx\)\s*\{(.*?)\n        \}", staffing_src, re.S)
+        self.assertIsNotNone(render_all_src)
+        self.assertIsNotNone(apply_fx_src)
+        self.assertNotIn("renderCallouts(fx)", render_all_src.group(1))
+        self.assertIn("renderCallouts(fx);", apply_fx_src.group(1))
+
+        staffing_js = html[html.index("(function renderStaffingEnvelope()"):]
+        render_all_comp = re.search(r"function renderAll\(\)\{(.*?)\}\n", staffing_js, re.S)
+        apply_fx_comp = re.search(r"function applyFixture\(idx\)\{(.*?)\}\n", staffing_js, re.S)
+        self.assertIsNotNone(render_all_comp)
+        self.assertIsNotNone(apply_fx_comp)
+        self.assertNotIn("renderCallouts(fx)", render_all_comp.group(1))
+        self.assertIn("renderCallouts(fx);", apply_fx_comp.group(1))
         for js_needle in (
             'w === null ? "wait " + INF : "wait " + w + "m"',
             'bp.storm_overlap_minutes === 0 ? "ok" : "danger"',
@@ -1508,7 +1491,7 @@ class ExplorerTests(unittest.TestCase):
             "Math.max(1, cw - 2)",
             "if (cw >= 26)",
             "failsSla && k === 0 ? cw - 36 : cw",
-            'shift start for " + fx.title + ", ',
+            ("shift start for \" + fx.title + \", ", "shift start for \"+fx.title+\", "),
             "if (lvl < 0) return;",
             'el("b", { "aria-hidden": "true" }, "\\u25cb")',
             "Number.isFinite(idx) ? Math.trunc(idx) : 0",
@@ -1519,10 +1502,16 @@ class ExplorerTests(unittest.TestCase):
             '"Earliest zero-churn start (selection)"',
             'SE.metric_names[idx] === "max_triage_wait_minutes"',
             'value + " min"',
-            'and " + TIMES + " mark)"',
+            ('and " + TIMES + " mark)"', 'and "+TIMES+" mark)"'),
         ):
-            with self.subTest(js_needle=js_needle):
-                self.assertIn(js_needle, staffing_js)
+            src_needle, comp_needle = (
+                js_needle if isinstance(js_needle, tuple) else (js_needle, eri.compact_js(js_needle))
+            )
+            with self.subTest(js_needle=src_needle):
+                self.assertIn(src_needle, staffing_src)
+                self.assertIn(comp_needle, staffing_js)
+        self.assertNotIn("function startText(", staffing_src)
+        self.assertNotIn("function waitPlain(", staffing_src)
         self.assertNotIn("function startText(", staffing_js)
         self.assertNotIn("function waitPlain(", staffing_js)
 
@@ -1995,12 +1984,9 @@ class ExplorerTests(unittest.TestCase):
             + "].map(c => ({ got: staffingSlaSatisfied(c[0], c[1], c[2]), want: c[3] }));\n"
             + "process.stdout.write(JSON.stringify({ out, jsSpecial }));\n"
         )
-        proc = subprocess.run(
-            ["node", "-e", js_harness],
-            input=json.dumps(cases),
-            capture_output=True,
-            text=True,
-            check=False,
+        proc = _node_harness.run_node_script(
+            js_harness,
+            stdin_text=json.dumps(cases),
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
         payload = json.loads(proc.stdout)
@@ -2050,9 +2036,9 @@ class ExplorerTests(unittest.TestCase):
             'id="inspectorReplayHint"',
             'minmax(min(100%, 175px), 1fr)',
             'minmax(min(100%, 220px), 1fr)',
-            '"aria-controls": "inspectorReportDetail"',
-            'ev.key === "ArrowRight"',
-            'ev.key === "ArrowLeft"',
+            '"aria-controls":"inspectorReportDetail"',
+            'ev.key==="ArrowRight"',
+            'ev.key==="ArrowLeft"',
             'id="inspectorResults"',
             'id="inspectorScenarioSelect"',
             'id="inspectorCompareSlider"',
@@ -2071,6 +2057,13 @@ class ExplorerTests(unittest.TestCase):
         ):
             with self.subTest(marker=marker):
                 self.assertIn(marker, html)
+        for src_marker in (
+            '"aria-controls": "inspectorReportDetail"',
+            'ev.key === "ArrowRight"',
+            'ev.key === "ArrowLeft"',
+        ):
+            with self.subTest(inspector_src_marker=src_marker):
+                self.assertIn(src_marker, eri.REPORT_INSPECTOR_UI_JS)
         engine_js = _extract_audit_engine_js(html)
         for symbol in (
             "REPORT_MAX_ARTIFACT_BYTES",
@@ -2119,12 +2112,9 @@ class ExplorerTests(unittest.TestCase):
             + "});\n"
             + "process.stdout.write(JSON.stringify(results));\n"
         )
-        proc = subprocess.run(
-            ["node", "-e", js_harness],
-            input=json.dumps(batch),
-            capture_output=True,
-            text=True,
-            check=False,
+        proc = _node_harness.run_node_script(
+            js_harness,
+            stdin_text=json.dumps(batch),
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
         return json.loads(proc.stdout)
@@ -2701,17 +2691,14 @@ class ExplorerTests(unittest.TestCase):
                 with self.subTest(fixture=rel):
                     h_path = ROOT / rel
                     raw = h_path.read_bytes()
-                    proc = subprocess.run(
-                        ["node", "-e", js_harness],
-                        input=json.dumps({
+                    proc = _node_harness.run_node_script(
+                        js_harness,
+                        stdin_text=json.dumps({
                             "source_name": rel,
                             "b64": base64.b64encode(raw).decode("ascii"),
                             "compare_from": cmp_from,
                             "as_of": as_of,
                         }),
-                        capture_output=True,
-                        text=True,
-                        check=False,
                     )
                     self.assertEqual(proc.returncode, 0, proc.stderr)
                     receipt = json.loads(proc.stdout)
@@ -2743,17 +2730,14 @@ class ExplorerTests(unittest.TestCase):
                 ("/" + "home/alice/handoffs.json", "handoffs.json"),
             )):
                 with self.subTest(bad_source_name=bad_src):
-                    proc = subprocess.run(
-                        ["node", "-e", js_harness],
-                        input=json.dumps({
+                    proc = _node_harness.run_node_script(
+                        js_harness,
+                        stdin_text=json.dumps({
                             "source_name": bad_src,
                             "b64": base64.b64encode(raw).decode("ascii"),
                             "compare_from": 45,
                             "as_of": 50,
                         }),
-                        capture_output=True,
-                        text=True,
-                        check=False,
                     )
                     self.assertEqual(proc.returncode, 0, proc.stderr)
                     receipt = json.loads(proc.stdout)
@@ -2763,11 +2747,8 @@ class ExplorerTests(unittest.TestCase):
                     py_rep = abv.verify_bundle(artifact_paths=[receipt_path], handoffs_path=h_path, replay=True)
                     self.assertTrue(py_rep["valid"], py_rep["errors"])
 
-            canon_probe = subprocess.run(
-                ["node", "-e", engine_js + "\nprocess.stdout.write(_rCanonForScan({a: '\\x7f\\u00e9\\u4e2d'}));\n"],
-                capture_output=True,
-                text=True,
-                check=False,
+            canon_probe = _node_harness.run_node_script(
+                engine_js + "\nprocess.stdout.write(_rCanonForScan({a: '\\x7f\\u00e9\\u4e2d'}));\n"
             )
             self.assertEqual(canon_probe.returncode, 0, canon_probe.stderr)
             self.assertEqual(
@@ -3492,10 +3473,65 @@ class ExplorerTests(unittest.TestCase):
             eri._compact_js("const x = /* unterminated")
         with self.assertRaises(ValueError):
             eri._compact_js("const t = `template`;")
+        # M-2: unterminated strings/regexes fail closed; extended regex preceders & ++/-- division.
+        for bad_js in (
+            'const s = "unterminated',
+            "const s = 'unterminated",
+            'const s = "raw\nnewline";',
+            "const r = /unterminated",
+            "const r = /unterminated\\",
+            "const r = /raw\nnewline/;",
+        ):
+            with self.subTest(bad_compact_js=bad_js):
+                with self.assertRaises(ValueError):
+                    eri.compact_js(bad_js)
 
-        # C-2 & M-5: UI static safety and sign-formatting markers in docs/index.html
+        ext_src = (
+            "const a = 1 + /x  \\/  y/g.source.length;\n"
+            "const b = 1 - /a  b/i.source.length;\n"
+            "const c = 2 * /b  c/.source.length;\n"
+            "const d = 5 % /c  d/.source.length;\n"
+            "const e = 1 ^ /d  e/.source.length;\n"
+            "const f = ~ /e  f/.source.length;\n"
+            "const g = 1 < /f  g/.source.length;\n"
+            "const h = 2 > /g  h/.source.length;\n"
+            "function kwChecks(x) {\n"
+            "  let n = x;\n"
+            "  const q1 = n++ / 2;\n"
+            "  const q2 = n-- / 2;\n"
+            "  const r1 = new /foo  bar/.constructor('bar');\n"
+            "  const r2 = delete /foo  baz/.lastIndex;\n"
+            "  const r3 = x instanceof /foo  qux/.constructor;\n"
+            "  do /foo  do/.test('foo  do'); while (false);\n"
+            "  return [q1, q2, r1, r2, r3];\n"
+            "}\n"
+            "function* gen() { yield /y  z/; }\n"
+            "async function af() { await /w  v/; }\n"
+        )
+        ext_comp = eri.compact_js(ext_src)
+        self.assertIn("+/x  \\/  y/g", ext_comp)
+        self.assertIn("-/a  b/i", ext_comp)
+        self.assertIn("*/b  c/", ext_comp)
+        self.assertIn("%/c  d/", ext_comp)
+        self.assertIn("^/d  e/", ext_comp)
+        self.assertIn("~/e  f/", ext_comp)
+        self.assertIn("</f  g/", ext_comp)
+        self.assertIn(">/g  h/", ext_comp)
+        self.assertIn("n++/2", ext_comp)
+        self.assertIn("n--/2", ext_comp)
+        self.assertIn("new/foo  bar/", ext_comp)
+        self.assertIn("delete/foo  baz/", ext_comp)
+        self.assertIn("instanceof/foo  qux/", ext_comp)
+        self.assertIn("do/foo  do/", ext_comp)
+        self.assertIn("yield/y  z/", ext_comp)
+        self.assertIn("await/w  v/", ext_comp)
+        ext_chk = subprocess.run(["node", "--check"], input=ext_comp, text=True, capture_output=True)
+        self.assertEqual(ext_chk.returncode, 0, ext_chk.stderr)
+
+        # C-2 & M-5: UI static safety and sign-formatting markers in source and compacted docs/index.html
         html = INDEX_HTML.read_text(encoding="utf-8")
-        self.assertIn("a.valid === true && a.schema === REPORT_SCHEMA_BUNDLE_EXPORT", html)
+        self.assertIn("a.valid === true && a.schema === REPORT_SCHEMA_BUNDLE_EXPORT", eri.REPORT_INSPECTOR_UI_JS)
+        self.assertIn("a.valid===true&&a.schema===REPORT_SCHEMA_BUNDLE_EXPORT", html)
         self.assertIn("fmtSign(sd.total_review_queue_count.delta)", html)
 
         # C-1, I-1, I-2, I-3, I-4, I-5, M-1, M-3: Python-vs-JS Node.js parity tests
@@ -4079,6 +4115,34 @@ class ExplorerTests(unittest.TestCase):
                             py_res["checks"][ck],
                             f"{lbl} check {ck}: js={js_res['checks'][ck]} py={py_res['checks'][ck]} js_errs={js_res['errors']} py_errs={py_res['errors']}",
                         )
+
+    @unittest.skipUnless(shutil.which("node"), "node not available for full-script syntax check")
+    def test_explorer_after_engine_js_compaction_and_full_script_syntax(self):
+        self.assertTrue(hasattr(eri, "compact_js"))
+        self.assertIs(eri._compact_js, eri.compact_js)
+        self.assertTrue(hasattr(be, "_EXPLORER_UI_JS"))
+        self.assertTrue(hasattr(be, "_AFTER_ENGINE_JS"))
+
+        raw_after = be._EXPLORER_UI_JS + "\n" + be._INSPECTOR_UI_JS + "\n" + be._STAFFING_UI_JS
+        self.assertEqual(be._AFTER_ENGINE_JS, eri.compact_js(raw_after))
+        self.assertLess(len(be._AFTER_ENGINE_JS.encode("utf-8")), len(raw_after.encode("utf-8")) - 35_000)
+
+        html = INDEX_HTML.read_text(encoding="utf-8")
+        html_bytes = html.encode("utf-8")
+        self.assertLess(len(html_bytes), 535_000)
+        self.assertLess(len(html_bytes), be.MAX_HTML_BYTES)
+
+        script_match = re.search(r"<script>\n(.*?)\n  </script>", html, re.DOTALL)
+        self.assertIsNotNone(script_match, "could not locate inline <script> body in docs/index.html")
+        node_chk = subprocess.run(
+            ["node", "--check"],
+            input=script_match.group(1),
+            text=True,
+            encoding="utf-8",
+            capture_output=True,
+            check=False,
+        )
+        self.assertEqual(node_chk.returncode, 0, node_chk.stderr)
 
 
 if __name__ == "__main__":
