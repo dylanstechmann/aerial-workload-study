@@ -2706,17 +2706,7 @@ def _py_is_id(v: Any) -> bool:
     return isinstance(v, str) and bool(_ID_RE.fullmatch(v))
 
 
-def _py_contains_float(obj: Any) -> bool:
-    stack: list[Any] = [obj]
-    while stack:
-        cur = stack.pop()
-        if isinstance(cur, float):
-            return True
-        if isinstance(cur, dict):
-            stack.extend(cur.values())
-        elif isinstance(cur, list):
-            stack.extend(cur)
-    return False
+_py_contains_float = cli_hygiene.contains_float
 
 
 def _py_safe_display_name(name: Any) -> str:

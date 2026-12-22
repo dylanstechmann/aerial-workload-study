@@ -5646,15 +5646,8 @@ def _read_existing_html_file(path: Path | str) -> bytes | None:
     return existing
 
 
-class _RedactingArgumentParser(argparse.ArgumentParser):
-    """ArgumentParser subclass that strips host paths from CLI error messages."""
-
-    def error(self, message: str) -> None:
-        super().error(cli_hygiene.redact_host_paths(message, REPO_ROOT))
-
-
 def main(argv: Sequence[str] | None = None) -> int:
-    parser = _RedactingArgumentParser(description=__doc__)
+    parser = cli_hygiene.RedactingArgumentParser(description=__doc__, redact_roots=(REPO_ROOT,))
     parser.add_argument(
         "--out",
         default=DEFAULT_OUT_PATH,

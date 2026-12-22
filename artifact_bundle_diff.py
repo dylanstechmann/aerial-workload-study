@@ -155,17 +155,7 @@ def _is_sha256(value: Any) -> bool:
     return isinstance(value, str) and bool(_SHA256_RE.fullmatch(value))
 
 
-def _contains_float(obj: Any) -> bool:
-    stack: list[Any] = [obj]
-    while stack:
-        cur = stack.pop()
-        if isinstance(cur, float):
-            return True
-        if isinstance(cur, dict):
-            stack.extend(cur.values())
-        elif isinstance(cur, list):
-            stack.extend(cur)
-    return False
+_contains_float = cli_hygiene.contains_float
 
 
 def _redact_host_paths(text: str, repo_root: Path | None = None) -> str:
@@ -3332,18 +3322,9 @@ def _cmd_check(args: argparse.Namespace) -> int:
     return 2 if report["unsafe_io"] else 1
 
 
-class _RedactingArgumentParser(argparse.ArgumentParser):
-    """ArgumentParser subclass redacting host paths from CLI usage errors."""
-
-    def error(self, message: str) -> None:  # type: ignore[override]
-        super().error(_redact_host_paths(message, REPO_ROOT))
-
-
 def build_parser() -> argparse.ArgumentParser:
-    parser = _RedactingArgumentParser(description=__doc__)
-    sub = parser.add_subparsers(
-        dest="command", required=True, parser_class=_RedactingArgumentParser
-    )
+    parser = cli_hygiene.RedactingArgumentParser(description=__doc__, redact_roots=(REPO_ROOT,))
+    sub = parser.add_subparsers(dest="command", required=True)
 
     p_diff = sub.add_parser(
         "diff",

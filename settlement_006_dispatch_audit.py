@@ -45,6 +45,7 @@ import sys
 from typing import Any
 
 import audit
+import cli_hygiene
 import safe_outputs
 import settlement_006_contract as s6
 import settlement_multisite as sm
@@ -187,6 +188,20 @@ def _fmt_pct_4dp(ratio: Fraction) -> str:
     return s6.fmt_decimal(pct)
 
 
+def _redact_cli_text(text: str) -> str:
+    return cli_hygiene.sanitize_terminal_text(cli_hygiene.redact_host_paths(text, REPO_ROOT))
+
+
+def _format_safe_output_error(out_path: Path | str, exc: safe_outputs.SafeOutputError) -> str:
+    if exc.kind in (safe_outputs.KIND_SYMLINK, safe_outputs.KIND_SYMLINK_PARENT):
+        msg = f"refusing to write through symlink path: {out_path}"
+    elif exc.kind in (safe_outputs.KIND_NOT_REGULAR, safe_outputs.KIND_INVALID_PATH):
+        msg = f"refusing to write to non-regular file path: {out_path}"
+    else:
+        msg = str(exc)
+    return _redact_cli_text(msg)
+
+
 def _write_json_out(out_path: Path | str, obj: Any) -> int:
     """Atomically write canonical JSON to a regular non-symlink output path."""
     try:
@@ -200,18 +215,13 @@ def _write_json_out(out_path: Path | str, obj: Any) -> int:
             fsync=True,
         )
     except safe_outputs.SafeOutputError as exc:
-        if exc.kind in (safe_outputs.KIND_SYMLINK, safe_outputs.KIND_SYMLINK_PARENT):
-            msg = f"refusing to write through symlink path: {out_path}"
-        elif exc.kind in (safe_outputs.KIND_NOT_REGULAR, safe_outputs.KIND_INVALID_PATH):
-            msg = f"refusing to write to non-regular file path: {out_path}"
-        else:
-            msg = str(exc)
-        print(f"ERROR: {msg}", file=sys.stderr)
+        print(f"ERROR: {_format_safe_output_error(out_path, exc)}", file=sys.stderr)
         return 2
     except (OSError, s6.ContractError) as exc:
-        print(f"ERROR: {exc}", file=sys.stderr)
+        print(f"ERROR: {_redact_cli_text(str(exc))}", file=sys.stderr)
         return 2
-    print(f"Wrote {out_path} ({len(payload)} bytes, sha256={s6.sha256_bytes(payload)})")
+    display_out = cli_hygiene.redact_host_paths(str(out_path), REPO_ROOT)
+    print(f"Wrote {display_out} ({len(payload)} bytes, sha256={s6.sha256_bytes(payload)})")
     return 0
 
 
@@ -1018,6 +1028,16 @@ def build_dispatch_audit(
 
 def _cmd_emit(args: argparse.Namespace) -> int:
     expected_sha = None if args.allow_unpinned_scenario else PINNED_SCENARIO_SHA256
+    if args.out is not None:
+        try:
+            safe_outputs.preflight_atomic_target(
+                args.out,
+                label="settlement-006 JSON output",
+                create_parents=True,
+            )
+        except safe_outputs.SafeOutputError as exc:
+            print(f"ERROR: {_format_safe_output_error(args.out, exc)}", file=sys.stderr)
+            return 2
     try:
         doc = build_dispatch_audit(
             Path(args.scenario),
@@ -1030,7 +1050,7 @@ def _cmd_emit(args: argparse.Namespace) -> int:
             return _write_json_out(args.out, doc)
         sys.stdout.write(s6.canonical_json(doc))
     except (OSError, ValueError, s6.ContractError) as exc:
-        print(f"ERROR: {exc}", file=sys.stderr)
+        print(f"ERROR: {_redact_cli_text(str(exc))}", file=sys.stderr)
         return 2
     return 0
 
@@ -1051,12 +1071,13 @@ def _cmd_check(args: argparse.Namespace) -> int:
             audit_path, label="dispatch audit"
         )
     except (OSError, ValueError, s6.ContractError) as exc:
-        print(f"ERROR: {exc}", file=sys.stderr)
+        print(f"ERROR: {_redact_cli_text(str(exc))}", file=sys.stderr)
         return 2
 
+    display_audit = cli_hygiene.redact_host_paths(str(audit_path), REPO_ROOT)
     if rebuilt_bytes != committed_bytes:
         print(
-            f"DRIFT: {audit_path} differs from re-emitted bytes "
+            f"DRIFT: {_redact_cli_text(display_audit)} differs from re-emitted bytes "
             f"(committed={s6.sha256_bytes(committed_bytes)}, "
             f"rebuilt={s6.sha256_bytes(rebuilt_bytes)})",
             file=sys.stderr,
@@ -1070,13 +1091,13 @@ def _cmd_check(args: argparse.Namespace) -> int:
         or committed_obj.get("summary", {}).get("total_unmitigated_collisions") != 0
     ):
         print(
-            f"INVALID: {audit_path} violates safety or zero-unmitigated-collision invariants",
+            f"INVALID: {_redact_cli_text(display_audit)} violates safety or zero-unmitigated-collision invariants",
             file=sys.stderr,
         )
         return 2
 
     print(
-        f"OK: {audit_path} ({len(committed_bytes)} bytes, "
+        f"OK: {display_audit} ({len(committed_bytes)} bytes, "
         f"sha256={s6.sha256_bytes(committed_bytes)}, "
         f"total_unmitigated_collisions=0, controls_robot=false, controls_flight=false)"
     )
@@ -1084,11 +1105,12 @@ def _cmd_check(args: argparse.Namespace) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
+    parser = cli_hygiene.RedactingArgumentParser(
         description=(
             "Emit and verify settlement-006 minute-level multisite storm, workshop, "
             "orbital sunlit-window, and handoffs queue-delta collision audit."
-        )
+        ),
+        redact_roots=(REPO_ROOT,),
     )
     sub = parser.add_subparsers(dest="command", required=True)
 

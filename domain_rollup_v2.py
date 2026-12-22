@@ -1149,15 +1149,8 @@ def _write_new_json_file(path, payload_obj, *, label, maximum):
     )
 
 
-class _RedactingArgumentParser(argparse.ArgumentParser):
-    """ArgumentParser subclass that strips host paths from CLI error messages."""
-
-    def error(self, message: str) -> None:
-        super().error(cli_hygiene.redact_host_paths(message, REPO_ROOT))
-
-
 def main(argv=None):
-    parser = _RedactingArgumentParser(description=__doc__)
+    parser = cli_hygiene.RedactingArgumentParser(description=__doc__, redact_roots=(REPO_ROOT,))
     parser.add_argument(
         "--receipt",
         type=Path,

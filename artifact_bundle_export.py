@@ -245,17 +245,7 @@ def _generator_sha256_with_kind() -> tuple[str | None, str | None]:
     return cli_hygiene.generator_sha256_with_kind(MODULE_DIR / GENERATOR_NAME, label=GENERATOR_NAME)
 
 
-def _contains_float(obj: Any) -> bool:
-    stack: list[Any] = [obj]
-    while stack:
-        cur = stack.pop()
-        if isinstance(cur, float):
-            return True
-        if isinstance(cur, dict):
-            stack.extend(cur.values())
-        elif isinstance(cur, list):
-            stack.extend(cur)
-    return False
+_contains_float = cli_hygiene.contains_float
 
 
 def _validate_receipt_outside_out_dir(
@@ -1720,18 +1710,9 @@ def _cmd_check(args: argparse.Namespace) -> int:
     return 2 if report["unsafe_io"] else 1
 
 
-class _RedactingArgumentParser(argparse.ArgumentParser):
-    """ArgumentParser subclass redacting host paths from CLI usage errors."""
-
-    def error(self, message: str) -> None:  # type: ignore[override]
-        super().error(_redact_host_paths(message, REPO_ROOT))
-
-
 def build_parser() -> argparse.ArgumentParser:
-    parser = _RedactingArgumentParser(description=__doc__)
-    sub = parser.add_subparsers(
-        dest="command", required=True, parser_class=_RedactingArgumentParser
-    )
+    parser = cli_hygiene.RedactingArgumentParser(description=__doc__, redact_roots=(REPO_ROOT,))
+    sub = parser.add_subparsers(dest="command", required=True)
 
     p_exp = sub.add_parser(
         "export",

@@ -1119,6 +1119,89 @@ survey control, never approves sites or staffing schedules, never auto-clears
 unconfirmed or overdue jobs, and never resolves any `BG-001..015` gate; owner
 review remains pending.
 
+## Update 2026-12-22 (Wave 15): Node `E2BIG` elimination, `~42 KB` Explorer compaction, shared overlap/diff contracts & 18-CLI hygiene parity
+
+On wave branch `agy/infra-byte-budget-contracts-001` (stacked on
+`agy/artifact-bundle-series-001` `dff8c73`; `origin/main` untouched), agent-run
+offline checks established only that the Wave 15 infrastructure, Explorer byte-budget,
+provenance-contract, and 18-CLI hygiene consolidations reproduce deterministically
+across Python `3.9.18`, `3.11.18`, `3.12.16`, and `3.13.18` plus Node `v24.18.1`
+while preserving all **83 frozen files** (82 immutable files + `strict_inputs.py`)
+and all **65/65 canonical JSON files** byte-identically:
+
+- **Eliminated Linux `131 KiB` `MAX_ARG_STRLEN` (`E2BIG`) cliff & expanded CI `explorer-parity`:**
+  - Added pure-stdlib `tests/_node_harness.py` (`extract_audit_engine_js()`,
+    `run_node_script()` executing temporary `harness.js` files inside
+    `tempfile.TemporaryDirectory()`), migrating all 12 `node -e` call sites across
+    `test_explorer.py` (11) and `tests/test_artifact_bundle_export.py` (1) to zero
+    remaining `node -e` invocations.
+  - Added `test_explorer_v7_nodejs_bundle_diff_drop_in_compatibility` in
+    `tests/test_artifact_bundle_diff.py` verifying standalone (`identity`,
+    asymmetric, CLI `--out`), co-drop (`before`/`after`/`both` `diff_matched_side`),
+    negative tamper rejection, and `>140 KiB` script execution via Explorer v7
+    `verifyReportBundle()` against `explorer_report_inspector.verify_v7_bundle_bytes()`.
+  - Updated `.github/workflows/tests.yml` (`explorer-parity` job) to run
+    `test_explorer tests/test_artifact_bundle_export.py tests/test_artifact_bundle_diff.py`.
+- **Compacted post-engine Explorer UI JS (`570,253 B -> 528,129 B`, reclaiming `42,124 B`):**
+  - Promoted public `explorer_report_inspector.compact_js()` (keeping `_compact_js`
+    alias), extracted inline post-engine UI JS in `build_explorer.py` into readable
+    `_EXPLORER_UI_JS`, and pre-compacted `_AFTER_ENGINE_JS = compact_js(_EXPLORER_UI_JS + "\n" + _INSPECTOR_UI_JS + "\n" + _STAFFING_UI_JS)`.
+  - Regenerated `docs/index.html` (`528,129` bytes,
+    `sha256=143320d20adacd0ea050d395af020f97831953b5ba8cdcb0b2f97e4e725c0258`;
+    `71,871` bytes headroom below `600,000` bytes), verified `build_explorer.py --check`
+    exit `0`, strict `default-src 'none'` CSP, zero `innerHTML`/external URLs/host-path
+    leaks, and `node --check` exit `0` on the full extracted `<script>` body.
+- **Shared overlap & two-phase provenance diff contracts:**
+  - Added `safe_outputs.collect_lexical_and_resolved_paths()`,
+    `safe_outputs.same_existing_dir()`, and
+    `safe_outputs.preflight_target_outside_dirs()` (preserving lexical, resolved,
+    symlink-first, casefold, `os.path.samestat`, Python 3.9–3.12 cyclic-symlink
+    `RuntimeError`, and Windows `C:/` + `\\?\C:` drive-root guards), delegating
+    `artifact_bundle_export.py`, `artifact_bundle_diff.py`, and
+    `artifact_bundle_series.py` to it with dedicated unit coverage in
+    `tests/test_safe_outputs.py` (`24/24`).
+  - Promoted public two-phase API in `artifact_bundle_diff.py`
+    (`discover_bundle_dir`, `extract_claimed_lineage`, `check_verify_toctou`,
+    `summarize_bundle_meta`, `extract_bundle_lineage_roles`, `normalize_generator`,
+    and shared `diff_verified_bundles(..., include_schemas=...)` with backward-compat
+    `_`-prefixed aliases) and refactored `artifact_bundle_series.py` onto it —
+    eliminating all 22 private `artifact_bundle_diff._` cross-module references and
+    ~205 lines of duplicated diff loop.
+- **Shared `cli_hygiene.{RedactingArgumentParser, sanitize_terminal_text, contains_float}` across all 18 unpinned CLIs:**
+  - Added `sanitize_terminal_text()` (C0/DEL/C1), iterative `contains_float()`
+    (dict keys/values + lists/tuples), and `RedactingArgumentParser` (overriding
+    `add_subparsers()` so subcommand errors redact host paths and sanitize control
+    characters automatically on Python 3.9–3.13) in `cli_hygiene.py`.
+  - Replaced all 7 duplicated `_RedactingArgumentParser` subclasses (fixing
+    `artifact_bundle_verify.py` subparser redaction), wired `RedactingArgumentParser`
+    into all 11 remaining unpinned CLIs (`queue_lifecycle.py`, `review_triage.py`,
+    `staffing_envelope.py`, `repo_integrity_audit.py`, `oce_evidence.py`,
+    `survey_evidence.py`, and all 5 unpinned settlement CLIs), consolidated all 5
+    runtime `_contains_float()` copies, and added early `--out` preflight +
+    `_format_safe_output_error()` redaction on the 5 unpinned settlement CLIs while
+    leaving `oce_evidence.read_json_file()` and `survey_evidence.py`'s pinned
+    `SMOKE_REPORT_SHA256` stdout byte-identical.
+  - Added regression tests in `tests/test_cli_hygiene.py` (`13/13`) exercising all
+    18 unpinned CLIs (top-level & subcommands) with synthetic host-path arguments
+    (`exit 2`, `<host>` redacted, zero leaks) and early `--out` preflight on all 5
+    unpinned settlement CLIs.
+- **Verified offline checks:** `py_compile`, `build_explorer.py --check`,
+  `artifact_bundle_verify.py check`, `artifact_bundle_export.py check`,
+  `artifact_bundle_diff.py check`, `artifact_bundle_series.py check`, and
+  `repo_integrity_audit.py static-check` (`immutable=82/82 | frozen=83/83 | jsons=65/65 | py39_ast=73 files (0 violations) | hygiene=0 violations`)
+  across Python `3.9.18`, `3.11.18`, `3.12.16`, and `3.13.18`, plus
+  `repo_integrity_audit.py check` (`cli_gates=18/18`), Node-enabled parity suite
+  (`test_explorer` `30/30`, `tests/test_artifact_bundle_export.py` `15/15`,
+  `tests/test_artifact_bundle_diff.py` `9/9`, `tests/test_cli_hygiene.py` `13/13`,
+  `tests/test_safe_outputs.py` `24/24`), and **608/608 unit tests**
+  (`unittest discover -q` on Python `3.12.16`).
+
+This remains synthetic offline bookkeeping. The frontier below is unchanged:
+Wave 15 consolidations improve offline testability, Explorer byte-budget headroom,
+and CLI hygiene only; no flight, hardware, survey control, site approval, staffing
+authorization, or closure of any `BG-001..015` gate is claimed, and owner review
+remains pending.
+
 ## Frontier / not established
 
 - **Flight, hardware, and physical operations:** No aircraft, drone, free-flyer, battery pack, ground control station, or robot is controlled, built, flown, or physically validated (`controls_flight: false`, `controls_robot: false`, `physical_flight_ready: false`, `physical_operation_authorized: false`).

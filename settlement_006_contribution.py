@@ -34,6 +34,8 @@ import sys
 from typing import Any
 
 import audit
+import cli_hygiene
+import safe_outputs
 import settlement_006_contract as s6
 import settlement_006_dispatch_audit as da
 
@@ -389,6 +391,16 @@ def build_operations_contribution(
 
 def _cmd_emit_settlement_006(args: argparse.Namespace) -> int:
     expected_sha = None if args.allow_unpinned_scenario else PINNED_SCENARIO_SHA256
+    if args.out is not None:
+        try:
+            safe_outputs.preflight_atomic_target(
+                args.out,
+                label="settlement-006 JSON output",
+                create_parents=True,
+            )
+        except safe_outputs.SafeOutputError as exc:
+            print(f"ERROR: {da._format_safe_output_error(args.out, exc)}", file=sys.stderr)
+            return 2
     try:
         contribution = build_operations_contribution(
             Path(args.scenario),
@@ -400,7 +412,7 @@ def _cmd_emit_settlement_006(args: argparse.Namespace) -> int:
             return da._write_json_out(args.out, contribution)
         sys.stdout.write(s6.canonical_json(contribution))
     except (OSError, ValueError, s6.ContractError) as exc:
-        print(f"ERROR: {exc}", file=sys.stderr)
+        print(f"ERROR: {da._redact_cli_text(str(exc))}", file=sys.stderr)
         return 2
     return 0
 
@@ -416,18 +428,19 @@ def _cmd_validate(args: argparse.Namespace) -> int:
             contrib_path, label="settlement-006 contribution"
         )
     except (OSError, ValueError, s6.ContractError) as exc:
-        print(f"ERROR: {exc}", file=sys.stderr)
+        print(f"ERROR: {da._redact_cli_text(str(exc))}", file=sys.stderr)
         return 2
     repo_root = Path(args.repo_root) if args.repo_root else None
+    display_contrib = cli_hygiene.redact_host_paths(str(args.contribution), REPO_ROOT)
     if errors := s6.validate_contribution(
         obj, scenario, scenario_sha, repo_root=repo_root, raise_on_error=False
     ):
-        print(f"INVALID: {args.contribution}", file=sys.stderr)
+        print(f"INVALID: {da._redact_cli_text(display_contrib)}", file=sys.stderr)
         for err in errors:
-            print(f"- {err}", file=sys.stderr)
+            print(f"- {da._redact_cli_text(str(err))}", file=sys.stderr)
         return 2
     print(
-        f"OK: {args.contribution} (repo={obj['repo']}, zone={obj['zone_id']}, "
+        f"OK: {display_contrib} (repo={obj['repo']}, zone={obj['zone_id']}, "
         f"tasks={len(obj['tasks'])}, capabilities={len(obj['capabilities'])}, "
         f"longevity_links={len(obj['longevity_links'])}, "
         f"dependencies={len(obj['dependencies'])})"
@@ -451,11 +464,12 @@ def _cmd_check(args: argparse.Namespace) -> int:
             contrib_path, label="settlement-006 contribution"
         )
     except (OSError, ValueError, s6.ContractError) as exc:
-        print(f"ERROR: {exc}", file=sys.stderr)
+        print(f"ERROR: {da._redact_cli_text(str(exc))}", file=sys.stderr)
         return 2
+    display_contrib = da._redact_cli_text(str(contrib_path))
     if rebuilt_bytes != committed_bytes:
         print(
-            f"DRIFT: {contrib_path} differs from re-emitted bytes "
+            f"DRIFT: {display_contrib} differs from re-emitted bytes "
             f"(committed={s6.sha256_bytes(committed_bytes)}, "
             f"rebuilt={s6.sha256_bytes(rebuilt_bytes)})",
             file=sys.stderr,
@@ -464,9 +478,9 @@ def _cmd_check(args: argparse.Namespace) -> int:
     if errors := s6.validate_contribution(
         committed_obj, scenario, scenario_sha, repo_root=repo_root, raise_on_error=False
     ):
-        print(f"INVALID: {contrib_path}", file=sys.stderr)
+        print(f"INVALID: {display_contrib}", file=sys.stderr)
         for err in errors:
-            print(f"- {err}", file=sys.stderr)
+            print(f"- {da._redact_cli_text(str(err))}", file=sys.stderr)
         return 2
     print(
         f"OK: scenario={scenario_sha[:12]} ({len(scenario['sites'])} sites, "
@@ -479,11 +493,12 @@ def _cmd_check(args: argparse.Namespace) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
+    parser = cli_hygiene.RedactingArgumentParser(
         description=(
             "Emit and validate settlement-006 operations-contribution/4 JSON "
             "for aerial-workload-study (zone drone-ops)."
-        )
+        ),
+        redact_roots=(REPO_ROOT,),
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
