@@ -74,4 +74,4 @@ jobs:
       - name: Report Node runtime
         run: node --version
       - name: Run the Node-enabled explorer test modules
-        run: python3 -B -m unittest -v test_explorer tests/test_artifact_bundle_export.py tests/test_artifact_bundle_diff.py
+        run: python3 -B -m unittest -v test_explorer tests/test_artifact_bundle_export.py tests/test_artifact_bundle_diff.py tests/test_artifact_bundle_series.py
