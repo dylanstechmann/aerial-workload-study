@@ -377,14 +377,23 @@ def sanitize_terminal_text(text: str) -> str:
 def contains_float(obj: Any) -> bool:
     """Iteratively return True if ``obj`` contains any ``float`` in dicts, lists, or tuples."""
     stack: list[Any] = [obj]
+    seen: set[int] = set()
     while stack:
         cur = stack.pop()
         if isinstance(cur, float):
             return True
         if isinstance(cur, dict):
+            obj_id = id(cur)
+            if obj_id in seen:
+                continue
+            seen.add(obj_id)
             stack.extend(cur.keys())
             stack.extend(cur.values())
         elif isinstance(cur, (list, tuple)):
+            obj_id = id(cur)
+            if obj_id in seen:
+                continue
+            seen.add(obj_id)
             stack.extend(cur)
     return False
 
@@ -416,21 +425,21 @@ class RedactingArgumentParser(argparse.ArgumentParser):
         prog = redact_host_paths(self.prog, *self._redact_roots)
         cleaned = redact_host_paths(message, *self._redact_roots)
         if self._sanitize_terminal:
-            ends_nl = usage.endswith("\n")
-            usage = "\n".join(sanitize_terminal_text(line) for line in usage.splitlines())
-            if ends_nl:
-                usage += "\n"
+            usage = "\n".join(sanitize_terminal_text(line) for line in usage.split("\n"))
             prog = sanitize_terminal_text(prog)
             cleaned = sanitize_terminal_text(cleaned)
-        sys.stderr.write(usage)
+        self._print_message(usage, sys.stderr)
         self.exit(2, f"{prog}: error: {cleaned}\n")
 
     def add_subparsers(self, **kwargs: Any) -> Any:
-        if "parser_class" not in kwargs:
+        if kwargs.get("parser_class") is None:
             roots = self._redact_roots
             sanitize = self._sanitize_terminal
+            base_cls = getattr(type(self), "_subparser_base", type(self))
 
-            class _BoundSubparser(RedactingArgumentParser):
+            class _BoundSubparser(base_cls):  # type: ignore[valid-type,misc]
+                _subparser_base = base_cls
+
                 def __init__(self, *sp_args: Any, **sp_kwargs: Any) -> None:
                     sp_kwargs.setdefault("redact_roots", roots)
                     sp_kwargs.setdefault("sanitize_terminal", sanitize)

@@ -142,7 +142,7 @@ def _write_json_out(out_path: Path | str, obj: Any) -> int:
     except (OSError, so.OperationsError) as exc:
         print(f"ERROR: {_redact_cli_text(str(exc))}", file=sys.stderr)
         return 2
-    display_out = cli_hygiene.redact_host_paths(str(out_path), REPO_ROOT)
+    display_out = _redact_cli_text(str(out_path))
     print(f"Wrote {display_out} ({len(payload)} bytes, sha256={so.sha256_bytes(payload)})")
     return 0
 
@@ -369,9 +369,9 @@ def _cmd_validate(args: argparse.Namespace) -> int:
         print(f"ERROR: {_redact_cli_text(str(exc))}", file=sys.stderr)
         return 2
     repo_root = Path(args.repo_root) if args.repo_root else None
-    display_contrib = cli_hygiene.redact_host_paths(str(args.contribution), REPO_ROOT)
+    display_contrib = _redact_cli_text(str(args.contribution))
     if errors := so.validate_contribution(obj, scenario, scenario_sha, repo_root=repo_root):
-        print(f"INVALID: {_redact_cli_text(display_contrib)}", file=sys.stderr)
+        print(f"INVALID: {display_contrib}", file=sys.stderr)
         for err in errors:
             print(f"- {_redact_cli_text(str(err))}", file=sys.stderr)
         return 2

@@ -16,9 +16,8 @@ vs ``diff(B, A)`` negates every numeric delta and swaps every ``before``/``after
 ``infeasible -> feasible``, ``true -> false``/``false -> true``, and
 ``regressions``/``improvements`` pair cleanly).
 
-Leaves all 83 frozen files (82 immutable files + ``strict_inputs.py``), the
-65/65 JSON inventory, ``docs/index.html``, and all existing analytical,
-verifier, exporter, and hygiene modules byte-identical.
+Leaves all 83 frozen files (82 immutable files + ``strict_inputs.py``) and the
+65/65 JSON inventory byte-identical.
 
 AI-assisted personal hobby and learning prototype (agent-run; owner review
 pending). Strictly synthetic offline bookkeeping — never authorizes flight,
@@ -2101,7 +2100,43 @@ def diff_verified_bundles(
     per-schema diff calls still execute for fail-closed structural validation on
     ``replay=False`` artifacts even when ``include_schemas`` is False.
     """
-    schema_list = SUPPORTED_ARTIFACT_SCHEMAS if schemas is None else tuple(schemas)
+    if (
+        not isinstance(ver_before, dict)
+        or ver_before.get("valid") is not True
+        or ver_before.get("unsafe_io") is not False
+    ):
+        raise ValidationError(
+            "ver_before must be a verified report dict with valid=True and unsafe_io=False"
+        )
+    if (
+        not isinstance(ver_after, dict)
+        or ver_after.get("valid") is not True
+        or ver_after.get("unsafe_io") is not False
+    ):
+        raise ValidationError(
+            "ver_after must be a verified report dict with valid=True and unsafe_io=False"
+        )
+    if type(include_schemas) is not bool:
+        raise ValidationError("include_schemas must be a boolean")
+    if schemas is None:
+        schema_list: tuple[str, ...] = SUPPORTED_ARTIFACT_SCHEMAS
+    else:
+        if isinstance(schemas, (str, bytes)):
+            raise ValidationError(
+                "schemas must be a sequence of supported schema strings, not str/bytes"
+            )
+        try:
+            schema_list = tuple(schemas)
+        except TypeError as exc:
+            raise ValidationError(
+                "schemas must be a sequence of supported schema strings"
+            ) from exc
+        supported_set = set(SUPPORTED_ARTIFACT_SCHEMAS)
+        for schema in schema_list:
+            if not isinstance(schema, str) or schema not in supported_set:
+                raise ValidationError(f"unsupported artifact schema for diff: {schema!r}")
+        if len(set(schema_list)) != len(schema_list):
+            raise ValidationError("schemas must not contain duplicate entries")
     schema_inventory: dict[str, Any] = {}
     generator_drift: list[dict[str, Any]] = []
     schemas_diff: dict[str, Any] = {}

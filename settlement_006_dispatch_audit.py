@@ -220,7 +220,7 @@ def _write_json_out(out_path: Path | str, obj: Any) -> int:
     except (OSError, s6.ContractError) as exc:
         print(f"ERROR: {_redact_cli_text(str(exc))}", file=sys.stderr)
         return 2
-    display_out = cli_hygiene.redact_host_paths(str(out_path), REPO_ROOT)
+    display_out = _redact_cli_text(str(out_path))
     print(f"Wrote {display_out} ({len(payload)} bytes, sha256={s6.sha256_bytes(payload)})")
     return 0
 
@@ -1074,10 +1074,10 @@ def _cmd_check(args: argparse.Namespace) -> int:
         print(f"ERROR: {_redact_cli_text(str(exc))}", file=sys.stderr)
         return 2
 
-    display_audit = cli_hygiene.redact_host_paths(str(audit_path), REPO_ROOT)
+    display_audit = _redact_cli_text(str(audit_path))
     if rebuilt_bytes != committed_bytes:
         print(
-            f"DRIFT: {_redact_cli_text(display_audit)} differs from re-emitted bytes "
+            f"DRIFT: {display_audit} differs from re-emitted bytes "
             f"(committed={s6.sha256_bytes(committed_bytes)}, "
             f"rebuilt={s6.sha256_bytes(rebuilt_bytes)})",
             file=sys.stderr,
@@ -1091,7 +1091,7 @@ def _cmd_check(args: argparse.Namespace) -> int:
         or committed_obj.get("summary", {}).get("total_unmitigated_collisions") != 0
     ):
         print(
-            f"INVALID: {_redact_cli_text(display_audit)} violates safety or zero-unmitigated-collision invariants",
+            f"INVALID: {display_audit} violates safety or zero-unmitigated-collision invariants",
             file=sys.stderr,
         )
         return 2

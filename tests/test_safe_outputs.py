@@ -1042,6 +1042,86 @@ class SafeOutputsOverlapGuardTests(unittest.TestCase):
             self.assertIsNone(safe_outputs._WIN_DRIVE_ROOT_RE.fullmatch("C:"))
             self.assertIsNone(safe_outputs._WIN_EXTENDED_DRIVE_ROOT_RE.fullmatch("C:"))
 
+            # I-4: reverse Windows drive-root guard (target="\\?\C:" or "C:/" vs protected="C:/bundles/b0").
+            # Mock distinct non-overlapping resolved paths so ONLY the explicit drive-root guard triggers.
+            def _win_disjoint_candidates(raw_p: str) -> list[Path]:
+                if "bundles" in raw_p:
+                    return [Path("/win-sim-protected/bundles/b0")]
+                return [Path("/win-sim-target/cwd")]
+
+            with mock.patch(
+                "safe_outputs.collect_lexical_and_resolved_paths",
+                side_effect=_win_disjoint_candidates,
+            ):
+                for target_root in ("\\\\?\\C:", "\\\\?\\C:\\", "C:/", "C:\\"):
+                    with self.subTest(target_root=target_root):
+                        with self.assertRaises(safe_outputs.SafeOutputError) as ctx_rev_win:
+                            safe_outputs.preflight_target_outside_dirs(
+                                target_root,
+                                ["C:/bundles/b0"],
+                                label="report",
+                                overlap_message="forward-win",
+                                reverse_overlap_message="reverse-win",
+                            )
+                        self.assertEqual(ctx_rev_win.exception.kind, safe_outputs.KIND_INVALID_PATH)
+                        self.assertEqual(str(ctx_rev_win.exception), "reverse-win")
+
+                # Reverse drive-root guard does not falsely reject a different drive.
+                safe_outputs.preflight_target_outside_dirs(
+                    "\\\\?\\C:",
+                    ["D:/bundles/b0"],
+                    label="report",
+                )
+
+    def test_empty_dir_candidates_fails_closed_and_same_existing_dir_symlink_bind_mount(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            real_a = root / "real-a"
+            real_b = root / "real-b"
+            real_a.mkdir()
+            real_b.mkdir()
+
+            # I-4: valid non-empty protected path whose candidates cannot be resolved fails closed.
+            real_collect = safe_outputs.collect_lexical_and_resolved_paths
+            call_count = {"n": 0}
+
+            def _second_call_empty(raw_p: str):
+                call_count["n"] += 1
+                if call_count["n"] == 1:
+                    return real_collect(raw_p)
+                return []
+
+            with mock.patch(
+                "safe_outputs.collect_lexical_and_resolved_paths",
+                side_effect=_second_call_empty,
+            ):
+                with self.assertRaises(safe_outputs.SafeOutputError) as ctx_empty:
+                    safe_outputs.preflight_target_outside_dirs(
+                        real_a / "out.json",
+                        [real_b],
+                        label="report",
+                        overlap_message="cannot-verify-protected",
+                    )
+            self.assertEqual(ctx_empty.exception.kind, safe_outputs.KIND_INVALID_PATH)
+            self.assertEqual(str(ctx_empty.exception), "cannot-verify-protected")
+
+            # M-1: same_existing_dir matches symlink pointing to bind-mounted dir via os.stat.
+            if hasattr(os, "symlink"):
+                bind_alias = root / "bind-alias"
+                bind_alias.mkdir()
+                sym_to_alias = root / "sym-to-alias"
+                os.symlink(bind_alias, sym_to_alias)
+                real_a_st = os.stat(real_a)
+                real_stat = os.stat
+
+                def _bind_stat(p, *args, **kwargs):
+                    if Path(p) == bind_alias:
+                        return real_a_st
+                    return real_stat(p, *args, **kwargs)
+
+                with mock.patch("safe_outputs.os.stat", side_effect=_bind_stat):
+                    self.assertTrue(safe_outputs.same_existing_dir(sym_to_alias, real_a))
+
 
 if __name__ == "__main__":
     unittest.main()

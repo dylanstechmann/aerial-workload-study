@@ -1870,6 +1870,70 @@ class ArtifactBundleDiffTests(unittest.TestCase):
                     for ck in check_keys:
                         self.assertEqual(js_res["checks"][ck], py_res["checks"][ck], f"{lbl}/{ck}")
 
+    def test_diff_verified_bundles_fail_closed_validation(self) -> None:
+        empty_disc = {"by_schema": {}, "analytical": [], "colocated_handoffs": []}
+        valid_ver = {"valid": True, "unsafe_io": False, "lineage": {}}
+
+        # Invalid/unsafe ver_before or ver_after rejected fail-closed (I-5).
+        bad_vers: list[object] = [
+            None,
+            [],
+            {},
+            {"valid": False, "unsafe_io": False},
+            {"valid": True, "unsafe_io": True},
+            {"valid": 1, "unsafe_io": False},
+            {"valid": True, "unsafe_io": 0},
+        ]
+        for bad_v in bad_vers:
+            with self.subTest(bad_ver_before=bad_v):
+                with self.assertRaises(abd.ValidationError):
+                    abd.diff_verified_bundles(empty_disc, bad_v, empty_disc, valid_ver)  # type: ignore[arg-type]
+            with self.subTest(bad_ver_after=bad_v):
+                with self.assertRaises(abd.ValidationError):
+                    abd.diff_verified_bundles(empty_disc, valid_ver, empty_disc, bad_v)  # type: ignore[arg-type]
+
+        # Non-bool include_schemas rejected.
+        for bad_inc in (1, 0, "true", None):
+            with self.subTest(bad_include_schemas=bad_inc):
+                with self.assertRaises(abd.ValidationError):
+                    abd.diff_verified_bundles(
+                        empty_disc,
+                        valid_ver,
+                        empty_disc,
+                        valid_ver,
+                        include_schemas=bad_inc,  # type: ignore[arg-type]
+                    )
+
+        # str/bytes, unknown absent schema, and duplicate schemas rejected.
+        for bad_schemas in (
+            abv.SCHEMA_STRICT_AUDIT,
+            b"synthetic-aerial-strict-audit/1",
+            ["synthetic-aerial-unknown/99"],
+            [abv.SCHEMA_STRICT_AUDIT, abv.SCHEMA_STRICT_AUDIT],
+            [123],
+        ):
+            with self.subTest(bad_schemas=bad_schemas):
+                with self.assertRaises(abd.ValidationError):
+                    abd.diff_verified_bundles(
+                        empty_disc,
+                        valid_ver,
+                        empty_disc,
+                        valid_ver,
+                        schemas=bad_schemas,  # type: ignore[arg-type]
+                    )
+
+        # Valid call with include_schemas=True vs False works cleanly.
+        res_with = abd.diff_verified_bundles(
+            empty_disc, valid_ver, empty_disc, valid_ver, include_schemas=True
+        )
+        res_without = abd.diff_verified_bundles(
+            empty_disc, valid_ver, empty_disc, valid_ver, include_schemas=False
+        )
+        self.assertIn("schemas", res_with)
+        self.assertNotIn("schemas", res_without)
+        self.assertIs(res_with["identical"], True)
+        self.assertEqual(res_with["summary"], res_without["summary"])
+
 
 if __name__ == "__main__":
     unittest.main()

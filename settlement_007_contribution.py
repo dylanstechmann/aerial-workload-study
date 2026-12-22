@@ -443,11 +443,11 @@ def _cmd_validate(args: argparse.Namespace) -> int:
         print(f"ERROR: {da._redact_cli_text(str(exc))}", file=sys.stderr)
         return 2
     repo_root = Path(args.repo_root) if args.repo_root else None
-    display_contrib = cli_hygiene.redact_host_paths(str(args.contribution), REPO_ROOT)
+    display_contrib = da._redact_cli_text(str(args.contribution))
     if errors := s7.validate_contribution(
         obj, scenario, scenario_sha, repo_root=repo_root, raise_on_error=False
     ):
-        print(f"INVALID: {da._redact_cli_text(display_contrib)}", file=sys.stderr)
+        print(f"INVALID: {display_contrib}", file=sys.stderr)
         for err in errors:
             print(f"- {da._redact_cli_text(str(err))}", file=sys.stderr)
         return 2

@@ -1159,7 +1159,7 @@ and all **65/65 canonical JSON files** byte-identically:
     `RuntimeError`, and Windows `C:/` + `\\?\C:` drive-root guards), delegating
     `artifact_bundle_export.py`, `artifact_bundle_diff.py`, and
     `artifact_bundle_series.py` to it with dedicated unit coverage in
-    `tests/test_safe_outputs.py` (`24/24`).
+    `tests/test_safe_outputs.py` (`25/25`).
   - Promoted public two-phase API in `artifact_bundle_diff.py`
     (`discover_bundle_dir`, `extract_claimed_lineage`, `check_verify_toctou`,
     `summarize_bundle_meta`, `extract_bundle_lineage_roles`, `normalize_generator`,
@@ -1192,8 +1192,8 @@ and all **65/65 canonical JSON files** byte-identically:
   across Python `3.9.18`, `3.11.18`, `3.12.16`, and `3.13.18`, plus
   `repo_integrity_audit.py check` (`cli_gates=18/18`), Node-enabled parity suite
   (`test_explorer` `30/30`, `tests/test_artifact_bundle_export.py` `15/15`,
-  `tests/test_artifact_bundle_diff.py` `9/9`, `tests/test_cli_hygiene.py` `13/13`,
-  `tests/test_safe_outputs.py` `24/24`), and **608/608 unit tests**
+  `tests/test_artifact_bundle_diff.py` `10/10`, `tests/test_cli_hygiene.py` `13/13`,
+  `tests/test_safe_outputs.py` `25/25`), and **610/610 unit tests**
   (`unittest discover -q` on Python `3.12.16`).
 
 This remains synthetic offline bookkeeping. The frontier below is unchanged:

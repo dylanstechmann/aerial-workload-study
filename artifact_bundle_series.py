@@ -3,7 +3,7 @@
 
 Pure Python standard library (Python 3.9-3.13 compatible). Strictly discovers
 and pre-verifies an ordered series of ``2..16`` exported analytical bundle
-directories once per bundle (``O(N)``) via unmodified
+directories once per bundle (``O(N)``) via public
 :mod:`artifact_bundle_diff` discovery and :mod:`artifact_bundle_verify` before
 emitting a 100% float-free, canonical, host-path-redacted
 ``synthetic-aerial-artifact-bundle-series/1`` JSON report.
@@ -14,19 +14,18 @@ exported without co-located handoffs when matching ``synthetic-aerial-handoffs/1
 files are supplied via repeatable ``--handoffs-source PATH`` (indexed strictly
 by SHA-256).
 
-Composes unmodified :mod:`artifact_bundle_diff` per-schema diff engines across
-all ``N - 1`` adjacent transitions (``B_i -> B_{i+1}``) and the net transition
-(``B_0 -> B_{N-1}``) with 100% bit-exact parity against
-:func:`artifact_bundle_diff.diff_bundles`, certifies exact integer **Telescoping
-Conservation** (both full-series and every contiguous non-null sub-span), exact
-**Series-Reversal Antisymmetry**, and exact **Boolean SLA Cell Reconciliation**,
-classifies every tracked ledger metric trajectory, and explicitly surfaces
-intermediate **non-monotonic / Graham-oscillation** step reversals (including
-``net_delta == 0`` hidden round-trip churn).
+Delegates all ``N - 1`` adjacent transitions (``B_i -> B_{i+1}``) and the net
+transition (``B_0 -> B_{N-1}``) to public
+:func:`artifact_bundle_diff.diff_verified_bundles` with 100% bit-exact parity
+against :func:`artifact_bundle_diff.diff_bundles`, certifies exact integer
+**Telescoping Conservation** (both full-series and every contiguous non-null
+sub-span), exact **Series-Reversal Antisymmetry**, and exact **Boolean SLA Cell
+Reconciliation**, classifies every tracked ledger metric trajectory, and
+explicitly surfaces intermediate **non-monotonic / Graham-oscillation** step
+reversals (including ``net_delta == 0`` hidden round-trip churn).
 
-Leaves all 83 frozen files (82 immutable files + ``strict_inputs.py``), the
-65/65 JSON inventory, ``docs/index.html``, and all existing analytical,
-verifier, exporter, diff, and hygiene modules byte-identical.
+Leaves all 83 frozen files (82 immutable files + ``strict_inputs.py``) and the
+65/65 JSON inventory byte-identical.
 
 AI-assisted personal hobby and learning prototype (agent-run; owner review
 pending). Strictly synthetic offline bookkeeping — never authorizes flight,

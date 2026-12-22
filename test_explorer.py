@@ -3473,6 +3473,60 @@ class ExplorerTests(unittest.TestCase):
             eri._compact_js("const x = /* unterminated")
         with self.assertRaises(ValueError):
             eri._compact_js("const t = `template`;")
+        # M-2: unterminated strings/regexes fail closed; extended regex preceders & ++/-- division.
+        for bad_js in (
+            'const s = "unterminated',
+            "const s = 'unterminated",
+            'const s = "raw\nnewline";',
+            "const r = /unterminated",
+            "const r = /unterminated\\",
+            "const r = /raw\nnewline/;",
+        ):
+            with self.subTest(bad_compact_js=bad_js):
+                with self.assertRaises(ValueError):
+                    eri.compact_js(bad_js)
+
+        ext_src = (
+            "const a = 1 + /x  \\/  y/g.source.length;\n"
+            "const b = 1 - /a  b/i.source.length;\n"
+            "const c = 2 * /b  c/.source.length;\n"
+            "const d = 5 % /c  d/.source.length;\n"
+            "const e = 1 ^ /d  e/.source.length;\n"
+            "const f = ~ /e  f/.source.length;\n"
+            "const g = 1 < /f  g/.source.length;\n"
+            "const h = 2 > /g  h/.source.length;\n"
+            "function kwChecks(x) {\n"
+            "  let n = x;\n"
+            "  const q1 = n++ / 2;\n"
+            "  const q2 = n-- / 2;\n"
+            "  const r1 = new /foo  bar/.constructor('bar');\n"
+            "  const r2 = delete /foo  baz/.lastIndex;\n"
+            "  const r3 = x instanceof /foo  qux/.constructor;\n"
+            "  do /foo  do/.test('foo  do'); while (false);\n"
+            "  return [q1, q2, r1, r2, r3];\n"
+            "}\n"
+            "function* gen() { yield /y  z/; }\n"
+            "async function af() { await /w  v/; }\n"
+        )
+        ext_comp = eri.compact_js(ext_src)
+        self.assertIn("+/x  \\/  y/g", ext_comp)
+        self.assertIn("-/a  b/i", ext_comp)
+        self.assertIn("*/b  c/", ext_comp)
+        self.assertIn("%/c  d/", ext_comp)
+        self.assertIn("^/d  e/", ext_comp)
+        self.assertIn("~/e  f/", ext_comp)
+        self.assertIn("</f  g/", ext_comp)
+        self.assertIn(">/g  h/", ext_comp)
+        self.assertIn("n++/2", ext_comp)
+        self.assertIn("n--/2", ext_comp)
+        self.assertIn("new/foo  bar/", ext_comp)
+        self.assertIn("delete/foo  baz/", ext_comp)
+        self.assertIn("instanceof/foo  qux/", ext_comp)
+        self.assertIn("do/foo  do/", ext_comp)
+        self.assertIn("yield/y  z/", ext_comp)
+        self.assertIn("await/w  v/", ext_comp)
+        ext_chk = subprocess.run(["node", "--check"], input=ext_comp, text=True, capture_output=True)
+        self.assertEqual(ext_chk.returncode, 0, ext_chk.stderr)
 
         # C-2 & M-5: UI static safety and sign-formatting markers in source and compacted docs/index.html
         html = INDEX_HTML.read_text(encoding="utf-8")

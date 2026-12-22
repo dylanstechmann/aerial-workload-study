@@ -872,7 +872,12 @@ class ArtifactBundleSeriesTests(unittest.TestCase):
                 "SUPPORTED_ARTIFACT_SCHEMAS",
                 ("synthetic-aerial-unknown/99",),
             ):
-                abs_mod._compute_pair_diff(fake_disc, {}, fake_disc, {})
+                abs_mod._compute_pair_diff(
+                    fake_disc,
+                    {"valid": True, "unsafe_io": False},
+                    fake_disc,
+                    {"valid": True, "unsafe_io": False},
+                )
 
     def test_cross_directory_symlink_generator_and_malformed_envelope_and_equals_paths(self):
         with tempfile.TemporaryDirectory() as directory:

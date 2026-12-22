@@ -21,11 +21,8 @@ Design boundaries (hard):
   embeds literal host-path substrings.
 - Zero ``innerHTML`` / ``outerHTML`` / ``insertAdjacentHTML`` / ``document.write`` /
   external network APIs; strict ``default-src 'none'`` CSP preserved.
-- Leaves all 83 frozen files (82 immutable files + ``strict_inputs.py``), the
-  65/65 JSON inventory, ``queue_lifecycle.py``, ``review_triage.py``,
-  ``staffing_envelope.py``, ``artifact_bundle_verify.py``,
-  ``artifact_bundle_export.py``, ``artifact_bundle_diff.py``, and
-  ``repo_integrity_audit.py`` 100% byte-identical.
+- Leaves all 83 frozen files (82 immutable files + ``strict_inputs.py``) and the
+  65/65 JSON inventory 100% byte-identical.
 
 AI-assisted personal hobby and learning prototype (agent-run; owner review
 pending). Synthetic offline bookkeeping only — never authorizes flight,
@@ -51,7 +48,25 @@ def compact_base_engine_js(code: str) -> str:
     return "      // BEGIN_AUDIT_ENGINE\n" + out
 
 
-_REGEX_PREV_KEYWORDS = frozenset({"return", "case", "else", "throw", "typeof", "void", "in", "of"})
+_REGEX_PREV_KEYWORDS = frozenset(
+    {
+        "return",
+        "case",
+        "else",
+        "throw",
+        "typeof",
+        "void",
+        "in",
+        "of",
+        "new",
+        "delete",
+        "yield",
+        "await",
+        "do",
+        "instanceof",
+    }
+)
+_REGEX_PREV_PUNCT = frozenset("=(,[!&|?:;{}+-*%^~<>")
 
 
 def compact_js(source: str) -> str:
@@ -64,8 +79,12 @@ def compact_js(source: str) -> str:
     while i < n:
         ch = code[i]
         if in_str is not None:
+            if ch in "\r\n":
+                raise ValueError("unterminated string literal in compact_js")
             out.append(ch)
-            if ch == "\\" and i + 1 < n:
+            if ch == "\\":
+                if i + 1 >= n:
+                    raise ValueError("unterminated string literal in compact_js")
                 i += 1
                 out.append(code[i])
             elif ch == in_str:
@@ -107,7 +126,8 @@ def compact_js(source: str) -> str:
             while j >= 0 and out[j] in " \t\r\n":
                 j -= 1
             prev_c = out[j] if j >= 0 else ""
-            is_arrow = prev_c == ">" and j >= 1 and out[j - 1] == "="
+            is_inc_dec = prev_c in "+-" and j >= 1 and out[j - 1] == prev_c
+            is_punct = bool(prev_c) and (prev_c in _REGEX_PREV_PUNCT) and not is_inc_dec
             is_kw = False
             if prev_c and (prev_c.isalnum() or prev_c in "_$"):
                 k = j
@@ -117,14 +137,19 @@ def compact_js(source: str) -> str:
                 while m >= 0 and out[m] in " \t\r\n":
                     m -= 1
                 is_kw = (m < 0 or out[m] != ".") and ("".join(out[k + 1 : j + 1]) in _REGEX_PREV_KEYWORDS)
-            if not prev_c or prev_c in "=(,[!&|?:;{}" or is_arrow or is_kw:
+            if not prev_c or is_punct or is_kw:
                 out.append(ch)
                 i += 1
                 in_cls = False
+                closed_regex = False
                 while i < n:
                     c2 = code[i]
+                    if c2 in "\r\n":
+                        raise ValueError("unterminated regex literal in compact_js")
                     out.append(c2)
-                    if c2 == "\\" and i + 1 < n:
+                    if c2 == "\\":
+                        if i + 1 >= n:
+                            raise ValueError("unterminated regex literal in compact_js")
                         i += 1
                         out.append(code[i])
                     elif c2 == "[":
@@ -132,9 +157,12 @@ def compact_js(source: str) -> str:
                     elif c2 == "]":
                         in_cls = False
                     elif c2 == "/" and not in_cls:
+                        closed_regex = True
                         i += 1
                         break
                     i += 1
+                if not closed_regex:
+                    raise ValueError("unterminated regex literal in compact_js")
                 continue
         if ch in " \t\r\n":
             saw_nl = False
@@ -159,6 +187,8 @@ def compact_js(source: str) -> str:
             continue
         out.append(ch)
         i += 1
+    if in_str is not None:
+        raise ValueError("unterminated string literal in compact_js")
     return "".join(out)
 
 

@@ -849,11 +849,21 @@ def _strip_win_extended_prefix(raw_path: str) -> str | None:
 
 
 def same_existing_dir(left: Path, right: Path) -> bool:
-    """Return True when both paths resolve to or share the same existing directory inode."""
+    """Return True when both paths resolve identically (including nonexistent parents) or share an existing directory inode."""
+    left_res: Path | None = None
+    right_res: Path | None = None
     try:
-        if left.resolve() == right.resolve():
+        left_res = left.resolve()
+        right_res = right.resolve()
+        if left_res == right_res:
             return True
     except (OSError, ValueError, RuntimeError):
+        pass
+    stat_left = left_res if left_res is not None else left
+    stat_right = right_res if right_res is not None else right
+    try:
+        return os.path.samestat(os.stat(stat_left), os.stat(stat_right))
+    except (OSError, ValueError):
         pass
     try:
         return os.path.samestat(os.lstat(left), os.lstat(right))
@@ -928,7 +938,9 @@ def preflight_target_outside_dirs(
         _raise_overlap(f"{label} path could not be resolved")
 
     out_drives: set[str] = set()
+    target_drive_root: str | None = None
     if os.sep == "\\":
+        target_drive_root = _win_drive_root_letter(raw_target)
         drv = _extract_win_drive_letter(raw_target)
         if drv is not None:
             out_drives.add(drv)
@@ -976,7 +988,20 @@ def preflight_target_outside_dirs(
         stripped = norm.rstrip("/") or "/"
         dir_candidates = collect_lexical_and_resolved_paths(stripped)
         if not dir_candidates:
-            continue
+            _raise_overlap(fwd_msg)
+
+        if os.sep == "\\" and target_drive_root is not None:
+            prot_drives: set[str] = set()
+            drv_raw = _extract_win_drive_letter(raw_s)
+            if drv_raw is not None:
+                prot_drives.add(drv_raw)
+            for cand_dir in dir_candidates:
+                for probe in (cand_dir.drive, os.fspath(cand_dir)):
+                    drv_p = _extract_win_drive_letter(probe)
+                    if drv_p is not None:
+                        prot_drives.add(drv_p)
+            if target_drive_root in prot_drives:
+                _raise_overlap(rev_msg)
 
         for cand_dir in dir_candidates:
             try:

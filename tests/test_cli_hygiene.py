@@ -397,6 +397,30 @@ class TerminalSanitizeContainsFloatAndParserTests(unittest.TestCase):
             deep_f = {"k": deep_f}
         self.assertTrue(cli_hygiene.contains_float(deep_f))
 
+        # Cyclic list/dict and shared-DAG containers terminate in linear time (I-1).
+        cyc_list: list = []
+        cyc_list.append(cyc_list)
+        self.assertFalse(cli_hygiene.contains_float(cyc_list))
+        cyc_list_f: list = [1.25]
+        cyc_list_f.append(cyc_list_f)
+        self.assertTrue(cli_hygiene.contains_float(cyc_list_f))
+
+        cyc_dict: dict = {}
+        cyc_dict["self"] = cyc_dict
+        self.assertFalse(cli_hygiene.contains_float(cyc_dict))
+        cyc_dict_f: dict = {"leaf": 0.5}
+        cyc_dict_f["self"] = cyc_dict_f
+        self.assertTrue(cli_hygiene.contains_float(cyc_dict_f))
+
+        dag: tuple = (1, 2)
+        for _ in range(40):
+            dag = (dag, dag)
+        self.assertFalse(cli_hygiene.contains_float(dag))
+        dag_f: tuple = (1, 2.5)
+        for _ in range(40):
+            dag_f = (dag_f, dag_f)
+        self.assertTrue(cli_hygiene.contains_float(dag_f))
+
     def test_redacting_argument_parser_top_level_and_subparsers(self) -> None:
         fake_root = Path("/" + "workspace/aerial-workload-study")
         parser = cli_hygiene.RedactingArgumentParser(
@@ -438,6 +462,51 @@ class TerminalSanitizeContainsFloatAndParserTests(unittest.TestCase):
         self.assertEqual(exit_raw.exception.code, 2)
         self.assertIsNone(cli_hygiene.find_host_path_leak(err_raw.getvalue()))
         self.assertNotIn("bob", err_raw.getvalue())
+
+        # I-2 & M-3: \r, \x0c, \x85 in prog are escaped (not split into raw newlines),
+        # genuine LF stays intact, and _print_message is used.
+        captured_messages: list[str] = []
+
+        class _SpyParser(cli_hygiene.RedactingArgumentParser):
+            def _print_message(self, message, file=None):
+                if message:
+                    captured_messages.append(message)
+                super()._print_message(message, file=file)
+
+        spy_p = _SpyParser(
+            prog="cli\r\x0c\x85name",
+            redact_roots=(fake_root,),
+        )
+        err_ctrl = io.StringIO()
+        with contextlib.redirect_stderr(err_ctrl):
+            with self.assertRaises(SystemExit) as exit_ctrl:
+                spy_p.parse_args(["--bad-/" + "home/alice/x"])
+        self.assertEqual(exit_ctrl.exception.code, 2)
+        ctrl_out = err_ctrl.getvalue()
+        for bad_ch, esc in (("\r", "\\x0d"), ("\x0c", "\\x0c"), ("\x85", "\\x85")):
+            self.assertNotIn(bad_ch, ctrl_out, ctrl_out)
+            self.assertIn(esc, ctrl_out, ctrl_out)
+        self.assertIn("\n", ctrl_out)
+        self.assertTrue(any(m.startswith("usage: ") for m in captured_messages))
+
+        # I-3: parser_class=None and nested subparsers preserve subclass & redaction settings.
+        p_none = _SpyParser(prog="nested-cli", redact_roots=(fake_root,))
+        sub1 = p_none.add_subparsers(dest="lvl1", required=True, parser_class=None)
+        p_lvl1 = sub1.add_parser("group")
+        self.assertIsInstance(p_lvl1, _SpyParser)
+        sub2 = p_lvl1.add_subparsers(dest="lvl2", required=True, parser_class=None)
+        p_lvl2 = sub2.add_parser("leaf")
+        self.assertIsInstance(p_lvl2, _SpyParser)
+        err_nested = io.StringIO()
+        with contextlib.redirect_stderr(err_nested):
+            with self.assertRaises(SystemExit) as exit_nested:
+                p_none.parse_args(["group", "leaf", "--bad-/" + "home/alice/secret\x9b"])
+        self.assertEqual(exit_nested.exception.code, 2)
+        nested_out = err_nested.getvalue()
+        self.assertIn("<host>", nested_out)
+        self.assertNotIn("alice", nested_out)
+        self.assertNotIn("\x9b", nested_out)
+        self.assertIn("\\x9b", nested_out)
 
     def test_all_18_unpinned_clis_redact_host_paths_on_invalid_flags(self) -> None:
         bad_flag = "--bad-/" + "home/alice/secret"
