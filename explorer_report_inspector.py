@@ -1,20 +1,22 @@
 #!/usr/bin/env python3
-"""Additive Explorer v7 multi-kind offline report, export-receipt & bundle-diff inspector.
+"""Additive Explorer v8 multi-kind offline report, export-receipt, bundle-diff & series inspector.
 
 Pure Python standard library (Python 3.9-3.13 compatible). Supplies read-only
 browser verification JS (embedded inside ``BEGIN_AUDIT_ENGINE..END_AUDIT_ENGINE``),
 Section 10 bundle/report inspector CSS, HTML markup, DOM-only UI JS imported
-by ``build_explorer.py`` to produce Offline Audit Explorer v7 at ``docs/index.html``,
-plus a pure-stdlib Python v7 reference oracle (:func:`verify_v7_bundle_bytes`)
-using only stdlib + :mod:`cli_hygiene` + :mod:`strict_inputs` (zero circular imports).
+by ``build_explorer.py`` to produce Offline Audit Explorer v8 at ``docs/index.html``,
+plus a pure-stdlib Python v8 reference oracle (:func:`verify_v8_bundle_bytes`,
+aliased as :func:`verify_v7_bundle_bytes`) using only stdlib + :mod:`cli_hygiene`
++ :mod:`strict_inputs` (zero circular imports).
 
 Design boundaries (hard):
 - Zero analytical solvers are ported to JavaScript (``AGENTS.md``). The browser
   performs strictly read-only strict-JSON, schema/fail-closed, hygiene/privacy,
   internal conservation, and cross-artifact SHA-256 lineage verification matching
   ``artifact_bundle_verify.verify_bundle(..., replay=False)`` across all 7
-  analytical schemas plus ``synthetic-aerial-artifact-bundle-export/1`` and
-  ``synthetic-aerial-artifact-bundle-diff/1``, and explicitly directs
+  analytical schemas plus ``synthetic-aerial-artifact-bundle-export/1``,
+  ``synthetic-aerial-artifact-bundle-diff/1``, and
+  ``synthetic-aerial-artifact-bundle-series/1``, and explicitly directs
   cryptographic ``--replay`` reproduction to the Python CLI.
 - All host-path detection regular expressions are constructed from split/escaped
   character sequences so neither this Python module nor generated ``docs/index.html``
@@ -196,10 +198,10 @@ _compact_js = compact_js
 
 
 _REPORT_VERIFY_JS_SRC: str = r"""
-// Read-only multi-kind report, export-receipt & bundle-diff verifier (Explorer v7).
+// Read-only multi-kind report, export-receipt, bundle-diff & bundle-series verifier (Explorer v8).
 // Mirrors artifact_bundle_verify.verify_bundle(..., replay=False) across all 7
-// analytical schemas plus bundle-export/1 and bundle-diff/1 without porting
-// any analytical solver to JavaScript.
+// analytical schemas plus bundle-export/1, bundle-diff/1, and bundle-series/1 without
+// porting any analytical solver to JavaScript.
 const REPORT_MAX_ARTIFACT_BYTES = 4194304;
 const REPORT_MAX_ARTIFACTS = 32;
 const REPORT_MAX_BUNDLE_BYTES = 16777216;
@@ -211,6 +213,9 @@ const REPORT_MIN_REVIEW_MINUTES_ENVELOPE = 1;
 const REPORT_MAX_REVIEW_MINUTES_ENVELOPE = 120;
 const REPORT_MAX_GRID_CELLS = 512;
 const REPORT_MAX_SCENARIO_CELLS = 4096;
+const REPORT_MIN_SERIES_BUNDLES = 2;
+const REPORT_MAX_SERIES_BUNDLES = 16;
+const REPORT_MAX_HANDOFFS_SOURCES = 32;
 const REPORT_MAX_ERRORS = 50;
 const REPORT_MAX_ERROR_CHARS = 400;
 const REPORT_MAX_ERROR_TEXT_BYTES = 24576;
@@ -224,6 +229,7 @@ const REPORT_SCHEMA_STAFFING_ENVELOPE = "synthetic-aerial-staffing-envelope/1";
 const REPORT_SCHEMA_LOCAL_INSPECTOR_RECEIPT = "synthetic-aerial-local-inspector-receipt/1";
 const REPORT_SCHEMA_BUNDLE_EXPORT = "synthetic-aerial-artifact-bundle-export/1";
 const REPORT_SCHEMA_BUNDLE_DIFF = "synthetic-aerial-artifact-bundle-diff/1";
+const REPORT_SCHEMA_BUNDLE_SERIES = "synthetic-aerial-artifact-bundle-series/1";
 
 const REPORT_ANALYTICAL_SCHEMAS = [
   REPORT_SCHEMA_STRICT_AUDIT,
@@ -236,7 +242,8 @@ const REPORT_ANALYTICAL_SCHEMAS = [
 ];
 const REPORT_SUPPORTED_SCHEMAS = REPORT_ANALYTICAL_SCHEMAS.concat([
   REPORT_SCHEMA_BUNDLE_EXPORT,
-  REPORT_SCHEMA_BUNDLE_DIFF
+  REPORT_SCHEMA_BUNDLE_DIFF,
+  REPORT_SCHEMA_BUNDLE_SERIES
 ]);
 function _rS(s) { return new Set(s.split(",")); }
 const _ar = Array.isArray, _ts = x => typeof x === "string", _tb = x => typeof x === "boolean", _ep = _escapeJsonPointer, _ho = _hasOwn;
@@ -247,6 +254,8 @@ const _R_VCHK_SET = new Set(_R_VCHK_KEYS);
 const _R_VLIN_KEYS = _rS("baseline_sha256,candidate_sha256,compare_artifact_count,expect_handoffs_sha256,primary_handoffs_bytes,primary_handoffs_sha256,single_source_artifact_count");
 const _R_DCHK_KEYS = "strict_regular_file,no_symlink_parent,strict_bundle_discovery,both_bundles_verified,diff_computed".split(",");
 const _R_DCHK_SET = new Set(_R_DCHK_KEYS), _R_GEN_KEYS = _rS("name,sha256,version"), _R_RR_KEYS = _rS("anchored,marker");
+const _R_SCHK_KEYS = "strict_regular_file,no_symlink_parent,strict_bundle_discovery,all_bundles_verified,series_computed".split(",");
+const _R_SCHK_SET = new Set(_R_SCHK_KEYS);
 const _R_FC9 = [["synthetic", true], ["controls_robot", false], ["controls_flight", false], ["physical_operation_authorized", false], ["construction_authorized", false], ["site_approved", false], ["resolves_human_gate", false], ["human_review_still_required", true], ["software_auto_clears_unconfirmed_or_overdue", false]];
 const _R_FC9_K = _R_FC9.map(x => x[0]).concat(["authorizes", "bg_gates_status", "schema"]);
 const _rSK = s => new Set(_R_FC9_K.concat(s.split(",")));
@@ -261,6 +270,7 @@ const _R_EXP_REQ_FILES = ["01-strict-audit.json", "02-queue-lifecycle.json", "04
 const _R_EXP_RES_LO = new Set(Object.keys(_R_EXP_RMAP).map(k => k.toLowerCase()));
 const _R_DIFF_KEYS = _rSK("bundles,checks,diff,error_count,errors,errors_truncated,generator,notes,options,repo_root,summary,unsafe_io,valid");
 const _R_DIFF_BMKEYS = _rS("artifact_count,checks,handoff_file_count,lineage,schemas,unsafe_io,verified");
+const _R_DIFF_SCKS = "added_schema_count,changed_schema_count,compared_schema_count,generator_drift_count,identical_schema_count,improvement_count,regression_count,removed_schema_count".split(",");
 const _R_DIFF_SKEYS = _rS("added_schema_count,changed_schema_count,compared_schema_count,generator_drift_count,identical,identical_schema_count,improvement_count,regression_count,removed_schema_count");
 const _R_DIFF_DKEYS = _rS("generator_drift,handoffs_lineage_diff,identical,improvements,regressions,schema_inventory,schemas");
 const _R_DIFF_IKEYS = _rS("after_bytes,after_name,after_sha256,before_bytes,before_name,before_sha256,bytes_delta,status");
@@ -271,6 +281,26 @@ const _R_DIFF_LKEYS = _rS("after,before,delta,direction,metric,schema,scope");
 const _R_DIFF_IDKEYS = _rS("after,before,delta"), _R_DIFF_NIDKEYS = _rS("after,before,delta,transition"), _R_DIFF_VCKEYS = _rS("after,before,changed"), _R_DIFF_SDKEYS = _rS("added,removed");
 const _R_DIFF_OPTKEYS = _rS("check_generator_sha256,replay"), _R_DIFF_BKEYS = _rS("after,before");
 const _R_DIFF_HROLES = ["primary", "baseline", "candidate"], _R_DIFF_HROLE_SET = new Set(_R_DIFF_HROLES);
+const _R_SER_KEYS = _rSK("bundles,checks,error_count,errors,errors_truncated,generator,notes,options,repo_root,series,summary,unsafe_io,valid");
+const _R_SER_OPTKEYS = _rS("check_generator_sha256,handoffs_source_count,replay");
+const _R_SER_BMKEYS = new Set([..._R_DIFF_BMKEYS, "index", "label"]);
+const _R_SER_LBL = /^[A-Za-z0-9._-]{1,48}$/;
+const _R_SER_SCKS = "boolean_net_improvement_count,boolean_net_regression_count,boolean_step_improvement_count,boolean_step_regression_count,generator_drift_step_count,net_improvement_count,net_regression_count,non_monotonic_boolean_metric_count,non_monotonic_metric_count,steps_with_regressions,total_step_improvements,total_step_regressions,tracked_metric_count".split(",");
+const _R_SER_SKEYS = new Set([..._R_SER_SCKS, "all_identical", "bundle_count", "step_count", "telescoping_exact"]);
+const _R_SER_SECKEYS = _rS("boolean_cell_summary,campaign_drift,metric_series,net,non_monotonic_metrics,steps,telescoping_audit");
+const _R_SER_NETKEYS = _rS("from_index,from_label,generator_drift,handoffs_lineage_diff,identical,improvements,regressions,schema_inventory,summary,to_index,to_label");
+const _R_SER_STEPKEYS = new Set([..._R_SER_NETKEYS, "step_index"]);
+const _R_SER_NMC = "direction,improving_steps,kind,metric,null_transition_steps,present,regressing_steps,schema,scope,values";
+const _R_SER_MSKEYS = _rS(_R_SER_NMC + ",feasibility_transitions,net_delta,step_delta_sum,step_deltas,telescoping_exact,trajectory,unchanged_steps");
+const _R_SER_FTKEYS = _rS("after,before,from_label,step_index,to_label,transition");
+const _R_SER_NMKEYS = _rS(_R_SER_NMC + ",net_delta,round_trip_zero_net,step_deltas");
+const _R_SER_TAKEYS = _rS("all_exact,checked_metric_count,checked_subspan_count,mismatch_count");
+const _R_SER_BCSCKS = "net_improvement_count,net_regression_count,non_monotonic_boolean_metric_count,step_improvement_count,step_regression_count,tracked_cell_count".split(",");
+const _R_SER_BCSKEYS = new Set([..._R_SER_BCSCKS, "non_monotonic_boolean_metrics"]);
+const _R_SER_NMBKEYS = _rS(_R_SER_NMC + ",round_trip_zero_net,unchanged_steps");
+const _R_SER_CDKEYS = _rS("all_bundles_identical,generator_drift_steps,lineage_change_steps,schema_churn_steps");
+const _R_SER_LSCH = new Set([REPORT_SCHEMA_QUEUE_LIFECYCLE, REPORT_SCHEMA_REVIEW_TRIAGE, REPORT_SCHEMA_STAFFING_ENVELOPE, REPORT_SCHEMA_LOCAL_INSPECTOR_RECEIPT]);
+const _R_SER_TRAJS = _rS("constant,strictly_improving,strictly_regressing,monotonically_non_worsening,monotonically_non_improving,non_monotonic,partial_presence");
 const _R_DIFF_QL_DS = "cascade_only_job_count,irreversible_order_violation_job_count,max_scenario_peak_queue_depth,persistent_queued_job_count_at_horizon,scenario_count,total_cascade_only_queue_minutes,total_jobs,total_own_cause_queue_minutes,total_queue_job_minutes,total_transitions".split(",");
 const _R_DIFF_RT_OC = "never_queued_job_count,organically_cleared_without_triage_count,triaged_persistent_count,triaged_transient_churn_count,untriaged_persistent_count".split(",");
 const _R_DIFF_RT_SUM = "ever_queued_job_count,idle_shift_minutes,irreversible_triaged_count,irreversible_untriaged_count,peak_active_untriaged_depth,persistent_at_horizon_count,total_jobs,total_shift_capacity_minutes,total_triage_minutes,total_triaged_items".split(",");
@@ -337,6 +367,16 @@ function _rOwnNull(o, k) { return _ho(o, k) ? o[k] : null; }
 function _rBig(v) { return typeof v === "bigint" ? v : BigInt(v); }
 function _rIsSha(v) { return _ts(v) && _R_SHA256.test(v); }
 const _o = _rObj, _ow = (o, k) => _ho(o, k) ? o[k] : undefined, _on = _rOwnNull, _bi = _rBig, _sh = _rIsSha;
+const _isBI = v => typeof v === "bigint" || (typeof v === "number" && Number.isSafeInteger(v));
+const _eqNB = (a, b) => a === null ? b === null : (b !== null && _isBI(a) && _isBI(b) && _bi(a) === _bi(b));
+const _lt3 = (a, b) => a[0] !== b[0] ? a[0] < b[0] : (a[1] !== b[1] ? a[1] < b[1] : a[2] < b[2]);
+function _rEq(a, b) {
+  if (a === b) return true;
+  if (_isBI(a) && _isBI(b)) return _bi(a) === _bi(b);
+  if (_ar(a) && _ar(b)) return a.length === b.length && a.every((x, i) => _rEq(x, b[i]));
+  if (_o(a) && _o(b)) { const ka = Object.keys(a), kb = Object.keys(b); return ka.length === kb.length && ka.every(k => _ho(b, k) && _rEq(a[k], b[k])); }
+  return false;
+}
 const _pe = (v, e) => typeof v === "bigint" ? v === e : typeof v === "number" ? Number.isFinite(v) && Number.isInteger(v) && BigInt(v) === e : _tb(v) ? (v ? 1n : 0n) === e : false;
 const _in = (v, p, fm) => typeof v === "bigint" || (typeof v === "number" && Number.isSafeInteger(v) && !fm.has(p));
 const _nn = (v, p, fm) => typeof v === "bigint" ? v >= 0n : (typeof v === "number" && Number.isSafeInteger(v) && !fm.has(p) && v >= 0);
@@ -997,6 +1037,122 @@ function _rChkDiffSchema(sc, sd, ie, p, lbl, sErrs, cErrs, fm) {
   }
 }
 
+function _rValDiffSum(sum, bp, lbl, sErrs, fm, allowNullId) {
+  if (!_o(sum) || !_k(sum, _R_DIFF_SKEYS)) { sErrs.push(lbl + ": sum"); return false; }
+  let ok = _cnk(sum, bp, _R_DIFF_SCKS, lbl, "sum.", sErrs, fm);
+  if (allowNullId ? (sum.identical !== null && !_tb(sum.identical)) : !_tb(sum.identical)) { sErrs.push(lbl + ": sum.id"); ok = false; }
+  return ok;
+}
+
+function _rValBundleMeta(bm, bp, tag, lbl, optOk, opt, isSer, expIdx, sErrs, cErrs, fm) {
+  const se = m => sErrs.push(lbl + ": " + m), ce = m => cErrs.push(lbl + ": " + m);
+  if (!_o(bm) || !_k(bm, isSer ? _R_SER_BMKEYS : _R_DIFF_BMKEYS)) { se(tag); return false; }
+  let ok = _rg(bm.artifact_count, bp + "/artifact_count", 0, REPORT_MAX_ARTIFACTS, fm) && _rg(bm.handoff_file_count, bp + "/handoff_file_count", 0, REPORT_MAX_ARTIFACTS, fm) && _tb(bm.unsafe_io) && _tb(bm.verified) && _ar(bm.schemas) && bm.schemas.every(x => _ts(x) && _R_ANALYTICAL.has(x)) && new Set(bm.schemas).size === bm.schemas.length;
+  if (isSer && (!_rg(bm.index, bp + "/index", 0, REPORT_MAX_SERIES_BUNDLES - 1, fm) || bm.index !== expIdx || !_ts(bm.label) || !_R_SER_LBL.test(bm.label) || bm.label === "." || bm.label === "..")) ok = false;
+  if (!ok) se(tag);
+  if (bm.checks !== null && !_cvc(bm.checks, lbl, tag, sErrs)) ok = false;
+  if (bm.lineage !== null && !_cvl(bm.lineage, bp + "/lineage", lbl, tag, sErrs, fm)) ok = false;
+  if (!ok) return false;
+  if (bm.artifact_count !== bm.schemas.length) ce(tag);
+  const hasGenSc = bm.schemas.some(sc => sc !== REPORT_SCHEMA_REVIEW_DECISION && sc !== REPORT_SCHEMA_LOCAL_INSPECTOR_RECEIPT);
+  if (bm.verified && (bm.unsafe_io || !bm.checks || !bm.lineage || _R_VCHK_KEYS.slice(0, 7).some(k => bm.checks[k] !== "pass") || bm.checks.generator_provenance === "fail" || bm.checks.deterministic_replay === "fail" || bm.checks.explorer_html === "fail" || (optOk && opt.check_generator_sha256 && hasGenSc && bm.checks.generator_provenance !== "pass") || (optOk && opt.replay && bm.checks.deterministic_replay !== "pass") || bm.lineage.single_source_artifact_count + bm.lineage.compare_artifact_count !== bm.artifact_count)) ce(tag + ".v");
+  return true;
+}
+
+function _rValPairBlock(d, sum, sumOk, blkPfx, bMeta, aMeta, lbl, sErrs, cErrs, fm) {
+  const se = m => sErrs.push(lbl + ": " + m), ce = m => cErrs.push(lbl + ": " + m);
+  if (!_tb(d.identical)) se("d.id");
+  const inv = d.schema_inventory;
+  let invOk = false, hldOk = false, gdOk = false, regOk = false, impOk = false;
+  let cmpC = 0, idC = 0, chgC = 0, addC = 0, remC = 0, hAnyChg = false;
+  if (!_o(inv) || !_k(inv, _R_ANALYTICAL)) se("inv");
+  else {
+    let ok = true;
+    const bSet = bMeta ? new Set(bMeta.schemas) : null, aSet = aMeta ? new Set(aMeta.schemas) : null;
+    for (const sc of REPORT_ANALYTICAL_SCHEMAS) {
+      const ie = inv[sc], ip = blkPfx + "/schema_inventory/" + _ep(sc);
+      if (!_o(ie) || !_k(ie, _R_DIFF_IKEYS) || !_ts(ie.status) || !_R_DIFF_ISTS.has(ie.status)) { se("inv"); ok = false; continue; }
+      const st = ie.status, bH = st === "removed" || st === "identical" || st === "changed", aH = st === "added" || st === "identical" || st === "changed";
+      let eOk = true;
+      if (bH) { if (!_rg(ie.before_bytes, ip + "/before_bytes", 0, REPORT_MAX_ARTIFACT_BYTES, fm) || !_sh(ie.before_sha256) || _vf(ie.before_name, "bn")) { se("inv.b"); eOk = false; } }
+      else if (ie.before_bytes !== null || ie.before_sha256 !== null || ie.before_name !== null) ce("inv.bn");
+      if (aH) { if (!_rg(ie.after_bytes, ip + "/after_bytes", 0, REPORT_MAX_ARTIFACT_BYTES, fm) || !_sh(ie.after_sha256) || _vf(ie.after_name, "an")) { se("inv.a"); eOk = false; } }
+      else if (ie.after_bytes !== null || ie.after_sha256 !== null || ie.after_name !== null) ce("inv.an");
+      if (bH && aH) {
+        if (!_in(ie.bytes_delta, ip + "/bytes_delta", fm)) { se("inv.d"); eOk = false; }
+        else if (eOk && (_bi(ie.bytes_delta) !== _bi(ie.after_bytes - ie.before_bytes) || (st === "identical" && (ie.before_sha256 !== ie.after_sha256 || _bi(ie.bytes_delta) !== 0n)) || (st === "changed" && ie.before_sha256 === ie.after_sha256))) ce("inv.st");
+        cmpC += 1; if (st === "identical") idC += 1; else chgC += 1;
+      } else { if (ie.bytes_delta !== null) ce("inv.dn"); if (st === "added") addC += 1; else if (st === "removed") remC += 1; }
+      if ((bSet && bSet.has(sc) !== bH) || (aSet && aSet.has(sc) !== aH)) ce("inv.b");
+      if (!eOk) ok = false;
+    }
+    invOk = ok;
+    if (ok && sumOk && (_bi(sum.compared_schema_count) !== BigInt(cmpC) || _bi(sum.identical_schema_count) !== BigInt(idC) || _bi(sum.changed_schema_count) !== BigInt(chgC) || _bi(sum.added_schema_count) !== BigInt(addC) || _bi(sum.removed_schema_count) !== BigInt(remC))) ce("sum.c");
+  }
+  const hld = d.handoffs_lineage_diff;
+  if (!_o(hld) || !_k(hld, _R_DIFF_HROLE_SET)) se("hld");
+  else {
+    let ok = true;
+    for (const rk of _R_DIFF_HROLES) {
+      const he = hld[rk], hp = blkPfx + "/handoffs_lineage_diff/" + rk;
+      if (!_o(he) || !_k(he, _R_DIFF_HKEYS) || !_tb(he.changed) || (he.before_sha256 !== null && !_sh(he.before_sha256)) || (he.after_sha256 !== null && !_sh(he.after_sha256)) || (he.before_bytes !== null && !_nn(he.before_bytes, hp + "/before_bytes", fm)) || (he.after_bytes !== null && !_nn(he.after_bytes, hp + "/after_bytes", fm)) || (he.bytes_delta !== null && !_in(he.bytes_delta, hp + "/bytes_delta", fm))) { se("hld"); ok = false; continue; }
+      const expBd = (he.before_bytes !== null && he.after_bytes !== null) ? (_bi(he.after_bytes) - _bi(he.before_bytes)) : null;
+      const expChg = he.before_sha256 !== he.after_sha256 || !_eqNB(he.before_bytes, he.after_bytes);
+      if ((expBd === null ? he.bytes_delta !== null : (he.bytes_delta === null || _bi(he.bytes_delta) !== expBd)) || he.changed !== expChg) ce("hld");
+      if (he.changed) hAnyChg = true;
+    }
+    hldOk = ok;
+    if (ok) for (const [sd, bm] of [["before", bMeta], ["after", aMeta]]) {
+      const bl = bm ? bm.lineage : null;
+      if (bl && (hld.primary[sd + "_sha256"] !== bl.primary_handoffs_sha256 || !_eqNB(hld.primary[sd + "_bytes"], bl.primary_handoffs_bytes) || (bl.baseline_sha256 !== null && hld.baseline[sd + "_sha256"] !== bl.baseline_sha256) || (bl.candidate_sha256 !== null && hld.candidate[sd + "_sha256"] !== bl.candidate_sha256))) ce("hld." + sd);
+    }
+  }
+  const gd = d.generator_drift;
+  if (!_ar(gd)) se("gd");
+  else {
+    let ok = true;
+    if (sumOk && BigInt(gd.length) !== _bi(sum.generator_drift_count)) ce("gd.c");
+    let prev = null;
+    for (let i = 0; i < gd.length; i++) {
+      const ge = gd[i];
+      if (!_o(ge) || !_k(ge, _R_DIFF_GDKEYS) || !_ts(ge.schema) || !_R_ANALYTICAL.has(ge.schema) || !_tb(ge.name_changed) || !_tb(ge.sha256_changed) || !_tb(ge.version_changed)) { se("gd"); ok = false; continue; }
+      const bg = ge.before === null || _cgx(ge.before, null, false, lbl, "gd.b", sErrs), ag = ge.after === null || _cgx(ge.after, null, false, lbl, "gd.a", sErrs);
+      if (!bg || !ag) ok = false;
+      if (prev !== null && !(prev < ge.schema)) ce("gd.s");
+      prev = ge.schema;
+      if (bg && ag) {
+        const nc = (ge.before ? ge.before.name : null) !== (ge.after ? ge.after.name : null), sc2 = (ge.before ? ge.before.sha256 : null) !== (ge.after ? ge.after.sha256 : null), vc = (ge.before ? ge.before.version : null) !== (ge.after ? ge.after.version : null);
+        if (ge.name_changed !== nc || ge.sha256_changed !== sc2 || ge.version_changed !== vc || (!nc && !sc2 && !vc)) ce("gd.f");
+      }
+      if (invOk && inv[ge.schema].status !== "changed") ce("gd.st");
+    }
+    gdOk = ok;
+  }
+  for (const [ln, dir, sk] of [["regressions", "regressed", "regression_count"], ["improvements", "improved", "improvement_count"]]) {
+    const lst = d[ln];
+    if (!_ar(lst)) { se(ln); continue; }
+    let ok = true;
+    if (sumOk && BigInt(lst.length) !== _bi(sum[sk])) ce(ln);
+    let prev = null;
+    for (let i = 0; i < lst.length; i++) {
+      const le = lst[i], lp = blkPfx + "/" + ln + "/" + i;
+      if (!_o(le) || !_k(le, _R_DIFF_LKEYS) || !_ts(le.schema) || !_R_ANALYTICAL.has(le.schema) || !_ts(le.scope) || !le.scope || !_ts(le.metric) || !le.metric || (le.direction !== "regressed" && le.direction !== "improved")) { se(ln); ok = false; continue; }
+      if (le.direction !== dir || (invOk && inv[le.schema].status !== "changed")) ce(ln);
+      const cur = [le.schema, le.scope, le.metric];
+      if (prev !== null && !_lt3(prev, cur)) ce(ln + ".s");
+      prev = cur;
+      const bI = _in(le.before, lp + "/before", fm), aI = _in(le.after, lp + "/after", fm), reg = dir === "regressed";
+      if (bI && aI) { if (!_in(le.delta, lp + "/delta", fm) || _bi(le.delta) !== _bi(le.after) - _bi(le.before) || (reg ? _bi(le.delta) <= 0n : _bi(le.delta) >= 0n)) ce(ln + ".d"); }
+      else if ((le.before === null && aI) || (bI && le.after === null)) { if (le.delta !== null || (reg ? !(bI && le.after === null) : !(le.before === null && aI))) ce(ln + ".f"); }
+      else if (_tb(le.before) && _tb(le.after)) { if (le.delta !== null || (reg ? !(le.before && !le.after) : !(!le.before && le.after))) ce(ln + ".b"); }
+      else ce(ln + ".t");
+    }
+    if (ln === "regressions") regOk = ok; else impOk = ok;
+  }
+  if (_tb(d.identical) && sumOk && (d.identical !== sum.identical || (invOk && hldOk && _ar(gd) && _ar(d.regressions) && _ar(d.improvements) && d.identical !== (chgC === 0 && addC === 0 && remC === 0 && !gd.length && !hAnyChg && !d.regressions.length && !d.improvements.length)))) ce("id");
+  return { invOk: invOk, hldOk: hldOk, gdOk: gdOk, regOk: regOk, impOk: impOk, hAnyChg: hAnyChg, addC: addC, remC: remC };
+}
+
 function _rValBundleDiff(a, lbl, fm) {
   const sErrs = [], cErrs = [], se = m => sErrs.push(lbl + ": " + m), ce = m => cErrs.push(lbl + ": " + m);
   if (fm.size > 0) se("float");
@@ -1014,124 +1170,281 @@ function _rValBundleDiff(a, lbl, fm) {
   const buns = a.bundles;
   let bunsOk = _o(buns) && _k(buns, _R_DIFF_BKEYS);
   if (!bunsOk) se("buns");
-  else for (const side of ["before", "after"]) {
-    const bm = buns[side], bp = "/bundles/" + side;
-    if (!_o(bm) || !_k(bm, _R_DIFF_BMKEYS)) { se("b." + side); bunsOk = false; continue; }
-    let ok = _rg(bm.artifact_count, bp + "/artifact_count", 0, REPORT_MAX_ARTIFACTS, fm) && _rg(bm.handoff_file_count, bp + "/handoff_file_count", 0, REPORT_MAX_ARTIFACTS, fm) && _tb(bm.unsafe_io) && _tb(bm.verified) && _ar(bm.schemas) && bm.schemas.every(x => _ts(x) && _R_ANALYTICAL.has(x)) && new Set(bm.schemas).size === bm.schemas.length;
-    if (!ok) se("b." + side);
-    if (bm.checks !== null && !_cvc(bm.checks, lbl, "b." + side, sErrs)) ok = false;
-    if (bm.lineage !== null && !_cvl(bm.lineage, bp + "/lineage", lbl, "b." + side, sErrs, fm)) ok = false;
-    if (!ok) bunsOk = false;
-    else {
-      if (bm.artifact_count !== bm.schemas.length) ce("b." + side);
-      const hasGenSc = bm.schemas.some(sc => sc !== REPORT_SCHEMA_REVIEW_DECISION && sc !== REPORT_SCHEMA_LOCAL_INSPECTOR_RECEIPT);
-      if (bm.verified && (bm.unsafe_io || !bm.checks || !bm.lineage || _R_VCHK_KEYS.slice(0, 7).some(k => bm.checks[k] !== "pass") || bm.checks.generator_provenance === "fail" || bm.checks.deterministic_replay === "fail" || bm.checks.explorer_html === "fail" || (optOk && opt.check_generator_sha256 && hasGenSc && bm.checks.generator_provenance !== "pass") || (optOk && opt.replay && bm.checks.deterministic_replay !== "pass") || bm.lineage.single_source_artifact_count + bm.lineage.compare_artifact_count !== bm.artifact_count)) ce("b." + side + ".v");
-    }
-  }
-  const sum = a.summary, sCK = "added_schema_count,changed_schema_count,compared_schema_count,generator_drift_count,identical_schema_count,improvement_count,regression_count,removed_schema_count".split(",");
-  let sumOk = _o(sum) && _k(sum, _R_DIFF_SKEYS);
-  if (!sumOk) se("sum");
-  else { if (!_cnk(sum, "/summary", sCK, lbl, "sum.", sErrs, fm)) sumOk = false; if (sum.identical !== null && !_tb(sum.identical)) { se("sum.id"); sumOk = false; } }
+  else for (const side of ["before", "after"]) if (!_rValBundleMeta(buns[side], "/bundles/" + side, "b." + side, lbl, optOk, opt, false, 0, sErrs, cErrs, fm)) bunsOk = false;
+  const sum = a.summary, sumOk = _rValDiffSum(sum, "/summary", lbl, sErrs, fm, true);
   const d = a.diff;
   if (d !== null && !_o(d)) se("diff");
   if (vOk && uOk && ecOk && chkOk && a.valid !== (a.unsafe_io === false && a.error_count === 0 && _R_DCHK_KEYS.every(k => chk[k] === "pass") && d !== null)) ce("valid");
   if (a.valid !== true || a.unsafe_io !== false || d === null) ce("diff failed");
   if (d === null) {
-    if (sumOk && (sum.identical !== null || sCK.some(k => sum[k] !== 0))) ce("null sum");
+    if (sumOk && (sum.identical !== null || _R_DIFF_SCKS.some(k => _bi(sum[k]) !== 0n))) ce("null sum");
     return { schemaErrs: sErrs, consErrs: cErrs, lineage: null, generator: _o(a.generator) && _sh(a.generator.sha256) ? { name: a.generator.name, sha256: a.generator.sha256 } : null, summary: { valid_report: a.valid === true, identical: null, diff_matched_side: null } };
   }
   let invOk = false, hldOk = false;
   if (_o(d)) {
     if (!_k(d, _R_DIFF_DKEYS)) se("d.keys");
-    if (!_tb(d.identical)) se("d.id");
     if (bunsOk && a.valid === true && (!buns.before.verified || !buns.after.verified)) ce("b.unv");
-    const inv = d.schema_inventory;
-    let cmpC = 0, idC = 0, chgC = 0, addC = 0, remC = 0;
-    if (!_o(inv) || !_k(inv, _R_ANALYTICAL)) se("inv");
-    else {
-      let ok = true;
-      const bSet = bunsOk ? new Set(buns.before.schemas) : null, aSet = bunsOk ? new Set(buns.after.schemas) : null;
-      for (const sc of REPORT_ANALYTICAL_SCHEMAS) {
-        const ie = inv[sc], ip = "/diff/schema_inventory/" + _ep(sc);
-        if (!_o(ie) || !_k(ie, _R_DIFF_IKEYS) || !_ts(ie.status) || !_R_DIFF_ISTS.has(ie.status)) { se("inv"); ok = false; continue; }
-        const st = ie.status, bH = st === "removed" || st === "identical" || st === "changed", aH = st === "added" || st === "identical" || st === "changed";
-        let eOk = true;
-        if (bH) { if (!_rg(ie.before_bytes, ip + "/before_bytes", 0, REPORT_MAX_ARTIFACT_BYTES, fm) || !_sh(ie.before_sha256) || _vf(ie.before_name, "bn")) { se("inv.b"); eOk = false; } }
-        else if (ie.before_bytes !== null || ie.before_sha256 !== null || ie.before_name !== null) ce("inv.bn");
-        if (aH) { if (!_rg(ie.after_bytes, ip + "/after_bytes", 0, REPORT_MAX_ARTIFACT_BYTES, fm) || !_sh(ie.after_sha256) || _vf(ie.after_name, "an")) { se("inv.a"); eOk = false; } }
-        else if (ie.after_bytes !== null || ie.after_sha256 !== null || ie.after_name !== null) ce("inv.an");
-        if (bH && aH) {
-          if (!_in(ie.bytes_delta, ip + "/bytes_delta", fm)) { se("inv.d"); eOk = false; }
-          else if (eOk && (_bi(ie.bytes_delta) !== _bi(ie.after_bytes - ie.before_bytes) || (st === "identical" && (ie.before_sha256 !== ie.after_sha256 || _bi(ie.bytes_delta) !== 0n)) || (st === "changed" && ie.before_sha256 === ie.after_sha256))) ce("inv.st");
-          cmpC += 1; if (st === "identical") idC += 1; else chgC += 1;
-        } else { if (ie.bytes_delta !== null) ce("inv.dn"); if (st === "added") addC += 1; else if (st === "removed") remC += 1; }
-        if ((bSet && bSet.has(sc) !== bH) || (aSet && aSet.has(sc) !== aH)) ce("inv.b");
-        if (!eOk) ok = false;
-      }
-      invOk = ok;
-      if (ok && sumOk && (sum.compared_schema_count !== cmpC || sum.identical_schema_count !== idC || sum.changed_schema_count !== chgC || sum.added_schema_count !== addC || sum.removed_schema_count !== remC)) ce("sum.c");
-    }
-    const hld = d.handoffs_lineage_diff;
-    let hAnyChg = false;
-    if (!_o(hld) || !_k(hld, _R_DIFF_HROLE_SET)) se("hld");
-    else {
-      let ok = true;
-      for (const rk of _R_DIFF_HROLES) {
-        const he = hld[rk], hp = "/diff/handoffs_lineage_diff/" + rk;
-        if (!_o(he) || !_k(he, _R_DIFF_HKEYS) || !_tb(he.changed) || (he.before_sha256 !== null && !_sh(he.before_sha256)) || (he.after_sha256 !== null && !_sh(he.after_sha256)) || (he.before_bytes !== null && !_nn(he.before_bytes, hp + "/before_bytes", fm)) || (he.after_bytes !== null && !_nn(he.after_bytes, hp + "/after_bytes", fm)) || (he.bytes_delta !== null && !_in(he.bytes_delta, hp + "/bytes_delta", fm))) { se("hld"); ok = false; continue; }
-        const expBd = (he.before_bytes !== null && he.after_bytes !== null) ? (_bi(he.after_bytes) - _bi(he.before_bytes)) : null;
-        const expChg = he.before_sha256 !== he.after_sha256 || (he.before_bytes === null ? he.after_bytes !== null : (he.after_bytes === null || _bi(he.before_bytes) !== _bi(he.after_bytes)));
-        if ((expBd === null ? he.bytes_delta !== null : (he.bytes_delta === null || _bi(he.bytes_delta) !== expBd)) || he.changed !== expChg) ce("hld");
-        if (he.changed) hAnyChg = true;
-      }
-      hldOk = ok;
-      if (ok && bunsOk) for (const sd of ["before", "after"]) {
-        const bl = buns[sd].lineage;
-        if (bl && (hld.primary[sd + "_sha256"] !== bl.primary_handoffs_sha256 || hld.primary[sd + "_bytes"] !== bl.primary_handoffs_bytes || (bl.baseline_sha256 !== null && hld.baseline[sd + "_sha256"] !== bl.baseline_sha256) || (bl.candidate_sha256 !== null && hld.candidate[sd + "_sha256"] !== bl.candidate_sha256))) ce("hld." + sd);
-      }
-    }
-    const gd = d.generator_drift;
-    if (!_ar(gd)) se("gd");
-    else {
-      if (sumOk && gd.length !== sum.generator_drift_count) ce("gd.c");
-      let prev = null;
-      for (let i = 0; i < gd.length; i++) {
-        const ge = gd[i];
-        if (!_o(ge) || !_k(ge, _R_DIFF_GDKEYS) || !_ts(ge.schema) || !_R_ANALYTICAL.has(ge.schema) || !_tb(ge.name_changed) || !_tb(ge.sha256_changed) || !_tb(ge.version_changed)) { se("gd"); continue; }
-        const bg = ge.before === null || _cgx(ge.before, null, false, lbl, "gd.b", sErrs), ag = ge.after === null || _cgx(ge.after, null, false, lbl, "gd.a", sErrs);
-        if (prev !== null && !(prev < ge.schema)) ce("gd.s");
-        prev = ge.schema;
-        if (bg && ag) {
-          const nc = (ge.before ? ge.before.name : null) !== (ge.after ? ge.after.name : null), sc2 = (ge.before ? ge.before.sha256 : null) !== (ge.after ? ge.after.sha256 : null), vc = (ge.before ? ge.before.version : null) !== (ge.after ? ge.after.version : null);
-          if (ge.name_changed !== nc || ge.sha256_changed !== sc2 || ge.version_changed !== vc || (!nc && !sc2 && !vc)) ce("gd.f");
-        }
-        if (invOk && inv[ge.schema].status !== "changed") ce("gd.st");
-      }
-    }
-    for (const [ln, dir, sk] of [["regressions", "regressed", "regression_count"], ["improvements", "improved", "improvement_count"]]) {
-      const lst = d[ln];
-      if (!_ar(lst)) { se(ln); continue; }
-      if (sumOk && lst.length !== sum[sk]) ce(ln);
-      let prev = null;
-      for (let i = 0; i < lst.length; i++) {
-        const le = lst[i], lp = "/diff/" + ln + "/" + i;
-        if (!_o(le) || !_k(le, _R_DIFF_LKEYS) || !_ts(le.schema) || !_R_ANALYTICAL.has(le.schema) || !_ts(le.scope) || !le.scope || !_ts(le.metric) || !le.metric || (le.direction !== "regressed" && le.direction !== "improved")) { se(ln); continue; }
-        if (le.direction !== dir || (invOk && inv[le.schema].status !== "changed")) ce(ln);
-        const cur = [le.schema, le.scope, le.metric];
-        if (prev !== null && (prev[0] !== cur[0] ? prev[0] > cur[0] : (prev[1] !== cur[1] ? prev[1] > cur[1] : prev[2] >= cur[2]))) ce(ln + ".s");
-        prev = cur;
-        const bI = _in(le.before, lp + "/before", fm), aI = _in(le.after, lp + "/after", fm), reg = dir === "regressed";
-        if (bI && aI) { if (!_in(le.delta, lp + "/delta", fm) || _bi(le.delta) !== _bi(le.after) - _bi(le.before) || (reg ? _bi(le.delta) <= 0n : _bi(le.delta) >= 0n)) ce(ln + ".d"); }
-        else if ((le.before === null && aI) || (bI && le.after === null)) { if (le.delta !== null || (reg ? !(bI && le.after === null) : !(le.before === null && aI))) ce(ln + ".f"); }
-        else if (_tb(le.before) && _tb(le.after)) { if (le.delta !== null || (reg ? !(le.before && !le.after) : !(!le.before && le.after))) ce(ln + ".b"); }
-        else ce(ln + ".t");
-      }
-    }
-    if (_tb(d.identical) && sumOk && (d.identical !== sum.identical || (invOk && hldOk && _ar(gd) && _ar(d.regressions) && _ar(d.improvements) && d.identical !== (chgC === 0 && addC === 0 && remC === 0 && !gd.length && !hAnyChg && !d.regressions.length && !d.improvements.length)))) ce("id");
+    const pr = _rValPairBlock(d, sum, sumOk, "/diff", bunsOk ? buns.before : null, bunsOk ? buns.after : null, lbl, sErrs, cErrs, fm);
+    invOk = pr.invOk; hldOk = pr.hldOk;
     if (!_o(d.schemas) || !_k(d.schemas, _R_ANALYTICAL)) se("d.sc");
-    else if (invOk) for (const sc of REPORT_ANALYTICAL_SCHEMAS) _rChkDiffSchema(sc, d.schemas[sc], inv[sc], "/diff/schemas/" + _ep(sc), lbl, sErrs, cErrs, fm);
+    else if (invOk) for (const sc of REPORT_ANALYTICAL_SCHEMAS) _rChkDiffSchema(sc, d.schemas[sc], d.schema_inventory[sc], "/diff/schemas/" + _ep(sc), lbl, sErrs, cErrs, fm);
   }
   return { schemaErrs: sErrs, consErrs: cErrs, lineage: (invOk && hldOk) ? { kind: "diff", hld: d.handoffs_lineage_diff, inv: d.schema_inventory, identical: d.identical === true } : null, generator: _o(a.generator) && _sh(a.generator.sha256) ? { name: a.generator.name, sha256: a.generator.sha256 } : null, summary: { valid_report: a.valid === true, identical: _o(d) && _tb(d.identical) ? d.identical : null, diff_matched_side: null } };
+}
+
+function _rValBundleSeries(a, lbl, fm) {
+  const sErrs = [], cErrs = [], se = m => sErrs.push(lbl + ": " + m), ce = m => cErrs.push(lbl + ": " + m);
+  const MN = REPORT_MIN_SERIES_BUNDLES, MX = REPORT_MAX_SERIES_BUNDLES, SE = REPORT_SCHEMA_STAFFING_ENVELOPE, B = _bi, E = _eqNB, RG = _rg;
+  if (fm.size > 0) se("float");
+  if (!_k(a, _R_SER_KEYS)) se("keys");
+  _cfc(a, lbl, sErrs); _crr(a.repo_root, "artifact_bundle_series.py", lbl, sErrs); _cno(a.notes, lbl, sErrs);
+  const vOk = _tb(a.valid), uOk = _tb(a.unsafe_io), ecOk = RG(a.error_count, "/error_count", 0, REPORT_MAX_ERRORS, fm);
+  if (!vOk || !uOk || !_tb(a.errors_truncated)) se("bools");
+  if (!_ar(a.errors) || a.errors.length > REPORT_MAX_ERRORS || a.errors.some(x => !_ts(x)) || !ecOk) se("errs");
+  else if (a.error_count !== a.errors.length) ce("ecnt");
+  if (_cgx(a.generator, "artifact_bundle_series.py", a.valid === false && a.unsafe_io === true, lbl, "gen", sErrs) && a.generator.version !== "1") se("gen.v");
+  const opt = a.options, optOk = _o(opt) && _k(opt, _R_SER_OPTKEYS) && _tb(opt.check_generator_sha256) && _tb(opt.replay) && RG(opt.handoffs_source_count, "/options/handoffs_source_count", 0, REPORT_MAX_HANDOFFS_SOURCES, fm);
+  if (!optOk) se("opt");
+  const chk = a.checks, chkOk = _o(chk) && _k(chk, _R_SCHK_SET) && _R_SCHK_KEYS.every(k => _ts(chk[k]) && _R_CHK_VALS.has(chk[k]));
+  if (!chkOk) se("chk");
+  const buns = a.bundles, labels = [];
+  let bunsOk = _ar(buns) && buns.length >= MN && buns.length <= MX;
+  const N = bunsOk ? buns.length : 0;
+  if (!bunsOk) se("buns");
+  else {
+    const seen = new Set();
+    for (let k = 0; k < N; k++) {
+      if (!_rValBundleMeta(buns[k], "/bundles/" + k, "b" + k, lbl, optOk, opt, true, k, sErrs, cErrs, fm)) bunsOk = false;
+      else { if (seen.has(buns[k].label)) ce("b.dup"); seen.add(buns[k].label); labels.push(buns[k].label); }
+    }
+  }
+  const sum = a.summary;
+  let sumOk = _o(sum) && _k(sum, _R_SER_SKEYS);
+  if (!sumOk) se("sum");
+  else {
+    if (!RG(sum.bundle_count, "/summary/bundle_count", MN, MX, fm) || !RG(sum.step_count, "/summary/step_count", MN - 1, MX - 1, fm)) { se("sum.n"); sumOk = false; }
+    if (!_cnk(sum, "/summary", _R_SER_SCKS, lbl, "sum.", sErrs, fm)) sumOk = false;
+    if ((sum.all_identical !== null && !_tb(sum.all_identical)) || (sum.telescoping_exact !== null && !_tb(sum.telescoping_exact))) { se("sum.b"); sumOk = false; }
+    if (sumOk && bunsOk && (sum.bundle_count !== N || sum.step_count !== N - 1)) ce("sum.n");
+  }
+  const ser = a.series;
+  if (ser !== null && !_o(ser)) se("series");
+  if (vOk && uOk && ecOk && chkOk && a.valid !== (a.unsafe_io === false && a.error_count === 0 && _R_SCHK_KEYS.every(k => chk[k] === "pass") && ser !== null)) ce("valid");
+  if (a.valid !== true || a.unsafe_io !== false || ser === null) ce("series failed");
+  const genOut = _o(a.generator) && _sh(a.generator.sha256) ? { name: a.generator.name, sha256: a.generator.sha256 } : null;
+  if (ser === null) {
+    if (sumOk && (sum.all_identical !== null || sum.telescoping_exact !== null || _R_SER_SCKS.some(k => B(sum[k]) !== 0n))) ce("null sum");
+    return { schemaErrs: sErrs, consErrs: cErrs, lineage: null, generator: genOut, summary: { valid_report: a.valid === true, bundle_count: _ar(buns) ? buns.length : null, all_identical: null, series_matched_bundles: null, series_matched_transition: null } };
+  }
+  let slots = null, transitions = null;
+  if (_o(ser)) {
+    if (!_k(ser, _R_SER_SECKEYS)) se("ser.keys");
+    if (bunsOk && a.valid === true && buns.some(bm => !bm.verified)) ce("b.unv");
+    const steps = ser.steps, net = ser.net, stepRes = [];
+    let stepsOk = _ar(steps) && (!bunsOk || steps.length === N - 1);
+    const valPair = (ob, ks, p, tag, i0, i1, isSt) => {
+      if (!_o(ob) || !_k(ob, ks) || (isSt && !RG(ob.step_index, p + "/step_index", 0, MX - 2, fm)) || !RG(ob.from_index, p + "/from_index", 0, MX - 1, fm) || !RG(ob.to_index, p + "/to_index", 0, MX - 1, fm) || !_ts(ob.from_label) || !_ts(ob.to_label)) { se(tag); return null; }
+      if (bunsOk && ((isSt && ob.step_index !== i0) || ob.from_index !== i0 || ob.to_index !== i1 || ob.from_label !== labels[i0] || ob.to_label !== labels[i1])) ce(tag + ".idx");
+      const sOk = _rValDiffSum(ob.summary, p + "/summary", lbl + "/" + tag, sErrs, fm, false);
+      const pr = _rValPairBlock(ob, ob.summary, sOk, p, bunsOk ? buns[i0] : null, bunsOk ? buns[i1] : null, lbl + "/" + tag, sErrs, cErrs, fm);
+      return { pr, ok: sOk && pr.invOk && pr.hldOk && pr.gdOk && pr.regOk && pr.impOk };
+    };
+    if (!stepsOk) se("steps");
+    else for (let i = 0; i < steps.length; i++) {
+      const r = valPair(steps[i], _R_SER_STEPKEYS, "/series/steps/" + i, "st" + i, i, i + 1, true);
+      stepRes.push(r ? r.pr : null);
+      if (!r || !r.ok) stepsOk = false;
+    }
+    const nr = valPair(net, _R_SER_NETKEYS, "/series/net", "net", 0, N - 1, false);
+    const netOk = Boolean(nr && nr.ok), netRes = nr ? nr.pr : null;
+    if (bunsOk && _ar(steps) && steps.length === N - 1 && stepRes.length === N - 1 && stepRes.every(r => r && r.invOk && r.hldOk) && netRes && netRes.invOk && netRes.hldOk) {
+      const eqI = (x, sx, y, sy) => REPORT_ANALYTICAL_SCHEMAS.every(sc => { const p = x[sc], q = y[sc]; return p[sx + "_sha256"] === q[sy + "_sha256"] && E(p[sx + "_bytes"], q[sy + "_bytes"]) && p[sx + "_name"] === q[sy + "_name"]; });
+      const eqH = (x, sx, y, sy) => _R_DIFF_HROLES.every(rk => { const p = x[rk], q = y[rk]; return p[sx + "_sha256"] === q[sy + "_sha256"] && E(p[sx + "_bytes"], q[sy + "_bytes"]); });
+      for (let i = 0; i < N - 2; i++) {
+        if (!eqI(steps[i].schema_inventory, "after", steps[i + 1].schema_inventory, "before")) ce("cont.inv." + i);
+        if (!eqH(steps[i].handoffs_lineage_diff, "after", steps[i + 1].handoffs_lineage_diff, "before")) ce("cont.hld." + i);
+      }
+      if (!eqI(net.schema_inventory, "before", steps[0].schema_inventory, "before") || !eqI(net.schema_inventory, "after", steps[N - 2].schema_inventory, "after")) ce("cont.net.inv");
+      if (!eqH(net.handoffs_lineage_diff, "before", steps[0].handoffs_lineage_diff, "before") || !eqH(net.handoffs_lineage_diff, "after", steps[N - 2].handoffs_lineage_diff, "after")) ce("cont.net.hld");
+      slots = [];
+      for (let k = 0; k < N; k++) {
+        const src = k === 0 ? steps[0] : steps[k - 1], sd = k === 0 ? "before" : "after", sI = Object.create(null), sH = Object.create(null);
+        for (const sc of REPORT_ANALYTICAL_SCHEMAS) { const z = src.schema_inventory[sc]; sI[sc] = { sha256: z[sd + "_sha256"], bytes: z[sd + "_bytes"], name: z[sd + "_name"] }; }
+        for (const rk of _R_DIFF_HROLES) { const z = src.handoffs_lineage_diff[rk]; sH[rk] = { sha256: z[sd + "_sha256"], bytes: z[sd + "_bytes"] }; }
+        slots.push({ index: k, label: labels[k], inv: sI, hld: sH });
+      }
+      transitions = steps.map((st, i) => ({ tag: "step:" + i + " (" + st.from_label + "->" + st.to_label + ")", pair: st }));
+      transitions.push({ tag: "net (" + net.from_label + "->" + net.to_label + ")", pair: net });
+    }
+    const ms = ser.metric_series, msMap = new Map(), expNM = [], bScSets = bunsOk ? buns.map(bm => new Set(bm.schemas)) : null;
+    const expSR = bunsOk ? Array(N - 1).fill(0) : [], expSI = bunsOk ? Array(N - 1).fill(0) : [];
+    const chkC = (o, p, ks) => ks.every(k => RG(o[k], p + "/" + k, 0, N - 1, fm));
+    const chkIA = (arr, p, n) => _ar(arr) && arr.length === n && arr.every((v, i) => v === null || _in(v, p + "/" + i, fm));
+    const chkMSH = (o, ks, p) => _o(o) && _k(o, ks) && _ts(o.schema) && _R_SER_LSCH.has(o.schema) && _ts(o.scope) && o.scope.length > 0 && _ts(o.metric) && o.metric.length > 0 && o.direction === "lower_is_better" && (o.kind === "integer" || o.kind === "frontier_integer") && _ar(o.present) && o.present.length === N && o.present.every(_tb) && chkIA(o.values, p + "/values", N) && chkIA(o.step_deltas, p + "/step_deltas", N - 1) && (o.net_delta === null || _in(o.net_delta, p + "/net_delta", fm)) && chkC(o, p, ["improving_steps", "regressing_steps", "null_transition_steps"]);
+    let msOk = _ar(ms), expCM = 0, expSub = 0, sumMsR = 0n, sumMsI = 0n, expNR = 0, expNI = 0;
+    if (!msOk) se("ms");
+    else if (bunsOk) {
+      let prevT = null;
+      for (let mIdx = 0; mIdx < ms.length; mIdx++) {
+        const m = ms[mIdx], mp = "/series/metric_series/" + mIdx;
+        let ok = chkMSH(m, _R_SER_MSKEYS, mp) && _ts(m.trajectory) && _R_SER_TRAJS.has(m.trajectory) && (m.step_delta_sum === null || _in(m.step_delta_sum, mp + "/step_delta_sum", fm)) && (m.telescoping_exact === null || _tb(m.telescoping_exact)) && RG(m.unchanged_steps, mp + "/unchanged_steps", 0, N - 1, fm) && _ar(m.feasibility_transitions);
+        if (ok) ok = m.feasibility_transitions.every((ft, fi) => { const fp = mp + "/feasibility_transitions/" + fi; return _o(ft) && _k(ft, _R_SER_FTKEYS) && RG(ft.step_index, fp + "/step_index", 0, N - 2, fm) && _ts(ft.from_label) && _ts(ft.to_label) && (ft.transition === "infeasible -> feasible" || ft.transition === "feasible -> infeasible") && (ft.before === null || _in(ft.before, fp + "/before", fm)) && (ft.after === null || _in(ft.after, fp + "/after", fm)); });
+        if (!ok) { se("ms" + mIdx); msOk = false; continue; }
+        const curT = [m.schema, m.scope, m.metric];
+        if (prevT !== null && !_lt3(prevT, curT)) ce("ms.s");
+        prevT = curT;
+        msMap.set(m.schema + "\x00" + m.scope + "\x00" + m.metric, m);
+        if (!m.present.some(Boolean)) ce("ms.empty");
+        for (let k = 0; k < N; k++) {
+          if (!m.present[k] && m.values[k] !== null) ce("ms.pv");
+          if (m.kind === "integer" && m.present[k] && m.values[k] === null) ce("ms.iv");
+          if (m.present[k] && !bScSets[k].has(m.schema)) ce("ms.sc");
+        }
+        const expD = [], expFt = [];
+        let imp = 0, reg = 0, unch = 0, nt = 0;
+        for (let i = 0; i < N - 1; i++) {
+          const p0 = m.present[i], p1 = m.present[i + 1], v0 = m.values[i], v1 = m.values[i + 1];
+          if (!p0 || !p1) { expD.push(null); if (p0 !== p1) nt++; else unch++; }
+          else if (v0 !== null && v1 !== null) {
+            const d = B(v1) - B(v0); expD.push(d);
+            if (d === 0n) unch++; else if (d < 0n) { imp++; expSI[i]++; } else { reg++; expSR[i]++; }
+          } else if (v0 === null && v1 === null) { expD.push(null); unch++; }
+          else {
+            expD.push(null); nt++;
+            if (m.kind === "frontier_integer") {
+              if (v0 === null) { imp++; expSI[i]++; expFt.push({ step_index: i, from_label: labels[i], to_label: labels[i + 1], before: null, after: B(v1), transition: "infeasible -> feasible" }); }
+              else { reg++; expSR[i]++; expFt.push({ step_index: i, from_label: labels[i], to_label: labels[i + 1], before: B(v0), after: null, transition: "feasible -> infeasible" }); }
+            }
+          }
+        }
+        if (expD.some((d, i) => !E(m.step_deltas[i], d))) ce("ms.d");
+        if (m.improving_steps !== imp || m.regressing_steps !== reg || m.unchanged_steps !== unch || m.null_transition_steps !== nt) ce("ms.cnt");
+        if (!_rEq(m.feasibility_transitions, expFt)) ce("ms.ft");
+        for (let k = 0, st = null; k <= N; k++) {
+          const okK = k < N && m.present[k] && m.values[k] !== null;
+          if (okK && st === null) st = k;
+          else if (!okK && st !== null) {
+            if (k - 1 > st) {
+              let sub = 0n, bad = false;
+              for (let j = st; j < k - 1; j++) { if (m.step_deltas[j] === null) { bad = true; break; } sub += B(m.step_deltas[j]); }
+              if (bad || sub !== B(m.values[k - 1]) - B(m.values[st])) ce("ms.sub");
+              expSub++;
+            }
+            st = null;
+          }
+        }
+        const allDef = m.present.every((p, k) => p && m.values[k] !== null);
+        const expNet = (m.present[0] && m.present[N - 1] && m.values[0] !== null && m.values[N - 1] !== null) ? (B(m.values[N - 1]) - B(m.values[0])) : null;
+        if (!E(m.net_delta, expNet)) ce("ms.net");
+        if (allDef) {
+          let tot = 0n; for (const d of expD) tot += d;
+          if (m.step_delta_sum === null || B(m.step_delta_sum) !== tot || B(m.step_delta_sum) !== expNet || m.telescoping_exact !== true) ce("ms.tel");
+          expCM++;
+        } else if (m.step_delta_sum !== null || m.telescoping_exact !== null) ce("ms.teln");
+        if (m.present[0] && m.present[N - 1]) {
+          const v0 = m.values[0], vN = m.values[N - 1];
+          if ((v0 !== null && vN !== null && B(vN) > B(v0)) || (m.kind === "frontier_integer" && v0 !== null && vN === null)) expNR++;
+          else if ((v0 !== null && vN !== null && B(vN) < B(v0)) || (m.kind === "frontier_integer" && v0 === null && vN !== null)) expNI++;
+        }
+        const allComp = m.kind === "frontier_integer" ? m.present.every(Boolean) : allDef;
+        const expTraj = (imp > 0 && reg > 0) ? "non_monotonic" : !allComp ? "partial_presence" : (imp === 0 && reg === 0) ? "constant" : imp === N - 1 ? "strictly_improving" : imp > 0 ? "monotonically_non_worsening" : reg === N - 1 ? "strictly_regressing" : "monotonically_non_improving";
+        if (m.trajectory !== expTraj) ce("ms.traj");
+        sumMsR += BigInt(reg); sumMsI += BigInt(imp);
+        if (expTraj === "non_monotonic") expNM.push(m);
+      }
+    }
+    const ta = ser.telescoping_audit;
+    const taOk = _o(ta) && _k(ta, _R_SER_TAKEYS) && _tb(ta.all_exact) && _cnk(ta, "/series/telescoping_audit", ["checked_metric_count", "checked_subspan_count", "mismatch_count"], lbl, "ta.", sErrs, fm);
+    if (!taOk) se("ta");
+    else if (msOk && bunsOk && (ta.all_exact !== true || B(ta.mismatch_count) !== 0n || B(ta.checked_metric_count) !== BigInt(expCM) || B(ta.checked_subspan_count) !== BigInt(expSub))) ce("ta");
+    const nm = ser.non_monotonic_metrics;
+    let nmOk = _ar(nm);
+    if (!nmOk) se("nm");
+    else if (bunsOk) {
+      for (let i = 0; i < nm.length; i++) if (!chkMSH(nm[i], _R_SER_NMKEYS, "/series/non_monotonic_metrics/" + i) || !_tb(nm[i].round_trip_zero_net)) { se("nm" + i); nmOk = false; }
+      if (nmOk && msOk) {
+        if (nm.length !== expNM.length) ce("nm.len");
+        else for (let i = 0; i < nm.length; i++) {
+          const e = nm[i], m = expNM[i], expRt = Boolean(m.present[0] && m.present[N - 1] && E(m.values[0], m.values[N - 1]));
+          if (["schema", "scope", "metric", "direction", "kind", "improving_steps", "regressing_steps", "null_transition_steps"].some(k => e[k] !== m[k]) || e.round_trip_zero_net !== expRt || !_rEq(e.present, m.present) || !_rEq(e.values, m.values) || !_rEq(e.step_deltas, m.step_deltas) || !E(e.net_delta, m.net_delta)) ce("nm" + i);
+        }
+      }
+    }
+    let lSR = 0, lSI = 0, lNR = 0, lNI = 0;
+    const sSlaR = bunsOk ? Array.from({ length: N - 1 }, () => new Set()) : [], sSlaI = bunsOk ? Array.from({ length: N - 1 }, () => new Set()) : [], slaSc = new Set();
+    if (stepsOk && netOk && bunsOk) {
+      const chkLed = (pr, i0, i1, stI) => {
+        let nrC = 0, niC = 0;
+        for (const [arr, isR] of [[pr.regressions, true], [pr.improvements, false]]) {
+          for (const le of arr) {
+            if (le.schema === SE && le.metric === "sla_satisfied") {
+              slaSc.add(le.scope);
+              if (stI >= 0) { if (isR) { lSR++; sSlaR[stI].add(le.scope); } else { lSI++; sSlaI[stI].add(le.scope); } }
+              else { if (isR) lNR++; else lNI++; }
+            } else if (msOk) {
+              if (isR) nrC++; else niC++;
+              const m = msMap.get(le.schema + "\x00" + le.scope + "\x00" + le.metric), dExp = stI >= 0 ? (m && m.step_deltas[stI]) : (m && m.net_delta);
+              if (!m || !m.present[i0] || !m.present[i1] || !E(m.values[i0], le.before) || !E(m.values[i1], le.after) || !E(dExp, le.delta)) ce(stI >= 0 ? ("ms.st" + stI) : "ms.netled");
+            }
+          }
+        }
+        if (msOk && (stI >= 0 ? (nrC !== expSR[stI] || niC !== expSI[stI]) : (nrC !== expNR || niC !== expNI))) ce(stI >= 0 ? ("ms.stcnt" + stI) : "ms.netcnt");
+      };
+      for (let i = 0; i < N - 1; i++) chkLed(steps[i], i, i + 1, i);
+      chkLed(net, 0, N - 1, -1);
+    }
+    const bcs = ser.boolean_cell_summary;
+    const bcsOk = _o(bcs) && _k(bcs, _R_SER_BCSKEYS) && _cnk(bcs, "/series/boolean_cell_summary", _R_SER_BCSCKS, lbl, "bcs.", sErrs, fm) && _ar(bcs.non_monotonic_boolean_metrics);
+    if (!bcsOk) se("bcs");
+    else if (bunsOk) {
+      const nmb = bcs.non_monotonic_boolean_metrics;
+      let prevSc = null, nmbOk = true;
+      for (let i = 0; i < nmb.length; i++) {
+        const e = nmb[i], ep = "/series/boolean_cell_summary/non_monotonic_boolean_metrics/" + i;
+        if (!_o(e) || !_k(e, _R_SER_NMBKEYS) || e.schema !== SE || e.direction !== "true_is_better" || e.kind !== "boolean_sla" || e.metric !== "sla_satisfied" || !_ts(e.scope) || !e.scope || !_tb(e.round_trip_zero_net) || !chkC(e, ep, ["improving_steps", "regressing_steps", "unchanged_steps", "null_transition_steps"]) || !_ar(e.present) || e.present.length !== N || !e.present.every(_tb) || !_ar(e.values) || e.values.length !== N || !e.values.every(v => v === null || _tb(v))) { se("nmb" + i); nmbOk = false; continue; }
+        if (prevSc !== null && !(prevSc < e.scope)) ce("nmb.s");
+        prevSc = e.scope;
+        for (let k = 0; k < N; k++) if (!e.present[k] && e.values[k] !== null) ce("nmb.pv");
+        let imp = 0, reg = 0, unch = 0, nt = 0;
+        for (let j = 0; j < N - 1; j++) {
+          const p0 = e.present[j], p1 = e.present[j + 1], v0 = e.values[j], v1 = e.values[j + 1];
+          if (!p0 || !p1) { if (p0 !== p1) nt++; else unch++; }
+          else if (v0 === true && v1 === false) { reg++; if (stepsOk && netOk && !sSlaR[j].has(e.scope)) ce("nmb.led"); }
+          else if (v0 === false && v1 === true) { imp++; if (stepsOk && netOk && !sSlaI[j].has(e.scope)) ce("nmb.led"); }
+          else if (v0 === v1) unch++; else nt++;
+        }
+        if (e.improving_steps !== imp || e.regressing_steps !== reg || e.unchanged_steps !== unch || e.null_transition_steps !== nt || imp <= 0 || reg <= 0 || e.round_trip_zero_net !== Boolean(e.present[0] && e.present[N - 1] && e.values[0] === e.values[N - 1])) ce("nmb" + i);
+      }
+      if (nmbOk && (B(bcs.non_monotonic_boolean_metric_count) !== BigInt(nmb.length) || B(bcs.tracked_cell_count) < BigInt(nmb.length))) ce("bcs.nmb");
+      if (stepsOk && netOk && (B(bcs.step_regression_count) !== BigInt(lSR) || B(bcs.step_improvement_count) !== BigInt(lSI) || B(bcs.net_regression_count) !== BigInt(lNR) || B(bcs.net_improvement_count) !== BigInt(lNI) || B(bcs.tracked_cell_count) < BigInt(slaSc.size))) ce("bcs.led");
+      if (bScSets.every(s => !s.has(SE)) && B(bcs.tracked_cell_count) !== 0n) ce("bcs.z");
+    }
+    const cd = ser.campaign_drift, chkIdx = (arr, bp) => _ar(arr) && arr.every((x, i) => RG(x, bp + "/" + i, 0, Math.max(0, N - 2), fm) && (i === 0 || arr[i - 1] < x));
+    const cdOk = _o(cd) && _k(cd, _R_SER_CDKEYS) && _tb(cd.all_bundles_identical) && (!bunsOk || ["generator_drift_steps", "lineage_change_steps", "schema_churn_steps"].every(k => chkIdx(cd[k], "/series/campaign_drift/" + k)));
+    if (!cdOk) se("cd");
+    if (stepsOk && netOk && bunsOk) {
+      const expLin = [], expCh = [], expGd = [];
+      let totSR = 0n, totSI = 0n, stWithR = 0n;
+      for (let i = 0; i < N - 1; i++) {
+        if (stepRes[i].hAnyChg) expLin.push(i);
+        if (stepRes[i].addC > 0 || stepRes[i].remC > 0) expCh.push(i);
+        if (steps[i].generator_drift.length > 0) expGd.push(i);
+        const sr = B(steps[i].summary.regression_count), si = B(steps[i].summary.improvement_count);
+        totSR += sr; totSI += si; if (sr > 0n) stWithR += 1n;
+      }
+      const expId = steps.every(st => st.identical === true) && net.identical === true;
+      if (cdOk && (cd.all_bundles_identical !== expId || !_ea(cd.lineage_change_steps, expLin) || !_ea(cd.schema_churn_steps, expCh) || !_ea(cd.generator_drift_steps, expGd))) ce("cd");
+      if (msOk && bcsOk && (sumMsR + B(bcs.step_regression_count) !== totSR || sumMsI + B(bcs.step_improvement_count) !== totSI)) ce("rec");
+      if (sumOk) {
+        const pairs = [["generator_drift_step_count", expGd.length], ["net_regression_count", net.summary.regression_count], ["net_improvement_count", net.summary.improvement_count], ["total_step_regressions", totSR], ["total_step_improvements", totSI], ["steps_with_regressions", stWithR]];
+        if (msOk) pairs.push(["tracked_metric_count", ms.length]);
+        if (nmOk) pairs.push(["non_monotonic_metric_count", nm.length]);
+        if (bcsOk) pairs.push(["boolean_step_regression_count", bcs.step_regression_count], ["boolean_step_improvement_count", bcs.step_improvement_count], ["boolean_net_regression_count", bcs.net_regression_count], ["boolean_net_improvement_count", bcs.net_improvement_count], ["non_monotonic_boolean_metric_count", bcs.non_monotonic_boolean_metric_count]);
+        if (sum.all_identical !== expId || (taOk && sum.telescoping_exact !== ta.all_exact) || pairs.some(([k, v]) => B(sum[k]) !== B(v))) ce("sum.t");
+      }
+    }
+  }
+  return { schemaErrs: sErrs, consErrs: cErrs, lineage: (slots && transitions) ? { kind: "series", slots, transitions } : null, generator: genOut, summary: { valid_report: a.valid === true, bundle_count: _ar(buns) ? buns.length : null, all_identical: sumOk ? sum.all_identical : null, series_matched_bundles: null, series_matched_transition: null } };
 }
 
 function _rBoundErrors(errors) {
@@ -1182,7 +1495,7 @@ function verifyReportBundle(items, options) {
   const optHFiles = _ar(opts.handoffFiles) ? opts.handoffFiles.filter(h => _o(h) && _sh(h.sha256) && isB(h.bytes)).map(h => ({ name: _ts(h.name) ? _rSafeDisplayName(h.name) : null, bytes: h.bytes, sha256: h.sha256 })) : [];
 
   let evalJson = false, sawUnsafeFile = false, sawJsonErr = false, sawUnsafeJson = false, schemaF = 0, hygF = 0, hygCnt = 0, consF = 0, linF = 0;
-  const errs = [], recs = [], parsedArts = [], singles = [], compares = [], exportsList = [], diffsList = [], analyticalRecs = [];
+  const errs = [], recs = [], parsedArts = [], singles = [], compares = [], exportsList = [], diffsList = [], seriesList = [], analyticalRecs = [];
   for (let idx = 0; idx < items.length; idx++) {
     const it = items[idx] || {}, disp = _rSafeDisplayName(it.name || ("artifact-" + idx + ".json")), lbl = "artifact[" + idx + "] (" + disp + ")";
     const rec = { index: idx, name: disp, bytes: null, sha256: null, schema: null, valid: false, summary: null, parsed: null };
@@ -1201,7 +1514,7 @@ function verifyReportBundle(items, options) {
     hygCnt += 1;
     if (!_o(pObj) || !_ts(pObj.schema) || !_R_SUPPORTED.has(pObj.schema)) { schemaF += 1; errs.push(lbl + ": unsupported schema"); continue; }
     const sc = pObj.schema; rec.schema = sc; rec.parsed = pObj;
-    const vRes = sc === REPORT_SCHEMA_STRICT_AUDIT ? _rValStrictAudit(pObj, lbl, fm) : sc === REPORT_SCHEMA_QUEUE_LIFECYCLE ? _rValQueueLifecycle(pObj, lbl, fm) : sc === REPORT_SCHEMA_REVIEW_DECISION ? _rValReviewDecision(pObj, lbl, fm) : sc === REPORT_SCHEMA_REVIEW_TRIAGE ? _rValReviewTriage(pObj, lbl, fm) : sc === REPORT_SCHEMA_LIFECYCLE_COMPARISON ? _rValLifecycleComparison(pObj, lbl, fm) : sc === REPORT_SCHEMA_STAFFING_ENVELOPE ? _rValStaffingEnvelope(pObj, lbl, fm) : sc === REPORT_SCHEMA_LOCAL_INSPECTOR_RECEIPT ? _rValLocalReceipt(pObj, lbl, fm) : sc === REPORT_SCHEMA_BUNDLE_EXPORT ? _rValBundleExport(pObj, lbl, fm) : _rValBundleDiff(pObj, lbl, fm);
+    const vRes = sc === REPORT_SCHEMA_STRICT_AUDIT ? _rValStrictAudit(pObj, lbl, fm) : sc === REPORT_SCHEMA_QUEUE_LIFECYCLE ? _rValQueueLifecycle(pObj, lbl, fm) : sc === REPORT_SCHEMA_REVIEW_DECISION ? _rValReviewDecision(pObj, lbl, fm) : sc === REPORT_SCHEMA_REVIEW_TRIAGE ? _rValReviewTriage(pObj, lbl, fm) : sc === REPORT_SCHEMA_LIFECYCLE_COMPARISON ? _rValLifecycleComparison(pObj, lbl, fm) : sc === REPORT_SCHEMA_STAFFING_ENVELOPE ? _rValStaffingEnvelope(pObj, lbl, fm) : sc === REPORT_SCHEMA_LOCAL_INSPECTOR_RECEIPT ? _rValLocalReceipt(pObj, lbl, fm) : sc === REPORT_SCHEMA_BUNDLE_EXPORT ? _rValBundleExport(pObj, lbl, fm) : sc === REPORT_SCHEMA_BUNDLE_DIFF ? _rValBundleDiff(pObj, lbl, fm) : _rValBundleSeries(pObj, lbl, fm);
     rec.summary = vRes.summary;
     if (vRes.schemaErrs.length) { schemaF += vRes.schemaErrs.length; errs.push(...vRes.schemaErrs); }
     if (vRes.consErrs.length) { consF += vRes.consErrs.length; errs.push(...vRes.consErrs); }
@@ -1210,7 +1523,8 @@ function verifyReportBundle(items, options) {
     else if (vRes.lineage.kind === "single") singles.push({ idx: idx, lbl: lbl, sha: vRes.lineage.sha256, bytes: vRes.lineage.bytes });
     else if (vRes.lineage.kind === "compare") compares.push({ idx: idx, lbl: lbl, bSha: vRes.lineage.baselineSha, bBytes: vRes.lineage.baselineBytes, cSha: vRes.lineage.candidateSha, cBytes: vRes.lineage.candidateBytes });
     else if (vRes.lineage.kind === "export") exportsList.push({ idx: idx, lbl: lbl, rec: rec, fm: fm, sha: vRes.lineage.sha256, bytes: vRes.lineage.bytes, bSha: vRes.lineage.baselineSha, bBytes: vRes.lineage.baselineBytes });
-    else diffsList.push({ idx: idx, lbl: lbl, rec: rec, fm: fm, hld: vRes.lineage.hld, inv: vRes.lineage.inv });
+    else if (vRes.lineage.kind === "diff") diffsList.push({ idx: idx, lbl: lbl, rec: rec, fm: fm, hld: vRes.lineage.hld, inv: vRes.lineage.inv });
+    else seriesList.push({ idx: idx, lbl: lbl, rec: rec, fm: fm, slots: vRes.lineage.slots, transitions: vRes.lineage.transitions });
     parsedArts.push({ idx: idx, rec: rec, baseOk: hygOk && !vRes.schemaErrs.length && !vRes.consErrs.length && vRes.lineage !== null });
   }
 
@@ -1292,14 +1606,25 @@ function verifyReportBundle(items, options) {
     links.push({ label: c.lbl, baseline_sha256: c.bSha, baseline_bytes: c.bBytes, candidate_sha256: c.cSha, candidate_bytes: c.cBytes, linked_to_primary: linked });
   }
 
+  const coHFiles = optHFiles.length ? optHFiles : (optHSha !== null ? [{ name: null, bytes: optHBytes, sha256: optHSha }] : []);
+  const expRepMap = ex => {
+    const ep = ex.rec.parsed, byS = new Map();
+    if (!(_o(ep.bundle) && _ar(ep.bundle.files))) return null;
+    for (let i = 0; i < ep.bundle.files.length; i++) {
+      const mf = ep.bundle.files[i];
+      if (!_o(mf)) return null;
+      if (mf.role !== "report") continue;
+      if (!isGoodMf(mf, ex.fm, i) || byS.has(mf.schema)) return null;
+      byS.set(mf.schema, mf);
+    }
+    return byS;
+  };
   let diffMatchedSide = null;
   if (diffsList.length > 1) {
     linF += 1; for (const df of diffsList) badLin.add(df.idx);
     errs.push("lineage: duplicate bundle-diff/1 reports (" + diffsList.length + ")");
   } else if (diffsList.length === 1) {
-    const diffHFiles = optHFiles.length ? optHFiles : (optHSha !== null ? [{ name: null, bytes: optHBytes, sha256: optHSha }] : []);
-    const df = diffsList[0];
-    const poss = { before: true, after: true }; let checked = false;
+    const df = diffsList[0], poss = { before: true, after: true }; let checked = false;
     for (const ar of analyticalRecs) {
       checked = true; const ie = df.inv[ar.schema], ip = "/diff/schema_inventory/" + _ep(ar.schema);
       const mB = Boolean(ie && ie.before_sha256 === ar.sha256 && _nn(ie.before_bytes, ip + "/before_bytes", df.fm) && _bi(ie.before_bytes) === _bi(ar.bytes) && ie.before_name === ar.name);
@@ -1308,16 +1633,8 @@ function verifyReportBundle(items, options) {
       if (!mB && !mA) { badLin.add(ar.index); errs.push(df.lbl + ": unmatched " + ar.name); }
     }
     for (const ex of exportsList) {
-      checked = true; const ep = ex.rec.parsed, byS = new Map();
-      let badMf = !(_o(ep.bundle) && _ar(ep.bundle.files));
-      if (!badMf) for (let i = 0; i < ep.bundle.files.length; i++) {
-        const mf = ep.bundle.files[i];
-        if (!_o(mf)) { badMf = true; continue; }
-        if (mf.role !== "report") continue;
-        if (!isGoodMf(mf, ex.fm, i) || byS.has(mf.schema)) { badMf = true; continue; }
-        byS.set(mf.schema, mf);
-      }
-      if (badMf) { poss.before = false; poss.after = false; badLin.add(ex.idx); errs.push(df.lbl + ": malformed co-dropped export manifest"); continue; }
+      checked = true; const byS = expRepMap(ex);
+      if (!byS) { poss.before = poss.after = false; badLin.add(ex.idx); errs.push(df.lbl + ": malformed export"); continue; }
       for (const sd of ["before", "after"]) {
         let ok = df.hld.primary[sd + "_sha256"] === ex.sha && df.hld.primary[sd + "_bytes"] === ex.bytes && (ex.bSha !== null ? (df.hld.baseline[sd + "_sha256"] === ex.bSha && df.hld.baseline[sd + "_bytes"] === ex.bBytes && df.hld.candidate[sd + "_sha256"] === ex.sha && df.hld.candidate[sd + "_bytes"] === ex.bytes) : (df.hld.baseline[sd + "_sha256"] === null && df.hld.candidate[sd + "_sha256"] === null));
         for (const sc of REPORT_ANALYTICAL_SCHEMAS) {
@@ -1327,7 +1644,7 @@ function verifyReportBundle(items, options) {
         if (!ok) poss[sd] = false;
       }
     }
-    for (const hf of diffHFiles) {
+    for (const hf of coHFiles) {
       checked = true; let mB = false, mA = false;
       for (const rk of _R_DIFF_HROLES) {
         const he = df.hld[rk];
@@ -1342,8 +1659,69 @@ function verifyReportBundle(items, options) {
       else { const side = (poss.before && poss.after) ? "both" : (poss.before ? "before" : "after"); if (df.rec.summary) df.rec.summary.diff_matched_side = side; diffMatchedSide = side; if (pSha === null) { const pk = side === "after" ? "after" : "before"; pSha = df.hld.primary[pk + "_sha256"]; pBytes = df.hld.primary[pk + "_bytes"]; } }
     } else if (pSha === null && df.hld.primary.before_sha256 !== null && df.hld.primary.before_sha256 === df.hld.primary.after_sha256) { pSha = df.hld.primary.before_sha256; pBytes = df.hld.primary.before_bytes; }
   }
+
+  let seriesMatchedBundles = null, seriesMatchedTransition = null;
+  if (seriesList.length > 1) {
+    linF += 1; for (const sr of seriesList) badLin.add(sr.idx);
+    errs.push("lineage: duplicate bundle-series/1 (" + seriesList.length + ")");
+  } else if (seriesList.length === 1) {
+    const sr = seriesList[0], N = sr.slots.length, poss = Array(N).fill(true); let slotChk = false;
+    for (const ar of analyticalRecs) {
+      slotChk = true; let anyM = false;
+      for (let k = 0; k < N; k++) {
+        const se = sr.slots[k].inv[ar.schema];
+        if (se && se.sha256 === ar.sha256 && se.bytes !== null && _eqNB(se.bytes, ar.bytes) && se.name === ar.name) anyM = true; else poss[k] = false;
+      }
+      if (!anyM) { badLin.add(ar.index); errs.push(sr.lbl + ": unmatched " + ar.name); }
+    }
+    for (const ex of exportsList) {
+      slotChk = true; const byS = expRepMap(ex);
+      if (!byS) { poss.fill(false); badLin.add(ex.idx); errs.push(sr.lbl + ": malformed export"); continue; }
+      for (let k = 0; k < N; k++) {
+        const sl = sr.slots[k];
+        let ok = sl.hld.primary.sha256 === ex.sha && _eqNB(sl.hld.primary.bytes, ex.bytes) && (ex.bSha !== null ? (sl.hld.baseline.sha256 === ex.bSha && _eqNB(sl.hld.baseline.bytes, ex.bBytes) && sl.hld.candidate.sha256 === ex.sha && _eqNB(sl.hld.candidate.bytes, ex.bytes)) : (sl.hld.baseline.sha256 === null && sl.hld.candidate.sha256 === null));
+        for (const sc of REPORT_ANALYTICAL_SCHEMAS) {
+          const se = sl.inv[sc], mf = byS.get(sc);
+          if (se.sha256 === null) { if (mf) ok = false; } else if (!mf || mf.sha256 !== se.sha256 || !_eqNB(mf.bytes, se.bytes) || mf.name !== se.name) ok = false;
+        }
+        if (!ok) poss[k] = false;
+      }
+    }
+    for (const hf of coHFiles) {
+      slotChk = true; let anyM = false;
+      for (let k = 0; k < N; k++) {
+        if (_R_DIFF_HROLES.some(rk => { const he = sr.slots[k].hld[rk]; return he.sha256 === hf.sha256 && (he.bytes === null || hf.bytes === null || _eqNB(he.bytes, hf.bytes)); })) anyM = true; else poss[k] = false;
+      }
+      if (!anyM) errs.push(sr.lbl + ": unmatched handoffs");
+    }
+    if (slotChk) {
+      const mLabels = sr.slots.filter((_, k) => poss[k]).map(s => s.label);
+      if (!mLabels.length) {
+        linF += 1; badLin.add(sr.idx);
+        for (const ar of analyticalRecs) badLin.add(ar.index);
+        for (const ex of exportsList) badLin.add(ex.idx);
+        errs.push(sr.lbl + ": slot intersection failed");
+      } else {
+        seriesMatchedBundles = mLabels;
+        if (sr.rec.summary) sr.rec.summary.series_matched_bundles = mLabels;
+        if (pSha === null) { const fk = poss.indexOf(true); pSha = sr.slots[fk].hld.primary.sha256; pBytes = sr.slots[fk].hld.primary.bytes; }
+      }
+    } else if (pSha === null && sr.slots[0].hld.primary.sha256 !== null && sr.slots.every(s => s.hld.primary.sha256 === sr.slots[0].hld.primary.sha256 && _eqNB(s.hld.primary.bytes, sr.slots[0].hld.primary.bytes))) {
+      pSha = sr.slots[0].hld.primary.sha256; pBytes = sr.slots[0].hld.primary.bytes;
+    }
+    if (diffsList.length === 1) {
+      const df = diffsList[0], dp = df.rec.parsed, ks = ["schema_inventory", "handoffs_lineage_diff", "generator_drift", "regressions", "improvements"];
+      const mTr = sr.transitions.find(({ pair: t }) => df.fm.size === 0 && sr.fm.size === 0 && _o(dp) && _o(dp.diff) && _ho(dp, "summary") && _ho(t, "summary") && _ho(dp.diff, "identical") && _ho(t, "identical") && dp.diff.identical === t.identical && _rEq(dp.summary, t.summary) && ks.every(k => _ho(dp.diff, k) && _ho(t, k) && _rEq(dp.diff[k], t[k])));
+      if (!mTr) { linF += 1; badLin.add(sr.idx); badLin.add(df.idx); errs.push(sr.lbl + ": diff transition mismatch"); }
+      else {
+        seriesMatchedTransition = mTr.tag;
+        if (sr.rec.summary) sr.rec.summary.series_matched_transition = mTr.tag;
+        if (df.rec.summary) df.rec.summary.series_matched_transition = mTr.tag;
+      }
+    }
+  }
   for (const pa of parsedArts) pa.rec.valid = pa.baseOk && !badLin.has(pa.idx);
-  const allOk = parsedArts.length === items.length && !sawUnsafeFile && !sawJsonErr, hasLin = singles.length > 0 || compares.length > 0 || exportsList.length > 0 || diffsList.length > 0;
+  const allOk = parsedArts.length === items.length && !sawUnsafeFile && !sawJsonErr, hasLin = singles.length > 0 || compares.length > 0 || exportsList.length > 0 || diffsList.length > 0 || seriesList.length > 0;
   checks.strict_json = sawJsonErr ? "fail" : (evalJson ? "pass" : "not_evaluated");
   checks.schema_and_fail_closed = schemaF > 0 ? "fail" : (allOk ? "pass" : "not_evaluated");
   checks.hygiene_and_privacy = hygF > 0 ? "fail" : (hygCnt === items.length && !sawJsonErr ? "pass" : "not_evaluated");
@@ -1353,6 +1731,7 @@ function verifyReportBundle(items, options) {
   const valid = !unsafeIo && !bounded.errors.length && Object.values(checks).every(v => v === "pass");
   const linOut = { primary_handoffs_sha256: pSha, primary_handoffs_bytes: pBytes, baseline_sha256: optBSha, candidate_sha256: optCSha, expect_handoffs_sha256: optExpSha, single_source_artifact_count: singles.length, compare_artifact_count: compares.length, comparison_links: links };
   if (recs.some(r => r.schema === REPORT_SCHEMA_BUNDLE_DIFF)) linOut.diff_matched_side = diffMatchedSide;
+  if (recs.some(r => r.schema === REPORT_SCHEMA_BUNDLE_SERIES)) { linOut.series_matched_bundles = seriesMatchedBundles; linOut.series_matched_transition = seriesMatchedTransition; }
   return { valid: valid, unsafe_io: unsafeIo, usage_error: false, checks: checks, artifacts: recs, lineage: linOut, errors: bounded.errors, errors_truncated: bounded.truncated };
 }
 
@@ -1386,6 +1765,9 @@ REPORT_INSPECTOR_CSS: str = r"""    .bundle-panel { margin-top: 14px; padding-to
     .kv-item { padding: 8px 10px; border-radius: 6px; border: 1px solid var(--border); background: var(--surface-alt); font-size: 0.82rem; overflow-wrap: anywhere; }
     .kv-item .kv-k { font-family: var(--mono); font-size: 0.72rem; color: var(--muted); display: block; }
     .kv-item .kv-v { font-family: var(--mono); font-size: 0.82rem; font-weight: 600; }
+    .series-controls { display: flex; flex-wrap: wrap; gap: 10px; align-items: end; margin-bottom: 10px; }
+    .series-controls .control { flex: 1 1 210px; min-width: 0; }
+    .series-controls select { width: 100%; max-width: 100%; }
 """
 
 
@@ -1908,6 +2290,147 @@ REPORT_INSPECTOR_UI_JS: str = r"""// Section 10: Offline Local Handoff & Multi-K
           appendTable(reportDetail, "Per-schema metric delta summary", ["Schema", "Status", "Key Metric Deltas"], mRows);
         }
       }
+    } else if (artRec.schema === REPORT_SCHEMA_BUNDLE_SERIES) {
+      const T = safeText, sh = x => T(x).replace("synthetic-aerial-", ""), h4 = t => reportDetail.appendChild(el("h4", { class: "sub-heading" }, t)), bdg = (t, c) => ({ badge: t, cls: c || "" });
+      const pos = v => typeof v === "bigint" ? v > 0n : Number(v) > 0, neg = v => typeof v === "bigint" ? v < 0n : (typeof v === "number" && v < 0);
+      const s = _rObj(p.summary) ? p.summary : {}, ser = _rObj(p.series) ? p.series : null, buns = Array.isArray(p.bundles) ? p.bundles.filter(_rObj) : [];
+      const stB = (p.valid !== true || p.unsafe_io !== false || !ser) ? ["SERIES FAILED", "danger"] : (s.all_identical === true ? ["ALL IDENTICAL", "ok"] : ((pos(s.total_step_regressions) || pos(s.net_regression_count)) ? ["REGRESSION DETECTED", "danger"] : ["PROGRESSION", "ok"]));
+      head.appendChild(el("span", { class: "badge " + stB[1] }, stB[0]));
+      const mSlots = artRec.summary && Array.isArray(artRec.summary.series_matched_bundles) ? artRec.summary.series_matched_bundles : null;
+      const mSet = new Set(mSlots || []), mTrans = artRec.summary && typeof artRec.summary.series_matched_transition === "string" ? artRec.summary.series_matched_transition : null;
+      const kpis = [
+        ["Bundles / Steps", T(s.bundle_count) + " / " + T(s.step_count)],
+        ["Telescoping", s.telescoping_exact === true ? "EXACT" : (s.telescoping_exact === false ? "MISMATCH" : "\u2014")],
+        ["Step Reg / Imp", T(s.total_step_regressions) + " / " + T(s.total_step_improvements)],
+        ["Net Reg / Imp", T(s.net_regression_count) + " / " + T(s.net_improvement_count)],
+        ["Non-Monotonic", T(s.non_monotonic_metric_count)],
+        ["Boolean SLA Reg", T(s.boolean_step_regression_count) + " step / " + T(s.boolean_net_regression_count) + " net"],
+        ["Gen Drift Steps", T(s.generator_drift_step_count)]
+      ];
+      if (mSlots && mSlots.length) kpis.push(["Co-Drop Slots", mSlots.join(", ")]);
+      if (mTrans) kpis.push(["Co-Drop Transition", mTrans]);
+      appendKpis(reportDetail, kpis);
+      if (_rObj(p.checks)) {
+        h4("Pre-Verification Checks (5 Checks)");
+        const crow = el("div", { class: "badge-row", style: "margin-bottom:10px;" });
+        for (const ck of _R_SCHK_KEYS) {
+          const st = T(p.checks[ck]);
+          crow.appendChild(el("span", { class: "badge " + (st === "pass" ? "ok" : (st === "fail" ? "danger" : "")) }, ck + ": " + st.toUpperCase()));
+        }
+        reportDetail.appendChild(crow);
+      }
+      h4("Ordered Campaign Bundles (" + buns.length + ")");
+      appendTable(reportDetail, "Ordered campaign bundles", ["Index", "Label", "Artifacts", "Handoffs", "Verified", "Co-Drop Match"], buns.map(bm => [T(bm.index), T(bm.label), T(bm.artifact_count), T(bm.handoff_file_count), bdg(bm.verified === true ? "VERIFIED" : "FAILED", bm.verified === true ? "ok" : "danger"), mSlots ? bdg(mSet.has(bm.label) ? "CO-DROPPED" : "\u2014", mSet.has(bm.label) ? "ok" : "") : bdg("not co-dropped")]));
+      if (p.valid !== true && Array.isArray(p.errors) && p.errors.length) {
+        h4("Series Report Diagnostic Errors (" + p.errors.length + ")");
+        appendTable(reportDetail, "Series diagnostic errors", ["#", "Error"], p.errors.map((e, i) => [String(i + 1), T(e)]));
+      }
+      if (ser) {
+        const cd = _rObj(ser.campaign_drift) ? ser.campaign_drift : {}, ta = _rObj(ser.telescoping_audit) ? ser.telescoping_audit : {}, opt = _rObj(p.options) ? p.options : {};
+        h4("Campaign Drift & Telescoping Audit");
+        appendKvGrid(reportDetail, [
+          ["all_bundles_identical", T(cd.all_bundles_identical)],
+          ["telescoping_audit", "all_exact=" + T(ta.all_exact) + " | metrics=" + T(ta.checked_metric_count) + " | subspans=" + T(ta.checked_subspan_count) + " | mismatches=" + T(ta.mismatch_count)],
+          ["lineage_change_steps", safeJoin(cd.lineage_change_steps)],
+          ["schema_churn_steps", safeJoin(cd.schema_churn_steps)],
+          ["generator_drift_steps", safeJoin(cd.generator_drift_steps)],
+          ["options", "replay=" + T(opt.replay) + ", check_gen=" + T(opt.check_generator_sha256) + ", handoffs=" + T(opt.handoffs_source_count)]
+        ]);
+        const msAll = Array.isArray(ser.metric_series) ? ser.metric_series.filter(_rObj) : [], bLbls = buns.map((bm, i) => typeof bm.label === "string" ? bm.label : ("b" + i));
+        if (msAll.length && bLbls.length >= 2) {
+          const prio = Object.assign(Object.create(null), { non_monotonic: 0, strictly_regressing: 1, monotonically_non_improving: 2, strictly_improving: 3, monotonically_non_worsening: 4, partial_presence: 5, constant: 6 });
+          const msS = msAll.slice().sort((a, b) => {
+            const d = (_hasOwn(prio, a.trajectory) ? prio[a.trajectory] : 9) - (_hasOwn(prio, b.trajectory) ? prio[b.trajectory] : 9);
+            if (d) return d;
+            const ka = T(a.schema) + "|" + T(a.scope) + "|" + T(a.metric), kb = T(b.schema) + "|" + T(b.scope) + "|" + T(b.metric);
+            return ka < kb ? -1 : (ka > kb ? 1 : 0);
+          });
+          h4("Multi-Step Metric Trajectory Plot (" + msAll.length + " tracked metrics)");
+          const ctrls = el("div", { class: "series-controls" }), fW = el("div", { class: "control" }), fSel = el("select", { id: "seriesTrajFilter" }), mW = el("div", { class: "control", style: "flex:2 1 320px;" }), mSel = el("select", { id: "seriesMetricSelect" });
+          fW.appendChild(el("label", { for: "seriesTrajFilter" }, "Filter Trajectory"));
+          for (const [v, l] of [["all", "All (" + msS.length + ")"], ["non_monotonic", "Non-Monotonic"], ["regressing", "Regressing"], ["improving", "Improving"], ["partial_presence", "Partial Presence"], ["constant", "Constant"]]) fSel.appendChild(el("option", { value: v }, l));
+          fW.appendChild(fSel); mW.appendChild(el("label", { for: "seriesMetricSelect" }, "Metric Trajectory")); mW.appendChild(mSel);
+          ctrls.appendChild(fW); ctrls.appendChild(mW); reportDetail.appendChild(ctrls);
+          const svgHost = el("div", { id: "seriesSvgFrame", class: "svg-frame", tabindex: "0" }), mirHost = el("div");
+          reportDetail.appendChild(svgHost); reportDetail.appendChild(mirHost);
+          const flt = mode => mode === "all" ? msS : mode === "regressing" ? msS.filter(m => m.trajectory === "strictly_regressing" || m.trajectory === "monotonically_non_improving") : mode === "improving" ? msS.filter(m => m.trajectory === "strictly_improving" || m.trajectory === "monotonically_non_worsening") : msS.filter(m => m.trajectory === mode);
+          const drawSvg = m => {
+            svgHost.textContent = "";
+            if (!m) { svgHost.appendChild(el("p", { class: "mono" }, "No metrics match the selected trajectory filter.")); return; }
+            const W = 940, H = 214, pL = 68, pR = 28, pT = 34, pB = 46, cW = W - pL - pR, cH = H - pT - pB, nP = bLbls.length;
+            const vals = Array.isArray(m.values) ? m.values : [], pres = Array.isArray(m.present) ? m.present : [], sds = Array.isArray(m.step_deltas) ? m.step_deltas : [];
+            const pts = []; for (let k = 0; k < nP; k++) if (pres[k] === true && vals[k] !== null && vals[k] !== undefined) pts.push(Number(vals[k]));
+            let y0 = pts.length ? Math.min(...pts) : 0, y1 = pts.length ? Math.max(...pts) : 1;
+            if (!Number.isFinite(y0) || !Number.isFinite(y1)) { y0 = 0; y1 = 1; }
+            if (y0 === y1) { y0 = Math.max(0, y0 - 1); y1 += 1; }
+            const sx = k => pL + (nP > 1 ? (k / (nP - 1)) * cW : cW / 2), sy = v => pT + cH - ((v - y0) / (y1 - y0)) * cH;
+            const ttl = sh(m.schema) + " | " + T(m.scope) + " | " + T(m.metric);
+            const svg = svgEl("svg", { viewBox: "0 0 " + W + " " + H, role: "img", "aria-label": "Metric trajectory: " + ttl + " (" + T(m.trajectory) + ")" });
+            const sa = (t, a, x) => svg.appendChild(svgEl(t, a, x));
+            for (let t = 0; t <= 4; t++) {
+              const yv = y0 + (y1 - y0) * (t / 4), y = sy(yv);
+              sa("line", { x1: pL, y1: y, x2: W - pR, y2: y, stroke: "var(--border)", "stroke-dasharray": "3 3" });
+              sa("text", { x: pL - 8, y: y + 4, "text-anchor": "end", fill: "var(--muted)", "font-size": "10.5", "font-family": "var(--mono)" }, String(Math.round(yv * 10) / 10));
+            }
+            for (let k = 0; k < nP; k++) {
+              const x = sx(k), lb = bLbls[k].length > 14 ? (bLbls[k].slice(0, 13) + "\u2026") : bLbls[k];
+              sa("line", { x1: x, y1: pT, x2: x, y2: pT + cH, stroke: "var(--border)", opacity: "0.45" });
+              sa("text", { x, y: H - 22, "text-anchor": k === 0 ? "start" : (k === nP - 1 ? "end" : "middle"), fill: "var(--muted)", "font-size": "10.5", "font-family": "var(--mono)" }, lb);
+            }
+            for (let k = 0, prev = null; k < nP; k++) if (pres[k] === true && vals[k] !== null && vals[k] !== undefined) {
+              const cur = [sx(k), sy(Number(vals[k])), k];
+              if (prev) { const adj = prev[2] === k - 1; sa("line", { x1: prev[0], y1: prev[1], x2: cur[0], y2: cur[1], stroke: adj ? "var(--accent)" : "var(--muted)", "stroke-width": adj ? "2.4" : "1.5", "stroke-dasharray": adj ? "" : "4 4" }); }
+              prev = cur;
+            }
+            for (let k = 0; k < nP; k++) {
+              const x = sx(k), isP = pres[k] === true, v = vals[k];
+              if (isP && v !== null && v !== undefined) {
+                const y = sy(Number(v)), sd = k > 0 ? sds[k - 1] : null, col = pos(sd) ? "var(--danger)" : (neg(sd) ? "var(--ok)" : "var(--accent)");
+                const c = sa("circle", { cx: x, cy: y, r: "5", fill: col, stroke: "var(--surface)", "stroke-width": "1.5" });
+                c.appendChild(svgEl("title", null, bLbls[k] + ": " + T(v)));
+                if (nP <= 10) sa("text", { x, y: y - 9, "text-anchor": "middle", fill: "var(--text)", "font-size": "10", "font-family": "var(--mono)" }, T(v));
+              } else {
+                const isInf = isP && v === null, c = sa("circle", { cx: x, cy: pT + 6, r: "5", fill: "var(--surface)", stroke: isInf ? "var(--warn)" : "var(--muted)", "stroke-width": "2", "stroke-dasharray": isInf ? "" : "2 2" });
+                c.appendChild(svgEl("title", null, bLbls[k] + ": " + (isInf ? "infeasible (null)" : "absent")));
+              }
+            }
+            sa("text", { x: pL, y: 15, fill: "var(--text)", "font-size": "11", "font-weight": "700" }, ttl.length > 74 ? (ttl.slice(0, 73) + "\u2026") : ttl);
+            sa("text", { x: W - pR, y: 15, "text-anchor": "end", fill: "var(--muted)", "font-size": "10.5", "font-family": "var(--mono)" }, T(m.trajectory) + " | net=" + (m.net_delta === null ? "\u2014" : fmtSign(m.net_delta)) + " | tel=" + T(m.telescoping_exact));
+            sa("text", { x: pL, y: H - 6, fill: "var(--muted)", "font-size": "9.8", "font-family": "var(--mono)" }, "Solid: defined (red=reg, green=imp, blue=same) | Hollow solid: infeasible | Hollow dashed: absent");
+            svgHost.appendChild(svg);
+          };
+          const upd = () => {
+            const list = flt(fSel.value), shown = list.slice(0, 128);
+            mSel.textContent = "";
+            shown.forEach((m, i) => mSel.appendChild(el("option", { value: String(i) }, "[" + T(m.trajectory) + "] " + sh(m.schema) + " / " + T(m.scope) + " / " + T(m.metric))));
+            drawSvg(shown[0] || null);
+            mirHost.textContent = "";
+            mirHost.appendChild(el("h5", { class: "sub-heading", style: "margin-top:8px;" }, "Metric Series Table (" + (list.length > shown.length ? ("first " + shown.length + " of " + list.length) : (list.length + " rows")) + ")"));
+            appendTable(mirHost, "Metric series accessible mirror table", ["Schema", "Scope", "Metric", "Trajectory", "Values", "Net Delta", "Telescoping"], shown.map(m => {
+              const vs = Array.isArray(m.values) ? m.values.map((v, k) => (Array.isArray(m.present) && m.present[k] === false) ? "absent" : (v === null ? "null" : T(v))).join(" \u2192 ") : "\u2014";
+              const tc = m.trajectory === "non_monotonic" ? "warn" : ((m.trajectory === "strictly_regressing" || m.trajectory === "monotonically_non_improving") ? "danger" : ((m.trajectory === "strictly_improving" || m.trajectory === "monotonically_non_worsening") ? "ok" : ""));
+              return [sh(m.schema), T(m.scope), T(m.metric), bdg(T(m.trajectory), tc), vs, m.net_delta === null ? "\u2014" : { text: fmtSign(m.net_delta), cls: deltaClass(m.net_delta) }, T(m.telescoping_exact)];
+            }));
+          };
+          fSel.addEventListener("change", upd);
+          mSel.addEventListener("change", () => drawSvg(flt(fSel.value).slice(0, 128)[Number(mSel.value) || 0] || null));
+          upd();
+        }
+        const trRow = (tag, o) => { const sm = _rObj(o.summary) ? o.summary : {}; return [tag, bdg(o.identical === true ? "IDENTICAL" : "CHANGED", o.identical === true ? "ok" : "warn"), T(sm.identical_schema_count) + "/" + T(sm.changed_schema_count) + "/" + T(sm.added_schema_count) + "/" + T(sm.removed_schema_count), T(sm.regression_count) + " / " + T(sm.improvement_count), T(sm.generator_drift_count), bdg(mTrans === tag ? "DIFF MATCH" : "\u2014", mTrans === tag ? "ok" : "")]; };
+        const trRows = (Array.isArray(ser.steps) ? ser.steps.filter(_rObj) : []).map(st => trRow("step:" + T(st.step_index) + " (" + T(st.from_label) + "->" + T(st.to_label) + ")", st));
+        if (_rObj(ser.net)) trRows.push(trRow("net (" + T(ser.net.from_label) + "->" + T(ser.net.to_label) + ")", ser.net));
+        h4("Steps & Net Transitions (" + trRows.length + ")");
+        appendTable(reportDetail, "Series steps and net transitions", ["Transition", "Status", "Schemas (Id/Chg/Add/Rem)", "Reg / Imp", "Gen Drift", "Co-Drop Diff"], trRows);
+        const nm = Array.isArray(ser.non_monotonic_metrics) ? ser.non_monotonic_metrics.filter(_rObj) : [];
+        h4("Non-Monotonic / Graham Oscillations (" + nm.length + ")");
+        appendTable(reportDetail, "Non-monotonic oscillating metrics", ["Schema", "Scope", "Metric", "Kind", "Values", "Step Deltas", "Net Delta", "Round-Trip Zero-Net"], nm.slice(0, 128).map(e => [sh(e.schema), T(e.scope), T(e.metric), T(e.kind), Array.isArray(e.values) ? e.values.map(T).join(" \u2192 ") : "\u2014", Array.isArray(e.step_deltas) ? e.step_deltas.map(d => d === null ? "null" : fmtSign(d)).join(", ") : "\u2014", e.net_delta === null ? "\u2014" : fmtSign(e.net_delta), bdg(e.round_trip_zero_net === true ? "ZERO-NET CHURN" : "non-zero", e.round_trip_zero_net === true ? "warn" : "")]));
+        if (_rObj(ser.boolean_cell_summary)) {
+          const bcs = ser.boolean_cell_summary, nmb = Array.isArray(bcs.non_monotonic_boolean_metrics) ? bcs.non_monotonic_boolean_metrics.filter(_rObj) : [];
+          h4("Boolean SLA Cell Summary");
+          appendKvGrid(reportDetail, [["tracked_cell_count", T(bcs.tracked_cell_count)], ["step_reg / imp", T(bcs.step_regression_count) + " / " + T(bcs.step_improvement_count)], ["net_reg / imp", T(bcs.net_regression_count) + " / " + T(bcs.net_improvement_count)], ["non_monotonic_boolean", T(bcs.non_monotonic_boolean_metric_count)]]);
+          appendTable(reportDetail, "Non-monotonic boolean SLA cells", ["Scope", "Values", "Reg / Imp / Unch", "Round-Trip Zero-Net"], nmb.slice(0, 128).map(e => [T(e.scope), Array.isArray(e.values) ? e.values.map(T).join(" \u2192 ") : "\u2014", T(e.regressing_steps) + " / " + T(e.improving_steps) + " / " + T(e.unchanged_steps), bdg(e.round_trip_zero_net === true ? "ZERO-NET FLIP" : "non-zero", e.round_trip_zero_net === true ? "warn" : "")]));
+        }
+      }
     }
   }
   function renderReportDetailSafe(artRec) {
@@ -1937,10 +2460,14 @@ REPORT_INSPECTOR_UI_JS: str = r"""// Section 10: Offline Local Handoff & Multi-K
     if (loadedHandoffs && loadedHandoffs.length) parts.push((linOk ? "matched against loaded handoffs/1 (" : "checked against loaded handoffs/1 (") + loadedHandoffs.map(function (h) { return h.name; }).join(", ") + ")");
     if (lin.compare_artifact_count > 0) parts.push(lin.compare_artifact_count + (linOk && (lin.comparison_links || []).every(function (c) { return c.linked_to_primary === true; }) ? " comparison artifact(s) linked" : " comparison artifact(s) checked"));
     if (typeof lin.diff_matched_side === "string") parts.push("matched bundle-diff/1 side: " + lin.diff_matched_side);
+    if (Array.isArray(lin.series_matched_bundles) && lin.series_matched_bundles.length) parts.push("matched bundle-series/1 slot(s): " + lin.series_matched_bundles.join(", "));
+    if (typeof lin.series_matched_transition === "string") parts.push("matched bundle-series/1 transition: " + lin.series_matched_transition);
     const hasExpArt = bundleRes.artifacts.some(function (a) { return a.schema === REPORT_SCHEMA_BUNDLE_EXPORT; });
     const hasDiffArt = bundleRes.artifacts.some(function (a) { return a.schema === REPORT_SCHEMA_BUNDLE_DIFF; });
+    const hasSeriesArt = bundleRes.artifacts.some(function (a) { return a.schema === REPORT_SCHEMA_BUNDLE_SERIES; });
     if (hasExpArt && linOk) parts.push("export manifest verified");
     if (hasDiffArt && !parts.length && linOk) parts.push("bundle-diff/1 internal before/after lineage verified");
+    if (hasSeriesArt && !parts.length && linOk) parts.push("bundle-series/1 internal N-bundle lineage & telescoping verified");
     lineageBanner.appendChild(document.createTextNode(parts.length ? parts.join(" | ") : "no valid source lineage extracted"));
 
     bundleTray.textContent = "";
@@ -1983,7 +2510,11 @@ REPORT_INSPECTOR_UI_JS: str = r"""// Section 10: Offline Local Handoff & Multi-K
     replayHint.textContent = "";
     replayHint.appendChild(document.createTextNode("Read-only offline structural, fail-closed, hygiene, conservation, and SHA-256 lineage check only (matching artifact_bundle_verify.py non-replay checks; no analytical solver ported to JavaScript). For cryptographic deterministic --replay verification or bundle diffing against unmodified Python engines, run locally:"));
     const roles = handoffRoles || {};
-    if (hasDiffArt) {
+    if (hasSeriesArt) {
+      const serArt = bundleRes.artifacts.find(function (a) { return a.schema === REPORT_SCHEMA_BUNDLE_SERIES && _rObj(a.parsed) && Array.isArray(a.parsed.bundles); });
+      const bArgs = serArt ? serArt.parsed.bundles.filter(function (b) { return _rObj(b) && typeof b.label === "string" && _R_SER_LBL.test(b.label) && b.label !== "." && b.label !== ".."; }).slice(0, 16).map(function (b, i) { return "--bundle " + b.label + "=<dir-" + i + ">"; }).join(" ") : "--bundle s0=<dir-0> --bundle s1=<dir-1>";
+      replayHint.appendChild(el("code", null, "python3 -B artifact_bundle_series.py analyze " + (bArgs || "--bundle s0=<dir-0> --bundle s1=<dir-1>") + " --replay --check-generator-sha256"));
+    } else if (hasDiffArt) {
       replayHint.appendChild(el("code", null, "python3 -B artifact_bundle_diff.py diff --before-dir <before-dir> --after-dir <after-dir> --replay --check-generator-sha256"));
     } else {
       const expArt = bundleRes.artifacts.find(function (a) { return a.valid === true && a.schema === REPORT_SCHEMA_BUNDLE_EXPORT && _rObj(a.parsed) && _rObj(a.parsed.bundle) && Array.isArray(a.parsed.bundle.files); });
@@ -2018,7 +2549,7 @@ REPORT_INSPECTOR_UI_JS: str = r"""// Section 10: Offline Local Handoff & Multi-K
   }
 
   function extractSingleSha(p) {
-    if (!_rObj(p) || typeof p.schema !== "string" || !_R_SUPPORTED.has(p.schema) || p.schema === REPORT_SCHEMA_LIFECYCLE_COMPARISON || p.schema === REPORT_SCHEMA_BUNDLE_DIFF) return null;
+    if (!_rObj(p) || typeof p.schema !== "string" || !_R_SUPPORTED.has(p.schema) || p.schema === REPORT_SCHEMA_LIFECYCLE_COMPARISON || p.schema === REPORT_SCHEMA_BUNDLE_DIFF || p.schema === REPORT_SCHEMA_BUNDLE_SERIES) return null;
     if (p.schema === REPORT_SCHEMA_BUNDLE_EXPORT) return (_rObj(p.inputs) && _rObj(p.inputs.handoffs) && _rIsSha(p.inputs.handoffs.sha256)) ? p.inputs.handoffs.sha256 : null;
     if (_rObj(p.input) && _rIsSha(p.input.sha256)) return p.input.sha256;
     if (_rIsSha(p.queue_sha256)) return p.queue_sha256;
@@ -2052,11 +2583,11 @@ REPORT_INSPECTOR_UI_JS: str = r"""// Section 10: Offline Local Handoff & Multi-K
       try {
         validateDocument(val, parsed.floatMarkers);
         const prior = (!isTpl && activeBundleState && Array.isArray(activeBundleState.reportItems) && activeBundleState.reportItems.length) ? activeBundleState.reportItems : null;
-        const priorOnlyDiff = Boolean(prior && activeBundleState && activeBundleState.res && activeBundleState.res.artifacts.length && activeBundleState.res.artifacts.every(function (a) { return a.schema === REPORT_SCHEMA_BUNDLE_DIFF; }));
+        const priorOnlyDiffOrSer = Boolean(prior && activeBundleState && activeBundleState.res && activeBundleState.res.artifacts.length && activeBundleState.res.artifacts.every(function (a) { return a.schema === REPORT_SCHEMA_BUNDLE_DIFF || a.schema === REPORT_SCHEMA_BUNDLE_SERIES; }));
         activateHandoffDoc(val, parsed.floatMarkers, bytes, sourceName, digest, isTpl);
         if (prior) {
           const hEnt = { name: _rSafeDisplayName(sourceName), sha256: digest, byteLen: byteLen };
-          const linked = verifyReportBundle(prior, priorOnlyDiff
+          const linked = verifyReportBundle(prior, priorOnlyDiffOrSer
             ? { handoffFiles: [{ name: hEnt.name, bytes: byteLen, sha256: digest }] }
             : { handoffsSha256: digest, handoffsBytes: byteLen });
           setDiagnostic(linked.valid ? "VALID" : "REJECTED", linked.valid ? "ok" : "danger", byteLen, AUDIT_MAX_LOG_BYTES, digest, "schema: " + AUDIT_SCHEMA_ID + " + " + prior.length + " report(s)", linked.valid ? null : linked.errors.join("\n"));
@@ -2078,9 +2609,9 @@ REPORT_INSPECTOR_UI_JS: str = r"""// Section 10: Offline Local Handoff & Multi-K
         const probe = verifyReportBundle(singleItems, {});
         const hEnt = { name: _rSafeDisplayName(activeState.sourceName), sha256: activeState.sha256, byteLen: activeState.byteLen };
         let matchesClone = false;
-        if (schema === REPORT_SCHEMA_BUNDLE_DIFF) {
+        if (schema === REPORT_SCHEMA_BUNDLE_DIFF || schema === REPORT_SCHEMA_BUNDLE_SERIES) {
           const dProbe = verifyReportBundle(singleItems, { handoffFiles: [{ name: hEnt.name, bytes: activeState.byteLen, sha256: activeState.sha256 }] });
-          matchesClone = dProbe.valid && Boolean(dProbe.lineage && dProbe.lineage.diff_matched_side);
+          matchesClone = dProbe.valid && Boolean(dProbe.lineage && (schema === REPORT_SCHEMA_BUNDLE_DIFF ? dProbe.lineage.diff_matched_side : (Array.isArray(dProbe.lineage.series_matched_bundles) && dProbe.lineage.series_matched_bundles.length)));
           if (matchesClone) { linkedH = [hEnt]; roles.primary = hEnt; res = dProbe; }
         } else {
           const pSha = probe.lineage ? probe.lineage.primary_handoffs_sha256 : null;
@@ -2098,7 +2629,7 @@ REPORT_INSPECTOR_UI_JS: str = r"""// Section 10: Offline Local Handoff & Multi-K
       } else if (activeState) {
         const hEnt = { name: _rSafeDisplayName(activeState.sourceName), sha256: activeState.sha256, byteLen: activeState.byteLen };
         linkedH = [hEnt]; roles.primary = hEnt;
-        res = verifyReportBundle(singleItems, schema === REPORT_SCHEMA_BUNDLE_DIFF
+        res = verifyReportBundle(singleItems, (schema === REPORT_SCHEMA_BUNDLE_DIFF || schema === REPORT_SCHEMA_BUNDLE_SERIES)
           ? { handoffFiles: [{ name: hEnt.name, bytes: activeState.byteLen, sha256: activeState.sha256 }] }
           : { handoffsSha256: activeState.sha256, handoffsBytes: activeState.byteLen });
       } else {
@@ -2111,7 +2642,7 @@ REPORT_INSPECTOR_UI_JS: str = r"""// Section 10: Offline Local Handoff & Multi-K
     }
     resetInspectorResults();
     const probe = verifyReportBundle([{ name: sourceName, bytes: bytes }], {});
-    const lines = ["expected '" + AUDIT_SCHEMA_ID + "' or one of the 9 supported report/export/diff schemas"].concat(probe.errors);
+    const lines = ["expected '" + AUDIT_SCHEMA_ID + "' or one of the 10 supported report/export/diff/series schemas"].concat(probe.errors);
     setDiagnostic("REJECTED", "danger", byteLen, REPORT_MAX_ARTIFACT_BYTES, digest, "schema: unsupported", lines.join("\n"));
   }
 
@@ -2148,7 +2679,7 @@ REPORT_INSPECTOR_UI_JS: str = r"""// Section 10: Offline Local Handoff & Multi-K
     for (const ri of reportItems) {
       const p = ri.parsedSniff;
       if (!_rObj(p) || typeof p.schema !== "string") continue;
-      if (p.schema === REPORT_SCHEMA_BUNDLE_DIFF) { hasDiff = true; continue; }
+      if (p.schema === REPORT_SCHEMA_BUNDLE_DIFF || p.schema === REPORT_SCHEMA_BUNDLE_SERIES) { hasDiff = true; continue; }
       hasNonDiff = true;
       if (p.schema === REPORT_SCHEMA_LIFECYCLE_COMPARISON) {
         hasCompare = true;
@@ -2340,7 +2871,7 @@ REPORT_INSPECTOR_UI_JS: str = r"""// Section 10: Offline Local Handoff & Multi-K
 
 
 # ---------------------------------------------------------------------------
-# Pure-stdlib Python v7 reference oracle (stdlib + cli_hygiene + strict_inputs)
+# Pure-stdlib Python v8 reference oracle (stdlib + cli_hygiene + strict_inputs)
 # Zero circular imports (never imports artifact_bundle_* or build_explorer).
 # ---------------------------------------------------------------------------
 
@@ -2357,6 +2888,9 @@ MIN_REVIEW_MINUTES_ENVELOPE = 1
 MAX_REVIEW_MINUTES_ENVELOPE = 120
 MAX_GRID_CELLS = 512
 MAX_SCENARIO_CELLS = 4096
+MIN_SERIES_BUNDLES = 2
+MAX_SERIES_BUNDLES = 16
+MAX_HANDOFFS_SOURCES = 32
 
 SCHEMA_HANDOFFS = "synthetic-aerial-handoffs/1"
 SCHEMA_STRICT_AUDIT = "synthetic-aerial-strict-audit/1"
@@ -2368,6 +2902,7 @@ SCHEMA_STAFFING_ENVELOPE = "synthetic-aerial-staffing-envelope/1"
 SCHEMA_LOCAL_INSPECTOR_RECEIPT = "synthetic-aerial-local-inspector-receipt/1"
 SCHEMA_BUNDLE_EXPORT = "synthetic-aerial-artifact-bundle-export/1"
 SCHEMA_BUNDLE_DIFF = "synthetic-aerial-artifact-bundle-diff/1"
+SCHEMA_BUNDLE_SERIES = "synthetic-aerial-artifact-bundle-series/1"
 
 ANALYTICAL_SCHEMAS: tuple[str, ...] = (
     SCHEMA_STRICT_AUDIT,
@@ -2381,6 +2916,7 @@ ANALYTICAL_SCHEMAS: tuple[str, ...] = (
 SUPPORTED_REPORT_SCHEMAS: tuple[str, ...] = ANALYTICAL_SCHEMAS + (
     SCHEMA_BUNDLE_EXPORT,
     SCHEMA_BUNDLE_DIFF,
+    SCHEMA_BUNDLE_SERIES,
 )
 _ANALYTICAL_SET = frozenset(ANALYTICAL_SCHEMAS)
 _SUPPORTED_SET = frozenset(SUPPORTED_REPORT_SCHEMAS)
@@ -2418,6 +2954,14 @@ _DIFF_CHECK_KEYS: tuple[str, ...] = (
     "diff_computed",
 )
 _DIFF_CHECK_SET = frozenset(_DIFF_CHECK_KEYS)
+_SERIES_CHECK_KEYS: tuple[str, ...] = (
+    "strict_regular_file",
+    "no_symlink_parent",
+    "strict_bundle_discovery",
+    "all_bundles_verified",
+    "series_computed",
+)
+_SERIES_CHECK_SET = frozenset(_SERIES_CHECK_KEYS)
 _DWELL_REASONS: tuple[str, ...] = (
     "overdue",
     "unconfirmed",
@@ -2706,6 +3250,200 @@ _UNSAFE_JSON_KINDS = frozenset(
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 _ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
 _SHIFT_LBL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$")
+_SERIES_LBL_RE = re.compile(r"^[A-Za-z0-9._-]{1,48}$")
+
+_DIFF_SUM_COUNT_KEYS: tuple[str, ...] = (
+    "added_schema_count",
+    "changed_schema_count",
+    "compared_schema_count",
+    "generator_drift_count",
+    "identical_schema_count",
+    "improvement_count",
+    "regression_count",
+    "removed_schema_count",
+)
+_SERIES_TOP_KEYS = frozenset(
+    {
+        "authorizes",
+        "bg_gates_status",
+        "bundles",
+        "checks",
+        "construction_authorized",
+        "controls_flight",
+        "controls_robot",
+        "error_count",
+        "errors",
+        "errors_truncated",
+        "generator",
+        "human_review_still_required",
+        "notes",
+        "options",
+        "physical_operation_authorized",
+        "repo_root",
+        "resolves_human_gate",
+        "schema",
+        "series",
+        "site_approved",
+        "software_auto_clears_unconfirmed_or_overdue",
+        "summary",
+        "synthetic",
+        "unsafe_io",
+        "valid",
+    }
+)
+_SERIES_OPT_KEYS = frozenset({"check_generator_sha256", "handoffs_source_count", "replay"})
+_SERIES_BM_KEYS = _DIFF_BM_KEYS | frozenset({"index", "label"})
+_SERIES_SUM_COUNT_KEYS: tuple[str, ...] = (
+    "boolean_net_improvement_count",
+    "boolean_net_regression_count",
+    "boolean_step_improvement_count",
+    "boolean_step_regression_count",
+    "generator_drift_step_count",
+    "net_improvement_count",
+    "net_regression_count",
+    "non_monotonic_boolean_metric_count",
+    "non_monotonic_metric_count",
+    "steps_with_regressions",
+    "total_step_improvements",
+    "total_step_regressions",
+    "tracked_metric_count",
+)
+_SERIES_SUM_KEYS = frozenset(_SERIES_SUM_COUNT_KEYS) | frozenset(
+    {"all_identical", "bundle_count", "step_count", "telescoping_exact"}
+)
+_SERIES_SEC_KEYS = frozenset(
+    {
+        "boolean_cell_summary",
+        "campaign_drift",
+        "metric_series",
+        "net",
+        "non_monotonic_metrics",
+        "steps",
+        "telescoping_audit",
+    }
+)
+_SERIES_STEP_KEYS = frozenset(
+    {
+        "from_index",
+        "from_label",
+        "generator_drift",
+        "handoffs_lineage_diff",
+        "identical",
+        "improvements",
+        "regressions",
+        "schema_inventory",
+        "step_index",
+        "summary",
+        "to_index",
+        "to_label",
+    }
+)
+_SERIES_NET_KEYS = _SERIES_STEP_KEYS - frozenset({"step_index"})
+_SERIES_MS_KEYS = frozenset(
+    {
+        "direction",
+        "feasibility_transitions",
+        "improving_steps",
+        "kind",
+        "metric",
+        "net_delta",
+        "null_transition_steps",
+        "present",
+        "regressing_steps",
+        "schema",
+        "scope",
+        "step_delta_sum",
+        "step_deltas",
+        "telescoping_exact",
+        "trajectory",
+        "unchanged_steps",
+        "values",
+    }
+)
+_SERIES_FT_KEYS = frozenset({"after", "before", "from_label", "step_index", "to_label", "transition"})
+_SERIES_NM_KEYS = frozenset(
+    {
+        "direction",
+        "improving_steps",
+        "kind",
+        "metric",
+        "net_delta",
+        "null_transition_steps",
+        "present",
+        "regressing_steps",
+        "round_trip_zero_net",
+        "schema",
+        "scope",
+        "step_deltas",
+        "values",
+    }
+)
+_SERIES_TA_KEYS = frozenset(
+    {"all_exact", "checked_metric_count", "checked_subspan_count", "mismatch_count"}
+)
+_SERIES_BCS_COUNT_KEYS: tuple[str, ...] = (
+    "net_improvement_count",
+    "net_regression_count",
+    "non_monotonic_boolean_metric_count",
+    "step_improvement_count",
+    "step_regression_count",
+    "tracked_cell_count",
+)
+_SERIES_BCS_KEYS = frozenset(_SERIES_BCS_COUNT_KEYS) | frozenset({"non_monotonic_boolean_metrics"})
+_SERIES_NMB_KEYS = frozenset(
+    {
+        "direction",
+        "improving_steps",
+        "kind",
+        "metric",
+        "null_transition_steps",
+        "present",
+        "regressing_steps",
+        "round_trip_zero_net",
+        "schema",
+        "scope",
+        "unchanged_steps",
+        "values",
+    }
+)
+_SERIES_CD_KEYS = frozenset(
+    {"all_bundles_identical", "generator_drift_steps", "lineage_change_steps", "schema_churn_steps"}
+)
+_SERIES_LEDGER_SCHEMAS = frozenset(
+    {
+        SCHEMA_QUEUE_LIFECYCLE,
+        SCHEMA_REVIEW_TRIAGE,
+        SCHEMA_STAFFING_ENVELOPE,
+        SCHEMA_LOCAL_INSPECTOR_RECEIPT,
+    }
+)
+_SERIES_TRAJS = frozenset(
+    {
+        "constant",
+        "strictly_improving",
+        "strictly_regressing",
+        "monotonically_non_worsening",
+        "monotonically_non_improving",
+        "non_monotonic",
+        "partial_presence",
+    }
+)
+
+
+def _py_eq_nb(a: Any, b: Any) -> bool:
+    if a is None:
+        return b is None
+    return b is not None and type(a) is int and type(b) is int and a == b
+
+
+def _py_eq(a: Any, b: Any) -> bool:
+    if type(a) is not type(b):
+        return False
+    if isinstance(a, dict):
+        return a.keys() == b.keys() and all(_py_eq(a[k], b[k]) for k in a)
+    if isinstance(a, list):
+        return len(a) == len(b) and all(_py_eq(x, y) for x, y in zip(a, b))
+    return bool(a == b)
 
 
 def _py_is_int(v: Any) -> bool:
@@ -2952,7 +3690,7 @@ def _py_chk_gen(art: dict[str, Any], exp_script: str, lbl: str, errs: list[str])
 
 def _py_val_analytical_light(sc: str, art: dict[str, Any], lbl: str) -> dict[str, Any]:
     """Deliberately shallow analytical validator (headers, fail-closed flags, core fields,
-    and lineage extraction) used by :func:`verify_v7_bundle_bytes` during export/diff co-drop
+    and lineage extraction) used by :func:`verify_v8_bundle_bytes` during export/diff/series co-drop
     parity without circularly importing ``artifact_bundle_verify.py``. Full 7-schema
     analytical parity is verified directly against unmodified
     ``artifact_bundle_verify.verify_bundle(..., replay=False)`` in ``test_explorer.py``."""
@@ -3674,6 +4412,344 @@ def _py_chk_diff_schema(
                 c_errs.append(f"{lbl}: li review_queue_diff changed on identical")
 
 
+def _py_val_diff_summary(
+    sm: Any, lbl: str, s_errs: list[str], *, allow_null_id: bool
+) -> bool:
+    if not isinstance(sm, dict) or set(sm.keys()) != _DIFF_SUM_KEYS:
+        s_errs.append(f"{lbl}: summary must have exact 9 keys")
+        return False
+    ok = True
+    for k in _DIFF_SUM_COUNT_KEYS:
+        if not _py_is_nonneg(sm[k]):
+            s_errs.append(f"{lbl}: summary.{k} invalid")
+            ok = False
+    if allow_null_id:
+        if sm["identical"] is not None and type(sm["identical"]) is not bool:
+            s_errs.append(f"{lbl}: summary.identical invalid")
+            ok = False
+    elif type(sm["identical"]) is not bool:
+        s_errs.append(f"{lbl}: summary.identical must be boolean")
+        ok = False
+    return ok
+
+
+def _py_val_bundle_meta(
+    bm: Any,
+    tag: str,
+    lbl: str,
+    opt_ok: bool,
+    opt: Any,
+    *,
+    is_series: bool,
+    exp_idx: int,
+    s_errs: list[str],
+    c_errs: list[str],
+) -> bool:
+    exp_keys = _SERIES_BM_KEYS if is_series else _DIFF_BM_KEYS
+    if not isinstance(bm, dict) or set(bm.keys()) != exp_keys:
+        s_errs.append(f"{lbl}: {tag} keys invalid")
+        return False
+    ok = True
+    if (
+        not _py_is_range(bm["artifact_count"], 0, MAX_ARTIFACTS)
+        or not _py_is_range(bm["handoff_file_count"], 0, MAX_ARTIFACTS)
+        or type(bm["unsafe_io"]) is not bool
+        or type(bm["verified"]) is not bool
+    ):
+        s_errs.append(f"{lbl}: {tag} fields invalid")
+        ok = False
+    sc_list = bm["schemas"]
+    if (
+        not isinstance(sc_list, list)
+        or any(not isinstance(x, str) or x not in _ANALYTICAL_SET for x in sc_list)
+        or len(set(sc_list)) != len(sc_list)
+    ):
+        s_errs.append(f"{lbl}: {tag}.schemas invalid")
+        ok = False
+    if is_series:
+        if (
+            not _py_is_range(bm["index"], 0, MAX_SERIES_BUNDLES - 1)
+            or bm["index"] != exp_idx
+            or not isinstance(bm["label"], str)
+            or not _SERIES_LBL_RE.fullmatch(bm["label"])
+            or bm["label"] in (".", "..")
+        ):
+            s_errs.append(f"{lbl}: {tag} index/label invalid")
+            ok = False
+    c_ok = bm["checks"] is None or _py_chk_vchecks(bm["checks"], lbl, f"{tag}.checks", s_errs)
+    l_ok = bm["lineage"] is None or _py_chk_vlin(bm["lineage"], lbl, f"{tag}.lineage", s_errs)
+    if not (c_ok and l_ok):
+        ok = False
+    if not ok:
+        return False
+    if bm["artifact_count"] != len(sc_list):
+        c_errs.append(f"{lbl}: {tag}.artifact_count != len(schemas)")
+    if bm["verified"]:
+        if bm["unsafe_io"] or bm["checks"] is None or bm["lineage"] is None:
+            c_errs.append(f"{lbl}: verified bundle requires unsafe_io=false, checks, lineage")
+        else:
+            for k in _VERIFY_CHECK_KEYS[:7]:
+                if bm["checks"][k] != "pass":
+                    c_errs.append(f"{lbl}: {tag}.checks.{k} must be pass")
+            if bm["checks"]["generator_provenance"] == "fail":
+                c_errs.append(f"{lbl}: {tag}.checks.generator_provenance failed")
+            if bm["checks"]["deterministic_replay"] == "fail":
+                c_errs.append(f"{lbl}: {tag}.checks.deterministic_replay failed")
+            if bm["checks"]["explorer_html"] == "fail":
+                c_errs.append(f"{lbl}: {tag}.checks.explorer_html failed")
+            has_gen_sc = any(sc not in (SCHEMA_REVIEW_DECISION, SCHEMA_LOCAL_INSPECTOR_RECEIPT) for sc in sc_list)
+            if opt_ok and opt["check_generator_sha256"] and has_gen_sc and bm["checks"]["generator_provenance"] != "pass":
+                c_errs.append(f"{lbl}: {tag}.checks.generator_provenance must be pass")
+            if opt_ok and opt["replay"] and bm["checks"]["deterministic_replay"] != "pass":
+                c_errs.append(f"{lbl}: {tag} replay check not pass")
+            if bm["lineage"]["single_source_artifact_count"] + bm["lineage"]["compare_artifact_count"] != bm["artifact_count"]:
+                c_errs.append(f"{lbl}: {tag} lineage count mismatch")
+    return True
+
+
+def _py_val_pair_block(
+    d: dict[str, Any],
+    sm: Any,
+    sum_ok: bool,
+    b_meta: dict[str, Any] | None,
+    a_meta: dict[str, Any] | None,
+    lbl: str,
+    s_errs: list[str],
+    c_errs: list[str],
+) -> dict[str, Any]:
+    if type(d.get("identical")) is not bool:
+        s_errs.append(f"{lbl}: identical must be boolean")
+
+    inv_ok = hld_ok = gd_ok = reg_ok = imp_ok = False
+    cmp_c = id_c = chg_c = add_c = rem_c = 0
+    inv = d.get("schema_inventory")
+    if not isinstance(inv, dict) or set(inv.keys()) != _ANALYTICAL_SET:
+        s_errs.append(f"{lbl}: schema_inventory must cover exact 7 analytical schemas")
+    else:
+        ok = True
+        b_set = set(b_meta["schemas"]) if b_meta is not None else None
+        a_set = set(a_meta["schemas"]) if a_meta is not None else None
+        for sc in ANALYTICAL_SCHEMAS:
+            ie = inv[sc]
+            if not isinstance(ie, dict) or set(ie.keys()) != _DIFF_INV_KEYS or not isinstance(ie["status"], str) or ie["status"] not in _DIFF_INV_STATUSES:
+                s_errs.append(f"{lbl}: schema_inventory[{sc}] invalid")
+                ok = False
+                continue
+            st = ie["status"]
+            b_has = st in ("removed", "identical", "changed")
+            a_has = st in ("added", "identical", "changed")
+            e_ok = True
+            if b_has:
+                if not _py_is_range(ie["before_bytes"], 0, MAX_ARTIFACT_BYTES) or not _py_is_sha(ie["before_sha256"]) or _py_val_single_file(ie["before_name"], "before_name") is not None:
+                    s_errs.append(f"{lbl}: inv[{sc}] before fields invalid")
+                    e_ok = False
+            elif ie["before_bytes"] is not None or ie["before_sha256"] is not None or ie["before_name"] is not None:
+                c_errs.append(f"{lbl}: inv[{sc}] before fields must be null")
+            if a_has:
+                if not _py_is_range(ie["after_bytes"], 0, MAX_ARTIFACT_BYTES) or not _py_is_sha(ie["after_sha256"]) or _py_val_single_file(ie["after_name"], "after_name") is not None:
+                    s_errs.append(f"{lbl}: inv[{sc}] after fields invalid")
+                    e_ok = False
+            elif ie["after_bytes"] is not None or ie["after_sha256"] is not None or ie["after_name"] is not None:
+                c_errs.append(f"{lbl}: inv[{sc}] after fields must be null")
+            if b_has and a_has:
+                if not _py_is_int(ie["bytes_delta"]):
+                    s_errs.append(f"{lbl}: inv[{sc}].bytes_delta invalid")
+                    e_ok = False
+                elif e_ok:
+                    if ie["bytes_delta"] != ie["after_bytes"] - ie["before_bytes"]:
+                        c_errs.append(f"{lbl}: inv[{sc}].bytes_delta mismatch")
+                    if st == "identical" and (ie["before_sha256"] != ie["after_sha256"] or ie["bytes_delta"] != 0):
+                        c_errs.append(f"{lbl}: inv[{sc}] identical status mismatch")
+                    if st == "changed" and ie["before_sha256"] == ie["after_sha256"]:
+                        c_errs.append(f"{lbl}: inv[{sc}] changed status on identical sha256")
+                cmp_c += 1
+                if st == "identical":
+                    id_c += 1
+                else:
+                    chg_c += 1
+            else:
+                if ie["bytes_delta"] is not None:
+                    c_errs.append(f"{lbl}: inv[{sc}].bytes_delta must be null")
+                if st == "added":
+                    add_c += 1
+                elif st == "removed":
+                    rem_c += 1
+            if b_set is not None and (sc in b_set) is not b_has:
+                c_errs.append(f"{lbl}: inv[{sc}] vs before.schemas mismatch")
+            if a_set is not None and (sc in a_set) is not a_has:
+                c_errs.append(f"{lbl}: inv[{sc}] vs after.schemas mismatch")
+            if not e_ok:
+                ok = False
+        inv_ok = ok
+        if ok and sum_ok:
+            if (
+                sm["compared_schema_count"] != cmp_c
+                or sm["identical_schema_count"] != id_c
+                or sm["changed_schema_count"] != chg_c
+                or sm["added_schema_count"] != add_c
+                or sm["removed_schema_count"] != rem_c
+            ):
+                c_errs.append(f"{lbl}: summary schema counts mismatch")
+
+    hld = d.get("handoffs_lineage_diff")
+    h_any_chg = False
+    if not isinstance(hld, dict) or set(hld.keys()) != set(_DIFF_HROLES):
+        s_errs.append(f"{lbl}: handoffs_lineage_diff must have keys (primary, baseline, candidate)")
+    else:
+        ok = True
+        for rk in _DIFF_HROLES:
+            he = hld[rk]
+            if not isinstance(he, dict) or set(he.keys()) != _DIFF_HLD_KEYS or type(he["changed"]) is not bool:
+                s_errs.append(f"{lbl}: hld.{rk} invalid")
+                ok = False
+                continue
+            if not (
+                (he["before_sha256"] is None or _py_is_sha(he["before_sha256"]))
+                and (he["after_sha256"] is None or _py_is_sha(he["after_sha256"]))
+                and (he["before_bytes"] is None or _py_is_nonneg(he["before_bytes"]))
+                and (he["after_bytes"] is None or _py_is_nonneg(he["after_bytes"]))
+                and (he["bytes_delta"] is None or _py_is_int(he["bytes_delta"]))
+            ):
+                s_errs.append(f"{lbl}: hld.{rk} field types invalid")
+                ok = False
+                continue
+            exp_bd = (he["after_bytes"] - he["before_bytes"]) if (he["before_bytes"] is not None and he["after_bytes"] is not None) else None
+            if he["bytes_delta"] != exp_bd:
+                c_errs.append(f"{lbl}: hld.{rk}.bytes_delta mismatch")
+            exp_chg = he["before_sha256"] != he["after_sha256"] or he["before_bytes"] != he["after_bytes"]
+            if he["changed"] is not exp_chg:
+                c_errs.append(f"{lbl}: hld.{rk}.changed mismatch")
+            if he["changed"]:
+                h_any_chg = True
+        hld_ok = ok
+        if ok:
+            for side, bm in (("before", b_meta), ("after", a_meta)):
+                bl = bm["lineage"] if bm is not None else None
+                if bl is None:
+                    continue
+                if hld["primary"][f"{side}_sha256"] != bl["primary_handoffs_sha256"] or hld["primary"][f"{side}_bytes"] != bl["primary_handoffs_bytes"]:
+                    c_errs.append(f"{lbl}: hld.primary vs {side}.lineage mismatch")
+                if bl["baseline_sha256"] is not None and hld["baseline"][f"{side}_sha256"] != bl["baseline_sha256"]:
+                    c_errs.append(f"{lbl}: hld.baseline vs {side}.lineage mismatch")
+                if bl["candidate_sha256"] is not None and hld["candidate"][f"{side}_sha256"] != bl["candidate_sha256"]:
+                    c_errs.append(f"{lbl}: hld.candidate vs {side}.lineage mismatch")
+
+    gd = d.get("generator_drift")
+    if not isinstance(gd, list):
+        s_errs.append(f"{lbl}: generator_drift must be list")
+    else:
+        ok = True
+        if sum_ok and len(gd) != sm["generator_drift_count"]:
+            c_errs.append(f"{lbl}: generator_drift length mismatch")
+        prev_sc: str | None = None
+        for i, ge in enumerate(gd):
+            if (
+                not isinstance(ge, dict)
+                or set(ge.keys()) != _DIFF_GD_KEYS
+                or not isinstance(ge["schema"], str)
+                or ge["schema"] not in _ANALYTICAL_SET
+                or type(ge["name_changed"]) is not bool
+                or type(ge["sha256_changed"]) is not bool
+                or type(ge["version_changed"]) is not bool
+            ):
+                s_errs.append(f"{lbl}: generator_drift[{i}] invalid")
+                ok = False
+                continue
+            bg_ok = ge["before"] is None or _py_chk_gen_exact(ge["before"], None, False, lbl, f"generator_drift[{i}].before", s_errs)
+            ag_ok = ge["after"] is None or _py_chk_gen_exact(ge["after"], None, False, lbl, f"generator_drift[{i}].after", s_errs)
+            if not (bg_ok and ag_ok):
+                ok = False
+            if prev_sc is not None and not (prev_sc < ge["schema"]):
+                c_errs.append(f"{lbl}: generator_drift not strictly sorted")
+            prev_sc = ge["schema"]
+            if bg_ok and ag_ok:
+                nc = (ge["before"]["name"] if ge["before"] else None) != (ge["after"]["name"] if ge["after"] else None)
+                sc2 = (ge["before"]["sha256"] if ge["before"] else None) != (ge["after"]["sha256"] if ge["after"] else None)
+                vc = (ge["before"]["version"] if ge["before"] else None) != (ge["after"]["version"] if ge["after"] else None)
+                if ge["name_changed"] is not nc or ge["sha256_changed"] is not sc2 or ge["version_changed"] is not vc or not (nc or sc2 or vc):
+                    c_errs.append(f"{lbl}: generator_drift[{i}] flags/noop invalid")
+            if inv_ok and isinstance(inv, dict) and inv[ge["schema"]]["status"] != "changed":
+                c_errs.append(f"{lbl}: generator_drift on non-changed schema {ge['schema']}")
+        gd_ok = ok
+
+    for l_name, exp_dir, sum_k in (("regressions", "regressed", "regression_count"), ("improvements", "improved", "improvement_count")):
+        lst = d.get(l_name)
+        if not isinstance(lst, list):
+            s_errs.append(f"{lbl}: {l_name} must be list")
+            continue
+        ok = True
+        if sum_ok and len(lst) != sm[sum_k]:
+            c_errs.append(f"{lbl}: {l_name} length mismatch")
+        prev_t: tuple[str, str, str] | None = None
+        for i, le in enumerate(lst):
+            if (
+                not isinstance(le, dict)
+                or set(le.keys()) != _DIFF_LEDGER_KEYS
+                or not isinstance(le["schema"], str)
+                or le["schema"] not in _ANALYTICAL_SET
+                or not isinstance(le["scope"], str)
+                or not le["scope"]
+                or not isinstance(le["metric"], str)
+                or not le["metric"]
+                or le["direction"] not in ("regressed", "improved")
+            ):
+                s_errs.append(f"{lbl}: {l_name}[{i}] invalid")
+                ok = False
+                continue
+            if le["direction"] != exp_dir:
+                c_errs.append(f"{lbl}: {l_name}[{i}].direction mismatch")
+            if inv_ok and isinstance(inv, dict) and inv[le["schema"]]["status"] != "changed":
+                c_errs.append(f"{lbl}: {l_name}[{i}] on non-changed schema")
+            cur_t = (le["schema"], le["scope"], le["metric"])
+            if prev_t is not None and not (prev_t < cur_t):
+                c_errs.append(f"{lbl}: {l_name} not strictly sorted")
+            prev_t = cur_t
+            b_int, a_int = _py_is_int(le["before"]), _py_is_int(le["after"])
+            if b_int and a_int:
+                if not _py_is_int(le["delta"]):
+                    c_errs.append(f"{lbl}: {l_name}[{i}] integer entry needs int delta")
+                else:
+                    dl = le["after"] - le["before"]
+                    if le["delta"] != dl or (dl <= 0 if exp_dir == "regressed" else dl >= 0):
+                        c_errs.append(f"{lbl}: {l_name}[{i}] delta/sign mismatch")
+            elif (le["before"] is None and a_int) or (b_int and le["after"] is None):
+                ok_tr = (b_int and le["after"] is None) if exp_dir == "regressed" else (le["before"] is None and a_int)
+                if le["delta"] is not None or not ok_tr:
+                    c_errs.append(f"{lbl}: {l_name}[{i}] frontier transition mismatch")
+            elif type(le["before"]) is bool and type(le["after"]) is bool:
+                ok_fl = (le["before"] is True and le["after"] is False) if exp_dir == "regressed" else (le["before"] is False and le["after"] is True)
+                if le["delta"] is not None or not ok_fl:
+                    c_errs.append(f"{lbl}: {l_name}[{i}] SLA boolean flip mismatch")
+            else:
+                c_errs.append(f"{lbl}: {l_name}[{i}] invalid before/after transition")
+        if l_name == "regressions":
+            reg_ok = ok
+        else:
+            imp_ok = ok
+
+    if type(d.get("identical")) is bool and sum_ok:
+        if d["identical"] is not sm["identical"]:
+            c_errs.append(f"{lbl}: identical != summary.identical")
+        if inv_ok and hld_ok and isinstance(gd, list) and isinstance(d.get("regressions"), list) and isinstance(d.get("improvements"), list):
+            exp_id = (
+                chg_c == 0 and add_c == 0 and rem_c == 0 and len(gd) == 0
+                and not h_any_chg and len(d["regressions"]) == 0 and len(d["improvements"]) == 0
+            )
+            if d["identical"] is not exp_id:
+                c_errs.append(f"{lbl}: identical formula mismatch")
+
+    return {
+        "inv_ok": inv_ok,
+        "hld_ok": hld_ok,
+        "gd_ok": gd_ok,
+        "reg_ok": reg_ok,
+        "imp_ok": imp_ok,
+        "h_any_chg": h_any_chg,
+        "add_c": add_c,
+        "rem_c": rem_c,
+    }
+
+
 def _py_val_bundle_diff(art: dict[str, Any], lbl: str) -> dict[str, Any]:
     s_errs: list[str] = []
     c_errs: list[str] = []
@@ -3732,74 +4808,13 @@ def _py_val_bundle_diff(art: dict[str, Any], lbl: str) -> dict[str, Any]:
         s_errs.append(f"{lbl}: bundles must have exact keys (before, after)")
     else:
         for side in ("before", "after"):
-            bm = buns[side]
-            if not isinstance(bm, dict) or set(bm.keys()) != _DIFF_BM_KEYS:
-                s_errs.append(f"{lbl}: bundles.{side} keys invalid")
-                buns_ok = False
-                continue
-            ok = True
-            if (
-                not _py_is_range(bm["artifact_count"], 0, MAX_ARTIFACTS)
-                or not _py_is_range(bm["handoff_file_count"], 0, MAX_ARTIFACTS)
-                or type(bm["unsafe_io"]) is not bool
-                or type(bm["verified"]) is not bool
+            if not _py_val_bundle_meta(
+                buns[side], f"bundles.{side}", lbl, opt_ok, opt, is_series=False, exp_idx=0, s_errs=s_errs, c_errs=c_errs
             ):
-                s_errs.append(f"{lbl}: bundles.{side} fields invalid")
-                ok = False
-            sc_list = bm["schemas"]
-            if (
-                not isinstance(sc_list, list)
-                or any(not isinstance(x, str) or x not in _ANALYTICAL_SET for x in sc_list)
-                or len(set(sc_list)) != len(sc_list)
-            ):
-                s_errs.append(f"{lbl}: bundles.{side}.schemas invalid")
-                ok = False
-            c_ok = bm["checks"] is None or _py_chk_vchecks(bm["checks"], lbl, f"bundles.{side}.checks", s_errs)
-            l_ok = bm["lineage"] is None or _py_chk_vlin(bm["lineage"], lbl, f"bundles.{side}.lineage", s_errs)
-            if not (c_ok and l_ok):
-                ok = False
-            if not ok:
                 buns_ok = False
-            else:
-                if bm["artifact_count"] != len(sc_list):
-                    c_errs.append(f"{lbl}: bundles.{side}.artifact_count != len(schemas)")
-                if bm["verified"]:
-                    if bm["unsafe_io"] or bm["checks"] is None or bm["lineage"] is None:
-                        c_errs.append(f"{lbl}: verified bundle requires unsafe_io=false, checks, lineage")
-                    else:
-                        for k in _VERIFY_CHECK_KEYS[:7]:
-                            if bm["checks"][k] != "pass":
-                                c_errs.append(f"{lbl}: bundles.{side}.checks.{k} must be pass")
-                        if bm["checks"]["generator_provenance"] == "fail":
-                            c_errs.append(f"{lbl}: bundles.{side}.checks.generator_provenance failed")
-                        if bm["checks"]["deterministic_replay"] == "fail":
-                            c_errs.append(f"{lbl}: bundles.{side}.checks.deterministic_replay failed")
-                        if bm["checks"]["explorer_html"] == "fail":
-                            c_errs.append(f"{lbl}: bundles.{side}.checks.explorer_html failed")
-                        has_gen_sc = any(sc not in (SCHEMA_REVIEW_DECISION, SCHEMA_LOCAL_INSPECTOR_RECEIPT) for sc in sc_list)
-                        if opt_ok and opt["check_generator_sha256"] and has_gen_sc and bm["checks"]["generator_provenance"] != "pass":
-                            c_errs.append(f"{lbl}: bundles.{side}.checks.generator_provenance must be pass")
-                        if opt_ok and opt["replay"] and bm["checks"]["deterministic_replay"] != "pass":
-                            c_errs.append(f"{lbl}: bundles.{side} replay check not pass")
-                        if bm["lineage"]["single_source_artifact_count"] + bm["lineage"]["compare_artifact_count"] != bm["artifact_count"]:
-                            c_errs.append(f"{lbl}: bundles.{side} lineage count mismatch")
 
     sm = art.get("summary")
-    sum_ok = isinstance(sm, dict) and set(sm.keys()) == _DIFF_SUM_KEYS
-    if not sum_ok:
-        s_errs.append(f"{lbl}: summary must have exact 9 keys")
-    else:
-        for k in (
-            "added_schema_count", "changed_schema_count", "compared_schema_count",
-            "generator_drift_count", "identical_schema_count", "improvement_count",
-            "regression_count", "removed_schema_count",
-        ):
-            if not _py_is_nonneg(sm[k]):
-                s_errs.append(f"{lbl}: summary.{k} invalid")
-                sum_ok = False
-        if sm["identical"] is not None and type(sm["identical"]) is not bool:
-            s_errs.append(f"{lbl}: summary.identical invalid")
-            sum_ok = False
+    sum_ok = _py_val_diff_summary(sm, lbl, s_errs, allow_null_id=True)
 
     d = art.get("diff")
     if d is not None and not isinstance(d, dict):
@@ -3816,233 +4831,34 @@ def _py_val_bundle_diff(art: dict[str, Any], lbl: str) -> dict[str, Any]:
     if art.get("valid") is not True or art.get("unsafe_io") is not False or d is None:
         c_errs.append(f"{lbl}: bundle-diff report failed or incomplete")
     if d is None:
-        if sum_ok:
-            if sm["identical"] is not None or any(sm[k] != 0 for k in _DIFF_SUM_KEYS if k != "identical"):
+        if sum_ok and isinstance(sm, dict):
+            if sm["identical"] is not None or any(sm[k] != 0 for k in _DIFF_SUM_COUNT_KEYS):
                 c_errs.append(f"{lbl}: null diff requires zeroed summary with identical=null")
         return {"schema_errs": s_errs, "cons_errs": c_errs, "lineage": None, "summary": {"diff_matched_side": None}}
 
-    inv_ok = False
-    hld_ok = False
+    inv_ok = hld_ok = False
     if isinstance(d, dict):
         if set(d.keys()) != _DIFF_DIFF_KEYS:
             s_errs.append(f"{lbl}: diff must have exact 7 keys")
-        if type(d.get("identical")) is not bool:
-            s_errs.append(f"{lbl}: diff.identical must be boolean")
         if buns_ok and art.get("valid") is True and (not buns["before"]["verified"] or not buns["after"]["verified"]):
             c_errs.append(f"{lbl}: valid diff requires both bundles verified")
-
-        inv = d.get("schema_inventory")
-        cmp_c = id_c = chg_c = add_c = rem_c = 0
-        if not isinstance(inv, dict) or set(inv.keys()) != _ANALYTICAL_SET:
-            s_errs.append(f"{lbl}: diff.schema_inventory must cover exact 7 analytical schemas")
-        else:
-            ok = True
-            b_set = set(buns["before"]["schemas"]) if buns_ok else None
-            a_set = set(buns["after"]["schemas"]) if buns_ok else None
-            for sc in ANALYTICAL_SCHEMAS:
-                ie = inv[sc]
-                if not isinstance(ie, dict) or set(ie.keys()) != _DIFF_INV_KEYS or not isinstance(ie["status"], str) or ie["status"] not in _DIFF_INV_STATUSES:
-                    s_errs.append(f"{lbl}: schema_inventory[{sc}] invalid")
-                    ok = False
-                    continue
-                st = ie["status"]
-                b_has = st in ("removed", "identical", "changed")
-                a_has = st in ("added", "identical", "changed")
-                e_ok = True
-                if b_has:
-                    if not _py_is_range(ie["before_bytes"], 0, MAX_ARTIFACT_BYTES) or not _py_is_sha(ie["before_sha256"]) or _py_val_single_file(ie["before_name"], "before_name") is not None:
-                        s_errs.append(f"{lbl}: inv[{sc}] before fields invalid")
-                        e_ok = False
-                elif ie["before_bytes"] is not None or ie["before_sha256"] is not None or ie["before_name"] is not None:
-                    c_errs.append(f"{lbl}: inv[{sc}] before fields must be null")
-                if a_has:
-                    if not _py_is_range(ie["after_bytes"], 0, MAX_ARTIFACT_BYTES) or not _py_is_sha(ie["after_sha256"]) or _py_val_single_file(ie["after_name"], "after_name") is not None:
-                        s_errs.append(f"{lbl}: inv[{sc}] after fields invalid")
-                        e_ok = False
-                elif ie["after_bytes"] is not None or ie["after_sha256"] is not None or ie["after_name"] is not None:
-                    c_errs.append(f"{lbl}: inv[{sc}] after fields must be null")
-                if b_has and a_has:
-                    if not _py_is_int(ie["bytes_delta"]):
-                        s_errs.append(f"{lbl}: inv[{sc}].bytes_delta invalid")
-                        e_ok = False
-                    elif e_ok:
-                        if ie["bytes_delta"] != ie["after_bytes"] - ie["before_bytes"]:
-                            c_errs.append(f"{lbl}: inv[{sc}].bytes_delta mismatch")
-                        if st == "identical" and (ie["before_sha256"] != ie["after_sha256"] or ie["bytes_delta"] != 0):
-                            c_errs.append(f"{lbl}: inv[{sc}] identical status mismatch")
-                        if st == "changed" and ie["before_sha256"] == ie["after_sha256"]:
-                            c_errs.append(f"{lbl}: inv[{sc}] changed status on identical sha256")
-                    cmp_c += 1
-                    if st == "identical":
-                        id_c += 1
-                    else:
-                        chg_c += 1
-                else:
-                    if ie["bytes_delta"] is not None:
-                        c_errs.append(f"{lbl}: inv[{sc}].bytes_delta must be null")
-                    if st == "added":
-                        add_c += 1
-                    elif st == "removed":
-                        rem_c += 1
-                if b_set is not None and (sc in b_set) is not b_has:
-                    c_errs.append(f"{lbl}: inv[{sc}] vs bundles.before.schemas mismatch")
-                if a_set is not None and (sc in a_set) is not a_has:
-                    c_errs.append(f"{lbl}: inv[{sc}] vs bundles.after.schemas mismatch")
-                if not e_ok:
-                    ok = False
-            inv_ok = ok
-            if ok and sum_ok:
-                if (
-                    sm["compared_schema_count"] != cmp_c
-                    or sm["identical_schema_count"] != id_c
-                    or sm["changed_schema_count"] != chg_c
-                    or sm["added_schema_count"] != add_c
-                    or sm["removed_schema_count"] != rem_c
-                ):
-                    c_errs.append(f"{lbl}: summary schema counts mismatch")
-
-        hld = d.get("handoffs_lineage_diff")
-        h_any_chg = False
-        if not isinstance(hld, dict) or set(hld.keys()) != set(_DIFF_HROLES):
-            s_errs.append(f"{lbl}: diff.handoffs_lineage_diff must have keys (primary, baseline, candidate)")
-        else:
-            ok = True
-            for rk in _DIFF_HROLES:
-                he = hld[rk]
-                if not isinstance(he, dict) or set(he.keys()) != _DIFF_HLD_KEYS or type(he["changed"]) is not bool:
-                    s_errs.append(f"{lbl}: hld.{rk} invalid")
-                    ok = False
-                    continue
-                if not (
-                    (he["before_sha256"] is None or _py_is_sha(he["before_sha256"]))
-                    and (he["after_sha256"] is None or _py_is_sha(he["after_sha256"]))
-                    and (he["before_bytes"] is None or _py_is_nonneg(he["before_bytes"]))
-                    and (he["after_bytes"] is None or _py_is_nonneg(he["after_bytes"]))
-                    and (he["bytes_delta"] is None or _py_is_int(he["bytes_delta"]))
-                ):
-                    s_errs.append(f"{lbl}: hld.{rk} field types invalid")
-                    ok = False
-                    continue
-                exp_bd = (he["after_bytes"] - he["before_bytes"]) if (he["before_bytes"] is not None and he["after_bytes"] is not None) else None
-                if he["bytes_delta"] != exp_bd:
-                    c_errs.append(f"{lbl}: hld.{rk}.bytes_delta mismatch")
-                exp_chg = he["before_sha256"] != he["after_sha256"] or he["before_bytes"] != he["after_bytes"]
-                if he["changed"] is not exp_chg:
-                    c_errs.append(f"{lbl}: hld.{rk}.changed mismatch")
-                if he["changed"]:
-                    h_any_chg = True
-            hld_ok = ok
-            if ok and buns_ok:
-                for side in ("before", "after"):
-                    bl = buns[side]["lineage"]
-                    if bl is None:
-                        continue
-                    if hld["primary"][f"{side}_sha256"] != bl["primary_handoffs_sha256"] or hld["primary"][f"{side}_bytes"] != bl["primary_handoffs_bytes"]:
-                        c_errs.append(f"{lbl}: hld.primary vs bundles.{side}.lineage mismatch")
-                    if bl["baseline_sha256"] is not None and hld["baseline"][f"{side}_sha256"] != bl["baseline_sha256"]:
-                        c_errs.append(f"{lbl}: hld.baseline vs bundles.{side}.lineage mismatch")
-                    if bl["candidate_sha256"] is not None and hld["candidate"][f"{side}_sha256"] != bl["candidate_sha256"]:
-                        c_errs.append(f"{lbl}: hld.candidate vs bundles.{side}.lineage mismatch")
-
-        gd = d.get("generator_drift")
-        if not isinstance(gd, list):
-            s_errs.append(f"{lbl}: diff.generator_drift must be list")
-        else:
-            if sum_ok and len(gd) != sm["generator_drift_count"]:
-                c_errs.append(f"{lbl}: generator_drift length mismatch")
-            prev_sc: str | None = None
-            for i, ge in enumerate(gd):
-                if (
-                    not isinstance(ge, dict)
-                    or set(ge.keys()) != _DIFF_GD_KEYS
-                    or not isinstance(ge["schema"], str)
-                    or ge["schema"] not in _ANALYTICAL_SET
-                    or type(ge["name_changed"]) is not bool
-                    or type(ge["sha256_changed"]) is not bool
-                    or type(ge["version_changed"]) is not bool
-                ):
-                    s_errs.append(f"{lbl}: generator_drift[{i}] invalid")
-                    continue
-                bg_ok = ge["before"] is None or _py_chk_gen_exact(ge["before"], None, False, lbl, f"generator_drift[{i}].before", s_errs)
-                ag_ok = ge["after"] is None or _py_chk_gen_exact(ge["after"], None, False, lbl, f"generator_drift[{i}].after", s_errs)
-                if prev_sc is not None and not (prev_sc < ge["schema"]):
-                    c_errs.append(f"{lbl}: generator_drift not strictly sorted")
-                prev_sc = ge["schema"]
-                if bg_ok and ag_ok:
-                    nc = (ge["before"]["name"] if ge["before"] else None) != (ge["after"]["name"] if ge["after"] else None)
-                    sc2 = (ge["before"]["sha256"] if ge["before"] else None) != (ge["after"]["sha256"] if ge["after"] else None)
-                    vc = (ge["before"]["version"] if ge["before"] else None) != (ge["after"]["version"] if ge["after"] else None)
-                    if ge["name_changed"] is not nc or ge["sha256_changed"] is not sc2 or ge["version_changed"] is not vc or not (nc or sc2 or vc):
-                        c_errs.append(f"{lbl}: generator_drift[{i}] flags/noop invalid")
-                if inv_ok and inv[ge["schema"]]["status"] != "changed":
-                    c_errs.append(f"{lbl}: generator_drift on non-changed schema {ge['schema']}")
-
-        for l_name, exp_dir, sum_k in (("regressions", "regressed", "regression_count"), ("improvements", "improved", "improvement_count")):
-            lst = d.get(l_name)
-            if not isinstance(lst, list):
-                s_errs.append(f"{lbl}: diff.{l_name} must be list")
-                continue
-            if sum_ok and len(lst) != sm[sum_k]:
-                c_errs.append(f"{lbl}: {l_name} length mismatch")
-            prev_t: tuple[str, str, str] | None = None
-            for i, le in enumerate(lst):
-                if (
-                    not isinstance(le, dict)
-                    or set(le.keys()) != _DIFF_LEDGER_KEYS
-                    or not isinstance(le["schema"], str)
-                    or le["schema"] not in _ANALYTICAL_SET
-                    or not isinstance(le["scope"], str)
-                    or not le["scope"]
-                    or not isinstance(le["metric"], str)
-                    or not le["metric"]
-                    or le["direction"] not in ("regressed", "improved")
-                ):
-                    s_errs.append(f"{lbl}: {l_name}[{i}] invalid")
-                    continue
-                if le["direction"] != exp_dir:
-                    c_errs.append(f"{lbl}: {l_name}[{i}].direction mismatch")
-                if inv_ok and inv[le["schema"]]["status"] != "changed":
-                    c_errs.append(f"{lbl}: {l_name}[{i}] on non-changed schema")
-                cur_t = (le["schema"], le["scope"], le["metric"])
-                if prev_t is not None and not (prev_t < cur_t):
-                    c_errs.append(f"{lbl}: {l_name} not strictly sorted")
-                prev_t = cur_t
-                b_int, a_int = _py_is_int(le["before"]), _py_is_int(le["after"])
-                if b_int and a_int:
-                    if not _py_is_int(le["delta"]):
-                        c_errs.append(f"{lbl}: {l_name}[{i}] integer entry needs int delta")
-                    else:
-                        dl = le["after"] - le["before"]
-                        if le["delta"] != dl or (dl <= 0 if exp_dir == "regressed" else dl >= 0):
-                            c_errs.append(f"{lbl}: {l_name}[{i}] delta/sign mismatch")
-                elif (le["before"] is None and a_int) or (b_int and le["after"] is None):
-                    ok_tr = (b_int and le["after"] is None) if exp_dir == "regressed" else (le["before"] is None and a_int)
-                    if le["delta"] is not None or not ok_tr:
-                        c_errs.append(f"{lbl}: {l_name}[{i}] frontier transition mismatch")
-                elif type(le["before"]) is bool and type(le["after"]) is bool:
-                    ok_fl = (le["before"] is True and le["after"] is False) if exp_dir == "regressed" else (le["before"] is False and le["after"] is True)
-                    if le["delta"] is not None or not ok_fl:
-                        c_errs.append(f"{lbl}: {l_name}[{i}] SLA boolean flip mismatch")
-                else:
-                    c_errs.append(f"{lbl}: {l_name}[{i}] invalid before/after transition")
-
-        if type(d.get("identical")) is bool and sum_ok:
-            if d["identical"] is not sm["identical"]:
-                c_errs.append(f"{lbl}: diff.identical != summary.identical")
-            if inv_ok and hld_ok and isinstance(gd, list) and isinstance(d.get("regressions"), list) and isinstance(d.get("improvements"), list):
-                exp_id = (
-                    chg_c == 0 and add_c == 0 and rem_c == 0 and len(gd) == 0
-                    and not h_any_chg and len(d["regressions"]) == 0 and len(d["improvements"]) == 0
-                )
-                if d["identical"] is not exp_id:
-                    c_errs.append(f"{lbl}: diff.identical formula mismatch")
-
+        pr = _py_val_pair_block(
+            d,
+            sm,
+            sum_ok,
+            buns["before"] if buns_ok else None,
+            buns["after"] if buns_ok else None,
+            lbl,
+            s_errs,
+            c_errs,
+        )
+        inv_ok, hld_ok = pr["inv_ok"], pr["hld_ok"]
         d_sc = d.get("schemas")
         if not isinstance(d_sc, dict) or set(d_sc.keys()) != _ANALYTICAL_SET:
             s_errs.append(f"{lbl}: diff.schemas must cover exact 7 analytical schemas")
-        elif inv_ok and isinstance(inv, dict):
+        elif inv_ok and isinstance(d.get("schema_inventory"), dict):
             for sc in ANALYTICAL_SCHEMAS:
-                _py_chk_diff_schema(sc, d_sc[sc], inv[sc], lbl, s_errs, c_errs)
+                _py_chk_diff_schema(sc, d_sc[sc], d["schema_inventory"][sc], lbl, s_errs, c_errs)
 
     lin = (
         {"kind": "diff", "hld": d["handoffs_lineage_diff"], "inv": d["schema_inventory"]}
@@ -4052,7 +4868,779 @@ def _py_val_bundle_diff(art: dict[str, Any], lbl: str) -> dict[str, Any]:
     return {"schema_errs": s_errs, "cons_errs": c_errs, "lineage": lin, "summary": {"diff_matched_side": None}}
 
 
-def verify_v7_bundle_bytes(
+def _py_val_bundle_series(art: dict[str, Any], lbl: str) -> dict[str, Any]:
+    s_errs: list[str] = []
+    c_errs: list[str] = []
+    if _py_contains_float(art):
+        s_errs.append(f"{lbl}: bundle-series/1 must not contain float literals")
+    if set(art.keys()) != _SERIES_TOP_KEYS:
+        s_errs.append(f"{lbl}: bundle-series/1 must have exact 25 top-level keys")
+    _py_chk_fc9(art, lbl, s_errs)
+    _py_chk_repo_root(art.get("repo_root"), "artifact_bundle_series.py", lbl, s_errs)
+    _py_chk_notes(art.get("notes"), lbl, s_errs)
+
+    v_ok = type(art.get("valid")) is bool
+    u_ok = type(art.get("unsafe_io")) is bool
+    et_ok = type(art.get("errors_truncated")) is bool
+    if not (v_ok and u_ok and et_ok):
+        s_errs.append(f"{lbl}: valid/unsafe_io/errors_truncated must be booleans")
+    e_arr = art.get("errors")
+    e_arr_ok = isinstance(e_arr, list) and len(e_arr) <= cli_hygiene.MAX_ERRORS and all(isinstance(x, str) for x in e_arr)
+    ec_ok = _py_is_range(art.get("error_count"), 0, cli_hygiene.MAX_ERRORS)
+    if not (e_arr_ok and ec_ok):
+        s_errs.append(f"{lbl}: errors/error_count invalid")
+    elif art["error_count"] != len(e_arr):
+        c_errs.append(f"{lbl}: error_count != len(errors)")
+
+    gen_ok = _py_chk_gen_exact(
+        art.get("generator"),
+        "artifact_bundle_series.py",
+        art.get("valid") is False and art.get("unsafe_io") is True,
+        lbl,
+        "generator",
+        s_errs,
+    )
+    if gen_ok and art["generator"]["version"] != "1":
+        s_errs.append(f"{lbl}: generator.version must be '1'")
+
+    opt = art.get("options")
+    opt_ok = (
+        isinstance(opt, dict)
+        and set(opt.keys()) == _SERIES_OPT_KEYS
+        and type(opt["check_generator_sha256"]) is bool
+        and type(opt["replay"]) is bool
+        and _py_is_range(opt["handoffs_source_count"], 0, MAX_HANDOFFS_SOURCES)
+    )
+    if not opt_ok:
+        s_errs.append(f"{lbl}: options invalid")
+
+    chk = art.get("checks")
+    chk_ok = isinstance(chk, dict) and set(chk.keys()) == _SERIES_CHECK_SET
+    if not chk_ok:
+        s_errs.append(f"{lbl}: checks must have exact 5 series check keys")
+    else:
+        for k in _SERIES_CHECK_KEYS:
+            if not isinstance(chk[k], str) or chk[k] not in _CHECK_VALS:
+                s_errs.append(f"{lbl}: checks.{k} invalid")
+                chk_ok = False
+
+    buns = art.get("bundles")
+    buns_ok = isinstance(buns, list) and MIN_SERIES_BUNDLES <= len(buns) <= MAX_SERIES_BUNDLES
+    n = len(buns) if buns_ok else 0
+    labels: list[str] = []
+    if not buns_ok:
+        s_errs.append(f"{lbl}: bundles must be list of 2..16 items")
+    else:
+        seen_l: set[str] = set()
+        for k, bm in enumerate(buns):
+            if not _py_val_bundle_meta(
+                bm, f"bundles[{k}]", lbl, opt_ok, opt, is_series=True, exp_idx=k, s_errs=s_errs, c_errs=c_errs
+            ):
+                buns_ok = False
+            else:
+                if bm["label"] in seen_l:
+                    c_errs.append(f"{lbl}: duplicate bundle label {bm['label']!r}")
+                seen_l.add(bm["label"])
+                labels.append(bm["label"])
+
+    sm = art.get("summary")
+    sum_ok = isinstance(sm, dict) and set(sm.keys()) == _SERIES_SUM_KEYS
+    if not sum_ok:
+        s_errs.append(f"{lbl}: summary must have exact 17 keys")
+    else:
+        if not _py_is_range(sm["bundle_count"], MIN_SERIES_BUNDLES, MAX_SERIES_BUNDLES) or not _py_is_range(
+            sm["step_count"], MIN_SERIES_BUNDLES - 1, MAX_SERIES_BUNDLES - 1
+        ):
+            s_errs.append(f"{lbl}: summary.bundle_count/step_count invalid")
+            sum_ok = False
+        for k in _SERIES_SUM_COUNT_KEYS:
+            if not _py_is_nonneg(sm[k]):
+                s_errs.append(f"{lbl}: summary.{k} invalid")
+                sum_ok = False
+        if (sm["all_identical"] is not None and type(sm["all_identical"]) is not bool) or (
+            sm["telescoping_exact"] is not None and type(sm["telescoping_exact"]) is not bool
+        ):
+            s_errs.append(f"{lbl}: summary.all_identical/telescoping_exact invalid")
+            sum_ok = False
+        if sum_ok and buns_ok and (sm["bundle_count"] != n or sm["step_count"] != n - 1):
+            c_errs.append(f"{lbl}: summary bundle/step counts mismatch")
+
+    ser = art.get("series")
+    if ser is not None and not isinstance(ser, dict):
+        s_errs.append(f"{lbl}: series must be object or null")
+    if v_ok and u_ok and ec_ok and chk_ok:
+        exp_v = (
+            art["unsafe_io"] is False
+            and art["error_count"] == 0
+            and all(chk[k] == "pass" for k in _SERIES_CHECK_KEYS)
+            and ser is not None
+        )
+        if art["valid"] is not exp_v:
+            c_errs.append(f"{lbl}: top-level valid inconsistent with checks/errors/series")
+    if art.get("valid") is not True or art.get("unsafe_io") is not False or ser is None:
+        c_errs.append(f"{lbl}: bundle-series report failed or incomplete")
+    if ser is None:
+        if sum_ok and isinstance(sm, dict):
+            if (
+                sm["all_identical"] is not None
+                or sm["telescoping_exact"] is not None
+                or any(sm[k] != 0 for k in _SERIES_SUM_COUNT_KEYS)
+            ):
+                c_errs.append(f"{lbl}: null series requires zeroed summary with null booleans")
+        return {
+            "schema_errs": s_errs,
+            "cons_errs": c_errs,
+            "lineage": None,
+            "summary": {"series_matched_bundles": None, "series_matched_transition": None},
+        }
+
+    slots: list[dict[str, Any]] | None = None
+    transitions: list[dict[str, Any]] | None = None
+    if isinstance(ser, dict):
+        if set(ser.keys()) != _SERIES_SEC_KEYS:
+            s_errs.append(f"{lbl}: series must have exact 7 keys")
+        if buns_ok and art.get("valid") is True and any(not bm["verified"] for bm in buns):
+            c_errs.append(f"{lbl}: valid series requires all bundles verified")
+
+        steps = ser.get("steps")
+        net = ser.get("net")
+        step_res: list[dict[str, Any] | None] = []
+        steps_ok = isinstance(steps, list) and (not buns_ok or len(steps) == n - 1)
+        if not steps_ok:
+            s_errs.append(f"{lbl}: series.steps invalid")
+        else:
+            for i, st in enumerate(steps):
+                if (
+                    not isinstance(st, dict)
+                    or set(st.keys()) != _SERIES_STEP_KEYS
+                    or not _py_is_range(st["step_index"], 0, MAX_SERIES_BUNDLES - 2)
+                    or not _py_is_range(st["from_index"], 0, MAX_SERIES_BUNDLES - 1)
+                    or not _py_is_range(st["to_index"], 0, MAX_SERIES_BUNDLES - 1)
+                    or not isinstance(st["from_label"], str)
+                    or not isinstance(st["to_label"], str)
+                ):
+                    s_errs.append(f"{lbl}: steps[{i}] invalid")
+                    steps_ok = False
+                    step_res.append(None)
+                    continue
+                if buns_ok and (
+                    st["step_index"] != i
+                    or st["from_index"] != i
+                    or st["to_index"] != i + 1
+                    or st["from_label"] != labels[i]
+                    or st["to_label"] != labels[i + 1]
+                ):
+                    c_errs.append(f"{lbl}: steps[{i}] index/label mismatch")
+                ss_ok = _py_val_diff_summary(st["summary"], f"{lbl}/step[{i}]", s_errs, allow_null_id=False)
+                pr = _py_val_pair_block(
+                    st,
+                    st["summary"],
+                    ss_ok,
+                    buns[i] if buns_ok else None,
+                    buns[i + 1] if buns_ok else None,
+                    f"{lbl}/step[{i}]",
+                    s_errs,
+                    c_errs,
+                )
+                step_res.append(pr)
+                if not (ss_ok and pr["inv_ok"] and pr["hld_ok"] and pr["gd_ok"] and pr["reg_ok"] and pr["imp_ok"]):
+                    steps_ok = False
+
+        net_ok = (
+            isinstance(net, dict)
+            and set(net.keys()) == _SERIES_NET_KEYS
+            and _py_is_range(net["from_index"], 0, MAX_SERIES_BUNDLES - 1)
+            and _py_is_range(net["to_index"], 0, MAX_SERIES_BUNDLES - 1)
+            and isinstance(net["from_label"], str)
+            and isinstance(net["to_label"], str)
+        )
+        net_res: dict[str, Any] | None = None
+        if not net_ok:
+            s_errs.append(f"{lbl}: series.net invalid")
+        else:
+            if buns_ok and (
+                net["from_index"] != 0
+                or net["to_index"] != n - 1
+                or net["from_label"] != labels[0]
+                or net["to_label"] != labels[n - 1]
+            ):
+                c_errs.append(f"{lbl}: net index/label mismatch")
+            ns_ok = _py_val_diff_summary(net["summary"], f"{lbl}/net", s_errs, allow_null_id=False)
+            net_res = _py_val_pair_block(
+                net,
+                net["summary"],
+                ns_ok,
+                buns[0] if buns_ok else None,
+                buns[n - 1] if buns_ok else None,
+                f"{lbl}/net",
+                s_errs,
+                c_errs,
+            )
+            if not (ns_ok and net_res["inv_ok"] and net_res["hld_ok"] and net_res["gd_ok"] and net_res["reg_ok"] and net_res["imp_ok"]):
+                net_ok = False
+
+        all_inv_hld = (
+            buns_ok
+            and isinstance(steps, list)
+            and len(steps) == n - 1
+            and len(step_res) == n - 1
+            and all(r is not None and r["inv_ok"] and r["hld_ok"] for r in step_res)
+            and isinstance(net, dict)
+            and net_res is not None
+            and net_res["inv_ok"]
+            and net_res["hld_ok"]
+        )
+        if all_inv_hld:
+            assert isinstance(steps, list) and isinstance(net, dict)
+            for i in range(n - 2):
+                s_a, s_b = steps[i], steps[i + 1]
+                for sc in ANALYTICAL_SCHEMAS:
+                    i_a, i_b = s_a["schema_inventory"][sc], s_b["schema_inventory"][sc]
+                    if (
+                        i_a["after_sha256"] != i_b["before_sha256"]
+                        or not _py_eq_nb(i_a["after_bytes"], i_b["before_bytes"])
+                        or i_a["after_name"] != i_b["before_name"]
+                    ):
+                        c_errs.append(f"{lbl}: step {i}->{i + 1} schema_inventory continuity mismatch")
+                for rk in _DIFF_HROLES:
+                    h_a, h_b = s_a["handoffs_lineage_diff"][rk], s_b["handoffs_lineage_diff"][rk]
+                    if h_a["after_sha256"] != h_b["before_sha256"] or not _py_eq_nb(h_a["after_bytes"], h_b["before_bytes"]):
+                        c_errs.append(f"{lbl}: step {i}->{i + 1} handoffs_lineage_diff continuity mismatch")
+            for sc in ANALYTICAL_SCHEMAS:
+                n_e, f_e, l_e = net["schema_inventory"][sc], steps[0]["schema_inventory"][sc], steps[n - 2]["schema_inventory"][sc]
+                if (
+                    n_e["before_sha256"] != f_e["before_sha256"]
+                    or not _py_eq_nb(n_e["before_bytes"], f_e["before_bytes"])
+                    or n_e["before_name"] != f_e["before_name"]
+                    or n_e["after_sha256"] != l_e["after_sha256"]
+                    or not _py_eq_nb(n_e["after_bytes"], l_e["after_bytes"])
+                    or n_e["after_name"] != l_e["after_name"]
+                ):
+                    c_errs.append(f"{lbl}: net schema_inventory boundary mismatch")
+            for rk in _DIFF_HROLES:
+                n_h, f_h, l_h = net["handoffs_lineage_diff"][rk], steps[0]["handoffs_lineage_diff"][rk], steps[n - 2]["handoffs_lineage_diff"][rk]
+                if (
+                    n_h["before_sha256"] != f_h["before_sha256"]
+                    or not _py_eq_nb(n_h["before_bytes"], f_h["before_bytes"])
+                    or n_h["after_sha256"] != l_h["after_sha256"]
+                    or not _py_eq_nb(n_h["after_bytes"], l_h["after_bytes"])
+                ):
+                    c_errs.append(f"{lbl}: net handoffs_lineage_diff boundary mismatch")
+            slots = []
+            for k in range(n):
+                src = steps[0] if k == 0 else steps[k - 1]
+                sd = "before" if k == 0 else "after"
+                s_inv = {
+                    sc: {
+                        "sha256": src["schema_inventory"][sc][f"{sd}_sha256"],
+                        "bytes": src["schema_inventory"][sc][f"{sd}_bytes"],
+                        "name": src["schema_inventory"][sc][f"{sd}_name"],
+                    }
+                    for sc in ANALYTICAL_SCHEMAS
+                }
+                s_hld = {
+                    rk: {
+                        "sha256": src["handoffs_lineage_diff"][rk][f"{sd}_sha256"],
+                        "bytes": src["handoffs_lineage_diff"][rk][f"{sd}_bytes"],
+                    }
+                    for rk in _DIFF_HROLES
+                }
+                slots.append({"index": k, "label": labels[k], "inv": s_inv, "hld": s_hld})
+            transitions = [
+                {"tag": f"step:{i} ({steps[i]['from_label']}->{steps[i]['to_label']})", "pair": steps[i]}
+                for i in range(n - 1)
+            ]
+            transitions.append({"tag": f"net ({net['from_label']}->{net['to_label']})", "pair": net})
+
+        ms = ser.get("metric_series")
+        ms_ok = isinstance(ms, list)
+        ms_map: dict[tuple[str, str, str], dict[str, Any]] = {}
+        exp_non_mono: list[dict[str, Any]] = []
+        exp_checked_metrics = 0
+        exp_subspans = 0
+        sum_ms_reg = 0
+        sum_ms_imp = 0
+        exp_net_reg = 0
+        exp_net_imp = 0
+        exp_step_reg = [0] * (n - 1) if buns_ok else []
+        exp_step_imp = [0] * (n - 1) if buns_ok else []
+        b_sc_sets = [set(bm["schemas"]) for bm in buns] if buns_ok else None
+        if not ms_ok:
+            s_errs.append(f"{lbl}: series.metric_series must be list")
+        elif buns_ok:
+            prev_t: tuple[str, str, str] | None = None
+            for m_idx, m in enumerate(ms):
+                ok = (
+                    isinstance(m, dict)
+                    and set(m.keys()) == _SERIES_MS_KEYS
+                    and isinstance(m["schema"], str)
+                    and m["schema"] in _SERIES_LEDGER_SCHEMAS
+                    and isinstance(m["scope"], str)
+                    and len(m["scope"]) > 0
+                    and isinstance(m["metric"], str)
+                    and len(m["metric"]) > 0
+                    and m["direction"] == "lower_is_better"
+                    and m["kind"] in ("integer", "frontier_integer")
+                    and isinstance(m["trajectory"], str)
+                    and m["trajectory"] in _SERIES_TRAJS
+                    and isinstance(m["present"], list)
+                    and len(m["present"]) == n
+                    and all(type(x) is bool for x in m["present"])
+                    and isinstance(m["values"], list)
+                    and len(m["values"]) == n
+                    and all(v is None or _py_is_int(v) for v in m["values"])
+                    and isinstance(m["step_deltas"], list)
+                    and len(m["step_deltas"]) == n - 1
+                    and all(d is None or _py_is_int(d) for d in m["step_deltas"])
+                    and (m["net_delta"] is None or _py_is_int(m["net_delta"]))
+                    and (m["step_delta_sum"] is None or _py_is_int(m["step_delta_sum"]))
+                    and (m["telescoping_exact"] is None or type(m["telescoping_exact"]) is bool)
+                    and _py_is_range(m["improving_steps"], 0, n - 1)
+                    and _py_is_range(m["regressing_steps"], 0, n - 1)
+                    and _py_is_range(m["unchanged_steps"], 0, n - 1)
+                    and _py_is_range(m["null_transition_steps"], 0, n - 1)
+                    and isinstance(m["feasibility_transitions"], list)
+                )
+                if ok:
+                    for ft in m["feasibility_transitions"]:
+                        if (
+                            not isinstance(ft, dict)
+                            or set(ft.keys()) != _SERIES_FT_KEYS
+                            or not _py_is_range(ft["step_index"], 0, n - 2)
+                            or not isinstance(ft["from_label"], str)
+                            or not isinstance(ft["to_label"], str)
+                            or ft["transition"] not in ("infeasible -> feasible", "feasible -> infeasible")
+                            or (ft["before"] is not None and not _py_is_int(ft["before"]))
+                            or (ft["after"] is not None and not _py_is_int(ft["after"]))
+                        ):
+                            ok = False
+                            break
+                if not ok:
+                    s_errs.append(f"{lbl}: metric_series[{m_idx}] invalid")
+                    ms_ok = False
+                    continue
+                cur_t = (m["schema"], m["scope"], m["metric"])
+                if prev_t is not None and not (prev_t < cur_t):
+                    c_errs.append(f"{lbl}: metric_series not strictly sorted")
+                prev_t = cur_t
+                ms_map[cur_t] = m
+                if not any(m["present"]):
+                    c_errs.append(f"{lbl}: metric_series[{m_idx}] never present")
+                for k in range(n):
+                    if not m["present"][k] and m["values"][k] is not None:
+                        c_errs.append(f"{lbl}: metric_series[{m_idx}] value present=false non-null")
+                    if m["kind"] == "integer" and m["present"][k] and m["values"][k] is None:
+                        c_errs.append(f"{lbl}: metric_series[{m_idx}] integer value null while present")
+                    if m["present"][k] and b_sc_sets is not None and m["schema"] not in b_sc_sets[k]:
+                        c_errs.append(f"{lbl}: metric_series[{m_idx}] present on bundle lacking schema")
+                exp_d: list[int | None] = []
+                exp_ft: list[dict[str, Any]] = []
+                imp = reg = unch = nt = 0
+                for i in range(n - 1):
+                    p0, p1 = m["present"][i], m["present"][i + 1]
+                    v0, v1 = m["values"][i], m["values"][i + 1]
+                    if not p0 or not p1:
+                        exp_d.append(None)
+                        if p0 != p1:
+                            nt += 1
+                        else:
+                            unch += 1
+                    elif v0 is not None and v1 is not None:
+                        dl = v1 - v0
+                        exp_d.append(dl)
+                        if dl == 0:
+                            unch += 1
+                        elif dl < 0:
+                            imp += 1
+                            exp_step_imp[i] += 1
+                        else:
+                            reg += 1
+                            exp_step_reg[i] += 1
+                    elif v0 is None and v1 is None:
+                        exp_d.append(None)
+                        unch += 1
+                    elif v0 is None and v1 is not None:
+                        exp_d.append(None)
+                        nt += 1
+                        if m["kind"] == "frontier_integer":
+                            imp += 1
+                            exp_step_imp[i] += 1
+                            exp_ft.append({"step_index": i, "from_label": labels[i], "to_label": labels[i + 1], "before": None, "after": v1, "transition": "infeasible -> feasible"})
+                    else:
+                        exp_d.append(None)
+                        nt += 1
+                        if m["kind"] == "frontier_integer":
+                            reg += 1
+                            exp_step_reg[i] += 1
+                            exp_ft.append({"step_index": i, "from_label": labels[i], "to_label": labels[i + 1], "before": v0, "after": None, "transition": "feasible -> infeasible"})
+                for i in range(n - 1):
+                    if not _py_eq_nb(m["step_deltas"][i], exp_d[i]):
+                        c_errs.append(f"{lbl}: metric_series[{m_idx}].step_deltas[{i}] mismatch")
+                if (m["improving_steps"], m["regressing_steps"], m["unchanged_steps"], m["null_transition_steps"]) != (imp, reg, unch, nt):
+                    c_errs.append(f"{lbl}: metric_series[{m_idx}] step counts mismatch")
+                if len(m["feasibility_transitions"]) != len(exp_ft) or any(
+                    ft["step_index"] != ef["step_index"]
+                    or ft["from_label"] != ef["from_label"]
+                    or ft["to_label"] != ef["to_label"]
+                    or ft["transition"] != ef["transition"]
+                    or not _py_eq_nb(ft["before"], ef["before"])
+                    or not _py_eq_nb(ft["after"], ef["after"])
+                    for ft, ef in zip(m["feasibility_transitions"], exp_ft)
+                ):
+                    c_errs.append(f"{lbl}: metric_series[{m_idx}].feasibility_transitions mismatch")
+                span_start: int | None = None
+                for k in range(n + 1):
+                    is_def = k < n and m["present"][k] and m["values"][k] is not None
+                    if is_def and span_start is None:
+                        span_start = k
+                    elif not is_def and span_start is not None:
+                        span_end = k - 1
+                        if span_end > span_start:
+                            sub_d = m["step_deltas"][span_start:span_end]
+                            if any(x is None for x in sub_d) or sum(sub_d) != m["values"][span_end] - m["values"][span_start]:
+                                c_errs.append(f"{lbl}: metric_series[{m_idx}] subspan telescoping mismatch")
+                            exp_subspans += 1
+                        span_start = None
+                all_def = all(m["present"][k] and m["values"][k] is not None for k in range(n))
+                exp_net = (m["values"][n - 1] - m["values"][0]) if (m["present"][0] and m["present"][n - 1] and m["values"][0] is not None and m["values"][n - 1] is not None) else None
+                if not _py_eq_nb(m["net_delta"], exp_net):
+                    c_errs.append(f"{lbl}: metric_series[{m_idx}].net_delta mismatch")
+                if all_def:
+                    tot = sum(d for d in exp_d if d is not None)
+                    if m["step_delta_sum"] is None or m["step_delta_sum"] != tot or m["step_delta_sum"] != exp_net or m["telescoping_exact"] is not True:
+                        c_errs.append(f"{lbl}: metric_series[{m_idx}] full telescoping mismatch")
+                    exp_checked_metrics += 1
+                elif m["step_delta_sum"] is not None or m["telescoping_exact"] is not None:
+                    c_errs.append(f"{lbl}: metric_series[{m_idx}] partial telescoping must be null")
+                if m["present"][0] and m["present"][n - 1]:
+                    v0, vn = m["values"][0], m["values"][n - 1]
+                    if (v0 is not None and vn is not None and vn > v0) or (m["kind"] == "frontier_integer" and v0 is not None and vn is None):
+                        exp_net_reg += 1
+                    elif (v0 is not None and vn is not None and vn < v0) or (m["kind"] == "frontier_integer" and v0 is None and vn is not None):
+                        exp_net_imp += 1
+                all_comp = all(m["present"]) if m["kind"] == "frontier_integer" else all_def
+                if imp > 0 and reg > 0:
+                    exp_traj = "non_monotonic"
+                elif not all_comp:
+                    exp_traj = "partial_presence"
+                elif imp == 0 and reg == 0:
+                    exp_traj = "constant"
+                elif imp == n - 1:
+                    exp_traj = "strictly_improving"
+                elif imp > 0:
+                    exp_traj = "monotonically_non_worsening"
+                elif reg == n - 1:
+                    exp_traj = "strictly_regressing"
+                else:
+                    exp_traj = "monotonically_non_improving"
+                if m["trajectory"] != exp_traj:
+                    c_errs.append(f"{lbl}: metric_series[{m_idx}].trajectory mismatch")
+                sum_ms_reg += reg
+                sum_ms_imp += imp
+                if exp_traj == "non_monotonic":
+                    exp_non_mono.append(m)
+
+        ta = ser.get("telescoping_audit")
+        ta_ok = (
+            isinstance(ta, dict)
+            and set(ta.keys()) == _SERIES_TA_KEYS
+            and type(ta["all_exact"]) is bool
+            and _py_is_nonneg(ta["checked_metric_count"])
+            and _py_is_nonneg(ta["checked_subspan_count"])
+            and _py_is_nonneg(ta["mismatch_count"])
+        )
+        if not ta_ok:
+            s_errs.append(f"{lbl}: telescoping_audit invalid")
+        elif ms_ok and buns_ok:
+            if (
+                ta["all_exact"] is not True
+                or ta["mismatch_count"] != 0
+                or ta["checked_metric_count"] != exp_checked_metrics
+                or ta["checked_subspan_count"] != exp_subspans
+            ):
+                c_errs.append(f"{lbl}: telescoping_audit mismatch")
+
+        nm = ser.get("non_monotonic_metrics")
+        nm_ok = isinstance(nm, list)
+        if not nm_ok:
+            s_errs.append(f"{lbl}: non_monotonic_metrics must be list")
+        elif buns_ok:
+            for i, e in enumerate(nm):
+                if (
+                    not isinstance(e, dict)
+                    or set(e.keys()) != _SERIES_NM_KEYS
+                    or not isinstance(e["schema"], str)
+                    or e["schema"] not in _SERIES_LEDGER_SCHEMAS
+                    or not isinstance(e["scope"], str)
+                    or not e["scope"]
+                    or not isinstance(e["metric"], str)
+                    or not e["metric"]
+                    or e["direction"] != "lower_is_better"
+                    or e["kind"] not in ("integer", "frontier_integer")
+                    or type(e["round_trip_zero_net"]) is not bool
+                    or not _py_is_range(e["improving_steps"], 0, n - 1)
+                    or not _py_is_range(e["regressing_steps"], 0, n - 1)
+                    or not _py_is_range(e["null_transition_steps"], 0, n - 1)
+                    or not isinstance(e["present"], list)
+                    or len(e["present"]) != n
+                    or not all(type(x) is bool for x in e["present"])
+                    or not isinstance(e["values"], list)
+                    or len(e["values"]) != n
+                    or not all(v is None or _py_is_int(v) for v in e["values"])
+                    or not isinstance(e["step_deltas"], list)
+                    or len(e["step_deltas"]) != n - 1
+                    or not all(d is None or _py_is_int(d) for d in e["step_deltas"])
+                    or (e["net_delta"] is not None and not _py_is_int(e["net_delta"]))
+                ):
+                    s_errs.append(f"{lbl}: non_monotonic_metrics[{i}] invalid")
+                    nm_ok = False
+            if nm_ok and ms_ok:
+                if len(nm) != len(exp_non_mono):
+                    c_errs.append(f"{lbl}: non_monotonic_metrics length mismatch")
+                else:
+                    for i, (e, m) in enumerate(zip(nm, exp_non_mono)):
+                        exp_rt = bool(m["present"][0] and m["present"][n - 1] and _py_eq_nb(m["values"][0], m["values"][n - 1]))
+                        if (
+                            e["schema"] != m["schema"]
+                            or e["scope"] != m["scope"]
+                            or e["metric"] != m["metric"]
+                            or e["direction"] != m["direction"]
+                            or e["kind"] != m["kind"]
+                            or e["improving_steps"] != m["improving_steps"]
+                            or e["regressing_steps"] != m["regressing_steps"]
+                            or e["null_transition_steps"] != m["null_transition_steps"]
+                            or e["round_trip_zero_net"] is not exp_rt
+                            or e["present"] != m["present"]
+                            or any(not _py_eq_nb(a_v, b_v) for a_v, b_v in zip(e["values"], m["values"]))
+                            or any(not _py_eq_nb(a_d, b_d) for a_d, b_d in zip(e["step_deltas"], m["step_deltas"]))
+                            or not _py_eq_nb(e["net_delta"], m["net_delta"])
+                        ):
+                            c_errs.append(f"{lbl}: non_monotonic_metrics[{i}] mismatch")
+
+        ledger_step_reg = ledger_step_imp = ledger_net_reg = ledger_net_imp = 0
+        step_sla_reg: list[set[str]] = [set() for _ in range(n - 1)] if buns_ok else []
+        step_sla_imp: list[set[str]] = [set() for _ in range(n - 1)] if buns_ok else []
+        sla_scopes: set[str] = set()
+        if steps_ok and net_ok and buns_ok:
+            assert isinstance(steps, list) and isinstance(net, dict)
+            for i in range(n - 1):
+                ns_r = ns_i = 0
+                for arr, is_r in ((steps[i]["regressions"], True), (steps[i]["improvements"], False)):
+                    for le in arr:
+                        if le["schema"] == SCHEMA_STAFFING_ENVELOPE and le["metric"] == "sla_satisfied":
+                            sla_scopes.add(le["scope"])
+                            if is_r:
+                                ledger_step_reg += 1
+                                step_sla_reg[i].add(le["scope"])
+                            else:
+                                ledger_step_imp += 1
+                                step_sla_imp[i].add(le["scope"])
+                        elif ms_ok:
+                            if is_r:
+                                ns_r += 1
+                            else:
+                                ns_i += 1
+                            m = ms_map.get((le["schema"], le["scope"], le["metric"]))
+                            if (
+                                m is None
+                                or not m["present"][i]
+                                or not m["present"][i + 1]
+                                or not _py_eq_nb(m["values"][i], le["before"])
+                                or not _py_eq_nb(m["values"][i + 1], le["after"])
+                                or not _py_eq_nb(m["step_deltas"][i], le["delta"])
+                            ):
+                                c_errs.append(f"{lbl}: steps[{i}] ledger vs metric_series mismatch")
+                if ms_ok and (ns_r != exp_step_reg[i] or ns_i != exp_step_imp[i]):
+                    c_errs.append(f"{lbl}: steps[{i}] ledger count vs metric_series mismatch")
+            n_ns_r = n_ns_i = 0
+            for arr, is_r in ((net["regressions"], True), (net["improvements"], False)):
+                for le in arr:
+                    if le["schema"] == SCHEMA_STAFFING_ENVELOPE and le["metric"] == "sla_satisfied":
+                        sla_scopes.add(le["scope"])
+                        if is_r:
+                            ledger_net_reg += 1
+                        else:
+                            ledger_net_imp += 1
+                    elif ms_ok:
+                        if is_r:
+                            n_ns_r += 1
+                        else:
+                            n_ns_i += 1
+                        m = ms_map.get((le["schema"], le["scope"], le["metric"]))
+                        if (
+                            m is None
+                            or not m["present"][0]
+                            or not m["present"][n - 1]
+                            or not _py_eq_nb(m["values"][0], le["before"])
+                            or not _py_eq_nb(m["values"][n - 1], le["after"])
+                            or not _py_eq_nb(m["net_delta"], le["delta"])
+                        ):
+                            c_errs.append(f"{lbl}: net ledger vs metric_series mismatch")
+            if ms_ok and (n_ns_r != exp_net_reg or n_ns_i != exp_net_imp):
+                c_errs.append(f"{lbl}: net ledger count vs metric_series mismatch")
+
+        bcs = ser.get("boolean_cell_summary")
+        bcs_ok = (
+            isinstance(bcs, dict)
+            and set(bcs.keys()) == _SERIES_BCS_KEYS
+            and all(_py_is_nonneg(bcs[k]) for k in _SERIES_BCS_COUNT_KEYS)
+            and isinstance(bcs["non_monotonic_boolean_metrics"], list)
+        )
+        if not bcs_ok:
+            s_errs.append(f"{lbl}: boolean_cell_summary invalid")
+        elif buns_ok:
+            nmb = bcs["non_monotonic_boolean_metrics"]
+            prev_sc: str | None = None
+            nmb_ok = True
+            for i, e in enumerate(nmb):
+                if (
+                    not isinstance(e, dict)
+                    or set(e.keys()) != _SERIES_NMB_KEYS
+                    or e["schema"] != SCHEMA_STAFFING_ENVELOPE
+                    or e["direction"] != "true_is_better"
+                    or e["kind"] != "boolean_sla"
+                    or e["metric"] != "sla_satisfied"
+                    or not isinstance(e["scope"], str)
+                    or not e["scope"]
+                    or type(e["round_trip_zero_net"]) is not bool
+                    or not _py_is_range(e["improving_steps"], 0, n - 1)
+                    or not _py_is_range(e["regressing_steps"], 0, n - 1)
+                    or not _py_is_range(e["unchanged_steps"], 0, n - 1)
+                    or not _py_is_range(e["null_transition_steps"], 0, n - 1)
+                    or not isinstance(e["present"], list)
+                    or len(e["present"]) != n
+                    or not all(type(x) is bool for x in e["present"])
+                    or not isinstance(e["values"], list)
+                    or len(e["values"]) != n
+                    or not all(v is None or type(v) is bool for v in e["values"])
+                ):
+                    s_errs.append(f"{lbl}: non_monotonic_boolean_metrics[{i}] invalid")
+                    nmb_ok = False
+                    continue
+                if prev_sc is not None and not (prev_sc < e["scope"]):
+                    c_errs.append(f"{lbl}: non_monotonic_boolean_metrics not strictly sorted")
+                prev_sc = e["scope"]
+                for k in range(n):
+                    if not e["present"][k] and e["values"][k] is not None:
+                        c_errs.append(f"{lbl}: nmb[{i}] present=false non-null")
+                imp = reg = unch = nt = 0
+                for j in range(n - 1):
+                    p0, p1 = e["present"][j], e["present"][j + 1]
+                    v0, v1 = e["values"][j], e["values"][j + 1]
+                    if not p0 or not p1:
+                        if p0 != p1:
+                            nt += 1
+                        else:
+                            unch += 1
+                    elif v0 is True and v1 is False:
+                        reg += 1
+                        if steps_ok and net_ok and e["scope"] not in step_sla_reg[j]:
+                            c_errs.append(f"{lbl}: nmb[{i}] regression missing from step ledger")
+                    elif v0 is False and v1 is True:
+                        imp += 1
+                        if steps_ok and net_ok and e["scope"] not in step_sla_imp[j]:
+                            c_errs.append(f"{lbl}: nmb[{i}] improvement missing from step ledger")
+                    elif v0 == v1:
+                        unch += 1
+                    else:
+                        nt += 1
+                exp_rt = bool(e["present"][0] and e["present"][n - 1] and e["values"][0] is e["values"][n - 1])
+                if (e["improving_steps"], e["regressing_steps"], e["unchanged_steps"], e["null_transition_steps"]) != (imp, reg, unch, nt) or imp <= 0 or reg <= 0 or e["round_trip_zero_net"] is not exp_rt:
+                    c_errs.append(f"{lbl}: nmb[{i}] counts/round_trip mismatch")
+            if nmb_ok and (bcs["non_monotonic_boolean_metric_count"] != len(nmb) or bcs["tracked_cell_count"] < len(nmb)):
+                c_errs.append(f"{lbl}: boolean_cell_summary non_monotonic count mismatch")
+            if steps_ok and net_ok:
+                if (
+                    bcs["step_regression_count"] != ledger_step_reg
+                    or bcs["step_improvement_count"] != ledger_step_imp
+                    or bcs["net_regression_count"] != ledger_net_reg
+                    or bcs["net_improvement_count"] != ledger_net_imp
+                    or bcs["tracked_cell_count"] < len(sla_scopes)
+                ):
+                    c_errs.append(f"{lbl}: boolean_cell_summary ledger reconciliation mismatch")
+            if b_sc_sets is not None and all(SCHEMA_STAFFING_ENVELOPE not in s for s in b_sc_sets) and bcs["tracked_cell_count"] != 0:
+                c_errs.append(f"{lbl}: boolean_cell_summary tracked_cell_count must be 0 without staffing-envelope")
+
+        cd = ser.get("campaign_drift")
+
+        def _chk_idx_arr(arr: Any) -> bool:
+            return isinstance(arr, list) and all(_py_is_range(x, 0, max(0, n - 2)) for x in arr) and all(arr[i] < arr[i + 1] for i in range(len(arr) - 1))
+
+        cd_ok = (
+            isinstance(cd, dict)
+            and set(cd.keys()) == _SERIES_CD_KEYS
+            and type(cd["all_bundles_identical"]) is bool
+            and (
+                not buns_ok
+                or (
+                    _chk_idx_arr(cd["generator_drift_steps"])
+                    and _chk_idx_arr(cd["lineage_change_steps"])
+                    and _chk_idx_arr(cd["schema_churn_steps"])
+                )
+            )
+        )
+        if not cd_ok:
+            s_errs.append(f"{lbl}: campaign_drift invalid")
+
+        if steps_ok and net_ok and buns_ok:
+            assert isinstance(steps, list) and isinstance(net, dict)
+            exp_lin = [i for i in range(n - 1) if step_res[i] is not None and step_res[i]["h_any_chg"]]
+            exp_ch = [i for i in range(n - 1) if step_res[i] is not None and (step_res[i]["add_c"] > 0 or step_res[i]["rem_c"] > 0)]
+            exp_gd = [i for i in range(n - 1) if len(steps[i]["generator_drift"]) > 0]
+            tot_step_r = sum(st["summary"]["regression_count"] for st in steps)
+            tot_step_i = sum(st["summary"]["improvement_count"] for st in steps)
+            steps_with_r = sum(1 for st in steps if st["summary"]["regression_count"] > 0)
+            exp_all_id = all(st["identical"] is True for st in steps) and net["identical"] is True
+            if cd_ok and (
+                cd["all_bundles_identical"] is not exp_all_id
+                or cd["lineage_change_steps"] != exp_lin
+                or cd["schema_churn_steps"] != exp_ch
+                or cd["generator_drift_steps"] != exp_gd
+            ):
+                c_errs.append(f"{lbl}: campaign_drift mismatch")
+            if ms_ok and bcs_ok and isinstance(bcs, dict):
+                if sum_ms_reg + bcs["step_regression_count"] != tot_step_r or sum_ms_imp + bcs["step_improvement_count"] != tot_step_i:
+                    c_errs.append(f"{lbl}: metric_series + boolean_cell_summary step total mismatch")
+            if sum_ok and isinstance(sm, dict):
+                if (
+                    sm["all_identical"] is not exp_all_id
+                    or (ta_ok and isinstance(ta, dict) and sm["telescoping_exact"] is not ta["all_exact"])
+                    or (ms_ok and isinstance(ms, list) and sm["tracked_metric_count"] != len(ms))
+                    or (nm_ok and isinstance(nm, list) and sm["non_monotonic_metric_count"] != len(nm))
+                    or (
+                        bcs_ok
+                        and isinstance(bcs, dict)
+                        and (
+                            sm["boolean_step_regression_count"] != bcs["step_regression_count"]
+                            or sm["boolean_step_improvement_count"] != bcs["step_improvement_count"]
+                            or sm["boolean_net_regression_count"] != bcs["net_regression_count"]
+                            or sm["boolean_net_improvement_count"] != bcs["net_improvement_count"]
+                            or sm["non_monotonic_boolean_metric_count"] != bcs["non_monotonic_boolean_metric_count"]
+                        )
+                    )
+                    or sm["generator_drift_step_count"] != len(exp_gd)
+                    or sm["net_regression_count"] != net["summary"]["regression_count"]
+                    or sm["net_improvement_count"] != net["summary"]["improvement_count"]
+                    or sm["total_step_regressions"] != tot_step_r
+                    or sm["total_step_improvements"] != tot_step_i
+                    or sm["steps_with_regressions"] != steps_with_r
+                ):
+                    c_errs.append(f"{lbl}: summary totals mismatch")
+
+    lin = (
+        {"kind": "series", "slots": slots, "transitions": transitions}
+        if (slots is not None and transitions is not None)
+        else None
+    )
+    return {
+        "schema_errs": s_errs,
+        "cons_errs": c_errs,
+        "lineage": lin,
+        "summary": {"series_matched_bundles": None, "series_matched_transition": None},
+    }
+
+
+def verify_v8_bundle_bytes(
     items: Sequence[tuple[str, bytes] | dict[str, Any]],
     *,
     handoff_files: Sequence[dict[str, Any]] | None = None,
@@ -4067,13 +5655,15 @@ def verify_v7_bundle_bytes(
     baseline_failed: bool = False,
     candidate_failed: bool = False,
 ) -> dict[str, Any]:
-    """Pure-stdlib Python v7 reference oracle matching browser ``verifyReportBundle()``.
+    """Pure-stdlib Python v8 reference oracle matching browser ``verifyReportBundle()``.
 
     Fully validates ``synthetic-aerial-artifact-bundle-export/1``,
-    ``synthetic-aerial-artifact-bundle-diff/1``, and cross-file co-drop lineage/manifest
-    rules without circularly importing ``artifact_bundle_verify.py``. Analytical schemas
-    (the 7 v6 report schemas) are validated shallowly here for co-drop lineage parity;
-    full 7-schema analytical parity is tested directly against unmodified
+    ``synthetic-aerial-artifact-bundle-diff/1``,
+    ``synthetic-aerial-artifact-bundle-series/1``, and cross-file co-drop
+    lineage/manifest/slot/transition rules without circularly importing
+    ``artifact_bundle_verify.py``. Analytical schemas (the 7 v6 report schemas)
+    are validated shallowly here for co-drop lineage parity; full 7-schema
+    analytical parity is tested directly against unmodified
     ``artifact_bundle_verify.verify_bundle(..., replay=False)`` in ``test_explorer.py``.
     """
     checks: dict[str, str] = {
@@ -4130,6 +5720,7 @@ def verify_v7_bundle_bytes(
     compares: list[dict[str, Any]] = []
     exports_list: list[dict[str, Any]] = []
     diffs_list: list[dict[str, Any]] = []
+    series_list: list[dict[str, Any]] = []
     analytical_recs: list[dict[str, Any]] = []
 
     for idx, raw_item in enumerate(items):
@@ -4195,6 +5786,8 @@ def verify_v7_bundle_bytes(
             v_res = _py_val_bundle_export(p_obj, lbl)
         elif sc == SCHEMA_BUNDLE_DIFF:
             v_res = _py_val_bundle_diff(p_obj, lbl)
+        elif sc == SCHEMA_BUNDLE_SERIES:
+            v_res = _py_val_bundle_series(p_obj, lbl)
         else:
             v_res = _py_val_analytical_light(sc, p_obj, lbl)
 
@@ -4217,8 +5810,10 @@ def verify_v7_bundle_bytes(
             compares.append({"idx": idx, "lbl": lbl, "b_sha": v_lin["baseline_sha"], "b_bytes": v_lin["baseline_bytes"], "c_sha": v_lin["candidate_sha"], "c_bytes": v_lin["candidate_bytes"]})
         elif v_lin["kind"] == "export":
             exports_list.append({"idx": idx, "lbl": lbl, "rec": rec, "sha": v_lin["sha256"], "bytes": v_lin["bytes"], "b_sha": v_lin["baseline_sha"], "b_bytes": v_lin["baseline_bytes"]})
-        else:
+        elif v_lin["kind"] == "diff":
             diffs_list.append({"idx": idx, "lbl": lbl, "rec": rec, "hld": v_lin["hld"], "inv": v_lin["inv"]})
+        else:
+            series_list.append({"idx": idx, "lbl": lbl, "rec": rec, "slots": v_lin["slots"], "transitions": v_lin["transitions"]})
         parsed_arts.append({"idx": idx, "rec": rec, "base_ok": hyg_ok and not v_res["schema_errs"] and not v_res["cons_errs"] and v_lin is not None})
 
     p_sha: str | None = expected_handoffs_sha256
@@ -4543,11 +6138,164 @@ def verify_v7_bundle_bytes(
             p_sha = df["hld"]["primary"]["before_sha256"]
             p_bytes = df["hld"]["primary"]["before_bytes"]
 
+    series_matched_bundles: list[str] | None = None
+    series_matched_transition: str | None = None
+    if len(series_list) > 1:
+        lin_f += 1
+        for sr in series_list:
+            bad_lin.add(sr["idx"])
+        errs.append(f"lineage: duplicate bundle-series/1 reports ({len(series_list)})")
+    elif len(series_list) == 1:
+        ser_h_files = opt_h_files if opt_h_files else ([{"name": None, "bytes": opt_h_bytes, "sha256": opt_h_sha}] if opt_h_sha is not None else [])
+        sr = series_list[0]
+        n_slots = len(sr["slots"])
+        poss_s = [True] * n_slots
+        slot_checked = False
+        for ar in analytical_recs:
+            slot_checked = True
+            any_m = False
+            for k in range(n_slots):
+                se = sr["slots"][k]["inv"][ar["schema"]]
+                m_k = se["sha256"] == ar["sha256"] and _py_is_nonneg(se["bytes"]) and se["bytes"] == ar["bytes"] and se["name"] == ar["name"]
+                if m_k:
+                    any_m = True
+                else:
+                    poss_s[k] = False
+            if not any_m:
+                bad_lin.add(ar["index"])
+                errs.append(f"{sr['lbl']}: co-dropped {ar['name']!r} matches no series slot")
+        for ex in exports_list:
+            slot_checked = True
+            ep = ex["rec"]["parsed"]
+            by_s2: dict[str, dict[str, Any]] = {}
+            bad_mf2 = not (isinstance(ep, dict) and isinstance(ep.get("bundle"), dict) and isinstance(ep["bundle"].get("files"), list))
+            if not bad_mf2:
+                for mf in ep["bundle"]["files"]:
+                    if not isinstance(mf, dict):
+                        bad_mf2 = True
+                        continue
+                    if mf.get("role") != "report":
+                        continue
+                    if not _is_good_mf(mf) or mf["schema"] in by_s2:
+                        bad_mf2 = True
+                        continue
+                    by_s2[mf["schema"]] = mf
+            if bad_mf2:
+                poss_s = [False] * n_slots
+                bad_lin.add(ex["idx"])
+                errs.append(f"{sr['lbl']}: malformed co-dropped export manifest")
+                continue
+            for k in range(n_slots):
+                sl = sr["slots"][k]
+                ok = sl["hld"]["primary"]["sha256"] == ex["sha"] and _py_eq_nb(sl["hld"]["primary"]["bytes"], ex["bytes"])
+                if ex["b_sha"] is not None:
+                    if (
+                        sl["hld"]["baseline"]["sha256"] != ex["b_sha"]
+                        or not _py_eq_nb(sl["hld"]["baseline"]["bytes"], ex["b_bytes"])
+                        or sl["hld"]["candidate"]["sha256"] != ex["sha"]
+                        or not _py_eq_nb(sl["hld"]["candidate"]["bytes"], ex["bytes"])
+                    ):
+                        ok = False
+                elif sl["hld"]["baseline"]["sha256"] is not None or sl["hld"]["candidate"]["sha256"] is not None:
+                    ok = False
+                for sc in ANALYTICAL_SCHEMAS:
+                    se = sl["inv"][sc]
+                    mf = by_s2.get(sc)
+                    if se["sha256"] is None:
+                        if mf is not None:
+                            ok = False
+                    elif mf is None or mf["sha256"] != se["sha256"] or not _py_eq_nb(mf["bytes"], se["bytes"]) or mf["name"] != se["name"]:
+                        ok = False
+                if not ok:
+                    poss_s[k] = False
+        for hf in ser_h_files:
+            slot_checked = True
+            any_m = False
+            for k in range(n_slots):
+                m_k = False
+                for rk in _DIFF_HROLES:
+                    he = sr["slots"][k]["hld"][rk]
+                    if he["sha256"] == hf["sha256"] and (he["bytes"] is None or hf["bytes"] is None or _py_eq_nb(he["bytes"], hf["bytes"])):
+                        m_k = True
+                if m_k:
+                    any_m = True
+                else:
+                    poss_s[k] = False
+            if not any_m:
+                errs.append(f"{sr['lbl']}: co-dropped handoffs matches no series slot lineage")
+        if slot_checked:
+            m_labels = [sr["slots"][k]["label"] for k in range(n_slots) if poss_s[k]]
+            if not m_labels:
+                lin_f += 1
+                bad_lin.add(sr["idx"])
+                for ar in analytical_recs:
+                    bad_lin.add(ar["index"])
+                for ex in exports_list:
+                    bad_lin.add(ex["idx"])
+                errs.append(f"{sr['lbl']}: co-dropped files fail series slot intersection")
+            else:
+                series_matched_bundles = m_labels
+                if isinstance(sr["rec"]["summary"], dict):
+                    sr["rec"]["summary"]["series_matched_bundles"] = m_labels
+                if p_sha is None:
+                    fk = poss_s.index(True)
+                    p_sha = sr["slots"][fk]["hld"]["primary"]["sha256"]
+                    p_bytes = sr["slots"][fk]["hld"]["primary"]["bytes"]
+        elif (
+            p_sha is None
+            and sr["slots"][0]["hld"]["primary"]["sha256"] is not None
+            and all(
+                sl["hld"]["primary"]["sha256"] == sr["slots"][0]["hld"]["primary"]["sha256"]
+                and _py_eq_nb(sl["hld"]["primary"]["bytes"], sr["slots"][0]["hld"]["primary"]["bytes"])
+                for sl in sr["slots"]
+            )
+        ):
+            p_sha = sr["slots"][0]["hld"]["primary"]["sha256"]
+            p_bytes = sr["slots"][0]["hld"]["primary"]["bytes"]
+
+        if len(diffs_list) == 1:
+            df = diffs_list[0]
+            dp = df["rec"]["parsed"]
+            sr_p = sr["rec"]["parsed"]
+            m_tag: str | None = None
+            if (
+                not _py_contains_float(dp)
+                and not _py_contains_float(sr_p)
+                and isinstance(dp, dict)
+                and isinstance(dp.get("diff"), dict)
+            ):
+                dd = dp["diff"]
+                tr_keys = ("schema_inventory", "handoffs_lineage_diff", "generator_drift", "regressions", "improvements")
+                for tr in sr["transitions"]:
+                    tp = tr["pair"]
+                    if (
+                        "summary" in dp
+                        and "summary" in tp
+                        and "identical" in dd
+                        and "identical" in tp
+                        and dd["identical"] is tp["identical"]
+                        and _py_eq(dp["summary"], tp["summary"])
+                        and all(k in dd and k in tp and _py_eq(dd[k], tp[k]) for k in tr_keys)
+                    ):
+                        m_tag = tr["tag"]
+                        break
+            if m_tag is None:
+                lin_f += 1
+                bad_lin.add(sr["idx"])
+                bad_lin.add(df["idx"])
+                errs.append(f"{sr['lbl']}: co-dropped bundle-diff/1 matches no step or net transition")
+            else:
+                series_matched_transition = m_tag
+                if isinstance(sr["rec"]["summary"], dict):
+                    sr["rec"]["summary"]["series_matched_transition"] = m_tag
+                if isinstance(df["rec"]["summary"], dict):
+                    df["rec"]["summary"]["series_matched_transition"] = m_tag
+
     for pa in parsed_arts:
         pa["rec"]["valid"] = pa["base_ok"] and (pa["idx"] not in bad_lin)
 
     all_ok = len(parsed_arts) == len(items) and not saw_unsafe_file and not saw_json_err
-    has_lin = bool(singles or compares or exports_list or diffs_list)
+    has_lin = bool(singles or compares or exports_list or diffs_list or series_list)
     checks["strict_json"] = "fail" if saw_json_err else ("pass" if eval_json else "not_evaluated")
     checks["schema_and_fail_closed"] = "fail" if schema_f > 0 else ("pass" if all_ok else "not_evaluated")
     checks["hygiene_and_privacy"] = "fail" if hyg_f > 0 else ("pass" if (hyg_cnt == len(items) and not saw_json_err) else "not_evaluated")
@@ -4569,6 +6317,9 @@ def verify_v7_bundle_bytes(
     }
     if any(r["schema"] == SCHEMA_BUNDLE_DIFF for r in recs):
         lin_out["diff_matched_side"] = diff_matched_side
+    if any(r["schema"] == SCHEMA_BUNDLE_SERIES for r in recs):
+        lin_out["series_matched_bundles"] = series_matched_bundles
+        lin_out["series_matched_transition"] = series_matched_transition
     return {
         "valid": valid,
         "unsafe_io": unsafe_io,
@@ -4579,3 +6330,6 @@ def verify_v7_bundle_bytes(
         "errors": bounded,
         "errors_truncated": trunc,
     }
+
+
+verify_v7_bundle_bytes = verify_v8_bundle_bytes
