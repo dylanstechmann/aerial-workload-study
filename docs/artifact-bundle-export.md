@@ -53,7 +53,11 @@ before returning success:
 > / `--baseline` / `--candidate`, and
 > [artifact_bundle_diff.py](../artifact_bundle_diff.py)
 > ([docs/artifact-bundle-diff.md](artifact-bundle-diff.md)) strictly discovers,
-> pre-verifies, and diffs any two exported `--out-dir` directories directly.
+> pre-verifies, and diffs any two exported `--out-dir` directories directly,
+> while [artifact_bundle_series.py](../artifact_bundle_series.py)
+> ([docs/artifact-bundle-series.md](artifact-bundle-series.md)) analyzes ordered
+> campaigns of `2..16` exported bundles (via `--include-handoffs` or external
+> `--handoffs-source PATH` files).
 
 ## Safety, preflight & TOCTOU guarantees
 

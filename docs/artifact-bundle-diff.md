@@ -18,7 +18,7 @@ files**, `docs/index.html`, `build_explorer.py`,
 `artifact_bundle_export.py`, `safe_outputs.py`, and `cli_hygiene.py`
 byte-identical.
 
-## Purpose & offline provenance stack (`export` -> `verify` -> `inspect` -> `diff`)
+## Purpose & offline provenance stack (`export` -> `verify` -> `inspect` -> `diff` -> `series`)
 
 Once two synthetic analytical bundles have been exported by
 `artifact_bundle_export.py` (for example across two handoff revisions or two
@@ -27,7 +27,9 @@ both directories (`--before-dir` and `--after-dir`), pre-verifies **both**
 bundles via unmodified `artifact_bundle_verify.verify_bundle()` (with optional
 `--replay` and `--check-generator-sha256`), and only if both pass verification
 emits a 100% float-free, canonical, host-path-redacted
-`synthetic-aerial-artifact-bundle-diff/1` JSON report covering:
+`synthetic-aerial-artifact-bundle-diff/1` JSON report (for ordered multi-bundle
+campaigns of `2..16` bundles, see [artifact_bundle_series.py](../artifact_bundle_series.py)
+and [docs/artifact-bundle-series.md](artifact-bundle-series.md)) covering:
 
 - **Provenance & schema inventory:** `identical` summary boolean, per-schema
   `status` (`identical` / `changed` / `added` / `removed` / `absent`), exact

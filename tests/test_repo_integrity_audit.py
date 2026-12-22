@@ -31,11 +31,12 @@ class RepoIntegrityStaticTests(unittest.TestCase):
         self.assertEqual(len(ria.FROZEN_FILES), 83)
         self.assertEqual(len(ria.IMMUTABLE_FILE_PATHS), 82)
         self.assertEqual(len(ria.REGISTERED_JSON_PATHS), 65)
-        self.assertEqual(len(ria.CLI_GATES), 17)
+        self.assertEqual(len(ria.CLI_GATES), 18)
         self.assertIn("staffing-envelope", [g[0] for g in ria.CLI_GATES])
         self.assertIn("artifact-bundle-verify", [g[0] for g in ria.CLI_GATES])
         self.assertIn("artifact-bundle-export", [g[0] for g in ria.CLI_GATES])
         self.assertIn("artifact-bundle-diff", [g[0] for g in ria.CLI_GATES])
+        self.assertIn("artifact-bundle-series", [g[0] for g in ria.CLI_GATES])
         self.assertTrue(all("_" not in g[0] for g in ria.CLI_GATES))
 
         first = ria.evaluate(ROOT, run_cli_gates=False)
@@ -739,7 +740,7 @@ class RepoIntegrityAdversarialTests(unittest.TestCase):
             self.assertNotIn(str(repo), serialized)
             self.assertIsNone(ria._find_host_path_leak(serialized), serialized)
 
-    def test_full_check_passes_all_seventeen_cli_gates_on_live_repo(self):
+    def test_full_check_passes_all_eighteen_cli_gates_on_live_repo(self):
         report = ria.evaluate(ROOT, run_cli_gates=True)
         self.assertIs(report["valid"], True, report["errors"])
         self.assertEqual(report["scope"], "full")
@@ -747,8 +748,8 @@ class RepoIntegrityAdversarialTests(unittest.TestCase):
             report["checks"],
             {key: ria.CHECK_PASS for key in ria.FULL_CHECK_KEYS},
         )
-        self.assertEqual(report["summary"]["cli_gate_count"], 17)
-        self.assertEqual(report["summary"]["cli_gates_passed"], 17)
+        self.assertEqual(report["summary"]["cli_gate_count"], 18)
+        self.assertEqual(report["summary"]["cli_gates_passed"], 18)
 
     def test_stdout_json_enforces_max_report_bytes(self):
         fake_report = {"valid": True, "unsafe_io": False, "summary": {}, "errors": []}
