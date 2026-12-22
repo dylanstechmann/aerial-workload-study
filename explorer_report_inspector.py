@@ -46,7 +46,7 @@ import strict_inputs
 def compact_base_engine_js(code: str) -> str:
     """Compact base audit engine JS while preserving BEGIN_AUDIT_ENGINE & staffingSlaSatisfied signature."""
     marker = "function staffingSlaSatisfied(untriaged, maxWait, slaMaxWait)"
-    out = _compact_js(code)
+    out = compact_js(code)
     out = out.replace("function staffingSlaSatisfied(untriaged,maxWait,slaMaxWait)", marker)
     return "      // BEGIN_AUDIT_ENGINE\n" + out
 
@@ -54,8 +54,9 @@ def compact_base_engine_js(code: str) -> str:
 _REGEX_PREV_KEYWORDS = frozenset({"return", "case", "else", "throw", "typeof", "void", "in", "of"})
 
 
-def _compact_js(code: str) -> str:
+def compact_js(source: str) -> str:
     """Deterministically strip JS comments and redundant whitespace outside string/regex literals."""
+    code = source
     out: list[str] = []
     i = 0
     n = len(code)
@@ -78,7 +79,7 @@ def _compact_js(code: str) -> str:
         if ch == "/" and i + 1 < n and code[i + 1] == "*":
             end = code.find("*/", i + 2)
             if end == -1:
-                raise ValueError("unterminated block comment in _compact_js")
+                raise ValueError("unterminated block comment in compact_js")
             has_nl = "\n" in code[i + 2 : end]
             i = end + 2
             if out and i < n:
@@ -99,7 +100,7 @@ def _compact_js(code: str) -> str:
             i += 1
             continue
         if ch == "`":
-            raise ValueError("template literals not supported by _compact_js")
+            raise ValueError("template literals not supported by compact_js")
         if ch == "/":
             # Detect regex literal from previous emitted non-whitespace char/token.
             j = len(out) - 1
@@ -159,6 +160,9 @@ def _compact_js(code: str) -> str:
         out.append(ch)
         i += 1
     return "".join(out)
+
+
+_compact_js = compact_js
 
 
 _REPORT_VERIFY_JS_SRC: str = r"""
@@ -1329,7 +1333,7 @@ function verifyReportArtifactBytes(inputBytes, sourceName) {
 }
 """
 
-REPORT_VERIFY_JS: str = "\n" + _compact_js(_REPORT_VERIFY_JS_SRC) + "\n"
+REPORT_VERIFY_JS: str = "\n" + compact_js(_REPORT_VERIFY_JS_SRC) + "\n"
 
 
 REPORT_INSPECTOR_CSS: str = r"""    .bundle-panel { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--border); }

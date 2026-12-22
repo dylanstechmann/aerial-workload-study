@@ -1465,14 +1465,23 @@ class ExplorerTests(unittest.TestCase):
         engine_js = _extract_audit_engine_js(html)
         self.assertIn("function staffingSlaSatisfied(untriaged, maxWait, slaMaxWait)", engine_js)
 
-        # Hardening invariants in Section 11 UI JS (I2, M1-M7).
-        staffing_js = html[html.index("// Section 11: Staffing Envelope"):]
-        render_all_match = re.search(r"function renderAll\(\)\s*\{(.*?)\n        \}", staffing_js, re.S)
-        apply_fx_match = re.search(r"function applyFixture\(idx\)\s*\{(.*?)\n        \}", staffing_js, re.S)
-        self.assertIsNotNone(render_all_match)
-        self.assertIsNotNone(apply_fx_match)
-        self.assertNotIn("renderCallouts(fx)", render_all_match.group(1))
-        self.assertIn("renderCallouts(fx);", apply_fx_match.group(1))
+        # Hardening invariants in Section 11 UI JS (I2, M1-M7): verify both readable source and compacted HTML.
+        staffing_src = be._STAFFING_UI_JS
+        self.assertIn("// Section 11: Staffing Envelope", staffing_src)
+        render_all_src = re.search(r"function renderAll\(\)\s*\{(.*?)\n        \}", staffing_src, re.S)
+        apply_fx_src = re.search(r"function applyFixture\(idx\)\s*\{(.*?)\n        \}", staffing_src, re.S)
+        self.assertIsNotNone(render_all_src)
+        self.assertIsNotNone(apply_fx_src)
+        self.assertNotIn("renderCallouts(fx)", render_all_src.group(1))
+        self.assertIn("renderCallouts(fx);", apply_fx_src.group(1))
+
+        staffing_js = html[html.index("(function renderStaffingEnvelope()"):]
+        render_all_comp = re.search(r"function renderAll\(\)\{(.*?)\}\n", staffing_js, re.S)
+        apply_fx_comp = re.search(r"function applyFixture\(idx\)\{(.*?)\}\n", staffing_js, re.S)
+        self.assertIsNotNone(render_all_comp)
+        self.assertIsNotNone(apply_fx_comp)
+        self.assertNotIn("renderCallouts(fx)", render_all_comp.group(1))
+        self.assertIn("renderCallouts(fx);", apply_fx_comp.group(1))
         for js_needle in (
             'w === null ? "wait " + INF : "wait " + w + "m"',
             'bp.storm_overlap_minutes === 0 ? "ok" : "danger"',
@@ -1482,7 +1491,7 @@ class ExplorerTests(unittest.TestCase):
             "Math.max(1, cw - 2)",
             "if (cw >= 26)",
             "failsSla && k === 0 ? cw - 36 : cw",
-            'shift start for " + fx.title + ", ',
+            ("shift start for \" + fx.title + \", ", "shift start for \"+fx.title+\", "),
             "if (lvl < 0) return;",
             'el("b", { "aria-hidden": "true" }, "\\u25cb")',
             "Number.isFinite(idx) ? Math.trunc(idx) : 0",
@@ -1493,10 +1502,16 @@ class ExplorerTests(unittest.TestCase):
             '"Earliest zero-churn start (selection)"',
             'SE.metric_names[idx] === "max_triage_wait_minutes"',
             'value + " min"',
-            'and " + TIMES + " mark)"',
+            ('and " + TIMES + " mark)"', 'and "+TIMES+" mark)"'),
         ):
-            with self.subTest(js_needle=js_needle):
-                self.assertIn(js_needle, staffing_js)
+            src_needle, comp_needle = (
+                js_needle if isinstance(js_needle, tuple) else (js_needle, eri.compact_js(js_needle))
+            )
+            with self.subTest(js_needle=src_needle):
+                self.assertIn(src_needle, staffing_src)
+                self.assertIn(comp_needle, staffing_js)
+        self.assertNotIn("function startText(", staffing_src)
+        self.assertNotIn("function waitPlain(", staffing_src)
         self.assertNotIn("function startText(", staffing_js)
         self.assertNotIn("function waitPlain(", staffing_js)
 
@@ -2021,9 +2036,9 @@ class ExplorerTests(unittest.TestCase):
             'id="inspectorReplayHint"',
             'minmax(min(100%, 175px), 1fr)',
             'minmax(min(100%, 220px), 1fr)',
-            '"aria-controls": "inspectorReportDetail"',
-            'ev.key === "ArrowRight"',
-            'ev.key === "ArrowLeft"',
+            '"aria-controls":"inspectorReportDetail"',
+            'ev.key==="ArrowRight"',
+            'ev.key==="ArrowLeft"',
             'id="inspectorResults"',
             'id="inspectorScenarioSelect"',
             'id="inspectorCompareSlider"',
@@ -2042,6 +2057,13 @@ class ExplorerTests(unittest.TestCase):
         ):
             with self.subTest(marker=marker):
                 self.assertIn(marker, html)
+        for src_marker in (
+            '"aria-controls": "inspectorReportDetail"',
+            'ev.key === "ArrowRight"',
+            'ev.key === "ArrowLeft"',
+        ):
+            with self.subTest(inspector_src_marker=src_marker):
+                self.assertIn(src_marker, eri.REPORT_INSPECTOR_UI_JS)
         engine_js = _extract_audit_engine_js(html)
         for symbol in (
             "REPORT_MAX_ARTIFACT_BYTES",
@@ -3452,9 +3474,10 @@ class ExplorerTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             eri._compact_js("const t = `template`;")
 
-        # C-2 & M-5: UI static safety and sign-formatting markers in docs/index.html
+        # C-2 & M-5: UI static safety and sign-formatting markers in source and compacted docs/index.html
         html = INDEX_HTML.read_text(encoding="utf-8")
-        self.assertIn("a.valid === true && a.schema === REPORT_SCHEMA_BUNDLE_EXPORT", html)
+        self.assertIn("a.valid === true && a.schema === REPORT_SCHEMA_BUNDLE_EXPORT", eri.REPORT_INSPECTOR_UI_JS)
+        self.assertIn("a.valid===true&&a.schema===REPORT_SCHEMA_BUNDLE_EXPORT", html)
         self.assertIn("fmtSign(sd.total_review_queue_count.delta)", html)
 
         # C-1, I-1, I-2, I-3, I-4, I-5, M-1, M-3: Python-vs-JS Node.js parity tests
@@ -4038,6 +4061,34 @@ class ExplorerTests(unittest.TestCase):
                             py_res["checks"][ck],
                             f"{lbl} check {ck}: js={js_res['checks'][ck]} py={py_res['checks'][ck]} js_errs={js_res['errors']} py_errs={py_res['errors']}",
                         )
+
+    @unittest.skipUnless(shutil.which("node"), "node not available for full-script syntax check")
+    def test_explorer_after_engine_js_compaction_and_full_script_syntax(self):
+        self.assertTrue(hasattr(eri, "compact_js"))
+        self.assertIs(eri._compact_js, eri.compact_js)
+        self.assertTrue(hasattr(be, "_EXPLORER_UI_JS"))
+        self.assertTrue(hasattr(be, "_AFTER_ENGINE_JS"))
+
+        raw_after = be._EXPLORER_UI_JS + "\n" + be._INSPECTOR_UI_JS + "\n" + be._STAFFING_UI_JS
+        self.assertEqual(be._AFTER_ENGINE_JS, eri.compact_js(raw_after))
+        self.assertLess(len(be._AFTER_ENGINE_JS.encode("utf-8")), len(raw_after.encode("utf-8")) - 35_000)
+
+        html = INDEX_HTML.read_text(encoding="utf-8")
+        html_bytes = html.encode("utf-8")
+        self.assertLess(len(html_bytes), 535_000)
+        self.assertLess(len(html_bytes), be.MAX_HTML_BYTES)
+
+        script_match = re.search(r"<script>\n(.*?)\n  </script>", html, re.DOTALL)
+        self.assertIsNotNone(script_match, "could not locate inline <script> body in docs/index.html")
+        node_chk = subprocess.run(
+            ["node", "--check"],
+            input=script_match.group(1),
+            text=True,
+            encoding="utf-8",
+            capture_output=True,
+            check=False,
+        )
+        self.assertEqual(node_chk.returncode, 0, node_chk.stderr)
 
 
 if __name__ == "__main__":
