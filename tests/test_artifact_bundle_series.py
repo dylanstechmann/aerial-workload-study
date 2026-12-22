@@ -21,7 +21,6 @@ import review_triage
 
 
 ROOT = Path(__file__).resolve().parent.parent
-HOST_MARKER = "/" + "workspace/"
 BASE_PATH = ROOT / "handoffs.json"
 DEP_PATH = ROOT / "handoffs-with-dependencies.json"
 DELAYED_PATH = ROOT / "handoffs-with-delayed-evidence.json"
@@ -35,7 +34,7 @@ def _contains_float(obj) -> bool:
             return True
         if isinstance(cur, dict):
             stack.extend(cur.values())
-        elif isinstance(cur, list):
+        elif isinstance(cur, (list, tuple)):
             stack.extend(cur)
     return False
 
@@ -140,11 +139,33 @@ def _assert_series_reversal_antisymmetry(
     tc.assertEqual(fs["net_improvement_count"], rs["net_regression_count"])
     tc.assertEqual(fs["tracked_metric_count"], rs["tracked_metric_count"])
     tc.assertEqual(fs["non_monotonic_metric_count"], rs["non_monotonic_metric_count"])
+    tc.assertEqual(fs["boolean_step_regression_count"], rs["boolean_step_improvement_count"])
+    tc.assertEqual(fs["boolean_step_improvement_count"], rs["boolean_step_regression_count"])
+    tc.assertEqual(fs["boolean_net_regression_count"], rs["boolean_net_improvement_count"])
+    tc.assertEqual(fs["boolean_net_improvement_count"], rs["boolean_net_regression_count"])
+    tc.assertEqual(
+        fs["non_monotonic_boolean_metric_count"], rs["non_monotonic_boolean_metric_count"]
+    )
     tc.assertEqual(fs["telescoping_exact"], rs["telescoping_exact"])
     tc.assertEqual(fs["generator_drift_step_count"], rs["generator_drift_step_count"])
 
     fser, rser = fwd["series"], rev["series"]
     tc.assertEqual(fser["telescoping_audit"], rser["telescoping_audit"])
+
+    # Exact ledger reconciliation: metric_series + boolean_cell_summary == total step ledgers
+    for label_side, rep_side in (("fwd", fwd), ("rev", rev)):
+        ms_list = rep_side["series"]["metric_series"]
+        bcs = rep_side["series"]["boolean_cell_summary"]
+        tc.assertEqual(
+            sum(m["regressing_steps"] for m in ms_list) + bcs["step_regression_count"],
+            rep_side["summary"]["total_step_regressions"],
+            f"{label_side}: step regression reconciliation",
+        )
+        tc.assertEqual(
+            sum(m["improving_steps"] for m in ms_list) + bcs["step_improvement_count"],
+            rep_side["summary"]["total_step_improvements"],
+            f"{label_side}: step improvement reconciliation",
+        )
 
     # Campaign drift step indices map i -> (n_steps - 1 - i)
     for drift_key in ("lineage_change_steps", "schema_churn_steps", "generator_drift_steps"):
@@ -258,7 +279,9 @@ def _assert_series_reversal_antisymmetry(
     for fx, rx in zip(fnm, rnm):
         nm_key = (fx["schema"], fx["scope"], fx["metric"])
         tc.assertEqual((rx["schema"], rx["scope"], rx["metric"]), nm_key)
+        tc.assertEqual(fx["kind"], rx["kind"], nm_key)
         tc.assertEqual(fx["direction"], rx["direction"], nm_key)
+        tc.assertEqual(fx["present"], list(reversed(rx["present"])), nm_key)
         tc.assertEqual(fx["values"], list(reversed(rx["values"])), nm_key)
         tc.assertEqual(
             fx["step_deltas"],
@@ -273,6 +296,30 @@ def _assert_series_reversal_antisymmetry(
         tc.assertEqual(fx["regressing_steps"], rx["improving_steps"], nm_key)
         tc.assertEqual(fx["null_transition_steps"], rx["null_transition_steps"], nm_key)
         tc.assertEqual(fx["round_trip_zero_net"], rx["round_trip_zero_net"], nm_key)
+
+    # Entry-by-entry reversal antisymmetry on boolean_cell_summary
+    fbcs = fser["boolean_cell_summary"]
+    rbcs = rser["boolean_cell_summary"]
+    tc.assertEqual(fbcs["tracked_cell_count"], rbcs["tracked_cell_count"])
+    tc.assertEqual(fbcs["step_regression_count"], rbcs["step_improvement_count"])
+    tc.assertEqual(fbcs["step_improvement_count"], rbcs["step_regression_count"])
+    tc.assertEqual(fbcs["net_regression_count"], rbcs["net_improvement_count"])
+    tc.assertEqual(fbcs["net_improvement_count"], rbcs["net_regression_count"])
+    fbnm = fbcs["non_monotonic_boolean_metrics"]
+    rbnm = rbcs["non_monotonic_boolean_metrics"]
+    tc.assertEqual(len(fbnm), len(rbnm))
+    for fx, rx in zip(fbnm, rbnm):
+        b_key = (fx["schema"], fx["scope"], fx["metric"])
+        tc.assertEqual((rx["schema"], rx["scope"], rx["metric"]), b_key)
+        tc.assertEqual(fx["kind"], rx["kind"], b_key)
+        tc.assertEqual(fx["direction"], rx["direction"], b_key)
+        tc.assertEqual(fx["present"], list(reversed(rx["present"])), b_key)
+        tc.assertEqual(fx["values"], list(reversed(rx["values"])), b_key)
+        tc.assertEqual(fx["improving_steps"], rx["regressing_steps"], b_key)
+        tc.assertEqual(fx["regressing_steps"], rx["improving_steps"], b_key)
+        tc.assertEqual(fx["unchanged_steps"], rx["unchanged_steps"], b_key)
+        tc.assertEqual(fx["null_transition_steps"], rx["null_transition_steps"], b_key)
+        tc.assertEqual(fx["round_trip_zero_net"], rx["round_trip_zero_net"], b_key)
 
 
 class ArtifactBundleSeriesTests(unittest.TestCase):
@@ -598,6 +645,21 @@ class ArtifactBundleSeriesTests(unittest.TestCase):
             self.assertEqual(osc_fwd["series"]["campaign_drift"]["schema_churn_steps"], [0, 1])
             self.assertEqual(osc_fwd["series"]["campaign_drift"]["lineage_change_steps"], [0, 1])
 
+            # Boolean cell SLA True -> False -> True flips reconciled & surfaced as non-monotonic
+            bcs = osc_fwd["series"]["boolean_cell_summary"]
+            self.assertGreater(bcs["step_regression_count"], 0)
+            self.assertGreater(bcs["step_improvement_count"], 0)
+            self.assertEqual(bcs["net_regression_count"], 0)
+            self.assertEqual(bcs["net_improvement_count"], 0)
+            self.assertGreater(bcs["non_monotonic_boolean_metric_count"], 0)
+            for bm in bcs["non_monotonic_boolean_metrics"]:
+                self.assertEqual(bm["metric"], "sla_satisfied")
+                self.assertEqual(bm["values"], [True, False, True])
+                self.assertEqual(bm["present"], [True, True, True])
+                self.assertEqual(bm["improving_steps"], 1)
+                self.assertEqual(bm["regressing_steps"], 1)
+                self.assertIs(bm["round_trip_zero_net"], True)
+
             # 2. Frontier feasible -> infeasible -> absent -> feasible (partial_presence + schema churn)
             mix_fwd = abs_mod.analyze_series(
                 [("b0", b_base), ("b1", b_dep), ("b2", b_nosla), ("b3", b_base)],
@@ -627,43 +689,12 @@ class ArtifactBundleSeriesTests(unittest.TestCase):
             self.assertEqual(sla_mix["improving_steps"], 0)
             self.assertIsNone(sla_mix["telescoping_exact"])
 
-            # 3. Direct classifier unit test for higher_is_better and contiguous sub-span telescoping
-            hi_fwd, sub_f = abs_mod._classify_metric_series(
-                schema="test/1",
-                scope="doc",
-                metric="feasible_cell_count",
-                direction="higher_is_better",
-                kind="integer",
-                present=[True, True, True],
-                values=[2, 4, 6],
-                labels=["a", "b", "c"],
-            )
-            hi_rev, sub_r = abs_mod._classify_metric_series(
-                schema="test/1",
-                scope="doc",
-                metric="feasible_cell_count",
-                direction="higher_is_better",
-                kind="integer",
-                present=[True, True, True],
-                values=[6, 4, 2],
-                labels=["c", "b", "a"],
-            )
-            self.assertEqual(sub_f, 1)
-            self.assertEqual(sub_r, 1)
-            self.assertEqual(hi_fwd["trajectory"], "strictly_improving")
-            self.assertEqual(hi_rev["trajectory"], "strictly_regressing")
-            self.assertEqual(hi_fwd["step_deltas"], [2, 2])
-            self.assertEqual(hi_rev["step_deltas"], [-2, -2])
-            self.assertEqual(hi_fwd["net_delta"], 4)
-            self.assertIs(hi_fwd["telescoping_exact"], True)
-
-            # Contiguous non-null sub-span across absent middle
+            # 3. Contiguous non-null sub-span across absent middle
             span_m, sub_cnt = abs_mod._classify_metric_series(
-                schema="test/1",
-                scope="doc",
-                metric="m",
-                direction="lower_is_better",
-                kind="integer",
+                schema=abv.SCHEMA_QUEUE_LIFECYCLE,
+                scope="document",
+                metric="total_queue_job_minutes",
+                kind=abs_mod.KIND_INTEGER,
                 present=[True, True, False, True, True],
                 values=[10, 7, None, 5, 3],
                 labels=["b0", "b1", "b2", "b3", "b4"],
@@ -691,6 +722,8 @@ class ArtifactBundleSeriesTests(unittest.TestCase):
                 for m in inf_fwd["series"]["non_monotonic_metrics"]
             }
             self.assertIn(sla_key, inf_nm)
+            self.assertEqual(inf_nm[sla_key]["kind"], abs_mod.KIND_FRONTIER_INTEGER)
+            self.assertEqual(inf_nm[sla_key]["present"], [True, True, True])
             self.assertIsNone(inf_nm[sla_key]["values"][0])
             self.assertIsNotNone(inf_nm[sla_key]["values"][1])
             self.assertIsNone(inf_nm[sla_key]["values"][2])
@@ -700,7 +733,7 @@ class ArtifactBundleSeriesTests(unittest.TestCase):
             self.assertEqual(inf_nm[sla_key]["regressing_steps"], 1)
 
     def test_frontier_trajectories_direct_validation_and_contains_float_tuples(self):
-        # I-1: frontier_integer trajectories distinguish present-infeasible from absent
+        # Frontier integer trajectories distinguish present-infeasible from absent
         cases = [
             ("all-infeasible", [True, True, True], [None, None, None], "constant", "constant"),
             (
@@ -736,25 +769,24 @@ class ArtifactBundleSeriesTests(unittest.TestCase):
         for name, pres, vals, exp_fwd, exp_rev in cases:
             with self.subTest(case=name):
                 mf, _ = abs_mod._classify_metric_series(
-                    schema="test/1",
-                    scope="frontier:p:d0:r10:start55",
+                    schema=abv.SCHEMA_STAFFING_ENVELOPE,
+                    scope="frontier:audit_queue_order:d0:r10:start55",
                     metric="min_shift_duration_for_sla",
-                    direction="lower_is_better",
                     kind=abs_mod.KIND_FRONTIER_INTEGER,
                     present=pres,
                     values=vals,
                     labels=labels,
                 )
                 mr, _ = abs_mod._classify_metric_series(
-                    schema="test/1",
-                    scope="frontier:p:d0:r10:start55",
+                    schema=abv.SCHEMA_STAFFING_ENVELOPE,
+                    scope="frontier:audit_queue_order:d0:r10:start55",
                     metric="min_shift_duration_for_sla",
-                    direction="lower_is_better",
                     kind=abs_mod.KIND_FRONTIER_INTEGER,
                     present=list(reversed(pres)),
                     values=list(reversed(vals)),
                     labels=list(reversed(labels)),
                 )
+                self.assertEqual(mf["direction"], "lower_is_better")
                 self.assertEqual(mf["trajectory"], exp_fwd)
                 self.assertEqual(mr["trajectory"], exp_rev)
                 self.assertEqual(mf["improving_steps"], mr["regressing_steps"])
@@ -763,7 +795,7 @@ class ArtifactBundleSeriesTests(unittest.TestCase):
                 self.assertEqual(mf["null_transition_steps"], mr["null_transition_steps"])
                 self.assertIsNone(mf["telescoping_exact"])
 
-        # M-3: Direct-caller type validation in _classify_metric_series
+        # Direct-caller type validation in _classify_metric_series
         bad_calls = [
             ("non-bool-present", abs_mod.KIND_INTEGER, [1, True], [10, 20]),
             ("bool-value", abs_mod.KIND_INTEGER, [True, True], [True, 20]),
@@ -776,20 +808,38 @@ class ArtifactBundleSeriesTests(unittest.TestCase):
             with self.subTest(bad_call=name):
                 with self.assertRaises(abs_mod.ValidationError):
                     abs_mod._classify_metric_series(
-                        schema="test/1",
-                        scope="doc",
-                        metric="m",
-                        direction="lower_is_better",
+                        schema=abv.SCHEMA_QUEUE_LIFECYCLE,
+                        scope="document",
+                        metric="total_queue_job_minutes",
                         kind=kind,
                         present=pres,
                         values=vals,
                         labels=["a", "b"],
                     )
 
-        # M-4: _contains_float traverses tuples as well as lists/dicts
+        # _contains_float traverses tuples as well as lists/dicts
         self.assertTrue(abs_mod._contains_float((1, 2.5)))
         self.assertTrue(abs_mod._contains_float({"a": (1, (2, 3.0))}))
         self.assertFalse(abs_mod._contains_float({"a": (1, [2, None, True, "x"])}))
+
+        # Explicit schema dispatch rejects unknown schemas rather than falling through
+        with self.assertRaises(abs_mod.ValidationError):
+            fake_disc = {
+                "by_schema": {
+                    "synthetic-aerial-unknown/99": {
+                        "bytes": 10,
+                        "name": "99-unknown.json",
+                        "parsed": {"generator": None},
+                        "sha256": "a" * 64,
+                    }
+                }
+            }
+            with mock.patch.object(
+                abs_mod,
+                "SUPPORTED_ARTIFACT_SCHEMAS",
+                ("synthetic-aerial-unknown/99",),
+            ):
+                abs_mod._compute_pair_diff(fake_disc, {}, fake_disc, {})
 
     def test_cross_directory_symlink_generator_and_malformed_envelope_and_equals_paths(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -799,7 +849,7 @@ class ArtifactBundleSeriesTests(unittest.TestCase):
             _export_bundle(b0, handoffs_path=DEP_PATH, shifts=[("shift-01", 55, 75)])
             _export_bundle(b1, handoffs_path=DEP_PATH, shifts=[("shift-01", 55, 85)])
 
-            # I-2: Real subprocess invocation via cross-directory symlink must fail closed (exit 2)
+            # Real subprocess invocation via cross-directory symlink fails closed (exit 2)
             sym_script = tmp / "artifact_bundle_series.py"
             os.symlink(ROOT / "artifact_bundle_series.py", sym_script)
             p_chk = subprocess.run(
@@ -834,7 +884,34 @@ class ArtifactBundleSeriesTests(unittest.TestCase):
             self.assertIsNone(ana_obj["series"])
             self.assertIsNone(ana_obj["generator"]["sha256"])
 
-            # M-1: Paths containing '=' succeed in both --bundle and positional forms;
+            # Relative sym/../repo/artifact_bundle_series.py traversal must not collapse symlink parent
+            real_sub = tmp / "real-sub"
+            real_sub.mkdir()
+            sym_sub = tmp / "sym-sub"
+            os.symlink(real_sub, sym_sub, target_is_directory=True)
+            rel_to_repo = os.path.relpath(ROOT, tmp)
+            p_dotdot = subprocess.run(
+                [
+                    sys.executable,
+                    "-B",
+                    f"{sym_sub.name}/../{rel_to_repo}/artifact_bundle_series.py",
+                    "analyze",
+                    str(b0),
+                    str(b1),
+                    "--json",
+                ],
+                cwd=tmp,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(p_dotdot.returncode, 2, p_dotdot.stderr)
+            dd_obj = json.loads(p_dotdot.stdout)
+            self.assertIs(dd_obj["valid"], False)
+            self.assertIs(dd_obj["unsafe_io"], True)
+            self.assertEqual(dd_obj["checks"]["no_symlink_parent"], abs_mod.CHECK_FAIL)
+
+            # Paths containing '=' succeed in both --bundle and positional forms;
             # empty label '=/path' and dot label '.=/path' fail closed with exit 2.
             p_eq_named = subprocess.run(
                 [
@@ -884,8 +961,30 @@ class ArtifactBundleSeriesTests(unittest.TestCase):
                     self.assertEqual(rc, 2)
                     self.assertIn("USAGE_ERROR", eb.getvalue())
 
-            # M-1: replay=False verified-but-malformed 06-staffing-envelope.json fails closed cleanly (exit 1)
-            for tag, mutate in (
+            # replay=False verified-but-malformed 06-staffing-envelope.json fails closed cleanly (exit 1),
+            # including oversized policy DoS and non-canonical start-minute keys.
+            def _mut_oversized_policy(o):
+                o["document"]["frontiers"][0]["policy"] = "a" * 500_000
+
+            def _mut_too_many_frontiers(o):
+                base_f = o["document"]["frontiers"][0]
+                o["document"]["frontiers"] = [dict(base_f) for _ in range(513)]
+
+            def _mut_bad_key(bad_k):
+                def _fn(o):
+                    o["document"]["frontiers"][0][
+                        "min_shift_duration_for_zero_carryover_by_start"
+                    ] = {bad_k: 30}
+
+                return _fn
+
+            def _mut_bad_delta(o):
+                o["document"]["frontiers"][0]["receipt_delta"] = 99999
+
+            def _mut_bad_rate(o):
+                o["document"]["frontiers"][0]["review_minutes_per_item"] = 999
+
+            malformed_cases = [
                 (
                     "duplicate-frontier",
                     lambda o: o["document"]["frontiers"].append(
@@ -898,7 +997,16 @@ class ArtifactBundleSeriesTests(unittest.TestCase):
                         "min_shift_duration_for_zero_carryover_by_start"
                     ].__setitem__("55", True),
                 ),
-            ):
+                ("oversized-policy-dos", _mut_oversized_policy),
+                ("too-many-frontiers", _mut_too_many_frontiers),
+                ("key-newline", _mut_bad_key("\n55")),
+                ("key-plus", _mut_bad_key("+55")),
+                ("key-underscore", _mut_bad_key("5_5")),
+                ("key-leading-zero", _mut_bad_key("05")),
+                ("out-of-range-delta", _mut_bad_delta),
+                ("out-of-range-rate", _mut_bad_rate),
+            ]
+            for tag, mutate in malformed_cases:
                 with self.subTest(malformed=tag):
                     bad_b = tmp / f"bad-{tag}"
                     shutil.copytree(b0, bad_b)
@@ -914,6 +1022,9 @@ class ArtifactBundleSeriesTests(unittest.TestCase):
                     )
                     self.assertEqual(rep_bad["checks"]["series_computed"], abs_mod.CHECK_FAIL)
                     self.assertIsNone(rep_bad["series"])
+                    self.assertTrue(
+                        any("bundle 'b01'" in e for e in rep_bad["errors"]), rep_bad["errors"]
+                    )
                     self.assertEqual(
                         abs_mod._compute_series_exit_code(
                             rep_bad,
@@ -923,6 +1034,115 @@ class ArtifactBundleSeriesTests(unittest.TestCase):
                         1,
                     )
                     _assert_hygiene_and_flags(self, rep_bad)
+
+    def test_handoffs_source_replay_on_default_bundles_and_failure_modes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            tmp = Path(directory).resolve()
+            b0 = tmp / "default-b0"
+            b1 = tmp / "default-b1"
+            _export_bundle(
+                b0,
+                handoffs_path=BASE_PATH,
+                shifts=[("shift-01", 55, 75)],
+                include_handoffs=False,
+            )
+            _export_bundle(
+                b1,
+                handoffs_path=DEP_PATH,
+                baseline_path=BASE_PATH,
+                shifts=[("shift-01", 55, 85)],
+                include_handoffs=False,
+            )
+
+            # Without --handoffs-source, --replay fails closed with actionable guidance
+            rep_no_src = abs_mod.analyze_series([b0, b1], replay=True, repo_root=ROOT)
+            self.assertIs(rep_no_src["valid"], False)
+            self.assertIs(rep_no_src["unsafe_io"], False)
+            self.assertIsNone(rep_no_src["series"])
+            self.assertTrue(
+                any(
+                    "--include-handoffs" in e and "--handoffs-source" in e
+                    for e in rep_no_src["errors"]
+                ),
+                rep_no_src["errors"],
+            )
+
+            # With --handoffs-source supplying both primary and baseline handoffs, --replay passes!
+            p_ok = subprocess.run(
+                [
+                    sys.executable,
+                    "-B",
+                    "artifact_bundle_series.py",
+                    "analyze",
+                    str(b0),
+                    str(b1),
+                    "--handoffs-source",
+                    str(BASE_PATH),
+                    "--handoffs-source",
+                    str(DEP_PATH),
+                    "--replay",
+                    "--check-generator-sha256",
+                    "--json",
+                ],
+                cwd=ROOT,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(p_ok.returncode, 0, p_ok.stderr)
+            parsed_ok = json.loads(p_ok.stdout)
+            self.assertIs(parsed_ok["valid"], True, parsed_ok["errors"])
+            self.assertEqual(parsed_ok["options"]["handoffs_source_count"], 2)
+            for bm in parsed_ok["bundles"]:
+                self.assertEqual(bm["checks"]["deterministic_replay"], abs_mod.CHECK_PASS)
+                self.assertEqual(bm["checks"]["generator_provenance"], abs_mod.CHECK_PASS)
+            _assert_hygiene_and_flags(self, parsed_ok)
+
+            # Unmatched --handoffs-source fails closed (exit 1)
+            rep_unmatched = abs_mod.analyze_series(
+                [b0, b1],
+                handoffs_sources=[DELAYED_PATH],
+                replay=False,
+                repo_root=ROOT,
+            )
+            self.assertIs(rep_unmatched["valid"], False)
+            self.assertIs(rep_unmatched["unsafe_io"], False)
+            self.assertIsNone(rep_unmatched["series"])
+
+            # Symlinked --handoffs-source fails closed with unsafe_io=True (exit 2)
+            sym_h = tmp / "sym-handoffs.json"
+            os.symlink(BASE_PATH, sym_h)
+            rep_sym_h = abs_mod.analyze_series(
+                [b0, b1],
+                handoffs_sources=[sym_h],
+                replay=True,
+                repo_root=ROOT,
+            )
+            self.assertIs(rep_sym_h["valid"], False)
+            self.assertIs(rep_sym_h["unsafe_io"], True)
+            self.assertIsNone(rep_sym_h["series"])
+
+            # --out overlapping --handoffs-source refused at preflight before analyze_series
+            local_h = tmp / "local-handoffs.json"
+            shutil.copy2(BASE_PATH, local_h)
+            eb_ov = io.StringIO()
+            with mock.patch(
+                "artifact_bundle_series.analyze_series",
+                side_effect=AssertionError("analyze_series must not run on --handoffs-source overlap"),
+            ), contextlib.redirect_stderr(eb_ov):
+                rc_ov = abs_mod.main(
+                    [
+                        "analyze",
+                        str(b0),
+                        str(b1),
+                        "--handoffs-source",
+                        str(local_h),
+                        "--out",
+                        str(tmp / "LOCAL-HANDOFFS.JSON"),
+                    ]
+                )
+            self.assertEqual(rc_ov, 2)
+            self.assertIn("REPORT_WRITE_FAILED", eb_ov.getvalue())
 
     def test_verify_bundle_called_strictly_once_per_bundle_and_max_16_boundary(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -1017,7 +1237,7 @@ class ArtifactBundleSeriesTests(unittest.TestCase):
             self.assertEqual(p_net.returncode, 0, p_net.stderr)
             self.assertIn("OK:", p_net.stdout)
 
-            # 3. --fail-on-step-regression -> exit 1 (intermediate step regressed!)
+            # 3. --fail-on-step-regression -> exit 1 (intermediate step regressed, naming step pair!)
             p_step = subprocess.run(
                 base_cmd + ["--fail-on-step-regression"],
                 cwd=ROOT,
@@ -1027,6 +1247,7 @@ class ArtifactBundleSeriesTests(unittest.TestCase):
             )
             self.assertEqual(p_step.returncode, 1)
             self.assertIn("REGRESSION:", p_step.stderr)
+            self.assertIn("s0->s1", p_step.stderr)
 
             # 4. Positional dirs [b_good, b_worse] with --fail-on-net-regression -> exit 1
             p_pos = subprocess.run(
@@ -1142,10 +1363,14 @@ class ArtifactBundleSeriesTests(unittest.TestCase):
             self.assertEqual(rc_cyc_in, 2)
             self.assertIsNone(cli_hygiene.find_host_path_leak(out_buf.getvalue()))
             self.assertIsNone(cli_hygiene.find_host_path_leak(err_buf.getvalue()))
+            self.assertEqual(cyc_out_report.read_text(encoding="utf-8"), out_buf.getvalue())
             cyc_parsed = json.loads(out_buf.getvalue())
             self.assertIs(cyc_parsed["valid"], False)
             self.assertIs(cyc_parsed["unsafe_io"], True)
             self.assertIsNone(cyc_parsed["series"])
+            # Discovery errors must not duplicate '{label}: {label}' prefix
+            for err in cyc_parsed["errors"]:
+                self.assertNotIn("b01: b01", err)
 
             # Cyclic symlink traversal overlapping input bundle dir STILL caught at preflight
             err_buf_ov = io.StringIO()
@@ -1193,6 +1418,32 @@ class ArtifactBundleSeriesTests(unittest.TestCase):
                     self.assertEqual(rc, 2)
                     self.assertIn("REPORT_WRITE_FAILED", eb.getvalue())
 
+            # 3-bundle --bundle s0=... s1=... s2=... --out overlap hitting middle (s1) and last (s2)
+            b_third = tmp / "b-third"
+            shutil.copytree(b1, b_third)
+            for mid_or_last_out in (str(b1 / "inside-s1.json"), str(b_third / "inside-s2.json")):
+                with self.subTest(three_bundle_overlap=mid_or_last_out):
+                    eb3 = io.StringIO()
+                    with mock.patch(
+                        "artifact_bundle_series.analyze_series",
+                        side_effect=AssertionError("analyze_series must not run on 3-bundle overlap"),
+                    ), contextlib.redirect_stderr(eb3):
+                        rc3 = abs_mod.main(
+                            [
+                                "analyze",
+                                "--bundle",
+                                f"s0={b0}",
+                                "--bundle",
+                                f"s1={b1}",
+                                "--bundle",
+                                f"s2={b_third}",
+                                "--out",
+                                mid_or_last_out,
+                            ]
+                        )
+                    self.assertEqual(rc3, 2)
+                    self.assertIn("REPORT_WRITE_FAILED", eb3.getvalue())
+
             # Existing --out file refused (exclusive create-new)
             existing = tmp / "existing.json"
             existing.write_text("{}\n", encoding="utf-8")
@@ -1227,6 +1478,78 @@ class ArtifactBundleSeriesTests(unittest.TestCase):
                         rc_u = abs_mod.main(argv)
                     self.assertEqual(rc_u, 2)
                     self.assertIn("USAGE_ERROR", eb_u.getvalue())
+
+            # Direct-API analyze_series() UsageError validation loop
+            bad_api_calls = [
+                ("raw-str", (str(b0),), {}),
+                ("raw-path", (b0,), {}),
+                ("single-bundle", ([b0],), {}),
+                ("seventeen-bundles", ([b0] * 17,), {}),
+                ("mixed-tuple-and-path", ([("a", b0), b1],), {}),
+                ("three-tuple", ([("a", b0, "x"), ("b", b1)],), {}),
+                ("dup-labels", ([("dup", b0), ("dup", b1)],), {}),
+                ("int-replay", ([b0, b1],), {"replay": 1}),
+                ("int-check-gen", ([b0, b1],), {"check_generator_sha256": 1}),
+                ("str-handoffs-sources", ([b0, b1],), {"handoffs_sources": str(BASE_PATH)}),
+            ]
+            for name, pos_args, kw_args in bad_api_calls:
+                with self.subTest(api_usage=name):
+                    with self.assertRaises(abs_mod.UsageError):
+                        abs_mod.analyze_series(*pos_args, repo_root=ROOT, **kw_args)
+
+            # CLI analyze on malformed JSON (DiscoveryValidationError -> exit 1, FAIL:, unsafe_io=False)
+            b_mal = tmp / "b-malformed"
+            shutil.copytree(b0, b_mal)
+            (b_mal / "01-strict-audit.json").write_text("{not valid json\n", encoding="utf-8")
+            eb_mal = io.StringIO()
+            ob_mal = io.StringIO()
+            with contextlib.redirect_stdout(ob_mal), contextlib.redirect_stderr(eb_mal):
+                rc_mal = abs_mod.main(["analyze", str(b0), str(b_mal)])
+            self.assertEqual(rc_mal, 1)
+            self.assertIn("FAIL:", eb_mal.getvalue())
+            r_mal = abs_mod.analyze_series([b0, b_mal], repo_root=ROOT)
+            self.assertIs(r_mal["valid"], False)
+            self.assertIs(r_mal["unsafe_io"], False)
+            self.assertEqual(r_mal["checks"]["strict_bundle_discovery"], abs_mod.CHECK_FAIL)
+
+            # CLI analyze on empty bundle dir (UnsafeIOError -> exit 2, UNSAFE_IO:, unsafe_io=True, strict_regular_file=pass)
+            b_empty = tmp / "b-empty"
+            b_empty.mkdir()
+            eb_emp = io.StringIO()
+            with contextlib.redirect_stderr(eb_emp):
+                rc_emp = abs_mod.main(["analyze", str(b0), str(b_empty)])
+            self.assertEqual(rc_emp, 2)
+            self.assertIn("UNSAFE_IO:", eb_emp.getvalue())
+            r_emp = abs_mod.analyze_series([b0, b_empty], repo_root=ROOT)
+            self.assertIs(r_emp["valid"], False)
+            self.assertIs(r_emp["unsafe_io"], True)
+            self.assertEqual(r_emp["checks"]["strict_regular_file"], abs_mod.CHECK_PASS)
+
+            # Upstream errors_truncated propagation & ASCII control-char escaping in stderr
+            orig_verify = abv.verify_bundle
+
+            def _trunc_verify(*args, **kwargs):
+                res = orig_verify(*args, **kwargs)
+                res["valid"] = False
+                res["errors"] = ["synthetic error with\x1b[31mESC\x07bell"]
+                res["errors_truncated"] = True
+                return res
+
+            with mock.patch(
+                "artifact_bundle_series.artifact_bundle_verify.verify_bundle",
+                side_effect=_trunc_verify,
+            ):
+                r_trunc = abs_mod.analyze_series([b0, b1], repo_root=ROOT)
+            self.assertIs(r_trunc["valid"], False)
+            self.assertIs(r_trunc["errors_truncated"], True)
+            eb_ctl = io.StringIO()
+            with contextlib.redirect_stderr(eb_ctl):
+                abs_mod._emit_series_summary(
+                    r_trunc, fail_on_step_regression=False, fail_on_net_regression=False
+                )
+            self.assertNotIn("\x1b", eb_ctl.getvalue())
+            self.assertNotIn("\x07", eb_ctl.getvalue())
+            self.assertIn("\\x1b", eb_ctl.getvalue())
 
             # 6. Output byte cap enforced before writing --out or stdout
             out_cap = tmp / "capped.json"
@@ -1352,6 +1675,37 @@ class ArtifactBundleSeriesTests(unittest.TestCase):
             self.assertEqual(fwd["summary"]["generator_drift_step_count"], 2)
             _assert_series_reversal_antisymmetry(self, fwd, rev)
 
+            # Exact pairwise parity vs artifact_bundle_diff.diff_bundles() on both steps and net
+            pair_dirs = [b0, b1, b2]
+            for i in range(2):
+                direct = abd.diff_bundles(
+                    before_dir=pair_dirs[i],
+                    after_dir=pair_dirs[i + 1],
+                    replay=False,
+                    check_generator_sha256=False,
+                    repo_root=ROOT,
+                )
+                _assert_pair_parity(self, fwd["series"]["steps"][i], direct, f"local-step-{i}")
+            direct_net = abd.diff_bundles(
+                before_dir=b0,
+                after_dir=b2,
+                replay=False,
+                check_generator_sha256=False,
+                repo_root=ROOT,
+            )
+            _assert_pair_parity(self, fwd["series"]["net"], direct_net, "local-net")
+
+            # Verify generator_drift entry fields and before/after swap under reversal
+            gd0_f = fwd["series"]["steps"][0]["generator_drift"]
+            gd1_r = rev["series"]["steps"][1]["generator_drift"]
+            self.assertEqual(len(gd0_f), 1)
+            self.assertEqual(len(gd1_r), 1)
+            self.assertEqual(gd0_f[0]["schema"], abv.SCHEMA_QUEUE_LIFECYCLE)
+            self.assertIs(gd0_f[0]["sha256_changed"], True)
+            self.assertEqual(gd0_f[0]["after"]["sha256"], "0" * 64)
+            self.assertEqual(gd0_f[0]["before"], gd1_r[0]["after"])
+            self.assertEqual(gd0_f[0]["after"], gd1_r[0]["before"])
+
             by_key = {
                 (m["schema"], m["scope"], m["metric"]): m
                 for m in fwd["series"]["metric_series"]
@@ -1435,6 +1789,15 @@ class ArtifactBundleSeriesTests(unittest.TestCase):
             self.assertEqual(c_bad["checks"]["pinned_inputs"], abs_mod.CHECK_FAIL)
             self.assertEqual(c_bad["summary"]["pin_failure_count"], 1)
             _assert_hygiene_and_flags(self, c_bad)
+
+            # CLI `check --repo-root <tampered>` exits 1 with FAIL: on stderr
+            eb_chk_bad = io.StringIO()
+            ob_chk_bad = io.StringIO()
+            with contextlib.redirect_stdout(ob_chk_bad), contextlib.redirect_stderr(eb_chk_bad):
+                rc_chk_bad = abs_mod.main(["check", "--repo-root", str(iso)])
+            self.assertEqual(rc_chk_bad, 1)
+            self.assertEqual(ob_chk_bad.getvalue(), "")
+            self.assertIn("FAIL:", eb_chk_bad.getvalue())
 
         # evaluate_check propagates unsafe_io / no_symlink_parent from analyze_series
         orig_analyze = abs_mod.analyze_series

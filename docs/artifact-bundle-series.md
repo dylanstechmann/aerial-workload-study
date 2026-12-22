@@ -36,14 +36,32 @@ float-free, canonical, host-path-redacted
   `artifact_bundle_verify.verify_bundle()`,
   `artifact_bundle_diff._check_verify_toctou()`, and
   `artifact_bundle_diff._summarize_bundle_meta()`, forwarding `--replay`,
-  `--check-generator-sha256`, and `--repo-root`. Fails closed (`valid: false`,
-  `series: null`) if ANY bundle fails discovery, verification, TOCTOU, or
-  generator self-hash.
+  `--check-generator-sha256`, and `--repo-root`. For cryptographic `--replay`,
+  accepts either bundles exported with `artifact_bundle_export.py --include-handoffs`
+  or default bundles exported without co-located handoffs paired with repeatable
+  `--handoffs-source PATH` external `synthetic-aerial-handoffs/1` files (strictly
+  read via `strict_inputs`, validated by `audit.validate_document()`, and
+  auto-matched by SHA-256 to `primary`/`baseline`/`candidate` roles). Fails
+  closed (`valid: false`, `series: null`) if ANY bundle fails discovery,
+  verification, TOCTOU, or generator self-hash.
 - **Bit-exact pairwise parity (`steps` & `net`):** Every adjacent step
   `series.steps[i]` (`B_i -> B_{i+1}`) and the net transition `series.net`
   (`B_0 -> B_{N-1}`) match unmodified `artifact_bundle_diff.diff_bundles()`
   verbatim on `summary`, `identical`, `regressions`, `improvements`,
-  `handoffs_lineage_diff`, `schema_inventory`, and `generator_drift`.
+  `handoffs_lineage_diff`, `schema_inventory`, and `generator_drift`. Note that
+  `synthetic-aerial-artifact-bundle-series/1` is CLI-only (not loaded by
+  Offline Audit Explorer v7 Section 10) and intentionally omits per-schema
+  `diff.schemas` cell/job detail (which remains available via
+  `artifact_bundle_diff.py diff`).
+- **Boolean SLA cell reconciliation (`series.boolean_cell_summary`):** Tracks
+  every `06-staffing-envelope.json` cell `sla_satisfied` boolean flip
+  (`True -> False` regressing, `False -> True` improving) across the series,
+  certifies exact 100% ledger reconciliation
+  (`sum(metric_series.regressing_steps) + boolean_step_regression_count == total_step_regressions`
+  and symmetrically for improvements), and surfaces non-monotonic boolean cell
+  flips (e.g., `True -> False -> True`) in
+  `series.boolean_cell_summary.non_monotonic_boolean_metrics` with exact
+  series-reversal antisymmetry.
 - **Campaign drift summary (`series.campaign_drift`):** Records
   `all_bundles_identical`, `lineage_change_steps`, `schema_churn_steps`, and
   `generator_drift_steps`.
@@ -76,11 +94,13 @@ float-free, canonical, host-path-redacted
 3. **Non-Monotonic / Graham-Oscillation Churn Detection (`series.non_monotonic_metrics`):**
    - Every tracked metric with both `improving_steps > 0` and
      `regressing_steps > 0` is classified `"non_monotonic"` and explicitly
-     surfaced in `series.non_monotonic_metrics` (including `round_trip_zero_net: true`
-     when intermediate regressions later recover to `net_delta == 0`, as well
-     as discrete non-preemptive Graham scheduling oscillations across
+     surfaced in `series.non_monotonic_metrics` (carrying `kind`, `present`,
+     `values`, `step_deltas`, `net_delta`, and `round_trip_zero_net: true`
+     when intermediate regressions later recover to their starting value, as
+     well as discrete non-preemptive Graham scheduling oscillations across
      `triaged_transient_churn_count` and `document_graham_anomaly_count`, and
-     frontier `feasible -> infeasible -> feasible` oscillations).
+     frontier `feasible -> infeasible -> feasible` or
+     `infeasible -> feasible -> infeasible` oscillations).
 
 ## Tracked ledger metrics (100% float-free)
 
@@ -114,18 +134,21 @@ step's and net's `regressions` and `improvements` ledgers.
 ## Safety, bounded caps & fail-closed guarantees
 
 - **Bounded inputs & outputs:** `MIN_SERIES_BUNDLES = 2`,
-  `MAX_SERIES_BUNDLES = 16`, unique bundle labels matching
-  `^[A-Za-z0-9._-]{1,48}$` (excluding `.` and `..`), mutually exclusive
-  `--bundle LABEL=DIR` vs positional `DIR [DIR ...]` inputs,
+  `MAX_SERIES_BUNDLES = 16`, `MAX_HANDOFFS_SOURCES = 32`, unique bundle labels
+  matching `^[A-Za-z0-9._-]{1,48}$` (excluding `.` and `..`), mutually
+  exclusive `--bundle LABEL=DIR` vs positional `DIR [DIR ...]` inputs,
+  strict `06-staffing-envelope.json` frontier/cell work-cap and canonical
+  policy/minute-key validation even when `--replay` is omitted, sliding memory
+  window dropping interior parsed JSON payloads after each step,
   `MAX_SERIES_OUTPUT_BYTES = 4 MiB` (configurable up to `16 MiB`), and
   `MAX_CHECK_OUTPUT_BYTES = 262,144` bytes.
 - **Early `--out` preflight (`safe_outputs.py`):** Before reading any input
   bundle, `analyze --out` calls `safe_outputs.preflight_exclusive_target()` and
-  verifies `--out` lies strictly outside ALL `N` input bundle directories
-  (lexical, resolved, POSIX symlink-first, case-insensitive, and
-  `os.path.samestat` checks, safely catching Python 3.9–3.12 cyclic-symlink
-  `Path.resolve()` `RuntimeError`); `check --out` calls
-  `safe_outputs.preflight_atomic_target()`.
+  verifies `--out` lies strictly outside ALL `N` input bundle directories AND
+  all `--handoffs-source` files (via `artifact_bundle_diff`'s lexical,
+  resolved, POSIX symlink-first, case-insensitive, `os.path.samestat`, and
+  Python 3.9–3.12 cyclic-symlink `Path.resolve()` `RuntimeError`-safe check);
+  `check --out` calls `safe_outputs.preflight_atomic_target()`.
 - **Float-free, redacted, non-authorizing outputs:** Every emitted report
   passes a runtime `_contains_float()` guard, carries all 9
   `cli_hygiene.FAIL_CLOSED_FLAGS`, `authorizes: []`, and
@@ -151,7 +174,7 @@ gate** (`artifact-bundle-series`) in
 ## CLI usage & exit codes
 
 ```bash
-# Labeled campaign with full cryptographic replay & generator SHA-256 verification
+# Labeled campaign with co-located handoffs (--include-handoffs) & full replay
 python3 -B artifact_bundle_series.py analyze \
   --bundle s0=/tmp/bundle-0 \
   --bundle s1=/tmp/bundle-1 \
@@ -159,6 +182,13 @@ python3 -B artifact_bundle_series.py analyze \
   --replay --check-generator-sha256 \
   --fail-on-step-regression \
   --json --out /tmp/bundle-series.json
+
+# Default bundles exported WITHOUT --include-handoffs replayed via --handoffs-source
+python3 -B artifact_bundle_series.py analyze \
+  /tmp/bundle-0 /tmp/bundle-1 \
+  --handoffs-source handoffs.json \
+  --handoffs-source handoffs-with-dependencies.json \
+  --replay --check-generator-sha256
 
 # Positional directories (auto-labeled b00, b01, b02) gated on net regressions only
 python3 -B artifact_bundle_series.py analyze \

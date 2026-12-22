@@ -1045,47 +1045,61 @@ immutable files plus `strict_inputs.py`), **65/65 JSON files**,
     `artifact_bundle_diff._discover_bundle_dir()`,
     `artifact_bundle_verify.verify_bundle()`, and
     `artifact_bundle_diff._check_verify_toctou()`, forwarding `--replay`,
-    `--check-generator-sha256`, and `--repo-root`.
+    `--check-generator-sha256`, and `--repo-root` plus repeatable external
+    `--handoffs-source PATH` (SHA-256-indexed, enabling `--replay` even on
+    default bundles exported without `--include-handoffs`) and enforcing strict
+    `06-staffing-envelope.json` frontier/cell work-cap and canonical
+    policy/minute-key bounds before diffing.
   - Preflights `--out` early (`safe_outputs.preflight_exclusive_target()` plus
-    strict non-overlap verification against ALL `N` input bundle dirs — lexical,
-    resolved, POSIX symlink-first, casefold, `os.path.samestat`, and Python
-    3.9–3.12 cyclic-symlink `Path.resolve()` `RuntimeError` safe — before
-    reading any inputs; `safe_outputs.preflight_atomic_target()` for `check`).
+    strict non-overlap verification against ALL `N` input bundle dirs and all
+    `--handoffs-source` files via `artifact_bundle_diff` — lexical, resolved,
+    POSIX symlink-first, casefold, `os.path.samestat`, and Python 3.9–3.12
+    cyclic-symlink `Path.resolve()` `RuntimeError` safe — before reading any
+    inputs; `safe_outputs.preflight_atomic_target()` for `check`).
   - Composes unmodified `artifact_bundle_diff` per-schema diff engines across
     all `N - 1` adjacent transitions (`B_i -> B_{i+1}`) and the net transition
-    (`B_0 -> B_{N-1}`) with 100% bit-exact parity vs
+    (`B_0 -> B_{N-1}`) with explicit 7-schema dispatch, sliding interior parsed
+    payload release, and 100% bit-exact parity vs
     `artifact_bundle_diff.diff_bundles()` on `summary`, `identical`,
     `regressions`, `improvements`, `handoffs_lineage_diff`, `schema_inventory`,
     and `generator_drift`.
   - Extracts and classifies every integer and frontier-integer ledger metric
     across the 4 ledger-scored schemas (`queue-lifecycle/1`, `review-triage/1`,
-    `staffing-envelope/1`, `local-inspector-receipt/1`), certifying exact
-    integer **Telescoping Conservation** (full-series and every maximal
-    contiguous defined sub-span; fail-closed `RuntimeError` on mismatch), exact
+    `staffing-envelope/1`, `local-inspector-receipt/1`) and reconciles every
+    boolean cell `sla_satisfied` flip in `series.boolean_cell_summary`,
+    certifying exact integer **Telescoping Conservation** (full-series and
+    every maximal contiguous defined sub-span; fail-closed `RuntimeError` on
+    mismatch), exact **Ledger Reconciliation** (`metric_series +
+    boolean_cell_summary == total_step_regressions / improvements`), exact
     **Series-Reversal Antisymmetry**, explicit **non-monotonic /
     Graham-oscillation** churn surfacing (including `round_trip_zero_net: true`
-    where intermediate regressions recover to `net_delta == 0`), and separate
-    `--fail-on-step-regression` / `--fail-on-net-regression` exit-1 CI gates.
+    where intermediate regressions recover to their starting value), and
+    separate `--fail-on-step-regression` / `--fail-on-net-regression` exit-1 CI
+    gates.
   - Wired `("artifact-bundle-series", "artifact_bundle_series.py", ("check",))`
     as the **18th kebab-case CLI gate** in `repo_integrity_audit.py` and
     `.github/workflows/tests.yml`.
 - **Test & verification across Python `3.9.18`, `3.11.18`, `3.12.16`, and `3.13.18`:**
-  - Added `tests/test_artifact_bundle_series.py` (`11` test methods covering
+  - Added `tests/test_artifact_bundle_series.py` (`12` test methods covering
     identical 3-bundle series with all integer and frontier metrics classified
     `constant`, 4-bundle progression with bit-exact pairwise parity +
     telescoping + reversal antisymmetry, round-trip & Graham-oscillation
-    non-monotonic detection, nullable/frontier partial-presence & schema churn +
-    reversal including `[None, 20, None]` round-trip zero-net invariance,
-    frontier trajectory classification + direct-caller type validation +
+    non-monotonic detection, nullable/frontier partial-presence + boolean cell
+    `sla_satisfied` reconciliation & schema churn + reversal including
+    `[None, 20, None]` round-trip zero-net invariance, frontier trajectory
+    classification + direct-caller type validation + explicit schema dispatch +
     `_contains_float()` tuple traversal, `local-inspector-receipt/1` & generator
-    drift, `verify_bundle` once-per-bundle `O(N)` spy + `MAX_SERIES_BUNDLES = 16`
-    boundary, `--fail-on-step-regression` vs `--fail-on-net-regression`
-    exit-code discrimination, cross-directory symlink generator rejection +
-    `replay=False` malformed staffing-envelope fail-closed handling + `=` in
-    bundle paths, cyclic symlinks / `--out` overlap / adversarial fail-closed
-    suite / host-path redaction / determinism, and `evaluate_check()` tamper &
-    `unsafe_io` propagation); updated `tests/test_repo_integrity_audit.py`
-    (`17 -> 18` CLI gates).
+    drift with full pairwise parity, `--handoffs-source` replay on default
+    non-`--include-handoffs` bundles and failure modes, `verify_bundle`
+    once-per-bundle `O(N)` spy + `MAX_SERIES_BUNDLES = 16` boundary,
+    `--fail-on-step-regression` vs `--fail-on-net-regression` exit-code
+    discrimination, cross-directory & relative `sym/..` symlink generator
+    rejection + `replay=False` oversized-policy/non-canonical-key staffing-envelope
+    bounds DoS guards + `=` in bundle paths, direct-API `UsageError` / 3-bundle
+    `--out` overlap / malformed-JSON / empty-dir / cyclic-symlink / upstream
+    `errors_truncated` & control-char escaping / redaction / determinism suite,
+    and `evaluate_check()` CLI & tamper/`unsafe_io` propagation); updated
+    `tests/test_repo_integrity_audit.py` (`17 -> 18` CLI gates).
   - Passed `py_compile`, `build_explorer.py --check`,
     `artifact_bundle_series.py check` (`pins=7/7 |
     parity_telescoping_antisym=pass | non_monotonic_replay=pass |
@@ -1094,8 +1108,8 @@ immutable files plus `strict_inputs.py`), **65/65 JSON files**,
     jsons=65/65 | py39_ast=72 files (0 violations) | hygiene=0 violations`)
     across Python `3.9.18`, `3.11.18`, `3.12.16`, and `3.13.18`, plus
     `repo_integrity_audit.py check` (`cli_gates=18/18`), targeted verbose suites
-    (`tests/test_artifact_bundle_series.py` `11/11`,
-    `tests/test_repo_integrity_audit.py` `10/10`), and **597/597 unit tests**
+    (`tests/test_artifact_bundle_series.py` `12/12`,
+    `tests/test_repo_integrity_audit.py` `10/10`), and **598/598 unit tests**
     (`unittest discover -q` on Python `3.12.16`).
 
 This remains synthetic offline bookkeeping. The frontier below is unchanged:

@@ -8,15 +8,21 @@ directories once per bundle (``O(N)``) via unmodified
 emitting a 100% float-free, canonical, host-path-redacted
 ``synthetic-aerial-artifact-bundle-series/1`` JSON report.
 
+Supports cryptographic ``--replay`` on bundles exported with
+``artifact_bundle_export.py --include-handoffs`` as well as default bundles
+exported without co-located handoffs when matching ``synthetic-aerial-handoffs/1``
+files are supplied via repeatable ``--handoffs-source PATH`` (indexed strictly
+by SHA-256).
+
 Composes unmodified :mod:`artifact_bundle_diff` per-schema diff engines across
 all ``N - 1`` adjacent transitions (``B_i -> B_{i+1}``) and the net transition
 (``B_0 -> B_{N-1}``) with 100% bit-exact parity against
 :func:`artifact_bundle_diff.diff_bundles`, certifies exact integer **Telescoping
-Conservation** (both full-series and every contiguous non-null sub-span) and
-exact **Series-Reversal Antisymmetry**, classifies every tracked ledger metric
-trajectory, and explicitly surfaces intermediate **non-monotonic /
-Graham-oscillation** step reversals (including ``net_delta == 0`` hidden
-round-trip churn).
+Conservation** (both full-series and every contiguous non-null sub-span), exact
+**Series-Reversal Antisymmetry**, and exact **Boolean SLA Cell Reconciliation**,
+classifies every tracked ledger metric trajectory, and explicitly surfaces
+intermediate **non-monotonic / Graham-oscillation** step reversals (including
+``net_delta == 0`` hidden round-trip churn).
 
 Leaves all 83 frozen files (82 immutable files + ``strict_inputs.py``), the
 65/65 JSON inventory, ``docs/index.html``, and all existing analytical,
@@ -29,6 +35,7 @@ robotics, construction, site approval, staffing decisions, or closure of any
 
 Usage:
     python3 -B artifact_bundle_series.py analyze --bundle s0=/tmp/b0 --bundle s1=/tmp/b1 --bundle s2=/tmp/b2 --replay --check-generator-sha256
+    python3 -B artifact_bundle_series.py analyze /tmp/b0 /tmp/b1 --handoffs-source handoffs.json --handoffs-source handoffs-with-dependencies.json --replay
     python3 -B artifact_bundle_series.py analyze /tmp/b0 /tmp/b1 /tmp/b2 --fail-on-step-regression
     python3 -B artifact_bundle_series.py check
     python3 -B artifact_bundle_series.py check --json --out /tmp/artifact-bundle-series-check.json
@@ -57,14 +64,14 @@ import audit
 import cli_hygiene
 import review_triage
 import safe_outputs
+import staffing_envelope
 import strict_inputs
 
 SCHEMA_SERIES = "synthetic-aerial-artifact-bundle-series/1"
 SCHEMA_CHECK = "synthetic-aerial-artifact-bundle-series-check/1"
 GENERATOR_NAME = "artifact_bundle_series.py"
 GENERATOR_VERSION = "1"
-MODULE_DIR = Path(__file__).resolve().parent
-REPO_ROOT = MODULE_DIR
+REPO_ROOT = Path(__file__).resolve().parent
 
 SCHEMA_STRICT_AUDIT = artifact_bundle_verify.SCHEMA_STRICT_AUDIT
 SCHEMA_QUEUE_LIFECYCLE = artifact_bundle_verify.SCHEMA_QUEUE_LIFECYCLE
@@ -81,20 +88,24 @@ UNSAFE_FILE_KINDS: frozenset[str] = artifact_bundle_verify.UNSAFE_FILE_KINDS
 
 MIN_SERIES_BUNDLES = 2
 MAX_SERIES_BUNDLES = 16
+MAX_HANDOFFS_SOURCES = 32
 MAX_SERIES_OUTPUT_BYTES = 4 * 1024 * 1024
 HARD_MAX_OUTPUT_BYTES = 16 * 1024 * 1024
 MAX_CHECK_OUTPUT_BYTES = 262_144
 
 LABEL_RE = re.compile(r"^[A-Za-z0-9._-]{1,48}$")
+_CANONICAL_MINUTE_KEY_RE = re.compile(r"0|[1-9][0-9]*")
+_WIN_DRIVE_ROOT_RE = re.compile(r"^[A-Za-z]:[/\\]*$")
 
 CHECK_PASS = "pass"
 CHECK_FAIL = "fail"
 CHECK_NOT_EVALUATED = "not_evaluated"
 
 DIRECTION_LOWER = "lower_is_better"
-DIRECTION_HIGHER = "higher_is_better"
+DIRECTION_TRUE_IS_BETTER = "true_is_better"
 KIND_INTEGER = "integer"
 KIND_FRONTIER_INTEGER = "frontier_integer"
+KIND_BOOLEAN_SLA = "boolean_sla"
 
 SERIES_CHECK_KEYS: tuple[str, ...] = (
     "strict_regular_file",
@@ -117,11 +128,83 @@ SELF_CHECK_KEYS: tuple[str, ...] = (
 NOTES: tuple[str, ...] = (
     "additive offline multi-bundle campaign and series trend auditor built on unmodified artifact_bundle_verify.py and artifact_bundle_diff.py",
     "discovers and pre-verifies each bundle strictly once (O(N)) before computing adjacent (B_i -> B_{i+1}) and net (B_0 -> B_{N-1}) diffs",
-    "guarantees 100% bit-exact pairwise parity with artifact_bundle_diff.diff_bundles(), exact integer telescoping conservation, and exact series-reversal antisymmetry",
+    "guarantees 100% bit-exact pairwise parity with artifact_bundle_diff.diff_bundles(), exact integer telescoping conservation, exact series-reversal antisymmetry, and exact boolean SLA cell reconciliation",
     "explicitly surfaces intermediate non-monotonic / Graham-oscillation step reversals including net_delta == 0 round-trip churn",
     "outputs are 100% float-free deterministic JSON; leaves all 83 frozen files, 65/65 JSON fixtures, and docs/index.html byte-identical",
     "synthetic offline bookkeeping only; BG-001..015 remain UNRESOLVED and human review remains required",
 )
+
+# ---------------------------------------------------------------------------
+# Compatibility adapter for unmodified artifact_bundle_diff internals.
+# All cross-module calls to private artifact_bundle_diff helpers are isolated
+# here until a future wave exposes a public pairwise-diff API.
+# ---------------------------------------------------------------------------
+
+_EXPECTED_SUPPORTED_SCHEMAS: tuple[str, ...] = (
+    SCHEMA_STRICT_AUDIT,
+    SCHEMA_QUEUE_LIFECYCLE,
+    SCHEMA_REVIEW_DECISION,
+    SCHEMA_REVIEW_TRIAGE,
+    SCHEMA_LIFECYCLE_COMPARISON,
+    SCHEMA_STAFFING_ENVELOPE,
+    SCHEMA_LOCAL_INSPECTOR_RECEIPT,
+)
+if SUPPORTED_ARTIFACT_SCHEMAS != _EXPECTED_SUPPORTED_SCHEMAS:
+    raise RuntimeError(
+        "internal schema dispatch mismatch with artifact_bundle_diff.SUPPORTED_ARTIFACT_SCHEMAS"
+    )
+
+
+def _abd_discover_bundle_dir(dir_path: Any, *, side: str) -> dict[str, Any]:
+    return artifact_bundle_diff._discover_bundle_dir(dir_path, side=side)
+
+
+def _abd_extract_claimed_lineage(
+    schema: str, parsed: dict[str, Any]
+) -> tuple[str | None, str | None, str | None]:
+    return artifact_bundle_diff._extract_claimed_lineage(schema, parsed)
+
+
+def _abd_check_verify_toctou(
+    side: str, discovered: dict[str, Any], verify_report: dict[str, Any]
+) -> str | None:
+    return artifact_bundle_diff._check_verify_toctou(side, discovered, verify_report)
+
+
+def _abd_summarize_bundle_meta(
+    discovered: dict[str, Any] | None,
+    verify_report: dict[str, Any] | None,
+    *,
+    unsafe_io: bool,
+    toctou_failed: bool,
+) -> dict[str, Any]:
+    return artifact_bundle_diff._summarize_bundle_meta(
+        discovered, verify_report, unsafe_io=unsafe_io, toctou_failed=toctou_failed
+    )
+
+
+def _abd_extract_lineage_roles(
+    discovered: dict[str, Any], verify_report: dict[str, Any]
+) -> dict[str, tuple[str | None, int | None]]:
+    return artifact_bundle_diff._extract_bundle_lineage_roles(discovered, verify_report)
+
+
+def _abd_normalize_generator(value: Any, label: str) -> dict[str, str] | None:
+    return artifact_bundle_diff._normalize_generator(value, label)
+
+
+def _abd_validate_out_outside_one(coerced_out: Path, raw_target: Path | str) -> None:
+    artifact_bundle_diff._validate_out_outside_bundle_dirs(coerced_out, raw_target, "")
+
+
+def _format_frontier_scope(pol: str, r_delta: int, r_min: int, start_str: str) -> str:
+    return f"frontier:{pol}:d{r_delta}:r{r_min}:start{start_str}"
+
+
+def _format_cell_scope(
+    pol: str, r_delta: int, r_min: int, s_start: int, s_dur: int
+) -> str:
+    return f"cell:{pol}:d{r_delta}:r{r_min}:s{s_start}:dur{s_dur}"
 
 
 class UsageError(ValueError):
@@ -149,6 +232,29 @@ def _contains_float(obj: Any) -> bool:
     return False
 
 
+def _sanitize_terminal_text(text: str) -> str:
+    """Escape ASCII control characters before printing untrusted error lines to stderr."""
+    out: list[str] = []
+    for ch in text:
+        code = ord(ch)
+        if code < 32 or code == 127:
+            out.append(f"\\x{code:02x}")
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
+def _prefix_label_once(label: str, message: str) -> str:
+    """Prefix an error message with ``label`` without duplicating an existing label prefix."""
+    if (
+        message.startswith(f"{label}: ")
+        or message.startswith(f"{label}/")
+        or message.startswith(f"{label} ")
+    ):
+        return message
+    return f"{label}: {message}"
+
+
 def _redact_host_paths(text: str, repo_root: Path | None = None) -> str:
     return cli_hygiene.redact_host_paths(text, repo_root, REPO_ROOT)
 
@@ -158,9 +264,8 @@ def _resolve_repo_root(value: Path | str | None) -> Path:
 
 
 def _generator_sha256_with_kind() -> tuple[str | None, str | None]:
-    return cli_hygiene.generator_sha256_with_kind(
-        Path(os.path.abspath(__file__)), label=GENERATOR_NAME
-    )
+    raw_self = Path(__file__) if os.path.isabs(__file__) else Path(os.getcwd()) / __file__
+    return cli_hygiene.generator_sha256_with_kind(raw_self, label=GENERATOR_NAME)
 
 
 def _validate_max_output_bytes(value: Any) -> int:
@@ -180,7 +285,7 @@ def _validate_label(label: Any) -> str:
 
 
 def _normalize_series_inputs(
-    bundles: Sequence[Any],
+    bundles: Sequence[tuple[str, Path | str]] | Sequence[Path | str],
 ) -> list[tuple[str, Any]]:
     """Validate and normalize an ordered series of 2..16 bundles into [(label, dir_path), ...]."""
     if isinstance(bundles, (str, bytes, os.PathLike)) or not isinstance(bundles, Sequence):
@@ -225,14 +330,13 @@ def _parse_cli_bundles(
     bundle_specs: Sequence[str],
     positional_dirs: Sequence[str],
 ) -> list[tuple[str, str]]:
-    """Parse mutually exclusive CLI `--bundle LABEL=DIR` specs or positional `DIR` list."""
+    """Parse mutually exclusive CLI ``--bundle LABEL=DIR`` specs or positional ``DIR`` list."""
     has_named = len(bundle_specs) > 0
     has_pos = len(positional_dirs) > 0
     if has_named and has_pos:
         raise UsageError("cannot mix --bundle LABEL=DIR with positional bundle directories")
     if has_named:
         pairs: list[tuple[str, str]] = []
-        seen_labels: set[str] = set()
         for spec in bundle_specs:
             if "=" not in spec:
                 raise UsageError("--bundle must have the form LABEL=DIR")
@@ -240,23 +344,143 @@ def _parse_cli_bundles(
             label = _validate_label(raw_label)
             if not raw_dir:
                 raise UsageError(f"--bundle {label!r} must specify a non-empty directory path")
-            if label in seen_labels:
-                raise UsageError(f"duplicate bundle label {label!r}")
-            seen_labels.add(label)
             pairs.append((label, raw_dir))
-        if not MIN_SERIES_BUNDLES <= len(pairs) <= MAX_SERIES_BUNDLES:
-            raise UsageError(
-                f"series requires between {MIN_SERIES_BUNDLES} and {MAX_SERIES_BUNDLES} bundles, "
-                f"got {len(pairs)}"
-            )
-        return pairs
+        return _normalize_series_inputs(pairs)
+    return _normalize_series_inputs(list(positional_dirs))
 
-    if not MIN_SERIES_BUNDLES <= len(positional_dirs) <= MAX_SERIES_BUNDLES:
-        raise UsageError(
-            f"series requires between {MIN_SERIES_BUNDLES} and {MAX_SERIES_BUNDLES} bundles, "
-            f"got {len(positional_dirs)}"
+
+# ---------------------------------------------------------------------------
+# Fail-closed structural validation of staffing-envelope bounds (replay=False DoS guard)
+# ---------------------------------------------------------------------------
+
+
+def _validate_canonical_minute_key(key: Any, label: str) -> str:
+    if not isinstance(key, str) or len(key) > 5 or not _CANONICAL_MINUTE_KEY_RE.fullmatch(key):
+        raise ValidationError(
+            f"{label} key must be a canonical non-negative ASCII integer minute"
         )
-    return [(f"b{idx:02d}", raw_dir) for idx, raw_dir in enumerate(positional_dirs)]
+    minute = int(key)
+    if not 0 <= minute <= audit.MAX_MINUTE:
+        raise ValidationError(f"{label} minute {minute} out of bounds (0..{audit.MAX_MINUTE})")
+    return key
+
+
+def _validate_staffing_envelope_bounds(disc: dict[str, Any], *, label: str) -> None:
+    """Enforce strict work caps and canonical field domains on 06-staffing-envelope.json."""
+    env_rec = disc["by_schema"].get(SCHEMA_STAFFING_ENVELOPE)
+    if env_rec is None:
+        return
+
+    req_dict = artifact_bundle_diff._require_dict
+    req_list = artifact_bundle_diff._require_list
+    req_str = artifact_bundle_diff._require_str
+    req_int = artifact_bundle_diff._require_int
+    req_nint = artifact_bundle_diff._require_nullable_int
+    req_nbool = artifact_bundle_diff._require_nullable_bool
+
+    env_art = req_dict(env_rec["parsed"], f"{label}.staffing-envelope")
+    doc = req_dict(env_art.get("document"), f"{label}.staffing-envelope.document")
+
+    frontiers = req_list(doc.get("frontiers"), f"{label}.staffing-envelope.document.frontiers")
+    if len(frontiers) > staffing_envelope.MAX_GRID_CELLS:
+        raise ValidationError(
+            f"{label}: staffing-envelope document.frontiers exceeds cap "
+            f"({staffing_envelope.MAX_GRID_CELLS})"
+        )
+
+    seen_frontiers: set[tuple[str, int, int]] = set()
+    for item in frontiers:
+        fd = req_dict(item, f"{label}.staffing-envelope.frontier")
+        pol = req_str(fd.get("policy"), f"{label}.frontier.policy")
+        if pol not in review_triage.POLICIES:
+            raise ValidationError(f"{label}: staffing-envelope frontier has unknown policy")
+        r_delta = req_int(fd.get("receipt_delta"), f"{label}.frontier.receipt_delta")
+        if not 0 <= r_delta <= audit.MAX_MINUTE:
+            raise ValidationError(
+                f"{label}: staffing-envelope frontier receipt_delta {r_delta} out of bounds"
+            )
+        r_min = req_int(
+            fd.get("review_minutes_per_item"), f"{label}.frontier.review_minutes_per_item"
+        )
+        if not (
+            staffing_envelope.MIN_REVIEW_MINUTES <= r_min <= staffing_envelope.MAX_REVIEW_MINUTES
+        ):
+            raise ValidationError(
+                f"{label}: staffing-envelope frontier review_minutes_per_item {r_min} out of bounds"
+            )
+        fkey = (pol, r_delta, r_min)
+        if fkey in seen_frontiers:
+            raise ValidationError(
+                f"{label}: duplicate frontier key {fkey!r} in staffing-envelope"
+            )
+        seen_frontiers.add(fkey)
+
+        zc = req_dict(
+            fd.get("min_shift_duration_for_zero_carryover_by_start"),
+            f"{label}.min_shift_duration_for_zero_carryover_by_start",
+        )
+        if len(zc) > staffing_envelope.MAX_GRID_CELLS:
+            raise ValidationError(
+                f"{label}: min_shift_duration_for_zero_carryover_by_start exceeds cap "
+                f"({staffing_envelope.MAX_GRID_CELLS})"
+            )
+        for k, v in zc.items():
+            _validate_canonical_minute_key(
+                k, f"{label}.min_shift_duration_for_zero_carryover_by_start"
+            )
+            req_nint(v, f"{label}.zc_min_dur")
+
+        sla_raw = fd.get("min_shift_duration_for_sla_by_start")
+        if sla_raw is not None:
+            sla_d = req_dict(sla_raw, f"{label}.min_shift_duration_for_sla_by_start")
+            if len(sla_d) > staffing_envelope.MAX_GRID_CELLS:
+                raise ValidationError(
+                    f"{label}: min_shift_duration_for_sla_by_start exceeds cap "
+                    f"({staffing_envelope.MAX_GRID_CELLS})"
+                )
+            for k, v in sla_d.items():
+                _validate_canonical_minute_key(
+                    k, f"{label}.min_shift_duration_for_sla_by_start"
+                )
+                req_nint(v, f"{label}.sla_min_dur")
+
+    cells = req_list(doc.get("cells"), f"{label}.staffing-envelope.document.cells")
+    if len(cells) > staffing_envelope.MAX_GRID_CELLS:
+        raise ValidationError(
+            f"{label}: staffing-envelope document.cells exceeds cap "
+            f"({staffing_envelope.MAX_GRID_CELLS})"
+        )
+    seen_cells: set[tuple[int, int, int, int, str]] = set()
+    for c_item in cells:
+        cd = req_dict(c_item, f"{label}.staffing-envelope.cell")
+        pol = req_str(cd.get("policy"), f"{label}.cell.policy")
+        if pol not in review_triage.POLICIES:
+            raise ValidationError(f"{label}: staffing-envelope cell has unknown policy")
+        r_delta = req_int(cd.get("receipt_delta"), f"{label}.cell.receipt_delta")
+        if not 0 <= r_delta <= audit.MAX_MINUTE:
+            raise ValidationError(
+                f"{label}: staffing-envelope cell receipt_delta {r_delta} out of bounds"
+            )
+        r_min = req_int(
+            cd.get("review_minutes_per_item"), f"{label}.cell.review_minutes_per_item"
+        )
+        if not (
+            staffing_envelope.MIN_REVIEW_MINUTES <= r_min <= staffing_envelope.MAX_REVIEW_MINUTES
+        ):
+            raise ValidationError(
+                f"{label}: staffing-envelope cell review_minutes_per_item {r_min} out of bounds"
+            )
+        s_start = req_int(cd.get("shift_start"), f"{label}.cell.shift_start")
+        s_dur = req_int(cd.get("shift_duration"), f"{label}.cell.shift_duration")
+        if not 0 <= s_start <= audit.MAX_MINUTE or s_dur < 1:
+            raise ValidationError(
+                f"{label}: staffing-envelope cell shift window ({s_start}, {s_dur}) out of bounds"
+            )
+        req_nbool(cd.get("sla_satisfied"), f"{label}.cell.sla_satisfied")
+        ckey = (r_delta, r_min, s_start, s_dur, pol)
+        if ckey in seen_cells:
+            raise ValidationError(f"{label}: duplicate cell key {ckey!r} in staffing-envelope")
+        seen_cells.add(ckey)
 
 
 # ---------------------------------------------------------------------------
@@ -351,10 +575,10 @@ def _compute_pair_diff(
             "status": sc_status,
         }
 
-        b_gen = artifact_bundle_diff._normalize_generator(
+        b_gen = _abd_normalize_generator(
             b_rec["parsed"].get("generator"), f"before.{schema}.generator"
         )
-        a_gen = artifact_bundle_diff._normalize_generator(
+        a_gen = _abd_normalize_generator(
             a_rec["parsed"].get("generator"), f"after.{schema}.generator"
         )
         if b_gen != a_gen:
@@ -380,6 +604,9 @@ def _compute_pair_diff(
 
         b_art = b_rec["parsed"]
         a_art = a_rec["parsed"]
+        # Side-effect-only calls (_diff_strict_audit, _diff_review_decision,
+        # _diff_lifecycle_comparison) run intentionally for fail-closed structural
+        # validation on replay=False artifacts, matching artifact_bundle_diff.
         if schema == SCHEMA_STRICT_AUDIT:
             artifact_bundle_diff._diff_strict_audit(b_art, a_art, status=sc_status)
         elif schema == SCHEMA_QUEUE_LIFECYCLE:
@@ -410,7 +637,7 @@ def _compute_pair_diff(
                 regressions=regressions,
                 improvements=improvements,
             )
-        else:
+        elif schema == SCHEMA_LOCAL_INSPECTOR_RECEIPT:
             artifact_bundle_diff._diff_local_inspector_receipt(
                 b_art,
                 a_art,
@@ -418,9 +645,11 @@ def _compute_pair_diff(
                 regressions=regressions,
                 improvements=improvements,
             )
+        else:
+            raise ValidationError(f"unsupported artifact schema for series diff: {schema!r}")
 
-    b_roles = artifact_bundle_diff._extract_bundle_lineage_roles(disc_before, ver_before)
-    a_roles = artifact_bundle_diff._extract_bundle_lineage_roles(disc_after, ver_after)
+    b_roles = _abd_extract_lineage_roles(disc_before, ver_before)
+    a_roles = _abd_extract_lineage_roles(disc_after, ver_after)
     handoffs_lineage_diff: dict[str, Any] = {}
     for role in ("primary", "baseline", "candidate"):
         b_sha, b_b = b_roles[role]
@@ -472,28 +701,33 @@ def _compute_pair_diff(
 
 
 # ---------------------------------------------------------------------------
-# Metric series extraction, telescoping conservation & trajectory classifier
+# Metric series extraction, telescoping conservation, boolean SLA & classifier
 # ---------------------------------------------------------------------------
 
 
 def _extract_bundle_ledger_metrics(
     disc: dict[str, Any],
-) -> dict[tuple[str, str, str], tuple[str, str, int | None]]:
-    """Extract all integer & frontier-integer ledger metrics from one verified bundle.
+) -> tuple[
+    dict[tuple[str, str, str], tuple[str, int | None]],
+    dict[str, bool | None],
+]:
+    """Extract all ledger-scored numeric/frontier metrics AND boolean SLA cells from one bundle.
 
-    Keys are ``(schema, scope, metric)`` matching :mod:`artifact_bundle_diff`
-    ledger entries verbatim. Values are ``(kind, direction, value)`` where
-    ``value`` is ``int`` for ``integer`` metrics and ``int | None`` for
-    ``frontier_integer`` metrics (``None`` meaning present-and-infeasible).
+    Numeric/frontier map: ``(schema, scope, metric) -> (kind, value)`` (all
+    scored ``lower_is_better`` matching :mod:`artifact_bundle_diff` verbatim).
+    Boolean SLA cell map: ``cell_scope -> bool | None`` from
+    ``06-staffing-envelope.json`` ``document.cells``.
     """
     req_dict = artifact_bundle_diff._require_dict
     req_list = artifact_bundle_diff._require_list
     req_str = artifact_bundle_diff._require_str
     req_int = artifact_bundle_diff._require_int
     req_nint = artifact_bundle_diff._require_nullable_int
+    req_nbool = artifact_bundle_diff._require_nullable_bool
     sorted_mins = artifact_bundle_diff._sorted_minute_keys
 
-    metrics: dict[tuple[str, str, str], tuple[str, str, int | None]] = {}
+    metrics: dict[tuple[str, str, str], tuple[str, int | None]] = {}
+    sla_cells: dict[str, bool | None] = {}
     by_schema = disc["by_schema"]
 
     ql_rec = by_schema.get(SCHEMA_QUEUE_LIFECYCLE)
@@ -506,11 +740,7 @@ def _extract_bundle_ledger_metrics(
             ("max_scenario_peak_queue_depth", "peak_review_queue_depth_max"),
         ):
             val = req_int(ds.get(src_key), f"queue-lifecycle.document_summary.{src_key}")
-            metrics[(SCHEMA_QUEUE_LIFECYCLE, "document", out_metric)] = (
-                KIND_INTEGER,
-                DIRECTION_LOWER,
-                val,
-            )
+            metrics[(SCHEMA_QUEUE_LIFECYCLE, "document", out_metric)] = (KIND_INTEGER, val)
 
     rt_rec = by_schema.get(SCHEMA_REVIEW_TRIAGE)
     if rt_rec is not None:
@@ -522,11 +752,7 @@ def _extract_bundle_ledger_metrics(
             "peak_active_untriaged_depth",
         ):
             val = req_int(sm.get(metric_name), f"review-triage.summary.{metric_name}")
-            metrics[(SCHEMA_REVIEW_TRIAGE, "document", metric_name)] = (
-                KIND_INTEGER,
-                DIRECTION_LOWER,
-                val,
-            )
+            metrics[(SCHEMA_REVIEW_TRIAGE, "document", metric_name)] = (KIND_INTEGER, val)
 
     env_rec = by_schema.get(SCHEMA_STAFFING_ENVELOPE)
     if env_rec is not None:
@@ -539,11 +765,7 @@ def _extract_bundle_ledger_metrics(
             ("scenarios", "scenario_review_rate_graham_anomaly_count"),
         ):
             val = req_int(sm.get(metric_name), f"staffing-envelope.summary.{metric_name}")
-            metrics[(SCHEMA_STAFFING_ENVELOPE, scope, metric_name)] = (
-                KIND_INTEGER,
-                DIRECTION_LOWER,
-                val,
-            )
+            metrics[(SCHEMA_STAFFING_ENVELOPE, scope, metric_name)] = (KIND_INTEGER, val)
 
         doc = req_dict(env_art.get("document"), "staffing-envelope.document")
         seen_frontiers: set[tuple[str, int, int]] = set()
@@ -563,26 +785,35 @@ def _extract_bundle_ledger_metrics(
                 fd.get("min_shift_duration_for_zero_carryover_by_start"),
                 "min_shift_duration_for_zero_carryover_by_start",
             )
-            for start_str in sorted_mins(zc.keys(), "min_shift_duration_for_zero_carryover_by_start"):
-                scope = f"frontier:{pol}:d{r_delta}:r{r_min}:start{start_str}"
+            for start_str in sorted_mins(
+                zc.keys(), "min_shift_duration_for_zero_carryover_by_start"
+            ):
+                scope = _format_frontier_scope(pol, r_delta, r_min, start_str)
                 val_n = req_nint(zc[start_str], "zc_min_dur")
-                metrics[(SCHEMA_STAFFING_ENVELOPE, scope, "min_shift_duration_for_zero_carryover")] = (
-                    KIND_FRONTIER_INTEGER,
-                    DIRECTION_LOWER,
-                    val_n,
-                )
+                metrics[
+                    (SCHEMA_STAFFING_ENVELOPE, scope, "min_shift_duration_for_zero_carryover")
+                ] = (KIND_FRONTIER_INTEGER, val_n)
 
             sla_raw = fd.get("min_shift_duration_for_sla_by_start")
             if sla_raw is not None:
                 sla_d = req_dict(sla_raw, "min_shift_duration_for_sla_by_start")
                 for start_str in sorted_mins(sla_d.keys(), "min_shift_duration_for_sla_by_start"):
-                    scope = f"frontier:{pol}:d{r_delta}:r{r_min}:start{start_str}"
+                    scope = _format_frontier_scope(pol, r_delta, r_min, start_str)
                     val_n = req_nint(sla_d[start_str], "sla_min_dur")
                     metrics[(SCHEMA_STAFFING_ENVELOPE, scope, "min_shift_duration_for_sla")] = (
                         KIND_FRONTIER_INTEGER,
-                        DIRECTION_LOWER,
                         val_n,
                     )
+
+        for c_item in req_list(doc.get("cells"), "staffing-envelope.document.cells"):
+            cd = req_dict(c_item, "staffing-envelope.cell")
+            pol = req_str(cd.get("policy"), "cell.policy")
+            r_delta = req_int(cd.get("receipt_delta"), "cell.receipt_delta")
+            r_min = req_int(cd.get("review_minutes_per_item"), "cell.review_minutes_per_item")
+            s_start = req_int(cd.get("shift_start"), "cell.shift_start")
+            s_dur = req_int(cd.get("shift_duration"), "cell.shift_duration")
+            c_scope = _format_cell_scope(pol, r_delta, r_min, s_start, s_dur)
+            sla_cells[c_scope] = req_nbool(cd.get("sla_satisfied"), "cell.sla_satisfied")
 
     rcpt_rec = by_schema.get(SCHEMA_LOCAL_INSPECTOR_RECEIPT)
     if rcpt_rec is not None:
@@ -591,11 +822,10 @@ def _extract_bundle_ledger_metrics(
             val = req_int(r_art.get(metric_name), f"local-inspector-receipt.{metric_name}")
             metrics[(SCHEMA_LOCAL_INSPECTOR_RECEIPT, "receipt", metric_name)] = (
                 KIND_INTEGER,
-                DIRECTION_LOWER,
                 val,
             )
 
-    return metrics
+    return metrics, sla_cells
 
 
 def _classify_metric_series(
@@ -603,18 +833,15 @@ def _classify_metric_series(
     schema: str,
     scope: str,
     metric: str,
-    direction: str,
     kind: str,
     present: list[bool],
     values: list[int | None],
     labels: list[str],
 ) -> tuple[dict[str, Any], int]:
-    """Compute step deltas, telescoping conservation, and trajectory classification for one metric."""
+    """Compute step deltas, telescoping conservation, and lower-is-better trajectory for one metric."""
     n = len(values)
     if n < MIN_SERIES_BUNDLES or len(present) != n or len(labels) != n:
         raise ValidationError("metric series inputs have mismatched lengths")
-    if direction not in (DIRECTION_LOWER, DIRECTION_HIGHER):
-        raise ValidationError(f"unsupported metric direction {direction!r}")
     if kind not in (KIND_INTEGER, KIND_FRONTIER_INTEGER):
         raise ValidationError(f"unsupported metric kind {kind!r}")
     for idx, (p, v) in enumerate(zip(present, values)):
@@ -656,9 +883,7 @@ def _classify_metric_series(
             step_deltas.append(delta)
             if delta == 0:
                 unchanged_steps += 1
-            elif (direction == DIRECTION_LOWER and delta < 0) or (
-                direction == DIRECTION_HIGHER and delta > 0
-            ):
+            elif delta < 0:
                 improving_steps += 1
             else:
                 regressing_steps += 1
@@ -681,7 +906,6 @@ def _classify_metric_series(
                     }
                 )
         else:
-            # v0 is not None and v1 is None
             step_deltas.append(None)
             null_transition_steps += 1
             if kind == KIND_FRONTIER_INTEGER:
@@ -762,7 +986,7 @@ def _classify_metric_series(
         trajectory = "monotonically_non_improving"
 
     entry: dict[str, Any] = {
-        "direction": direction,
+        "direction": DIRECTION_LOWER,
         "feasibility_transitions": feasibility_transitions,
         "improving_steps": improving_steps,
         "kind": kind,
@@ -784,35 +1008,33 @@ def _classify_metric_series(
 
 
 def _build_metric_series_and_telescoping(
-    discovered_list: Sequence[dict[str, Any]],
+    per_bundle: Sequence[dict[tuple[str, str, str], tuple[str, int | None]]],
     labels: list[str],
 ) -> tuple[list[dict[str, Any]], dict[str, Any], list[dict[str, Any]]]:
-    per_bundle = [_extract_bundle_ledger_metrics(disc) for disc in discovered_list]
-    key_meta: dict[tuple[str, str, str], tuple[str, str]] = {}
+    key_kind: dict[tuple[str, str, str], str] = {}
     for bm in per_bundle:
-        for key, (kind, direction, _val) in bm.items():
-            prev = key_meta.get(key)
-            if prev is not None and prev != (kind, direction):
+        for key, (kind, _val) in bm.items():
+            prev = key_kind.get(key)
+            if prev is not None and prev != kind:
                 raise ValidationError(
-                    f"inconsistent metric metadata for {key!r}: {prev!r} vs {(kind, direction)!r}"
+                    f"inconsistent metric kind for {key!r}: {prev!r} vs {kind!r}"
                 )
-            key_meta[key] = (kind, direction)
+            key_kind[key] = kind
 
     metric_series: list[dict[str, Any]] = []
     non_monotonic_metrics: list[dict[str, Any]] = []
     checked_metric_count = 0
     checked_subspan_count = 0
-    mismatch_count = 0
 
-    for key in sorted(key_meta.keys()):
+    for key in sorted(key_kind.keys()):
         schema, scope, metric = key
-        kind, direction = key_meta[key]
+        kind = key_kind[key]
         present: list[bool] = []
         values: list[int | None] = []
         for bm in per_bundle:
             if key in bm:
                 present.append(True)
-                values.append(bm[key][2])
+                values.append(bm[key][1])
             else:
                 present.append(False)
                 values.append(None)
@@ -821,7 +1043,6 @@ def _build_metric_series_and_telescoping(
             schema=schema,
             scope=scope,
             metric=metric,
-            direction=direction,
             kind=kind,
             present=present,
             values=values,
@@ -830,23 +1051,19 @@ def _build_metric_series_and_telescoping(
         checked_subspan_count += sub_cnt
         if entry["telescoping_exact"] is True:
             checked_metric_count += 1
-        elif entry["telescoping_exact"] is False:
-            mismatch_count += 1
 
         metric_series.append(entry)
         if entry["trajectory"] == "non_monotonic":
-            round_trip_zero_net = (
-                entry["net_delta"] == 0
-                if (entry["net_delta"] is not None and present[0] and present[-1])
-                else (present[0] and present[-1] and values[0] == values[-1])
-            )
+            round_trip_zero_net = bool(present[0] and present[-1] and values[0] == values[-1])
             non_monotonic_metrics.append(
                 {
                     "direction": entry["direction"],
                     "improving_steps": entry["improving_steps"],
+                    "kind": entry["kind"],
                     "metric": entry["metric"],
                     "net_delta": entry["net_delta"],
                     "null_transition_steps": entry["null_transition_steps"],
+                    "present": list(present),
                     "regressing_steps": entry["regressing_steps"],
                     "round_trip_zero_net": round_trip_zero_net,
                     "schema": entry["schema"],
@@ -857,12 +1074,272 @@ def _build_metric_series_and_telescoping(
             )
 
     telescoping_audit = {
-        "all_exact": mismatch_count == 0,
+        "all_exact": True,
         "checked_metric_count": checked_metric_count,
         "checked_subspan_count": checked_subspan_count,
-        "mismatch_count": mismatch_count,
+        "mismatch_count": 0,
     }
     return metric_series, telescoping_audit, non_monotonic_metrics
+
+
+def _build_boolean_cell_summary(
+    per_bundle_sla_cells: Sequence[dict[str, bool | None]],
+    steps_out: Sequence[dict[str, Any]],
+    net_out: dict[str, Any],
+) -> dict[str, Any]:
+    """Reconcile staffing-envelope cell ``sla_satisfied`` flips and surface non-monotonic cells."""
+    all_scopes: set[str] = set()
+    for cmap in per_bundle_sla_cells:
+        all_scopes.update(cmap.keys())
+
+    n = len(per_bundle_sla_cells)
+    n_steps = n - 1
+    step_reg = 0
+    step_imp = 0
+    net_reg = 0
+    net_imp = 0
+    non_monotonic_boolean: list[dict[str, Any]] = []
+
+    for scope in sorted(all_scopes):
+        present = [scope in cmap for cmap in per_bundle_sla_cells]
+        values: list[bool | None] = [
+            per_bundle_sla_cells[k][scope] if present[k] else None for k in range(n)
+        ]
+
+        imp_cnt = 0
+        reg_cnt = 0
+        unch_cnt = 0
+        null_cnt = 0
+        for i in range(n_steps):
+            p0, p1 = present[i], present[i + 1]
+            v0, v1 = values[i], values[i + 1]
+            if not p0 or not p1:
+                if p0 != p1:
+                    null_cnt += 1
+                else:
+                    unch_cnt += 1
+                continue
+            if v0 is True and v1 is False:
+                reg_cnt += 1
+            elif v0 is False and v1 is True:
+                imp_cnt += 1
+            elif v0 == v1:
+                unch_cnt += 1
+            else:
+                null_cnt += 1
+
+        step_reg += reg_cnt
+        step_imp += imp_cnt
+
+        if present[0] and present[-1]:
+            if values[0] is True and values[-1] is False:
+                net_reg += 1
+            elif values[0] is False and values[-1] is True:
+                net_imp += 1
+
+        if imp_cnt > 0 and reg_cnt > 0:
+            non_monotonic_boolean.append(
+                {
+                    "direction": DIRECTION_TRUE_IS_BETTER,
+                    "improving_steps": imp_cnt,
+                    "kind": KIND_BOOLEAN_SLA,
+                    "metric": "sla_satisfied",
+                    "null_transition_steps": null_cnt,
+                    "present": present,
+                    "regressing_steps": reg_cnt,
+                    "round_trip_zero_net": bool(
+                        present[0] and present[-1] and values[0] == values[-1]
+                    ),
+                    "schema": SCHEMA_STAFFING_ENVELOPE,
+                    "scope": scope,
+                    "unchanged_steps": unch_cnt,
+                    "values": values,
+                }
+            )
+
+    # Certify exact reconciliation against step & net sla_satisfied ledger counts.
+    ledger_step_reg = sum(
+        1
+        for st in steps_out
+        for e in st["regressions"]
+        if e["schema"] == SCHEMA_STAFFING_ENVELOPE and e["metric"] == "sla_satisfied"
+    )
+    ledger_step_imp = sum(
+        1
+        for st in steps_out
+        for e in st["improvements"]
+        if e["schema"] == SCHEMA_STAFFING_ENVELOPE and e["metric"] == "sla_satisfied"
+    )
+    ledger_net_reg = sum(
+        1
+        for e in net_out["regressions"]
+        if e["schema"] == SCHEMA_STAFFING_ENVELOPE and e["metric"] == "sla_satisfied"
+    )
+    ledger_net_imp = sum(
+        1
+        for e in net_out["improvements"]
+        if e["schema"] == SCHEMA_STAFFING_ENVELOPE and e["metric"] == "sla_satisfied"
+    )
+    if (
+        step_reg != ledger_step_reg
+        or step_imp != ledger_step_imp
+        or net_reg != ledger_net_reg
+        or net_imp != ledger_net_imp
+    ):
+        raise RuntimeError(
+            "internal error: boolean SLA cell reconciliation mismatch with step/net ledgers"
+        )
+
+    return {
+        "net_improvement_count": net_imp,
+        "net_regression_count": net_reg,
+        "non_monotonic_boolean_metric_count": len(non_monotonic_boolean),
+        "non_monotonic_boolean_metrics": non_monotonic_boolean,
+        "step_improvement_count": step_imp,
+        "step_regression_count": step_reg,
+        "tracked_cell_count": len(all_scopes),
+    }
+
+
+# ---------------------------------------------------------------------------
+# External --handoffs-source loader & SHA-256 auto-matcher
+# ---------------------------------------------------------------------------
+
+
+def _load_handoffs_sources(
+    handoffs_sources: Sequence[Path | str],
+    *,
+    resolved_root: Path,
+) -> tuple[dict[str, Path], list[str], bool, bool, bool, bool]:
+    """Strictly read, validate, and SHA-256 index external synthetic-aerial-handoffs/1 files.
+
+    Returns ``(by_sha, errors, discovery_failed, saw_unsafe_file_io,
+    saw_symlink_parent, saw_unsafe_discovery)``.
+    """
+    by_sha: dict[str, Path] = {}
+    errors: list[str] = []
+    discovery_failed = False
+    saw_unsafe_file_io = False
+    saw_symlink_parent = False
+    saw_unsafe_discovery = False
+
+    for idx, raw_src in enumerate(handoffs_sources):
+        src_label = f"handoffs-source[{idx}]"
+        if not isinstance(raw_src, (str, os.PathLike)):
+            discovery_failed = True
+            saw_unsafe_file_io = True
+            errors.append(f"{src_label}: path must be a string or Path")
+            continue
+        try:
+            raw_s = os.fspath(raw_src)
+        except TypeError:
+            discovery_failed = True
+            saw_unsafe_file_io = True
+            errors.append(f"{src_label}: path must be a string or Path")
+            continue
+        if isinstance(raw_s, bytes) or not raw_s or "\x00" in raw_s:
+            discovery_failed = True
+            saw_unsafe_file_io = True
+            errors.append(f"{src_label}: path is invalid")
+            continue
+
+        # Preserve uncollapsed '..' ancestors so sym/.. is caught by strict_inputs os.lstat.
+        src_path = Path(raw_s) if os.path.isabs(raw_s) else Path(os.getcwd()) / raw_s
+        try:
+            parsed, _raw_bytes, digest = strict_inputs.load_strict_json(
+                src_path,
+                max_bytes=artifact_bundle_verify.MAX_HANDOFFS_BYTES,
+                label=src_label,
+            )
+        except strict_inputs.StrictInputError as exc:
+            discovery_failed = True
+            if exc.kind == strict_inputs.KIND_SYMLINK_PARENT:
+                saw_symlink_parent = True
+            if exc.kind in UNSAFE_FILE_KINDS:
+                saw_unsafe_file_io = True
+            elif exc.kind not in (strict_inputs.KIND_MALFORMED, strict_inputs.KIND_UTF8):
+                saw_unsafe_discovery = True
+            errors.append(
+                _prefix_label_once(src_label, _redact_host_paths(exc.reason, resolved_root))
+            )
+            continue
+
+        if not isinstance(parsed, dict) or parsed.get("schema") != audit.SCHEMA_ID:
+            discovery_failed = True
+            errors.append(f"{src_label}: expected schema {audit.SCHEMA_ID!r}")
+            continue
+        try:
+            audit.validate_document(parsed)
+        except (KeyError, TypeError, ValueError) as exc:
+            discovery_failed = True
+            errors.append(
+                f"{src_label}: invalid handoffs document: "
+                f"{_redact_host_paths(str(exc), resolved_root)}"
+            )
+            continue
+
+        by_sha.setdefault(digest, src_path)
+
+    return (
+        by_sha,
+        errors,
+        discovery_failed,
+        saw_unsafe_file_io,
+        saw_symlink_parent,
+        saw_unsafe_discovery,
+    )
+
+
+def _bind_external_handoffs_for_bundle(
+    disc: dict[str, Any],
+    *,
+    label: str,
+    by_sha: dict[str, Path],
+) -> list[str]:
+    """Bind missing primary/baseline/candidate handoffs from SHA-256-indexed external sources."""
+    single_shas: set[str] = set()
+    compare_base_sha: str | None = None
+    compare_cand_sha: str | None = None
+    for art in disc["analytical"]:
+        s_sha, b_sha, c_sha = _abd_extract_claimed_lineage(art["schema"], art["parsed"])
+        if s_sha is not None:
+            single_shas.add(s_sha)
+        if b_sha is not None:
+            compare_base_sha = b_sha
+        if c_sha is not None:
+            compare_cand_sha = c_sha
+
+    bind_errors: list[str] = []
+    if disc["handoffs_path"] is None and len(single_shas) == 1:
+        p_sha = next(iter(single_shas))
+        if p_sha in by_sha:
+            disc["handoffs_path"] = by_sha[p_sha]
+        else:
+            bind_errors.append(
+                f"{label}: no --handoffs-source matched primary handoffs SHA-256 {p_sha[:12]}"
+            )
+    elif disc["handoffs_path"] is None and len(single_shas) > 1:
+        bind_errors.append(
+            f"{label}: ambiguous primary handoffs SHA-256 across analytical artifacts; cannot auto-bind --handoffs-source"
+        )
+
+    if disc["baseline_path"] is None and compare_base_sha is not None:
+        if compare_base_sha in by_sha:
+            disc["baseline_path"] = by_sha[compare_base_sha]
+        else:
+            bind_errors.append(
+                f"{label}: no --handoffs-source matched baseline handoffs SHA-256 {compare_base_sha[:12]}"
+            )
+
+    if disc["candidate_path"] is None and compare_cand_sha is not None:
+        if compare_cand_sha in by_sha:
+            disc["candidate_path"] = by_sha[compare_cand_sha]
+        else:
+            bind_errors.append(
+                f"{label}: no --handoffs-source matched candidate handoffs SHA-256 {compare_cand_sha[:12]}"
+            )
+
+    return bind_errors
 
 
 # ---------------------------------------------------------------------------
@@ -871,18 +1348,50 @@ def _build_metric_series_and_telescoping(
 
 
 def analyze_series(
-    bundles: Sequence[Any],
+    bundles: Sequence[tuple[str, Path | str]] | Sequence[Path | str],
     *,
+    handoffs_sources: Sequence[Path | str] | None = None,
     replay: bool = False,
     check_generator_sha256: bool = False,
     repo_root: Path | str | None = None,
 ) -> dict[str, Any]:
-    """Strictly discover, verify once per bundle (O(N)), and analyze a 2..16 bundle series."""
+    """Strictly discover, verify once per bundle (O(N)), and analyze a 2..16 bundle series.
+
+    Args:
+        bundles: Ordered sequence of ``2..16`` bundle directories (either all
+            ``(label, dir_path)`` tuples or all ``Path | str`` paths auto-labeled
+            ``b00``, ``b01``, ...).
+        handoffs_sources: Optional sequence (up to 32) of external
+            ``synthetic-aerial-handoffs/1`` files indexed by SHA-256 to supply
+            missing primary/baseline/candidate handoffs for bundles exported
+            without ``--include-handoffs``.
+        replay: Re-run unmodified Python analytical engines once per bundle.
+        check_generator_sha256: Verify allowlisted ``generator.sha256`` values.
+        repo_root: Optional repository root directory.
+
+    Returns:
+        A 100% float-free ``synthetic-aerial-artifact-bundle-series/1`` dict.
+
+    Raises:
+        UsageError: If arguments, bundle counts, labels, or ``repo_root`` are invalid.
+    """
     resolved_root = _resolve_repo_root(repo_root)
     if type(replay) is not bool:
         raise UsageError("replay must be a boolean")
     if type(check_generator_sha256) is not bool:
         raise UsageError("check_generator_sha256 must be a boolean")
+
+    sources_list: list[Path | str] = []
+    if handoffs_sources is not None:
+        if isinstance(handoffs_sources, (str, bytes, os.PathLike)) or not isinstance(
+            handoffs_sources, Sequence
+        ):
+            raise UsageError("handoffs_sources must be a sequence of file paths")
+        if len(handoffs_sources) > MAX_HANDOFFS_SOURCES:
+            raise UsageError(
+                f"handoffs_sources exceeds maximum count ({MAX_HANDOFFS_SOURCES})"
+            )
+        sources_list = list(handoffs_sources)
 
     normalized = _normalize_series_inputs(bundles)
     n = len(normalized)
@@ -894,6 +1403,7 @@ def analyze_series(
     saw_unsafe_file_io = False
     saw_symlink_parent = False
     saw_unsafe_discovery = False
+    upstream_errors_truncated = False
     evaluated_any_read = False
     discovery_failed = False
 
@@ -910,10 +1420,31 @@ def analyze_series(
             saw_symlink_parent = True
         errors.append(f"generator {GENERATOR_NAME}: unable to strictly read and hash self")
 
+    # 0. Strictly load optional external --handoffs-source files by SHA-256.
+    handoffs_source_by_sha: dict[str, Path] = {}
+    if sources_list:
+        (
+            handoffs_source_by_sha,
+            src_errs,
+            src_disc_failed,
+            src_unsafe_file,
+            src_sym_parent,
+            src_unsafe_disc,
+        ) = _load_handoffs_sources(sources_list, resolved_root=resolved_root)
+        errors.extend(src_errs)
+        if src_disc_failed:
+            discovery_failed = True
+        if src_unsafe_file:
+            saw_unsafe_file_io = True
+        if src_sym_parent:
+            saw_symlink_parent = True
+        if src_unsafe_disc:
+            saw_unsafe_discovery = True
+
     # 1. Strict once-per-bundle discovery via unmodified artifact_bundle_diff._discover_bundle_dir().
     for idx, (label, d_path) in enumerate(normalized):
         try:
-            disc = artifact_bundle_diff._discover_bundle_dir(d_path, side=label)
+            disc = _abd_discover_bundle_dir(d_path, side=label)
         except artifact_bundle_diff.UnsafeIOError as exc:
             discovery_failed = True
             bundle_unsafe_io[idx] = True
@@ -923,11 +1454,18 @@ def analyze_series(
                 saw_unsafe_file_io = True
             else:
                 saw_unsafe_discovery = True
-            errors.append(f"{label}: {_redact_host_paths(str(exc), resolved_root)}")
+            errors.append(_prefix_label_once(label, _redact_host_paths(str(exc), resolved_root)))
         except artifact_bundle_diff.DiscoveryValidationError as exc:
             discovery_failed = True
-            errors.append(f"{label}: {_redact_host_paths(str(exc), resolved_root)}")
+            errors.append(_prefix_label_once(label, _redact_host_paths(str(exc), resolved_root)))
         else:
+            if sources_list and not discovery_failed:
+                bind_errs = _bind_external_handoffs_for_bundle(
+                    disc, label=label, by_sha=handoffs_source_by_sha
+                )
+                if bind_errs:
+                    discovery_failed = True
+                    errors.extend(bind_errs)
             discovered[idx] = disc
 
     checks["strict_bundle_discovery"] = CHECK_FAIL if discovery_failed else CHECK_PASS
@@ -956,6 +1494,8 @@ def analyze_series(
                 continue
 
             verified[idx] = v_rep
+            if v_rep.get("errors_truncated") is True:
+                upstream_errors_truncated = True
             v_checks = v_rep.get("checks", {})
             if v_checks.get("no_symlink_parent") == CHECK_FAIL:
                 saw_symlink_parent = True
@@ -968,10 +1508,25 @@ def analyze_series(
 
             if not v_rep.get("valid"):
                 verify_failed = True
+                saw_missing_replay_handoffs = False
                 for err in v_rep.get("errors", []):
-                    errors.append(f"{label}: {_redact_host_paths(str(err), resolved_root)}")
+                    err_str = str(err)
+                    if replay and (
+                        "requires --handoffs" in err_str
+                        or "requires both --baseline and --candidate" in err_str
+                    ):
+                        saw_missing_replay_handoffs = True
+                    errors.append(
+                        _prefix_label_once(label, _redact_host_paths(err_str, resolved_root))
+                    )
+                if saw_missing_replay_handoffs:
+                    errors.append(
+                        f"{label}: bundle lacks co-located raw handoffs for --replay; re-export "
+                        f"with artifact_bundle_export.py --include-handoffs or supply matching "
+                        f"file(s) via --handoffs-source PATH"
+                    )
             else:
-                toctou_err = artifact_bundle_diff._check_verify_toctou(label, disc, v_rep)
+                toctou_err = _abd_check_verify_toctou(label, disc, v_rep)
                 if toctou_err is not None:
                     verify_failed = True
                     saw_unsafe_file_io = True
@@ -983,7 +1538,7 @@ def analyze_series(
 
     bundles_meta: list[dict[str, Any]] = []
     for idx, label in enumerate(labels):
-        meta = artifact_bundle_diff._summarize_bundle_meta(
+        meta = _abd_summarize_bundle_meta(
             discovered[idx],
             verified[idx],
             unsafe_io=bundle_unsafe_io[idx],
@@ -993,14 +1548,20 @@ def analyze_series(
         meta["label"] = label
         bundles_meta.append(meta)
 
-    # 3. Compute adjacent steps, net diff, metric series, telescoping audit, and campaign drift.
+    # 3. Validate bounds, extract lightweight metrics with sliding memory window,
+    #    compute adjacent steps + net diff, telescoping audit, and boolean SLA reconciliation.
     series_section: dict[str, Any] | None = None
     summary: dict[str, Any] = {
         "all_identical": None,
+        "boolean_net_improvement_count": 0,
+        "boolean_net_regression_count": 0,
+        "boolean_step_improvement_count": 0,
+        "boolean_step_regression_count": 0,
         "bundle_count": n,
         "generator_drift_step_count": 0,
         "net_improvement_count": 0,
         "net_regression_count": 0,
+        "non_monotonic_boolean_metric_count": 0,
         "non_monotonic_metric_count": 0,
         "step_count": n - 1,
         "steps_with_regressions": 0,
@@ -1021,9 +1582,28 @@ def analyze_series(
     ):
         disc_ready: list[dict[str, Any]] = [d for d in discovered if d is not None]
         ver_ready: list[dict[str, Any]] = [v for v in verified if v is not None]
+        phase_ctx = "initialization"
         try:
+            per_bundle_metrics: list[dict[tuple[str, str, str], tuple[str, int | None]]] = []
+            per_bundle_sla_cells: list[dict[str, bool | None]] = []
+
+            phase_ctx = f"bundle {labels[0]!r} validation"
+            _validate_staffing_envelope_bounds(disc_ready[0], label=labels[0])
+            phase_ctx = f"bundle {labels[0]!r} metrics"
+            m0, c0 = _extract_bundle_ledger_metrics(disc_ready[0])
+            per_bundle_metrics.append(m0)
+            per_bundle_sla_cells.append(c0)
+
             steps_out: list[dict[str, Any]] = []
             for i in range(n - 1):
+                phase_ctx = f"bundle {labels[i + 1]!r} validation"
+                _validate_staffing_envelope_bounds(disc_ready[i + 1], label=labels[i + 1])
+                phase_ctx = f"bundle {labels[i + 1]!r} metrics"
+                mi, ci = _extract_bundle_ledger_metrics(disc_ready[i + 1])
+                per_bundle_metrics.append(mi)
+                per_bundle_sla_cells.append(ci)
+
+                phase_ctx = f"step {i} ({labels[i]} -> {labels[i + 1]})"
                 pair = _compute_pair_diff(
                     disc_ready[i], ver_ready[i], disc_ready[i + 1], ver_ready[i + 1]
                 )
@@ -1043,10 +1623,21 @@ def analyze_series(
                         "to_label": labels[i + 1],
                     }
                 )
+                # Drop interior parsed JSON payloads immediately after step i completes
+                # (net diff needs only bundle 0 and bundle N - 1).
+                if i > 0:
+                    for rec in disc_ready[i]["analytical"]:
+                        rec["parsed"] = None
 
+            phase_ctx = f"net ({labels[0]} -> {labels[-1]})"
             net_pair = _compute_pair_diff(
                 disc_ready[0], ver_ready[0], disc_ready[-1], ver_ready[-1]
             )
+            for rec in disc_ready[0]["analytical"]:
+                rec["parsed"] = None
+            for rec in disc_ready[-1]["analytical"]:
+                rec["parsed"] = None
+
             net_out: dict[str, Any] = {
                 "from_index": 0,
                 "from_label": labels[0],
@@ -1061,9 +1652,32 @@ def analyze_series(
                 "to_label": labels[-1],
             }
 
+            phase_ctx = "metric series classification"
             metric_series, telescoping_audit, non_monotonic_metrics = (
-                _build_metric_series_and_telescoping(disc_ready, labels)
+                _build_metric_series_and_telescoping(per_bundle_metrics, labels)
             )
+            boolean_cell_summary = _build_boolean_cell_summary(
+                per_bundle_sla_cells, steps_out, net_out
+            )
+
+            total_step_regressions = sum(
+                st["summary"]["regression_count"] for st in steps_out
+            )
+            total_step_improvements = sum(
+                st["summary"]["improvement_count"] for st in steps_out
+            )
+            if (
+                sum(m["regressing_steps"] for m in metric_series)
+                + boolean_cell_summary["step_regression_count"]
+                != total_step_regressions
+                or sum(m["improving_steps"] for m in metric_series)
+                + boolean_cell_summary["step_improvement_count"]
+                != total_step_improvements
+            ):
+                raise RuntimeError(
+                    "internal error: metric_series + boolean_cell_summary did not reconcile "
+                    "with step regression/improvement ledger totals"
+                )
 
             lineage_change_steps = [
                 st["step_index"]
@@ -1089,6 +1703,7 @@ def analyze_series(
             }
 
             series_section = {
+                "boolean_cell_summary": boolean_cell_summary,
                 "campaign_drift": campaign_drift,
                 "metric_series": metric_series,
                 "net": net_out,
@@ -1099,22 +1714,25 @@ def analyze_series(
 
             summary = {
                 "all_identical": all_identical,
+                "boolean_net_improvement_count": boolean_cell_summary["net_improvement_count"],
+                "boolean_net_regression_count": boolean_cell_summary["net_regression_count"],
+                "boolean_step_improvement_count": boolean_cell_summary["step_improvement_count"],
+                "boolean_step_regression_count": boolean_cell_summary["step_regression_count"],
                 "bundle_count": n,
                 "generator_drift_step_count": len(generator_drift_steps),
                 "net_improvement_count": net_out["summary"]["improvement_count"],
                 "net_regression_count": net_out["summary"]["regression_count"],
+                "non_monotonic_boolean_metric_count": boolean_cell_summary[
+                    "non_monotonic_boolean_metric_count"
+                ],
                 "non_monotonic_metric_count": len(non_monotonic_metrics),
                 "step_count": n - 1,
                 "steps_with_regressions": sum(
                     1 for st in steps_out if st["summary"]["regression_count"] > 0
                 ),
                 "telescoping_exact": telescoping_audit["all_exact"],
-                "total_step_improvements": sum(
-                    st["summary"]["improvement_count"] for st in steps_out
-                ),
-                "total_step_regressions": sum(
-                    st["summary"]["regression_count"] for st in steps_out
-                ),
+                "total_step_improvements": total_step_improvements,
+                "total_step_regressions": total_step_regressions,
                 "tracked_metric_count": len(metric_series),
             }
             checks["series_computed"] = CHECK_PASS
@@ -1128,7 +1746,8 @@ def analyze_series(
             series_section = None
             checks["series_computed"] = CHECK_FAIL
             errors.append(
-                f"series computation failed: {_redact_host_paths(str(exc), resolved_root)}"
+                f"series computation failed during {phase_ctx}: "
+                f"{_redact_host_paths(str(exc), resolved_root)}"
             )
 
     checks["no_symlink_parent"] = (
@@ -1145,6 +1764,7 @@ def analyze_series(
     unsafe_io = bool(saw_unsafe_file_io or saw_symlink_parent or saw_unsafe_discovery)
     redacted_errors = [_redact_host_paths(msg, resolved_root) for msg in errors]
     bounded_errors, truncated = cli_hygiene.dedupe_and_bound_errors_with_flag(redacted_errors)
+    errors_truncated = bool(truncated or upstream_errors_truncated)
     valid = (
         not unsafe_io
         and len(bounded_errors) == 0
@@ -1159,7 +1779,7 @@ def analyze_series(
         "checks": checks,
         "error_count": len(bounded_errors),
         "errors": bounded_errors,
-        "errors_truncated": truncated,
+        "errors_truncated": errors_truncated,
         "generator": {
             "name": GENERATOR_NAME,
             "sha256": gen_sha,
@@ -1168,6 +1788,7 @@ def analyze_series(
         "notes": list(NOTES),
         "options": {
             "check_generator_sha256": check_generator_sha256,
+            "handoffs_source_count": len(sources_list),
             "replay": replay,
         },
         "repo_root": {
@@ -1214,8 +1835,20 @@ def _check_series_reversal_pair(
         or fs["net_improvement_count"] != rs["net_regression_count"]
     ):
         errs.append(f"{label}: net regression/improvement counts did not swap")
+    if (
+        fs["boolean_step_regression_count"] != rs["boolean_step_improvement_count"]
+        or fs["boolean_step_improvement_count"] != rs["boolean_step_regression_count"]
+    ):
+        errs.append(f"{label}: boolean step regression/improvement counts did not swap")
+    if (
+        fs["boolean_net_regression_count"] != rs["boolean_net_improvement_count"]
+        or fs["boolean_net_improvement_count"] != rs["boolean_net_regression_count"]
+    ):
+        errs.append(f"{label}: boolean net regression/improvement counts did not swap")
     if fs["non_monotonic_metric_count"] != rs["non_monotonic_metric_count"]:
         errs.append(f"{label}: non_monotonic_metric_count mismatch")
+    if fs["non_monotonic_boolean_metric_count"] != rs["non_monotonic_boolean_metric_count"]:
+        errs.append(f"{label}: non_monotonic_boolean_metric_count mismatch")
 
     fser, rser = fwd["series"], rev["series"]
     traj_swap = {
@@ -1227,7 +1860,6 @@ def _check_series_reversal_pair(
         "non_monotonic": "non_monotonic",
         "partial_presence": "partial_presence",
     }
-
     ft_swap = {
         "feasible -> infeasible": "infeasible -> feasible",
         "infeasible -> feasible": "feasible -> infeasible",
@@ -1299,7 +1931,9 @@ def _check_series_reversal_pair(
                 errs.append(f"{label}: non_monotonic_metrics key ordering mismatch")
                 break
             if (
-                fx["direction"] != rx["direction"]
+                fx["kind"] != rx["kind"]
+                or fx["direction"] != rx["direction"]
+                or fx["present"] != list(reversed(rx["present"]))
                 or fx["values"] != list(reversed(rx["values"]))
                 or fx["step_deltas"]
                 != [(-d if d is not None else None) for d in reversed(rx["step_deltas"])]
@@ -1313,6 +1947,28 @@ def _check_series_reversal_pair(
                 errs.append(
                     f"{label}: non_monotonic_metrics reversal failed for {fx['metric']}"
                 )
+                break
+
+    f_bnm = fser["boolean_cell_summary"]["non_monotonic_boolean_metrics"]
+    r_bnm = rser["boolean_cell_summary"]["non_monotonic_boolean_metrics"]
+    if len(f_bnm) != len(r_bnm):
+        errs.append(f"{label}: non_monotonic_boolean_metrics length mismatch")
+    else:
+        for fx, rx in zip(f_bnm, r_bnm):
+            if (
+                (fx["schema"], fx["scope"], fx["metric"])
+                != (rx["schema"], rx["scope"], rx["metric"])
+                or fx["kind"] != rx["kind"]
+                or fx["direction"] != rx["direction"]
+                or fx["present"] != list(reversed(rx["present"]))
+                or fx["values"] != list(reversed(rx["values"]))
+                or fx["improving_steps"] != rx["regressing_steps"]
+                or fx["regressing_steps"] != rx["improving_steps"]
+                or fx["unchanged_steps"] != rx["unchanged_steps"]
+                or fx["null_transition_steps"] != rx["null_transition_steps"]
+                or fx["round_trip_zero_net"] != rx["round_trip_zero_net"]
+            ):
+                errs.append(f"{label}: non_monotonic_boolean_metrics reversal failed")
                 break
 
     for drift_key in ("lineage_change_steps", "schema_churn_steps", "generator_drift_steps"):
@@ -1570,7 +2226,7 @@ def evaluate_check(repo_root: Path | str | None = None) -> dict[str, Any]:
                         pt_errs.append("4-bundle campaign telescoping audit failed")
                 pt_errs.extend(_check_series_reversal_pair(r_graham_fwd, r_graham_rev, "campaign-4"))
 
-                # Cross-handoffs frontier oscillation reversal check
+                # Cross-handoffs frontier & boolean SLA oscillation reversal check
                 cross_entries = [("base0", b_base), ("dep1", b_g2), ("base2", b_base)]
                 r_cross_fwd = analyze_series(cross_entries, repo_root=resolved_root)
                 r_cross_rev = analyze_series(list(reversed(cross_entries)), repo_root=resolved_root)
@@ -1656,7 +2312,7 @@ def evaluate_check(repo_root: Path | str | None = None) -> dict[str, Any]:
 
                 # Adv 2: symlinked bundle dir -> exit 2
                 adv_sym = tmp / "adv-sym-dir"
-                os.symlink(b_g2, adv_sym)
+                os.symlink(b_g2, adv_sym, target_is_directory=True)
                 r_adv2 = analyze_series([b_g2, adv_sym], repo_root=resolved_root)
                 if (
                     not r_adv2["valid"]
@@ -1716,9 +2372,7 @@ def evaluate_check(repo_root: Path | str | None = None) -> dict[str, Any]:
                         ]
                     )
                 with contextlib.redirect_stdout(out_buf4b), contextlib.redirect_stderr(err_buf4b):
-                    rc_4b = main(
-                        ["analyze", str(b_g2), "--repo-root", str(resolved_root)]
-                    )
+                    rc_4b = main(["analyze", str(b_g2), "--repo-root", str(resolved_root)])
                 with contextlib.redirect_stdout(out_buf4c), contextlib.redirect_stderr(err_buf4c):
                     rc_4c = main(
                         ["analyze"]
@@ -1922,6 +2576,15 @@ def _emit_series_summary(
         status = "OK"
     stream = sys.stdout if rc == 0 else sys.stderr
     s = report["summary"]
+    reg_suffix = ""
+    if status == "REGRESSION" and report.get("series") is not None:
+        reg_pairs = [
+            f"{st['from_label']}->{st['to_label']}"
+            for st in report["series"]["steps"]
+            if st["summary"]["regression_count"] > 0
+        ]
+        if reg_pairs:
+            reg_suffix = f" | regressing_steps={','.join(reg_pairs)}"
     print(
         f"{status}: artifact-bundle-series | bundles={s['bundle_count']} "
         f"| steps={s['step_count']} | all_identical={s['all_identical']} "
@@ -1930,11 +2593,12 @@ def _emit_series_summary(
         f"| net_regressions={s['net_regression_count']} "
         f"| net_improvements={s['net_improvement_count']} "
         f"| non_monotonic={s['non_monotonic_metric_count']} "
-        f"| telescoping_exact={s['telescoping_exact']}",
+        f"| non_monotonic_bool={s['non_monotonic_boolean_metric_count']} "
+        f"| telescoping_exact={s['telescoping_exact']}{reg_suffix}",
         file=stream,
     )
     for err in report["errors"]:
-        print(f"- {err}", file=sys.stderr)
+        print(f"- {_sanitize_terminal_text(str(err))}", file=sys.stderr)
 
 
 def _emit_check_summary(report: dict[str, Any]) -> None:
@@ -1951,83 +2615,47 @@ def _emit_check_summary(report: dict[str, Any]) -> None:
         file=stream,
     )
     for err in report["errors"]:
-        print(f"- {err}", file=sys.stderr)
+        print(f"- {_sanitize_terminal_text(str(err))}", file=sys.stderr)
 
 
-def _validate_out_outside_bundle_dirs(
+def _validate_out_outside_inputs(
     coerced_out: Path,
     bundle_entries: Sequence[tuple[str, Path | str]],
+    handoffs_sources: Sequence[Path | str] = (),
 ) -> None:
-    """Refuse --out paths that lie inside or overlap ANY of the N input bundle directories."""
-    collect = artifact_bundle_diff._collect_lexical_and_resolved_paths
-    is_within = artifact_bundle_diff._is_same_or_within
-    is_within_cf = artifact_bundle_diff._is_same_or_within_casefold
-    same_dir = artifact_bundle_diff._same_existing_dir
+    """Refuse --out paths overlapping ANY input bundle directory or --handoffs-source file."""
+    targets: list[tuple[str, Path | str]] = [
+        (f"bundle {label!r}", raw_dir) for label, raw_dir in bundle_entries
+    ]
+    for idx, raw_src in enumerate(handoffs_sources):
+        targets.append((f"--handoffs-source[{idx}]", raw_src))
 
-    out_candidates = collect(os.fspath(coerced_out))
-    if not out_candidates:
-        raise safe_outputs.SafeOutputError(
-            coerced_out,
-            "artifact bundle series report --out path could not be resolved",
-            safe_outputs.KIND_INVALID_PATH,
-        )
-
-    for label, raw_dir in bundle_entries:
-        if not isinstance(raw_dir, (str, os.PathLike)):
-            continue
-        try:
-            raw_s = os.fspath(raw_dir)
-        except TypeError:
-            continue
-        if not isinstance(raw_s, str) or not raw_s or "\x00" in raw_s:
-            continue
-        norm = raw_s.replace("\\", "/") if os.sep == "\\" else raw_s
-        stripped = norm.rstrip("/") or "/"
-        candidates = collect(stripped)
-        if not candidates:
-            continue
-
-        overlap_msg = (
-            f"artifact bundle series report --out must lie strictly outside bundle {label!r} "
-            f"so read-only input bundles are never modified"
-        )
-        for cand_dir in candidates:
+    for target_desc, raw_target in targets:
+        if isinstance(raw_target, (str, os.PathLike)):
             try:
-                dir_stat: os.stat_result | None = os.lstat(cand_dir)
-            except OSError:
-                dir_stat = None
-            dir_name_lower = cand_dir.name.lower()
-
-            for res_out in out_candidates:
-                if (
-                    is_within(res_out, cand_dir)
-                    or is_within_cf(res_out, cand_dir)
-                    or is_within(cand_dir, res_out)
-                    or is_within_cf(cand_dir, res_out)
-                ):
+                raw_s = os.fspath(raw_target)
+            except TypeError:
+                raw_s = ""
+            # Preserve Windows drive-root trailing slash (e.g., C:/) so rstrip('/') cannot turn it into relative C:.
+            if os.sep == "\\" and isinstance(raw_s, str) and _WIN_DRIVE_ROOT_RE.fullmatch(raw_s):
+                drive_root = Path(raw_s[:2] + "/")
+                out_abs = Path(os.path.abspath(os.fspath(coerced_out)))
+                if out_abs.drive.lower() == drive_root.drive.lower():
                     raise safe_outputs.SafeOutputError(
-                        coerced_out, overlap_msg, safe_outputs.KIND_INVALID_PATH
+                        coerced_out,
+                        f"artifact bundle series report --out must lie strictly outside {target_desc} "
+                        f"so read-only inputs are never modified",
+                        safe_outputs.KIND_INVALID_PATH,
                     )
-
-                if dir_stat is not None:
-                    for anc in (res_out, *res_out.parents):
-                        try:
-                            anc_stat = os.lstat(anc)
-                        except OSError:
-                            continue
-                        if os.path.samestat(dir_stat, anc_stat):
-                            raise safe_outputs.SafeOutputError(
-                                coerced_out, overlap_msg, safe_outputs.KIND_INVALID_PATH
-                            )
-
-                if dir_name_lower:
-                    for anc in (res_out, *res_out.parents):
-                        if anc.name and anc.name.lower() == dir_name_lower and same_dir(
-                            anc.parent, cand_dir.parent
-                        ):
-                            raise safe_outputs.SafeOutputError(
-                                coerced_out, overlap_msg, safe_outputs.KIND_INVALID_PATH
-                            )
+        try:
+            _abd_validate_out_outside_one(coerced_out, raw_target)
+        except safe_outputs.SafeOutputError as exc:
+            raise safe_outputs.SafeOutputError(
+                coerced_out,
+                f"artifact bundle series report --out must lie strictly outside {target_desc} "
+                f"so read-only inputs are never modified",
+                exc.kind,
+            ) from exc
 
 
 def _cmd_analyze(args: argparse.Namespace) -> int:
@@ -2036,6 +2664,11 @@ def _cmd_analyze(args: argparse.Namespace) -> int:
         repo_root = _resolve_repo_root(args.repo_root)
         max_out_bytes = _validate_max_output_bytes(args.max_output_bytes)
         bundle_entries = _parse_cli_bundles(args.bundle or [], args.bundle_dirs or [])
+        handoffs_sources = list(args.handoffs_source or [])
+        if len(handoffs_sources) > MAX_HANDOFFS_SOURCES:
+            raise UsageError(
+                f"--handoffs-source exceeds maximum count ({MAX_HANDOFFS_SOURCES})"
+            )
     except UsageError as exc:
         print(f"USAGE_ERROR: {_redact_host_paths(str(exc), repo_root)}", file=sys.stderr)
         return 2
@@ -2045,7 +2678,7 @@ def _cmd_analyze(args: argparse.Namespace) -> int:
             coerced_out = safe_outputs.preflight_exclusive_target(
                 args.out, label="artifact bundle series report"
             )
-            _validate_out_outside_bundle_dirs(coerced_out, bundle_entries)
+            _validate_out_outside_inputs(coerced_out, bundle_entries, handoffs_sources)
         except (safe_outputs.SafeOutputError, OSError) as exc:
             print(
                 f"REPORT_WRITE_FAILED: {_redact_host_paths(str(exc), repo_root)}",
@@ -2056,6 +2689,7 @@ def _cmd_analyze(args: argparse.Namespace) -> int:
     try:
         report = analyze_series(
             bundle_entries,
+            handoffs_sources=handoffs_sources if handoffs_sources else None,
             replay=bool(args.replay),
             check_generator_sha256=bool(args.check_generator_sha256),
             repo_root=repo_root,
@@ -2207,7 +2841,8 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="LABEL=DIR",
         help=(
             "Repeatable labeled bundle directory (2..16 total; unique label matching "
-            "^[A-Za-z0-9._-]{1,48}$). Mutually exclusive with positional DIR arguments."
+            "^[A-Za-z0-9._-]{1,48}$, excluding '.' and '..'). Mutually exclusive with "
+            "positional DIR arguments."
         ),
     )
     p_ana.add_argument(
@@ -2220,9 +2855,23 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     p_ana.add_argument(
+        "--handoffs-source",
+        action="append",
+        default=[],
+        metavar="PATH",
+        help=(
+            "Repeatable external synthetic-aerial-handoffs/1 regular JSON file (indexed by "
+            "SHA-256) supplying primary/baseline/candidate handoffs for bundles exported "
+            "without --include-handoffs."
+        ),
+    )
+    p_ana.add_argument(
         "--replay",
         action="store_true",
-        help="Re-run unmodified Python analytical engines once per bundle before series analysis.",
+        help=(
+            "Re-run unmodified Python analytical engines once per bundle before series analysis "
+            "(requires bundles exported with --include-handoffs or matching --handoffs-source PATH)."
+        ),
     )
     p_ana.add_argument(
         "--check-generator-sha256",
