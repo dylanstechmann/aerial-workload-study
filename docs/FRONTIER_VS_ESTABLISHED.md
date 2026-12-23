@@ -1456,6 +1456,86 @@ embedded study fixtures for offline UI exploration only; no flight, hardware,
 survey control, site approval, staffing authorization, or closure of any
 `BG-001..015` gate is claimed, and owner review remains pending.
 
+## Update 2026-12-23 (Wave 19 Part B): standalone `explorer_report_verify.py` (19th CLI gate), public `validate_analytical_artifact()` & Wave 18 R3 `compact_css()` minors
+
+On wave branch `agy/explorer-report-verify-cli-001` (stacked on
+`agy/explorer-compaction-sample-previews-001` `b2f8add`; `origin/main`
+untouched), agent-run offline checks established only that adding the
+standalone offline meta-report & full-depth analytical co-drop verifier CLI,
+wiring it as the 19th CLI check gate, and closing both Wave 18 R3
+`compact_css()` minors reproduces deterministically across Python `3.9.18`,
+`3.11.18`, `3.12.16`, and `3.13.18` plus Node `v24.18.1` while preserving all
+**83 frozen files** (82 immutable files + `strict_inputs.py`), all **65/65
+canonical JSON files**, `explorer_bundle_oracle.py`, and **`docs/index.html`**
+(`567,553` bytes,
+`sha256=eea3548be9aa2b99fe1cba5435bf46ce6e3e91959f6c08681e2932f722b37773`) 100%
+byte-identically:
+
+- **Public analytical dispatcher (`artifact_bundle_verify.py`):**
+  - Promoted one pure-in-memory public dispatcher
+    `validate_analytical_artifact(art, *, label="artifact")` over all 7
+    existing `_validate_*` helpers (leaving all 7 internal helpers intact) and
+    wired `verify_bundle()` to call it as a single source of truth, preserving
+    `cross_module_private_import_count == 0`.
+- **Standalone offline meta-report verifier (`explorer_report_verify.py`, 19th CLI gate):**
+  - Added pure-stdlib `explorer_report_verify.py`
+    (`synthetic-aerial-explorer-report-verify/1`,
+    `synthetic-aerial-explorer-report-verify-check/1`, `docs/explorer-report-verify.md`)
+    importing only stdlib + public APIs from `explorer_bundle_oracle`,
+    `artifact_bundle_verify`, `artifact_bundle_export`, `artifact_bundle_diff`,
+    `artifact_bundle_series`, `audit`, `cli_hygiene`, `safe_outputs`, and
+    frozen `strict_inputs` (zero circular imports, zero private cross-module
+    imports).
+  - `verify` accepts `1..32` positional regular `.json` files and/or
+    directories of exported `.json` files plus repeatable `--handoffs`,
+    `--baseline`, `--candidate`, `--expect-handoffs-sha256`, `--repo-root`,
+    `--max-output-bytes` (default `2 MiB`, cap `8 MiB`), `--out`, and `--json`;
+    preflights `--out` outside all input paths via
+    `safe_outputs.preflight_exclusive_target()` +
+    `preflight_target_outside_dirs()` before reading inputs; scans directories
+    fail-closed via POSIX `O_RDONLY | O_DIRECTORY | O_NOFOLLOW` +
+    `os.fstat`/`samestat` + `os.scandir(fd)` + dual ancestor `os.lstat`; reads
+    every file **exactly once** via `strict_inputs.read_regular_file()`;
+    delegates meta-report & cross-file SHA-256 co-drop lineage to unmodified
+    `explorer_bundle_oracle.verify_v8_bundle_bytes()`; delegates full-depth
+    analytical schema and conservation checks to
+    `artifact_bundle_verify.validate_analytical_artifact()` (closing the
+    shallow analytical co-drop boundary); strips raw `parsed` payloads; and
+    emits 100% float-free, host-path-redacted JSON carrying all 9
+    `FAIL_CLOSED_FLAGS`, `authorizes: []`, `bg_gates_status: "BG-001..015 UNRESOLVED"`,
+    and deterministic non-replay `replay_hint` commands.
+  - `check` runs 5 deterministic self-checks (`pinned_inputs`,
+    `meta_and_codrop_verification`, `deep_analytical_delegation` proving an
+    inner `04-review-triage.json` conservation tamper missed by raw
+    `explorer_bundle_oracle` is caught by `explorer_report_verify`,
+    `adversarial_rejections` 6/6, and `determinism_and_safety`) with atomic
+    `--out` writes; wired as the **19th CLI gate** (`explorer-report-verify`)
+    in `repo_integrity_audit.py` and `.github/workflows/tests.yml` (plus
+    `tests/test_explorer_report_verify.py` in `explorer-parity`).
+- **Wave 18 R3 `compact_css()` minors closed (`explorer_report_inspector.py` + `test_explorer.py`):**
+  - Closed `M-1` (`_is_bare_hex_escape()` emitting double space in both `CMT`
+    and `WS` branches for bare hex escapes followed by comments/whitespace) and
+    `M-2` (`nk in ("ESC", "URL")` preserving space between `@`/`#` comments and
+    unquoted `url(...)` tokens) with unit tests in `test_explorer.py`, keeping
+    `docs/index.html` 100% byte-identical (`567,553` bytes,
+    `sha256=eea3548be9aa2b99fe1cba5435bf46ce6e3e91959f6c08681e2932f722b37773`).
+- **Verified offline checks:** `py_compile`, `build_explorer.py --check`,
+  `artifact_bundle_{verify,export,diff,series}.py check`,
+  `explorer_report_verify.py check`, and `repo_integrity_audit.py static-check`
+  (`immutable=82/82 | frozen=83/83 | jsons=65/65 | py39_ast=76 files (0 violations) | private_imports=0 | hygiene=0 violations`)
+  across Python `3.9.18`, `3.11.18`, `3.12.16`, and `3.13.18`, plus
+  `repo_integrity_audit.py check` (`cli_gates=19/19`), targeted verbose suite
+  (`98/98`: `tests/test_explorer_report_verify.py` `10`, `test_explorer` `35`,
+  `tests/test_repo_integrity_audit.py` `11`, `tests/test_cli_hygiene.py` `15`,
+  `tests/test_safe_outputs.py` `27`), and **632/632 unit tests** (`unittest
+  discover -q`, `2` Windows-only skips on Linux) on Python `3.12.16` (`0`
+  `node -e` calls repo-wide).
+
+This remains synthetic offline bookkeeping. The frontier below is unchanged:
+`explorer_report_verify.py` never re-runs analytical solvers, never flies
+hardware, never establishes survey control, never authorizes sites or staffing,
+and never resolves any `BG-001..015` gate; owner review remains pending.
+
 ## Frontier / not established
 
 - **Flight, hardware, and physical operations:** No aircraft, drone, free-flyer, battery pack, ground control station, or robot is controlled, built, flown, or physically validated (`controls_flight: false`, `controls_robot: false`, `physical_flight_ready: false`, `physical_operation_authorized: false`).

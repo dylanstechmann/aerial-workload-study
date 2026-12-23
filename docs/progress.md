@@ -1,5 +1,23 @@
 # Progress log
 
+## 2026-12-23 — Standalone `explorer_report_verify.py` (19th CLI gate), public `validate_analytical_artifact()` & Wave 18 R3 `compact_css()` minors (`agy/explorer-report-verify-cli-001`, Wave 19 Part B)
+
+### Plan
+
+1. Create Wave 19 Part B branch `agy/explorer-report-verify-cli-001` stacked on `agy/explorer-compaction-sample-previews-001` (`b2f8add`), keeping `origin/main` untouched and preserving all 83 frozen files (82 immutable + `strict_inputs.py`), all 65/65 canonical JSON files, `explorer_bundle_oracle.py`, and `docs/index.html` (`567,553` B, `sha256=eea3548b...`) 100% byte-identically.
+2. Promote public `validate_analytical_artifact(art, *, label="artifact")` on `artifact_bundle_verify.py` and wire `verify_bundle()` to call it as a single source of truth (keeping all 7 internal `_validate_*` helpers untouched and `cross_module_private_import_count == 0`).
+3. Add standalone pure-stdlib `explorer_report_verify.py` (`verify` and `check` subcommands, `synthetic-aerial-explorer-report-verify/1`, `synthetic-aerial-explorer-report-verify-check/1`, 100% float-free JSON) combining single-read zero-TOCTOU strict file/directory I/O, unmodified `explorer_bundle_oracle.verify_v8_bundle_bytes()`, full-depth analytical co-drop delegation via `validate_analytical_artifact()`, raw `parsed` payload stripping, and deterministic non-replay `replay_hint` commands.
+4. Close both Wave 18 R3 `compact_css()` minors (`M-1` bare hex escape double-space in both `CMT` & `WS` branches; `M-2` `@`/`#` comment space before `URL` token) in `explorer_report_inspector.py` + `test_explorer.py` while keeping `docs/index.html` byte-identical; wire `explorer-report-verify` as the 19th CLI gate across `repo_integrity_audit.py`, `cli_hygiene.py`, `.github/workflows/tests.yml`, tests, and docs; and verify across Python `3.9`, `3.11`, `3.12`, and `3.13` plus Node `v24.18.1`.
+
+### Result
+
+- Promoted public `artifact_bundle_verify.validate_analytical_artifact()` and wired `verify_bundle()` through it (`tests/test_artifact_bundle_verify.py` `18/18`, `cross_module_private_import_count == 0`).
+- Closed both Wave 18 R3 `compact_css()` minors (`M-1` `_is_bare_hex_escape()` in both `CMT` and `WS` branches; `M-2` `nk in ("ESC", "URL")` for `@`/`#` comments before unquoted `url(...)`) in `explorer_report_inspector.py` + `test_explorer.py` (`35/35`), with `build_explorer.py --check` confirming `docs/index.html` stayed 100% byte-identical (`567,553` bytes, `sha256=eea3548be9aa2b99fe1cba5435bf46ce6e3e91959f6c08681e2932f722b37773`).
+- Added standalone pure-stdlib `explorer_report_verify.py` (`verify` + `check`, 7 verify checks, 5 self-check keys, single-read zero-TOCTOU file/directory I/O, full-depth analytical co-drop delegation, deterministic `replay_hint`, all 9 `FAIL_CLOSED_FLAGS`, `authorizes: []`, `bg_gates_status: "BG-001..015 UNRESOLVED"`, zero floats, zero host paths), comprehensive test suite `tests/test_explorer_report_verify.py` (`10/10`, including single-read spy, deep analytical tamper proof, adversarial directory/symlink/FIFO/overlap/redaction/cap coverage, and Section 10 synthetic preview CLI parity via `tests/_node_harness.py`), and `docs/explorer-report-verify.md`.
+- Wired `("explorer-report-verify", "explorer_report_verify.py", ("check",))` as the **19th CLI gate** across `repo_integrity_audit.py`, `cli_hygiene.py`, `.github/workflows/tests.yml` (including `tests/test_explorer_report_verify.py` in `explorer-parity`), `tests/test_repo_integrity_audit.py` (`11/11`), `tests/test_cli_hygiene.py` (`15/15`), and `tests/test_safe_outputs.py` (`27/27`), and synced `README.md`, `AGENTS.md`, `docs/repo-integrity-audit.md`, `docs/FRONTIER_VS_ESTABLISHED.md`, and `docs/progress.md`.
+- Verified `py_compile`, `build_explorer.py --check`, `artifact_bundle_{verify,export,diff,series}.py check`, `explorer_report_verify.py check`, and `repo_integrity_audit.py static-check` (`immutable=82/82 | frozen=83/83 | jsons=65/65 | py39_ast=76 files (0 violations) | private_imports=0 | hygiene=0 violations`) across Python `3.9.18`, `3.11.18`, `3.12.16`, and `3.13.18`, plus `repo_integrity_audit.py check` (`cli_gates=19/19`), targeted verbose suite (`98/98`), and **632/632 unit tests** (`unittest discover -q`, `2` Windows-only skips on Linux) on Python `3.12.16` (`0` `node -e` calls repo-wide).
+- Agent-run; owner review pending. No authorization is claimed.
+
 ## 2026-12-23 — Explorer CSS/HTML compaction, 1-click Section 10 synthetic sample previews & Wave 17 R5 M-1 AST ratchet coverage (`agy/explorer-compaction-sample-previews-001`, Wave 18 Part B)
 
 ### Plan

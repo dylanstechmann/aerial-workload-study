@@ -59,6 +59,8 @@ jobs:
         run: python -B artifact_bundle_diff.py check
       - name: Check offline multi-bundle campaign and series trend auditor
         run: python -B artifact_bundle_series.py check
+      - name: Check standalone offline Explorer meta-report and co-drop verifier
+        run: python -B explorer_report_verify.py check
       - name: Check repository integrity, 83 frozen pins, Python 3.9 AST, and hygiene
         run: python -B repo_integrity_audit.py static-check
       - name: Run the test suite
@@ -74,4 +76,4 @@ jobs:
       - name: Report Node runtime
         run: node --version
       - name: Run the Node-enabled explorer test modules
-        run: python3 -B -m unittest -v test_explorer tests/test_artifact_bundle_export.py tests/test_artifact_bundle_diff.py tests/test_artifact_bundle_series.py
+        run: python3 -B -m unittest -v test_explorer tests/test_artifact_bundle_export.py tests/test_artifact_bundle_diff.py tests/test_artifact_bundle_series.py tests/test_explorer_report_verify.py

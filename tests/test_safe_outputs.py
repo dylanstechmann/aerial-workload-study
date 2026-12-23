@@ -307,6 +307,7 @@ class WriteAtomicBytesTests(unittest.TestCase):
                 ("audit_007", ["settlement_007_dispatch_audit.py", "emit", "--out"]),
                 ("build_explorer", ["build_explorer.py", "--out"]),
                 ("build_explorer_check", ["build_explorer.py", "--check", "--out"]),
+                ("explorer_report_verify_check", ["explorer_report_verify.py", "check", "--out"]),
                 ("sensitivity_sweep", ["sensitivity_sweep.py", "--out"]),
             ]
             for name, prefix in cli_commands:
