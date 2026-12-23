@@ -1455,11 +1455,17 @@ class ExplorerTests(unittest.TestCase):
             'id="staffingS007Baseline" role="group"',
             'id="staffingS007Body"',
             "function staffingSlaSatisfied(untriaged, maxWait, slaMaxWait)",
-            ".svg-frame:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }",
-            ".preset-btn:disabled:hover { border-color: var(--border); background: var(--surface-alt); color: var(--text); }",
+            ".svg-frame:focus-visible{outline:2px solid var(--accent);outline-offset:2px}",
+            ".preset-btn:disabled:hover{border-color:var(--border);background:var(--surface-alt);color:var(--text)}",
         ):
             with self.subTest(marker=marker):
                 self.assertIn(marker, html)
+        for css_src_marker in (
+            ".svg-frame:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }",
+            ".preset-btn:disabled:hover { border-color: var(--border); background: var(--surface-alt); color: var(--text); }",
+        ):
+            with self.subTest(staffing_css_src_marker=css_src_marker):
+                self.assertIn(css_src_marker, be._STAFFING_CSS)
 
         # Section ordering: Section 11 follows Section 10 and stays inside <main>.
         self.assertLess(html.index('<section id="inspector"'), html.index('<section id="staffing"'))
@@ -2039,8 +2045,8 @@ class ExplorerTests(unittest.TestCase):
             'id="inspectorBundleTray"',
             'id="inspectorReportDetail" class="report-detail" role="tabpanel"',
             'id="inspectorReplayHint"',
-            'minmax(min(100%, 175px), 1fr)',
-            'minmax(min(100%, 220px), 1fr)',
+            'minmax(min(100%,175px),1fr)',
+            'minmax(min(100%,220px),1fr)',
             '"aria-controls":"inspectorReportDetail"',
             'ev.key==="ArrowRight"',
             'ev.key==="ArrowLeft"',
@@ -2069,6 +2075,12 @@ class ExplorerTests(unittest.TestCase):
         ):
             with self.subTest(inspector_src_marker=src_marker):
                 self.assertIn(src_marker, eri.REPORT_INSPECTOR_UI_JS)
+        for css_src_marker in (
+            "minmax(min(100%, 175px), 1fr)",
+            "minmax(min(100%, 220px), 1fr)",
+        ):
+            with self.subTest(inspector_css_src_marker=css_src_marker):
+                self.assertIn(css_src_marker, eri.REPORT_INSPECTOR_CSS)
         engine_js = _extract_audit_engine_js(html)
         for symbol in (
             "REPORT_MAX_ARTIFACT_BYTES",
@@ -4132,6 +4144,124 @@ class ExplorerTests(unittest.TestCase):
                             f"{lbl} check {ck}: js={js_res['checks'][ck]} py={py_res['checks'][ck]} js_errs={js_res['errors']} py_errs={py_res['errors']}",
                         )
 
+    def test_compact_css_and_compact_html(self):
+        import repo_integrity_audit as ria
+
+        self.assertIn("compact_css", eri.__all__)
+        self.assertIn("compact_html", eri.__all__)
+
+        # compact_css positive & preservation cases
+        css_cases = [
+            (
+                "basic-rule-trailing-semicolon",
+                "  body {\n  color: var(--text);\n  margin: 0 -2px;\n}\n",
+                "body{color:var(--text);margin:0 -2px}",
+            ),
+            (
+                "combinators-and-comments",
+                "/* header */\ndiv > p + span ~ a { border: 1px/*c*/solid red; ; }\n",
+                "div>p+span~a{border:1px solid red}",
+            ),
+            (
+                "quoted-strings-and-escapes",
+                r""".a::before { content: "  /* keep */ ; { } \"q\" \\"; font-family: 'My  Font'; }""",
+                r""".a::before{content:"  /* keep */ ; { } \"q\" \\";font-family:'My  Font'}""",
+            ),
+            (
+                "calc-and-math-spacing",
+                ".box { width: calc( 100% - ( 10px + 2px ) ); max-width: min(100% - 20px, 220px); font-size: clamp(1rem, 2vw + 1rem, 3rem); }",
+                ".box{width:calc(100% - (10px + 2px));max-width:min(100% - 20px,220px);font-size:clamp(1rem,2vw + 1rem,3rem)}",
+            ),
+            (
+                "calc-with-var",
+                ".v { gap: calc( var(--a) + var(--b) ); }",
+                ".v{gap:calc(var(--a) + var(--b))}",
+            ),
+            (
+                "media-supports-keywords",
+                "@media only screen and (max-width: 720px) and (min-width: 300px) { @supports not (display: grid) or (color: red) { .a { color: red; } } }",
+                "@media only screen and (max-width:720px) and (min-width:300px){@supports not (display:grid) or (color:red){.a{color:red}}}",
+            ),
+            (
+                "descendant-pseudo-class-space-before-colon",
+                ".parent :hover, div :not(.x), ul ::before { color: blue; }",
+                ".parent :hover,div :not(.x),ul ::before{color:blue}",
+            ),
+            (
+                "grid-minmax-nesting",
+                ".g { grid-template-columns: repeat(auto-fit, minmax(min(100%, 175px), 1fr)); }",
+                ".g{grid-template-columns:repeat(auto-fit,minmax(min(100%,175px),1fr))}",
+            ),
+        ]
+        for label, raw_css, expected_css in css_cases:
+            with self.subTest(compact_css=label):
+                self.assertEqual(eri.compact_css(raw_css), expected_css)
+
+        # compact_css negative fail-closed cases
+        for bad_css in (
+            "body { /* unterminated comment",
+            'body { content: "unterminated double; }',
+            "body { content: 'unterminated single; }",
+            'body { content: "line1\nline2"; }',
+            'body { content: "trailing-backslash\\',
+        ):
+            with self.subTest(bad_css=bad_css):
+                with self.assertRaises(ValueError):
+                    eri.compact_css(bad_css)
+
+        # compact_html positive & preservation cases
+        html_cases = [
+            (
+                "block-collapse-and-text-normalize",
+                "<!DOCTYPE html>\n<html>\n  <body>\n    <div>\n      <p>  Hello   world \n </p>\n    </div>\n  </body>\n</html>\n",
+                "<!DOCTYPE html><html><body><div><p>Hello world</p></div></body></html>",
+            ),
+            (
+                "inline-tag-spacing-preserved",
+                "<div>\n  <span>A</span>\n  <span>B</span>\n  <a href=\"#1\">One</a>\n  <a href=\"#2\">Two</a>\n  <strong>Bold</strong>\n  <span>Text</span>\n  <code>x</code>\n  <span>y</span>\n  <button type=\"button\">1</button>\n  <button type=\"button\">2</button>\n</div>",
+                "<div><span>A</span> <span>B</span> <a href=\"#1\">One</a> <a href=\"#2\">Two</a> <strong>Bold</strong> <span>Text</span> <code>x</code> <span>y</span> <button type=\"button\">1</button> <button type=\"button\">2</button></div>",
+            ),
+            (
+                "verbatim-pre-textarea-code-script-style-mixed-case-and-attrs",
+                '<div>\n  <PRE data-gt="a > b"   class="x">  line1\n    line2  </PRE>\n  <TEXTAREA id="t" placeholder="keep   attr">  val\n  2  </TEXTAREA>\n  <p>Run <CODE class="c">a   <CODE>b  c</CODE>   d</CODE> now</p>\n  <Style type="text/css">\n  .a { color: red; }\n  </Style>\n  <Script>\n  // BEGIN_AUDIT_ENGINE\n  const x = "  a   b  ";\n  // END_AUDIT_ENGINE\n  </Script>\n</div>',
+                '<div><PRE data-gt="a > b" class="x">  line1\n    line2  </PRE><TEXTAREA id="t" placeholder="keep   attr">  val\n  2  </TEXTAREA><p>Run <CODE class="c">a   <CODE>b  c</CODE>   d</CODE> now</p><Style type="text/css">\n  .a { color: red; }\n  </Style><Script>\n  // BEGIN_AUDIT_ENGINE\n  const x = "  a   b  ";\n  // END_AUDIT_ENGINE\n  </Script></div>',
+            ),
+            (
+                "pre-with-nested-code-and-lt",
+                "<div>\n  <pre><code>  if (x < 5) {\n    return  1;\n  }</code></pre>\n</div>",
+                "<div><pre><code>  if (x < 5) {\n    return  1;\n  }</code></pre></div>",
+            ),
+            (
+                "strip-non-conditional-comment",
+                "<div><!-- remove me --><p>Hi <!-- mid --> there</p></div>",
+                "<div><p>Hi there</p></div>",
+            ),
+        ]
+        for label, raw_html, expected_html in html_cases:
+            with self.subTest(compact_html=label):
+                self.assertEqual(eri.compact_html(raw_html), expected_html)
+
+        # compact_html negative fail-closed cases
+        for bad_html in (
+            "<div><!-- unterminated comment",
+            "<script>const x = 1;",
+            "<style>body{color:red}",
+            "<textarea>unterminated",
+            "<div class=\"unterminated",
+        ):
+            with self.subTest(bad_html=bad_html):
+                with self.assertRaises(ValueError):
+                    eri.compact_html(bad_html)
+
+        # Built docs/index.html passes both offline HTML auditors and has compacted <style>
+        built_html = INDEX_HTML.read_text(encoding="utf-8")
+        self.assertEqual(ria._audit_offline_html(built_html, "docs/index.html"), [])
+        self.assertEqual(abv._audit_offline_html(built_html, "docs/index.html"), [])
+        style_m = re.search(r"<style>(.*?)</style>", built_html, re.DOTALL)
+        self.assertIsNotNone(style_m)
+        self.assertLess(len(style_m.group(1).encode("utf-8")), 14_500)
+        self.assertEqual(style_m.group(1), eri.compact_css(style_m.group(1)))
+
     @unittest.skipUnless(shutil.which("node"), "node not available for full-script syntax check")
     def test_explorer_after_engine_js_compaction_and_full_script_syntax(self):
         self.assertTrue(hasattr(eri, "compact_js"))
@@ -4148,7 +4278,7 @@ class ExplorerTests(unittest.TestCase):
         self.assertLess(len(html_bytes), 575_000)
         self.assertLess(len(html_bytes), be.MAX_HTML_BYTES)
 
-        script_match = re.search(r"<script>\n(.*?)\n  </script>", html, re.DOTALL)
+        script_match = re.search(r"<script>\s*(.*?)\s*</script>", html, re.DOTALL)
         self.assertIsNotNone(script_match, "could not locate inline <script> body in docs/index.html")
         node_chk = subprocess.run(
             ["node", "--check"],

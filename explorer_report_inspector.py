@@ -35,6 +35,8 @@ robotics, construction, site approval, staffing decisions, or closure of any
 
 from __future__ import annotations
 
+import re
+
 from explorer_bundle_oracle import (
     ANALYTICAL_SCHEMAS,
     MAX_ARTIFACTS,
@@ -105,6 +107,8 @@ __all__ = [
     "SCHEMA_STRICT_AUDIT",
     "SUPPORTED_REPORT_SCHEMAS",
     "compact_base_engine_js",
+    "compact_css",
+    "compact_html",
     "compact_js",
     "verify_v6_bundle_bytes",
     "verify_v7_bundle_bytes",
@@ -265,6 +269,424 @@ def compact_js(source: str) -> str:
 
 
 _compact_js = compact_js
+
+
+_CSS_MATH_FUNCS = frozenset({"calc", "min", "max", "clamp"})
+_CSS_WS_CHARS = " \t\r\n\f"
+
+
+def compact_css(css: str) -> str:
+    """Deterministically strip CSS comments and redundant whitespace safely.
+
+    Preserves quoted strings (honoring backslash escapes), ``calc(...)`` / math
+    function operator spacing, ``@media`` / ``@supports`` keyword spacing before
+    ``(``, negative-sign spacing, and descendant pseudo-class spacing before
+    ``:``. Raises :class:`ValueError` on unterminated strings or comments.
+    """
+    if not isinstance(css, str):
+        raise TypeError("compact_css expects a str")
+    toks: list[tuple[str, str]] = []
+    i = 0
+    n = len(css)
+    while i < n:
+        ch = css[i]
+        if ch in ('"', "'"):
+            quote = ch
+            j = i + 1
+            closed = False
+            while j < n:
+                c2 = css[j]
+                if c2 in "\r\n\f":
+                    raise ValueError("unterminated string literal in compact_css")
+                if c2 == "\\":
+                    if j + 1 >= n:
+                        raise ValueError("unterminated string literal in compact_css")
+                    if css[j + 1] == "\r" and j + 2 < n and css[j + 2] == "\n":
+                        j += 3
+                    else:
+                        j += 2
+                    continue
+                if c2 == quote:
+                    j += 1
+                    closed = True
+                    break
+                j += 1
+            if not closed:
+                raise ValueError("unterminated string literal in compact_css")
+            toks.append(("STR", css[i:j]))
+            i = j
+            continue
+        if ch == "/" and i + 1 < n and css[i + 1] == "*":
+            end = css.find("*/", i + 2)
+            if end == -1:
+                raise ValueError("unterminated comment in compact_css")
+            if not toks or toks[-1][0] != "WS":
+                toks.append(("WS", " "))
+            i = end + 2
+            continue
+        if ch in _CSS_WS_CHARS:
+            while i < n and css[i] in _CSS_WS_CHARS:
+                i += 1
+            if not toks or toks[-1][0] != "WS":
+                toks.append(("WS", " "))
+            continue
+        if ch == "\\":
+            end = i + 2 if i + 1 < n else i + 1
+            toks.append(("ESC", css[i:end]))
+            i = end
+            continue
+        toks.append(("CH", ch))
+        i += 1
+
+    while toks and toks[0][0] == "WS":
+        toks.pop(0)
+    while toks and toks[-1][0] == "WS":
+        toks.pop()
+
+    # Drop redundant trailing semicolons immediately before '}' outside parens.
+    filtered: list[tuple[str, str]] = []
+    p_depth = 0
+    t_len = len(toks)
+    for idx, tok in enumerate(toks):
+        if tok == ("CH", "("):
+            p_depth += 1
+        elif tok == ("CH", ")") and p_depth > 0:
+            p_depth -= 1
+        elif tok == ("CH", ";") and p_depth == 0:
+            k = idx + 1
+            while k < t_len and (toks[k][0] == "WS" or toks[k] == ("CH", ";")):
+                k += 1
+            if k < t_len and toks[k] == ("CH", "}"):
+                continue
+        if tok[0] == "WS" and filtered and filtered[-1][0] == "WS":
+            continue
+        filtered.append(tok)
+
+    out: list[tuple[str, str]] = []
+    paren_stack: list[bool] = []
+    f_len = len(filtered)
+    for idx, tok in enumerate(filtered):
+        kind, val = tok
+        if kind == "WS":
+            prev = out[-1] if out else None
+            nxt = filtered[idx + 1] if idx + 1 < f_len else None
+            if prev is None or nxt is None:
+                continue
+            in_math = bool(paren_stack and paren_stack[-1])
+            pk, pv = prev
+            nk, nv = nxt
+            if pk == "CH" and (pv in "{};,:>~(" or (pv == "+" and not in_math)):
+                continue
+            if nk == "CH" and (nv in "{};,>~)" or (nv == "+" and not in_math)):
+                continue
+            out.append(tok)
+            continue
+        if kind == "CH" and val == "(":
+            if paren_stack and paren_stack[-1]:
+                paren_stack.append(True)
+            else:
+                chars: list[str] = []
+                k = len(out) - 1
+                while k >= 0 and out[k][0] == "CH" and (out[k][1].isalnum() or out[k][1] in "-_"):
+                    chars.append(out[k][1])
+                    k -= 1
+                ident = "".join(reversed(chars)).lower()
+                paren_stack.append(ident in _CSS_MATH_FUNCS)
+        elif kind == "CH" and val == ")" and paren_stack:
+            paren_stack.pop()
+        out.append(tok)
+    return "".join(v for _, v in out)
+
+
+_HTML_RAW_TAGS = frozenset({"script", "style", "textarea"})
+_HTML_BLOCK_TAGS = frozenset(
+    {
+        "html",
+        "head",
+        "body",
+        "meta",
+        "title",
+        "link",
+        "base",
+        "style",
+        "script",
+        "header",
+        "nav",
+        "main",
+        "footer",
+        "section",
+        "article",
+        "aside",
+        "div",
+        "p",
+        "h1",
+        "h2",
+        "h3",
+        "h4",
+        "h5",
+        "h6",
+        "pre",
+        "ul",
+        "ol",
+        "li",
+        "dl",
+        "dt",
+        "dd",
+        "table",
+        "caption",
+        "thead",
+        "tbody",
+        "tfoot",
+        "tr",
+        "th",
+        "td",
+        "colgroup",
+        "col",
+        "form",
+        "fieldset",
+        "legend",
+        "hr",
+        "br",
+        "blockquote",
+        "figure",
+        "figcaption",
+        "details",
+        "summary",
+    }
+)
+_HTML_RAW_END_RES: dict[str, re.Pattern[str]] = {
+    tag: re.compile(r"</" + tag + r"[ \t\r\n\f]*>", re.IGNORECASE)
+    for tag in _HTML_RAW_TAGS
+}
+_HTML_WS_RE = re.compile(r"[ \t\r\n\f]+")
+_HTML_WS_CHARS = " \t\r\n\f"
+
+
+def _scan_html_tag_end(html: str, start: int) -> int:
+    """Return index immediately past ``>`` closing a tag starting at ``start``."""
+    n = len(html)
+    j = start + 1
+    quote: str | None = None
+    while j < n:
+        ch = html[j]
+        if quote is not None:
+            if ch == quote:
+                quote = None
+        elif ch in ('"', "'"):
+            quote = ch
+        elif ch == ">":
+            return j + 1
+        j += 1
+    raise ValueError("unterminated HTML tag in compact_html")
+
+
+def _parse_html_tag_head(raw_tag: str) -> tuple[bool, str, bool]:
+    """Return ``(is_close, lower_tag_name, is_self_closing)`` for a ``<...>`` tag."""
+    inner = raw_tag[1:-1]
+    is_close = inner.startswith("/")
+    k = 1 if is_close else 0
+    start = k
+    while k < len(inner) and (inner[k].isalnum() or inner[k] in "-:"):
+        k += 1
+    tag_name = inner[start:k].lower()
+    is_self_closing = (not is_close) and inner.rstrip(_HTML_WS_CHARS).endswith("/")
+    return is_close, tag_name, is_self_closing
+
+
+def _compact_html_tag(raw_tag: str) -> str:
+    """Collapse redundant whitespace inside an HTML tag outside quoted attribute values."""
+    out: list[str] = []
+    i = 0
+    n = len(raw_tag)
+    quote: str | None = None
+    while i < n:
+        ch = raw_tag[i]
+        if quote is not None:
+            out.append(ch)
+            if ch == quote:
+                quote = None
+            i += 1
+            continue
+        if ch in ('"', "'"):
+            quote = ch
+            out.append(ch)
+            i += 1
+            continue
+        if ch in _HTML_WS_CHARS:
+            while i < n and raw_tag[i] in _HTML_WS_CHARS:
+                i += 1
+            if i >= n:
+                break
+            nxt = raw_tag[i]
+            if nxt == ">" or (nxt == "/" and i + 1 < n and raw_tag[i + 1] == ">"):
+                continue
+            if out and out[-1] not in ("<", "/"):
+                out.append(" ")
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _is_html_markup_start(html: str, pos: int) -> bool:
+    """Return True if ``html[pos] == '<'`` begins an HTML tag, comment, or declaration."""
+    n = len(html)
+    if pos + 1 >= n:
+        return False
+    c1 = html[pos + 1]
+    if c1.isalpha() or c1 == "!":
+        return True
+    if c1 == "/" and pos + 2 < n and html[pos + 2].isalpha():
+        return True
+    return False
+
+
+def compact_html(html: str) -> str:
+    """Deterministically compact HTML whitespace while preserving raw/inline semantics.
+
+    Leaves ``<pre>``, ``<textarea>``, ``<code>``, ``<script>``, and ``<style>``
+    inner content 100% verbatim (handling mixed-case tags, attributes with
+    quoted ``>``, and nested ``<pre>``/``<code>`` safely), preserves quoted
+    attribute values verbatim, strips non-conditional HTML comments, collapses
+    inter-block-tag whitespace, and preserves a single space between adjacent
+    inline tags so inline text never visually concatenates.
+    """
+    if not isinstance(html, str):
+        raise TypeError("compact_html expects a str")
+    toks: list[tuple[str, str, str, bool]] = []
+    raw_tag: str | None = None
+    pre_depth = 0
+    code_depth = 0
+    i = 0
+    n = len(html)
+
+    def emit_ws() -> None:
+        if not toks or toks[-1][0] != "WS":
+            toks.append(("WS", "", " ", False))
+
+    while i < n:
+        if raw_tag is not None:
+            end_m = _HTML_RAW_END_RES[raw_tag].search(html, i)
+            if end_m is None:
+                raise ValueError(f"unterminated <{raw_tag}> in compact_html")
+            if end_m.start() > i:
+                toks.append(("RAW", "", html[i : end_m.start()], False))
+            toks.append(("TAG", raw_tag, _compact_html_tag(end_m.group(0)), True))
+            i = end_m.end()
+            raw_tag = None
+            continue
+
+        if pre_depth > 0 or code_depth > 0:
+            lt = html.find("<", i)
+            if lt == -1:
+                toks.append(("RAW", "", html[i:], False))
+                break
+            if lt > i:
+                toks.append(("RAW", "", html[i:lt], False))
+                i = lt
+                continue
+            if html.startswith("<!--", i):
+                end = html.find("-->", i + 4)
+                if end == -1:
+                    raise ValueError("unterminated HTML comment in compact_html")
+                toks.append(("RAW", "", html[i : end + 3], False))
+                i = end + 3
+                continue
+            if _is_html_markup_start(html, i) and not html.startswith("<!", i):
+                end = _scan_html_tag_end(html, i)
+                chunk = html[i:end]
+                is_close, tname, is_self = _parse_html_tag_head(chunk)
+                if not is_close and not is_self:
+                    if tname == "pre":
+                        pre_depth += 1
+                    elif tname == "code":
+                        code_depth += 1
+                    toks.append(("RAW", "", chunk, False))
+                elif is_close and tname == "pre" and pre_depth > 0:
+                    pre_depth -= 1
+                    if pre_depth == 0 and code_depth == 0:
+                        toks.append(("TAG", "pre", _compact_html_tag(chunk), True))
+                    else:
+                        toks.append(("RAW", "", chunk, False))
+                elif is_close and tname == "code" and code_depth > 0:
+                    code_depth -= 1
+                    if pre_depth == 0 and code_depth == 0:
+                        toks.append(("TAG", "code", _compact_html_tag(chunk), True))
+                    else:
+                        toks.append(("RAW", "", chunk, False))
+                else:
+                    toks.append(("RAW", "", chunk, False))
+                i = end
+                continue
+            toks.append(("RAW", "", "<", False))
+            i += 1
+            continue
+
+        if html[i] == "<":
+            if html.startswith("<!--", i):
+                end = html.find("-->", i + 4)
+                if end == -1:
+                    raise ValueError("unterminated HTML comment in compact_html")
+                comment = html[i : end + 3]
+                if comment[:7].lower() == "<!--[if":
+                    toks.append(("RAW", "", comment, False))
+                i = end + 3
+                continue
+            if html.startswith("<!", i):
+                end = _scan_html_tag_end(html, i)
+                toks.append(("DECL", "", _compact_html_tag(html[i:end]), False))
+                i = end
+                continue
+            if _is_html_markup_start(html, i):
+                end = _scan_html_tag_end(html, i)
+                chunk = html[i:end]
+                compact_chunk = _compact_html_tag(chunk)
+                is_close, tname, is_self = _parse_html_tag_head(chunk)
+                toks.append(("TAG", tname, compact_chunk, is_close))
+                if not is_close and not is_self:
+                    if tname in _HTML_RAW_TAGS:
+                        raw_tag = tname
+                    elif tname == "pre":
+                        pre_depth = 1
+                    elif tname == "code":
+                        code_depth = 1
+                i = end
+                continue
+
+        # Collect plain text until the next markup start.
+        start = i
+        i += 1
+        while i < n:
+            if html[i] == "<" and _is_html_markup_start(html, i):
+                break
+            i += 1
+        text = html[start:i]
+        stripped = text.strip(_HTML_WS_CHARS)
+        if not stripped:
+            emit_ws()
+        else:
+            if text[0] in _HTML_WS_CHARS:
+                emit_ws()
+            toks.append(("TEXT", "", _HTML_WS_RE.sub(" ", stripped), False))
+            if text[-1] in _HTML_WS_CHARS:
+                emit_ws()
+
+    out: list[str] = []
+    t_len = len(toks)
+    for idx, tok in enumerate(toks):
+        if tok[0] != "WS":
+            out.append(tok[2])
+            continue
+        if idx == 0 or idx + 1 >= t_len:
+            continue
+        prev = toks[idx - 1]
+        nxt = toks[idx + 1]
+        prev_block = prev[0] == "DECL" or (prev[0] == "TAG" and prev[1] in _HTML_BLOCK_TAGS)
+        nxt_block = nxt[0] == "DECL" or (nxt[0] == "TAG" and nxt[1] in _HTML_BLOCK_TAGS)
+        if prev_block or nxt_block:
+            continue
+        out.append(" ")
+    return "".join(out)
 
 
 _REPORT_VERIFY_JS_SRC: str = r"""
