@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Sequence as AbcSequence
 import copy
 import hashlib
 import json
@@ -1005,7 +1006,7 @@ class ExplorerReportVerifyRound1HardeningTests(unittest.TestCase):
 
 class ExplorerReportVerifyRound2HardeningTests(unittest.TestCase):
     def test_i_r2_1_surrogate_item_name_rejected_in_verify_report_bundle_bytes(self):
-        surrogate_name = os.fsdecode(b"bad\xff.json")
+        surrogate_name = "bad\udcff.json"
         for bad_items in (
             [(surrogate_name, b"{}")],
             [{"name": surrogate_name, "bytes": b"{}"}],
@@ -1017,7 +1018,7 @@ class ExplorerReportVerifyRound2HardeningTests(unittest.TestCase):
     def test_i_r2_2_handoff_files_dict_fields_validated_fail_closed(self):
         valid_item = ("a.json", b"{}")
         good_sha = "a" * 64
-        surrogate_name = os.fsdecode(b"h\xff.json")
+        surrogate_name = "h\udcff.json"
         bad_records = [
             {},
             {"sha256": "BADSHA", "bytes": 10, "name": "h.json"},
@@ -1076,6 +1077,19 @@ class ExplorerReportVerifyRound2HardeningTests(unittest.TestCase):
             with self.subTest(bad_hp=type(bad_hp).__name__):
                 with self.assertRaises(erv.UsageError):
                     erv.verify_report_paths([h_base], handoffs_paths=bad_hp, repo_root=ROOT)
+
+    def test_m_r3_2_verify_report_paths_checks_handoffs_len_before_list_materialization(self):
+        h_base = ROOT / "handoffs.json"
+
+        class _HugeLazySequence(AbcSequence):
+            def __len__(self) -> int:
+                return 10**9
+
+            def __getitem__(self, index):
+                raise AssertionError("must check len(handoffs_paths) before calling list()")
+
+        with self.assertRaises(erv.UsageError):
+            erv.verify_report_paths([h_base], handoffs_paths=_HugeLazySequence(), repo_root=ROOT)
 
 
 if __name__ == "__main__":

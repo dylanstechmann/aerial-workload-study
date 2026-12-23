@@ -2257,6 +2257,44 @@ class ArtifactBundleSeriesTests(unittest.TestCase):
                             f"{lbl} check {ck}: js={js_res['checks'][ck]} py={py_res['checks'][ck]}",
                         )
 
+    def test_non_utf8_surrogateescape_filenames_fail_closed_without_unicode_encode_error(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            tmp = Path(directory).resolve()
+            clean = tmp / "clean"
+            _export_bundle(clean, handoffs_path=BASE_PATH, include_handoffs=True)
+
+            bad_dir = tmp / "bad-surrogate-dir"
+            shutil.copytree(clean, bad_dir)
+            raw_json = os.fsencode(str(bad_dir)) + b"/bad\xff.json"
+            try:
+                with open(raw_json, "wb") as fh:
+                    fh.write(b"{}\n")
+            except OSError:
+                self.skipTest("filesystem does not allow non-UTF-8 raw byte filenames")
+
+            rep = abs_mod.analyze_series([bad_dir, clean], repo_root=ROOT)
+            self.assertIs(rep["valid"], False)
+            self.assertIs(rep["unsafe_io"], True)
+            self.assertEqual(rep["checks"]["strict_regular_file"], abs_mod.CHECK_FAIL)
+            self.assertEqual(rep["checks"]["strict_bundle_discovery"], abs_mod.CHECK_FAIL)
+            self.assertIsNone(rep["series"])
+            raw_out = cli_hygiene.canonical_json_bytes(rep).decode("utf-8")
+            self.assertFalse(cli_hygiene.has_surrogates(raw_out))
+            self.assertIsNone(cli_hygiene.find_host_path_leak(raw_out))
+
+            # Surrogate --handoffs-source path also fails closed cleanly without UnicodeEncodeError.
+            rep_src = abs_mod.analyze_series(
+                [clean, clean],
+                handoffs_sources=[os.fsdecode(raw_json)],
+                repo_root=ROOT,
+            )
+            self.assertIs(rep_src["valid"], False)
+            self.assertIs(rep_src["unsafe_io"], True)
+            self.assertEqual(rep_src["checks"]["strict_regular_file"], abs_mod.CHECK_FAIL)
+            raw_src_out = cli_hygiene.canonical_json_bytes(rep_src).decode("utf-8")
+            self.assertFalse(cli_hygiene.has_surrogates(raw_src_out))
+            self.assertIsNone(cli_hygiene.find_host_path_leak(raw_src_out))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -64,6 +64,7 @@ import cli_hygiene
 import review_triage
 import safe_outputs
 import staffing_envelope
+import strict_dir_inputs
 import strict_inputs
 
 SCHEMA_SERIES = "synthetic-aerial-artifact-bundle-series/1"
@@ -1057,67 +1058,14 @@ def _load_handoffs_sources(
 
     for idx, raw_src in enumerate(handoffs_sources):
         src_label = f"handoffs-source[{idx}]"
-        if not isinstance(raw_src, (str, os.PathLike)):
-            discovery_failed = True
-            saw_unsafe_file_io = True
-            errors.append(f"{src_label}: path must be a string or Path")
-            continue
         try:
-            raw_s = os.fspath(raw_src)
-        except TypeError:
-            discovery_failed = True
-            saw_unsafe_file_io = True
-            errors.append(f"{src_label}: path must be a string or Path")
-            continue
-        if isinstance(raw_s, bytes) or not raw_s or "\x00" in raw_s:
-            discovery_failed = True
-            saw_unsafe_file_io = True
-            errors.append(f"{src_label}: path is invalid")
-            continue
-
-        normalized_sep = raw_s.replace("\\", "/") if os.sep == "\\" else raw_s
-        stripped = normalized_sep.rstrip("/")
-        if (
-            normalized_sep.endswith("/")
-            or stripped in ("", ".", "..")
-            or stripped.endswith("/.")
-            or stripped.endswith("/..")
-        ):
-            discovery_failed = True
-            saw_unsafe_file_io = True
-            errors.append(f"{src_label}: path must be a regular non-symlink file")
-            continue
-
-        # Preserve uncollapsed '..' ancestors so sym/.. is caught by strict_inputs os.lstat.
-        if os.path.isabs(raw_s):
-            src_path = Path(raw_s)
-        else:
-            try:
-                src_path = Path(os.getcwd()) / raw_s
-            except OSError as exc:
-                discovery_failed = True
-                saw_unsafe_file_io = True
-                errors.append(
-                    _prefix_label_once(
-                        src_label,
-                        _redact_host_paths(
-                            f"cannot resolve current working directory: {exc}", resolved_root
-                        ),
-                    )
-                )
-                continue
-        if src_path.name in ("", ".", ".."):
-            discovery_failed = True
-            saw_unsafe_file_io = True
-            errors.append(f"{src_label}: path must be a regular non-symlink file")
-            continue
-        try:
+            src_path = strict_dir_inputs.validate_regular_file_path(raw_src, label=src_label)
             parsed, _raw_bytes, digest = strict_inputs.load_strict_json(
                 src_path,
                 max_bytes=artifact_bundle_verify.MAX_HANDOFFS_BYTES,
                 label=src_label,
             )
-        except strict_inputs.StrictInputError as exc:
+        except (strict_dir_inputs.StrictDirInputError, strict_inputs.StrictInputError) as exc:
             discovery_failed = True
             if exc.kind == strict_inputs.KIND_SYMLINK_PARENT:
                 saw_symlink_parent = True
@@ -1637,8 +1585,9 @@ def analyze_series(
     )
 
     unsafe_io = bool(saw_unsafe_file_io or saw_symlink_parent or saw_unsafe_discovery)
-    redacted_errors = [_redact_host_paths(msg, resolved_root) for msg in errors]
-    bounded_errors, truncated = cli_hygiene.dedupe_and_bound_errors_with_flag(redacted_errors)
+    bounded_errors, truncated = cli_hygiene.finalize_redacted_errors(
+        errors, extra_roots=(resolved_root, REPO_ROOT)
+    )
     errors_truncated = bool(truncated or upstream_errors_truncated)
     valid = (
         not unsafe_io
@@ -2370,8 +2319,9 @@ def evaluate_check(repo_root: Path | str | None = None) -> dict[str, Any]:
     )
 
     unsafe_io = bool(saw_unsafe_file_io or saw_symlink_parent)
-    redacted_errors = [_redact_host_paths(msg, resolved_root) for msg in errors]
-    bounded_errors, truncated = cli_hygiene.dedupe_and_bound_errors_with_flag(redacted_errors)
+    bounded_errors, truncated = cli_hygiene.finalize_redacted_errors(
+        errors, extra_roots=(resolved_root, REPO_ROOT)
+    )
     valid = (
         not unsafe_io
         and len(bounded_errors) == 0

@@ -55,6 +55,7 @@ import review_decision
 import review_triage
 import safe_outputs
 import staffing_envelope
+import strict_dir_inputs
 import strict_inputs
 
 SCHEMA_VERIFY = "synthetic-aerial-artifact-bundle-verify/1"
@@ -387,15 +388,6 @@ def _resolve_repo_root(value: Path | str | None) -> Path:
     return cli_hygiene.resolve_repo_root(value, default_root=REPO_ROOT, error_cls=UsageError)
 
 
-def _dedupe_and_bound_errors(errors: list[str]) -> tuple[list[str], bool]:
-    return cli_hygiene.dedupe_and_bound_errors_with_flag(
-        errors,
-        limit=MAX_ERRORS,
-        max_chars=MAX_ERROR_CHARS,
-        max_text_bytes=MAX_ERROR_TEXT_BYTES,
-    )
-
-
 def _generator_sha256_with_kind() -> tuple[str | None, str | None]:
     return cli_hygiene.generator_sha256_with_kind(
         Path(__file__).resolve(), label=GENERATOR_NAME
@@ -419,66 +411,6 @@ def _validate_max_output_bytes(value: Any) -> int:
             f"max_output_bytes must be an integer from 1 to {HARD_MAX_OUTPUT_BYTES}"
         )
     return value
-
-
-def _validate_raw_path(path: Path | str, *, label: str) -> Path:
-    if not isinstance(path, (str, os.PathLike)):
-        raise strict_inputs.StrictInputError(
-            ".", f"{label} path must be a string or Path", strict_inputs.KIND_PATH
-        )
-    try:
-        raw = os.fspath(path)
-    except TypeError as exc:
-        raise strict_inputs.StrictInputError(
-            ".", f"{label} path must be a string or Path", strict_inputs.KIND_PATH
-        ) from exc
-    if isinstance(raw, bytes):
-        raise strict_inputs.StrictInputError(
-            ".", f"{label} path must be text, not bytes", strict_inputs.KIND_PATH
-        )
-    if raw == "" or "\x00" in raw:
-        raise strict_inputs.StrictInputError(
-            ".", f"{label} path is invalid", strict_inputs.KIND_PATH
-        )
-    norm = raw.replace("\\", "/") if os.sep == "\\" else raw
-    stripped = norm.rstrip("/")
-    if (
-        norm.endswith("/")
-        or stripped in ("", ".", "..")
-        or stripped.endswith("/.")
-        or stripped.endswith("/..")
-    ):
-        raise strict_inputs.StrictInputError(
-            raw, f"{label} must be a regular non-symlink file", strict_inputs.KIND_PATH
-        )
-    return Path(raw)
-
-
-def _safe_display_name(path: Path | str, repo_root: Path | None = None) -> str:
-    """Derive a clean host-path-free display label for an input path."""
-    if not isinstance(path, (str, os.PathLike)):
-        return "<invalid-path>"
-    try:
-        raw = os.fspath(path)
-    except TypeError:
-        return "<invalid-path>"
-    if not isinstance(raw, str) or not raw or "\x00" in raw:
-        return "<invalid-path>"
-    coerced = Path(raw)
-    if repo_root is not None:
-        try:
-            abs_p = coerced if coerced.is_absolute() else (Path.cwd() / coerced)
-            rel = abs_p.relative_to(repo_root)
-            rel_posix = rel.as_posix()
-            if rel_posix and cli_hygiene.find_host_path_leak(rel_posix) is None:
-                return rel_posix
-        except (ValueError, OSError):
-            pass
-    base = coerced.name or "<file>"
-    cleaned = _redact_host_paths(base, repo_root)
-    if cli_hygiene.find_host_path_leak(cleaned) is not None:
-        return "<redacted>"
-    return cleaned
 
 
 class _OfflineHtmlAuditor(HTMLParser):
@@ -2253,11 +2185,11 @@ def _read_strict_handoffs(
     """Read, strict-parse, and audit-validate a handoffs log preserving StrictInputError.kind."""
     io_flags["evaluated_any_read"] = True
     try:
-        coerced = _validate_raw_path(path, label=label)
+        coerced = strict_dir_inputs.validate_regular_file_path(path, label=label)
         raw = strict_inputs.read_regular_file(
             coerced, max_bytes=MAX_HANDOFFS_BYTES, label=label
         )
-    except strict_inputs.StrictInputError as exc:
+    except (strict_dir_inputs.StrictDirInputError, strict_inputs.StrictInputError) as exc:
         if exc.kind == strict_inputs.KIND_SYMLINK_PARENT:
             io_flags["saw_symlink_parent"] = True
         if exc.kind in UNSAFE_FILE_KINDS:
@@ -2660,7 +2592,9 @@ def verify_bundle(
     gen_sha_cache: dict[str, tuple[str | None, str | None]] = {}
 
     for idx, raw_path in enumerate(artifact_paths):
-        disp_name = _safe_display_name(raw_path, resolved_root)
+        disp_name = strict_dir_inputs.safe_display_name(
+            raw_path, repo_root=resolved_root, prefer_repo_relative=True
+        )
         label = f"artifact[{idx}] ({disp_name})"
         rec: dict[str, Any] = {
             "bytes": None,
@@ -2676,11 +2610,11 @@ def verify_bundle(
 
         io_flags["evaluated_any_read"] = True
         try:
-            coerced = _validate_raw_path(raw_path, label=label)
+            coerced = strict_dir_inputs.validate_regular_file_path(raw_path, label=label)
             raw = strict_inputs.read_regular_file(
                 coerced, max_bytes=MAX_ARTIFACT_BYTES, label=label
             )
-        except strict_inputs.StrictInputError as exc:
+        except (strict_dir_inputs.StrictDirInputError, strict_inputs.StrictInputError) as exc:
             if exc.kind == strict_inputs.KIND_SYMLINK_PARENT:
                 io_flags["saw_symlink_parent"] = True
             if exc.kind in UNSAFE_FILE_KINDS:
@@ -2913,14 +2847,18 @@ def verify_bundle(
     # 4. Optional Explorer HTML check.
     explorer_info: dict[str, Any] | None = None
     if explorer_html_path is not None:
-        html_disp = _safe_display_name(explorer_html_path, resolved_root)
+        html_disp = strict_dir_inputs.safe_display_name(
+            explorer_html_path, repo_root=resolved_root, prefer_repo_relative=True
+        )
         io_flags["evaluated_any_read"] = True
         try:
-            coerced_html = _validate_raw_path(explorer_html_path, label="explorer_html")
+            coerced_html = strict_dir_inputs.validate_regular_file_path(
+                explorer_html_path, label="explorer_html"
+            )
             html_raw = strict_inputs.read_regular_file(
                 coerced_html, max_bytes=MAX_EXPLORER_HTML_BYTES, label="explorer_html"
             )
-        except strict_inputs.StrictInputError as exc:
+        except (strict_dir_inputs.StrictDirInputError, strict_inputs.StrictInputError) as exc:
             if exc.kind == strict_inputs.KIND_SYMLINK_PARENT:
                 io_flags["saw_symlink_parent"] = True
             if exc.kind in UNSAFE_FILE_KINDS:
@@ -3058,8 +2996,13 @@ def verify_bundle(
         or io_flags["saw_symlink_parent"]
         or io_flags["saw_unsafe_json"]
     )
-    redacted_errors = [_redact_host_paths(msg, resolved_root) for msg in errors]
-    bounded_errors, truncated = _dedupe_and_bound_errors(redacted_errors)
+    bounded_errors, truncated = cli_hygiene.finalize_redacted_errors(
+        errors,
+        extra_roots=(resolved_root, REPO_ROOT),
+        limit=MAX_ERRORS,
+        max_chars=MAX_ERROR_CHARS,
+        max_text_bytes=MAX_ERROR_TEXT_BYTES,
+    )
 
     required_ok = all(checks[k] == CHECK_PASS for k in VERIFY_REQUIRED_CHECK_KEYS)
     optional_ok = (
@@ -3526,8 +3469,13 @@ def evaluate_check(repo_root: Path | str | None = None) -> dict[str, Any]:
     )
 
     unsafe_io = bool(saw_unsafe_file_io or saw_symlink_parent)
-    redacted_errors = [_redact_host_paths(msg, resolved_root) for msg in errors]
-    bounded_errors, truncated = _dedupe_and_bound_errors(redacted_errors)
+    bounded_errors, truncated = cli_hygiene.finalize_redacted_errors(
+        errors,
+        extra_roots=(resolved_root, REPO_ROOT),
+        limit=MAX_ERRORS,
+        max_chars=MAX_ERROR_CHARS,
+        max_text_bytes=MAX_ERROR_TEXT_BYTES,
+    )
     valid = (
         not unsafe_io
         and len(bounded_errors) == 0

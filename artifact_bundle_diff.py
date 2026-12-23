@@ -34,7 +34,6 @@ from __future__ import annotations
 
 import argparse
 import contextlib
-import errno
 import hashlib
 import io
 import json
@@ -43,7 +42,6 @@ from pathlib import Path
 import platform
 import re
 import shutil
-import stat
 import sys
 import tempfile
 from typing import Any, Iterable, Sequence
@@ -55,6 +53,7 @@ import cli_hygiene
 import queue_lifecycle
 import review_triage
 import safe_outputs
+import strict_dir_inputs
 import strict_inputs
 
 SCHEMA_DIFF = "synthetic-aerial-artifact-bundle-diff/1"
@@ -110,7 +109,6 @@ SELF_CHECK_KEYS: tuple[str, ...] = (
 )
 
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
-_SCANDIR_SUPPORTS_FD = os.scandir in getattr(os, "supports_fd", ())
 
 NOTES: tuple[str, ...] = (
     "additive offline self-verified multi-artifact bundle diff and regression auditor built on unmodified artifact_bundle_verify.py",
@@ -277,284 +275,6 @@ def _sorted_minute_keys(keys: Iterable[Any], label: str) -> list[str]:
 # ---------------------------------------------------------------------------
 
 
-def _coerce_bundle_dir_raw(dir_path: Path | str, *, side: str) -> tuple[Path, Path]:
-    """Validate and coerce a bundle directory path and check BOTH raw and lexical ancestor chains."""
-    if not isinstance(dir_path, (str, os.PathLike)):
-        raise UnsafeIOError(
-            f"{side} bundle directory path must be a string or Path",
-            strict_inputs.KIND_PATH,
-        )
-    try:
-        raw = os.fspath(dir_path)
-    except TypeError as exc:
-        raise UnsafeIOError(
-            f"{side} bundle directory path must be a string or Path",
-            strict_inputs.KIND_PATH,
-        ) from exc
-    if isinstance(raw, bytes):
-        raise UnsafeIOError(
-            f"{side} bundle directory path must be text, not bytes",
-            strict_inputs.KIND_PATH,
-        )
-    if raw == "" or "\x00" in raw:
-        raise UnsafeIOError(
-            f"{side} bundle directory path is invalid",
-            strict_inputs.KIND_PATH,
-        )
-
-    norm = raw.replace("\\", "/") if os.sep == "\\" else raw
-    stripped = norm.rstrip("/") or "/"
-    raw_path = Path(stripped)
-
-    try:
-        abs_path = Path(os.path.abspath(stripped))
-    except (OSError, ValueError) as exc:
-        detail = getattr(exc, "strerror", None) or str(exc)
-        raise UnsafeIOError(
-            f"{side} bundle directory path cannot be resolved ({detail})",
-            strict_inputs.KIND_READ_ERROR,
-        ) from exc
-
-    # Inspect unnormalized raw_path ancestors FIRST (so 'sym/..' catches 'sym' before collapse),
-    # then inspect lexically normalized abs_path ancestors (catching symlinked CWD ancestors too).
-    chains: list[list[Path]] = [list(reversed(raw_path.parents))]
-    if abs_path != raw_path:
-        chains.append(list(reversed(abs_path.parents)))
-
-    for chain in chains:
-        for parent in chain:
-            try:
-                p_st = os.lstat(parent)
-            except FileNotFoundError as exc:
-                raise UnsafeIOError(
-                    f"{side} bundle directory parent does not exist",
-                    strict_inputs.KIND_PARENT_MISSING,
-                ) from exc
-            except ValueError as exc:
-                raise UnsafeIOError(
-                    f"{side} bundle directory parent path is invalid: {exc}",
-                    strict_inputs.KIND_PATH,
-                ) from exc
-            except OSError as exc:
-                raise UnsafeIOError(
-                    f"{side} bundle directory parent is not accessible: {exc.strerror or exc}",
-                    strict_inputs.KIND_READ_ERROR,
-                ) from exc
-            if stat.S_ISLNK(p_st.st_mode):
-                raise UnsafeIOError(
-                    f"{side} bundle directory has a symlinked parent component",
-                    strict_inputs.KIND_SYMLINK_PARENT,
-                )
-            if not stat.S_ISDIR(p_st.st_mode):
-                raise UnsafeIOError(
-                    f"{side} bundle directory has a non-directory parent component",
-                    strict_inputs.KIND_PARENT_NOT_DIR,
-                )
-
-    for candidate in (raw_path, abs_path) if abs_path != raw_path else (abs_path,):
-        try:
-            t_st = os.lstat(candidate)
-        except FileNotFoundError as exc:
-            raise UnsafeIOError(
-                f"{side} bundle directory does not exist",
-                strict_inputs.KIND_MISSING,
-            ) from exc
-        except ValueError as exc:
-            raise UnsafeIOError(
-                f"{side} bundle directory path is invalid: {exc}",
-                strict_inputs.KIND_PATH,
-            ) from exc
-        except OSError as exc:
-            raise UnsafeIOError(
-                f"{side} bundle directory is not accessible: {exc.strerror or exc}",
-                strict_inputs.KIND_READ_ERROR,
-            ) from exc
-        if stat.S_ISLNK(t_st.st_mode):
-            raise UnsafeIOError(
-                f"{side} bundle directory must not be a symlink",
-                strict_inputs.KIND_SYMLINK,
-            )
-        if not stat.S_ISDIR(t_st.st_mode):
-            raise UnsafeIOError(
-                f"{side} bundle directory is not a regular directory",
-                strict_inputs.KIND_NOT_REGULAR,
-            )
-
-    return raw_path, abs_path
-
-
-def _scan_regular_json_names(abs_dir: Path, *, side: str) -> list[str]:
-    """Open bundle directory with O_RDONLY|O_DIRECTORY|O_NOFOLLOW and list regular .json entries."""
-    try:
-        lstat_res = os.lstat(abs_dir)
-    except FileNotFoundError as exc:
-        raise UnsafeIOError(
-            f"{side} bundle directory does not exist", strict_inputs.KIND_MISSING
-        ) from exc
-    except OSError as exc:
-        raise UnsafeIOError(
-            f"{side} bundle directory is not accessible: {exc.strerror or exc}",
-            strict_inputs.KIND_READ_ERROR,
-        ) from exc
-    if stat.S_ISLNK(lstat_res.st_mode):
-        raise UnsafeIOError(
-            f"{side} bundle directory must not be a symlink", strict_inputs.KIND_SYMLINK
-        )
-    if not stat.S_ISDIR(lstat_res.st_mode):
-        raise UnsafeIOError(
-            f"{side} bundle directory is not a regular directory",
-            strict_inputs.KIND_NOT_REGULAR,
-        )
-
-    o_directory = getattr(os, "O_DIRECTORY", 0)
-    o_nofollow = getattr(os, "O_NOFOLLOW", 0)
-    names: list[str] = []
-
-    if o_directory and o_nofollow and _SCANDIR_SUPPORTS_FD:
-        flags = os.O_RDONLY | o_directory | o_nofollow
-        try:
-            descriptor = os.open(abs_dir, flags)
-        except OSError as exc:
-            if exc.errno == errno.ELOOP:
-                raise UnsafeIOError(
-                    f"{side} bundle directory must not be a symlink",
-                    strict_inputs.KIND_SYMLINK,
-                ) from exc
-            if exc.errno == errno.ENOTDIR:
-                # Linux returns ENOTDIR for O_DIRECTORY|O_NOFOLLOW on a symlink.
-                try:
-                    re_st = os.lstat(abs_dir)
-                except OSError:
-                    re_st = None
-                if re_st is not None and stat.S_ISLNK(re_st.st_mode):
-                    raise UnsafeIOError(
-                        f"{side} bundle directory must not be a symlink",
-                        strict_inputs.KIND_SYMLINK,
-                    ) from exc
-                raise UnsafeIOError(
-                    f"{side} bundle directory is not a regular directory",
-                    strict_inputs.KIND_NOT_REGULAR,
-                ) from exc
-            if exc.errno == errno.ENOENT:
-                raise UnsafeIOError(
-                    f"{side} bundle directory does not exist",
-                    strict_inputs.KIND_MISSING,
-                ) from exc
-            raise UnsafeIOError(
-                f"{side} bundle directory could not be opened: {exc.strerror or exc}",
-                strict_inputs.KIND_READ_ERROR,
-            ) from exc
-
-        try:
-            fd_stat = os.fstat(descriptor)
-            if not stat.S_ISDIR(fd_stat.st_mode):
-                raise UnsafeIOError(
-                    f"{side} bundle directory is not a regular directory",
-                    strict_inputs.KIND_NOT_REGULAR,
-                )
-            if not os.path.samestat(fd_stat, lstat_res):
-                raise UnsafeIOError(
-                    f"{side} bundle directory changed concurrently during inspection",
-                    strict_inputs.KIND_READ_ERROR,
-                )
-            with os.scandir(descriptor) as entries:
-                for entry in entries:
-                    if len(names) >= MAX_DIR_ENTRIES:
-                        raise UnsafeIOError(
-                            f"{side} bundle directory exceeds maximum entry cap ({MAX_DIR_ENTRIES})",
-                            strict_inputs.KIND_WORK_CAP,
-                        )
-                    est = entry.stat(follow_symlinks=False)
-                    if stat.S_ISLNK(est.st_mode):
-                        raise UnsafeIOError(
-                            f"{side} bundle directory contains symlink: {entry.name}",
-                            strict_inputs.KIND_SYMLINK,
-                        )
-                    if stat.S_ISDIR(est.st_mode):
-                        raise UnsafeIOError(
-                            f"{side} bundle directory contains subdirectory: {entry.name}",
-                            strict_inputs.KIND_NOT_REGULAR,
-                        )
-                    if not stat.S_ISREG(est.st_mode):
-                        raise UnsafeIOError(
-                            f"{side} bundle directory contains non-regular entry: {entry.name}",
-                            strict_inputs.KIND_NOT_REGULAR,
-                        )
-                    if not entry.name.endswith(".json"):
-                        raise UnsafeIOError(
-                            f"{side} bundle directory contains non-.json stray file: {entry.name}",
-                            strict_inputs.KIND_OTHER,
-                        )
-                    try:
-                        cli_hygiene.validate_input_name(entry.name, field="bundle filename")
-                    except ValueError as exc:
-                        raise UnsafeIOError(
-                            f"{side} bundle directory contains invalid filename: {exc}",
-                            strict_inputs.KIND_PATH,
-                        ) from exc
-                    names.append(entry.name)
-        except UnsafeIOError:
-            raise
-        except OSError as exc:
-            raise UnsafeIOError(
-                f"{side} bundle directory could not be scanned: {exc.strerror or exc}",
-                strict_inputs.KIND_READ_ERROR,
-            ) from exc
-        finally:
-            try:
-                os.close(descriptor)
-            except OSError:
-                pass
-    else:
-        try:
-            with os.scandir(abs_dir) as entries:
-                for entry in entries:
-                    if len(names) >= MAX_DIR_ENTRIES:
-                        raise UnsafeIOError(
-                            f"{side} bundle directory exceeds maximum entry cap ({MAX_DIR_ENTRIES})",
-                            strict_inputs.KIND_WORK_CAP,
-                        )
-                    est = entry.stat(follow_symlinks=False)
-                    if stat.S_ISLNK(est.st_mode):
-                        raise UnsafeIOError(
-                            f"{side} bundle directory contains symlink: {entry.name}",
-                            strict_inputs.KIND_SYMLINK,
-                        )
-                    if stat.S_ISDIR(est.st_mode):
-                        raise UnsafeIOError(
-                            f"{side} bundle directory contains subdirectory: {entry.name}",
-                            strict_inputs.KIND_NOT_REGULAR,
-                        )
-                    if not stat.S_ISREG(est.st_mode):
-                        raise UnsafeIOError(
-                            f"{side} bundle directory contains non-regular entry: {entry.name}",
-                            strict_inputs.KIND_NOT_REGULAR,
-                        )
-                    if not entry.name.endswith(".json"):
-                        raise UnsafeIOError(
-                            f"{side} bundle directory contains non-.json stray file: {entry.name}",
-                            strict_inputs.KIND_OTHER,
-                        )
-                    try:
-                        cli_hygiene.validate_input_name(entry.name, field="bundle filename")
-                    except ValueError as exc:
-                        raise UnsafeIOError(
-                            f"{side} bundle directory contains invalid filename: {exc}",
-                            strict_inputs.KIND_PATH,
-                        ) from exc
-                    names.append(entry.name)
-        except UnsafeIOError:
-            raise
-        except OSError as exc:
-            raise UnsafeIOError(
-                f"{side} bundle directory could not be scanned: {exc.strerror or exc}",
-                strict_inputs.KIND_READ_ERROR,
-            ) from exc
-
-    names.sort()
-    return names
-
-
 def extract_claimed_lineage(schema: str, parsed: dict[str, Any]) -> tuple[str | None, str | None, str | None]:
     """Return (single_sha, compare_baseline_sha, compare_candidate_sha) from an analytical report."""
     if schema == SCHEMA_REVIEW_DECISION:
@@ -590,8 +310,21 @@ def discover_bundle_dir(
     explicit_candidate: Path | str | None = None,
 ) -> dict[str, Any]:
     """Strictly discover, classify, and auto-bind one read-only bundle directory."""
-    _, abs_dir = _coerce_bundle_dir_raw(dir_path, side=side)
-    names = _scan_regular_json_names(abs_dir, side=side)
+    dir_label = f"{side} bundle directory"
+    try:
+        abs_dir, _ = strict_dir_inputs.inspect_strict_path(
+            dir_path, label=dir_label, allow_dir=True, allow_file=False
+        )
+        names = strict_dir_inputs.scan_regular_json_dir(
+            abs_dir,
+            label=dir_label,
+            max_entries=MAX_DIR_ENTRIES,
+            max_json_files=MAX_DIR_ENTRIES,
+            allow_empty=True,
+            strict_json_only=True,
+        )
+    except strict_dir_inputs.StrictDirInputError as exc:
+        raise UnsafeIOError(str(exc), exc.kind) from exc
 
     analytical: list[dict[str, Any]] = []
     by_schema: dict[str, dict[str, Any]] = {}
@@ -2543,8 +2276,9 @@ def diff_bundles(
     )
 
     unsafe_io = bool(saw_unsafe_file_io or saw_symlink_parent or saw_unsafe_discovery)
-    redacted_errors = [_redact_host_paths(msg, resolved_root) for msg in errors]
-    bounded_errors, truncated = cli_hygiene.dedupe_and_bound_errors_with_flag(redacted_errors)
+    bounded_errors, truncated = cli_hygiene.finalize_redacted_errors(
+        errors, extra_roots=(resolved_root, REPO_ROOT)
+    )
     valid = (
         not unsafe_io
         and len(bounded_errors) == 0
@@ -3084,8 +2818,9 @@ def evaluate_check(repo_root: Path | str | None = None) -> dict[str, Any]:
     )
 
     unsafe_io = bool(saw_unsafe_file_io or saw_symlink_parent)
-    redacted_errors = [_redact_host_paths(msg, resolved_root) for msg in errors]
-    bounded_errors, truncated = cli_hygiene.dedupe_and_bound_errors_with_flag(redacted_errors)
+    bounded_errors, truncated = cli_hygiene.finalize_redacted_errors(
+        errors, extra_roots=(resolved_root, REPO_ROOT)
+    )
     valid = (
         not unsafe_io
         and len(bounded_errors) == 0
