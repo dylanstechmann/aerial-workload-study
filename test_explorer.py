@@ -5270,6 +5270,8 @@ class ExplorerTests(unittest.TestCase):
         import contextlib
         import io
         import shlex
+        import artifact_bundle_diff as abd
+        import artifact_bundle_series as abs_mod
         import explorer_report_verify as erv
         import repo_integrity_audit as ria
 
@@ -5288,6 +5290,7 @@ class ExplorerTests(unittest.TestCase):
             "function selectDownloadableArtifact(",
             "function buildReceiptVerifyCliHints(",
             "function buildBundleVerifyCliHint(",
+            "function buildBundleReplayCliHint(",
             "URL.createObjectURL",
             "URL.revokeObjectURL",
             "explorer_report_verify.py verify ",
@@ -5305,8 +5308,11 @@ class ExplorerTests(unittest.TestCase):
             "selectDownloadableArtifact(activeBundleState, selectedArtifactIdx)",
             "buildReceiptVerifyCliHints(",
             "buildBundleVerifyCliHint(",
+            "buildBundleReplayCliHint(",
             "setBDl(null)",
             "dlRcptBtn.disabled = true",
+            'typeof URL.createObjectURL !== "function"',
+            "if (a && a.parentNode)",
             "URL.createObjectURL",
             "URL.revokeObjectURL",
         ):
@@ -5330,6 +5336,9 @@ class ExplorerTests(unittest.TestCase):
                 "C:\\" + "Users\\alice\\sub\\01-strict-audit.json",
                 "/" + "workspace",
                 "/" + "workspace/dir/bad..name.json",
+                "C:\\" + "Users\\Alice Smith",
+                "/" + "workspace.json",
+                "/" + "home/alice(1).json",
             ],
         }
 
@@ -5366,6 +5375,9 @@ class ExplorerTests(unittest.TestCase):
             + "  [inp.hostCases[3], 'report.json', '01-strict-audit.json'],\n"
             + "  [inp.hostCases[4], 'report.json', 'report.json'],\n"
             + "  [inp.hostCases[5], 'report.json', 'bad.name.json'],\n"
+            + "  [inp.hostCases[6], 'report.json', 'report.json'],\n"
+            + "  [inp.hostCases[7], 'report.json', 'report.json'],\n"
+            + "  [inp.hostCases[8], 'report.json', 'report.json'],\n"
             + "];\n"
             + "const sanResults = sanCases.map(([raw, fb, exp]) => {\n"
             + "  const got = sanitizeDownloadFilename(raw, fb);\n"
@@ -5428,12 +5440,46 @@ class ExplorerTests(unittest.TestCase):
             + "  oobIdx: selectDownloadableArtifact(validSt, 1),\n"
             + "  floatIdx: selectDownloadableArtifact(validSt, 0.5),\n"
             + "  emptyBytes: selectDownloadableArtifact({ res: validSt.res, reportItems: [{ name: 'x.json', bytes: new Uint8Array(0) }], isSyntheticPreview: false }, 0),\n"
+            + "  missingShaNull: selectDownloadableArtifact({ res: { artifacts: [{ name: 'x.json', valid: true, sha256: null }] }, reportItems: validItems, isSyntheticPreview: false }, 0),\n"
+            + "  missingShaUndef: selectDownloadableArtifact({ res: { artifacts: [{ name: 'x.json', valid: true }] }, reportItems: validItems, isSyntheticPreview: false }, 0),\n"
+            + "  missingShaEmpty: selectDownloadableArtifact({ res: { artifacts: [{ name: 'x.json', valid: true, sha256: '' }] }, reportItems: validItems, isSyntheticPreview: false }, 0),\n"
+            + "  badShaShort: selectDownloadableArtifact({ res: { artifacts: [{ name: 'x.json', valid: true, sha256: 'deadbeef' }] }, reportItems: validItems, isSyntheticPreview: false }, 0),\n"
+            + "  oversizeBytes: selectDownloadableArtifact({ res: { artifacts: [{ name: 'x.json', valid: true, sha256: '0'.repeat(64) }] }, reportItems: [{ name: 'x.json', bytes: new Uint8Array(REPORT_MAX_ARTIFACT_BYTES + 1) }], isSyntheticPreview: false }, 0),\n"
+            + "};\n"
+            + "// I-R1-1: buildBundleReplayCliHint shell-injection & leading-dash flag hardening\n"
+            + "const advNames = ['$(whoami).json', '`id`.json', 'a;id #.json', 'report\\nid.json', 'my report (1).json', '--out.json'];\n"
+            + "const replayCmds = {\n"
+            + "  advVerifySingle: buildBundleReplayCliHint(\n"
+            + "    { artifacts: advNames.map((n, i) => ({ name: n, valid: true, schema: REPORT_SCHEMA_LOCAL_INSPECTOR_RECEIPT, parsed: null })), lineage: { single_source_artifact_count: 1, compare_artifact_count: 0 } },\n"
+            + "    [{ name: '$(evil).json' }],\n"
+            + "    { primary: { name: '`pwn` #x.json' }, baseline: null, candidate: null }\n"
+            + "  ),\n"
+            + "  advVerifyCompare: buildBundleReplayCliHint(\n"
+            + "    { artifacts: [{ name: '--evil.json', valid: true, schema: REPORT_SCHEMA_LIFECYCLE_COMPARISON, parsed: null }], lineage: { single_source_artifact_count: 0, compare_artifact_count: 1 } },\n"
+            + "    [],\n"
+            + "    { primary: null, baseline: { name: 'a;b (1).json' }, candidate: { name: 'c|d\\n$(x).json' } }\n"
+            + "  ),\n"
+            + "  advVerifyExport: buildBundleReplayCliHint(\n"
+            + "    { artifacts: [{ name: 'exp.json', valid: true, schema: REPORT_SCHEMA_BUNDLE_EXPORT, parsed: {\n"
+            + "      bundle: { files: [{ role: 'report', name: '$(whoami).json' }, { role: 'report', name: '--out.json' }] },\n"
+            + "      inputs: { handoffs: { copied_as: 'my handoffs (1).json' }, baseline: { copied_as: 'a;id #.json' } }\n"
+            + "    } }], lineage: { single_source_artifact_count: 1, compare_artifact_count: 1 } },\n"
+            + "    [], {}\n"
+            + "  ),\n"
+            + "  advSeriesDash: buildBundleReplayCliHint(\n"
+            + "    { artifacts: [{ name: 'ser.json', valid: true, schema: REPORT_SCHEMA_BUNDLE_SERIES, parsed: { bundles: [{ label: '-s0' }, { label: '-s1' }] } }], lineage: {} },\n"
+            + "    [], {}\n"
+            + "  ),\n"
+            + "  advDiff: buildBundleReplayCliHint(\n"
+            + "    { artifacts: [{ name: '$(x).json', valid: true, schema: REPORT_SCHEMA_BUNDLE_DIFF, parsed: null }], lineage: {} },\n"
+            + "    [], {}\n"
+            + "  ),\n"
             + "};\n"
             + "process.stdout.write(JSON.stringify({\n"
             + "  sanResults, surrOk, surrGot,\n"
             + "  rcptText, rcptHints, rcptRedropValid: rcptRedrop.valid, rcptRedropErrors: rcptRedrop.errors,\n"
             + "  validSelLabel: validSel ? validSel.label : null, validSelFilename: validSel ? validSel.filename : null,\n"
-            + "  bundleHintWithH, previews, failClosed,\n"
+            + "  bundleHintWithH, previews, failClosed, replayCmds,\n"
             + "}));\n"
         )
         proc = _node_harness.run_node_script(js_harness, stdin_text=json.dumps(node_payload))
@@ -5468,6 +5514,33 @@ class ExplorerTests(unittest.TestCase):
                 parsed_args = erv_parser.parse_args(toks[3:])
                 self.assertEqual(parsed_args.command, "verify")
                 self.assertTrue(parsed_args.json)
+
+        # I-R1-1: Verify every adversarial replay command has zero shell metacharacters and parses cleanly.
+        shell_meta_chars = set("$`;|&'\"#()\n\r\t")
+        replay_parsers = {
+            "advVerifySingle": ("artifact_bundle_verify.py", abv.build_parser(), "verify"),
+            "advVerifyCompare": ("artifact_bundle_verify.py", abv.build_parser(), "verify"),
+            "advVerifyExport": ("artifact_bundle_verify.py", abv.build_parser(), "verify"),
+            "advSeriesDash": ("artifact_bundle_series.py", abs_mod.build_parser(), "analyze"),
+            "advDiff": ("artifact_bundle_diff.py", abd.build_parser(), "diff"),
+        }
+        for rc_name, (exp_script, parser_obj, exp_sub) in replay_parsers.items():
+            with self.subTest(adv_replay_cmd=rc_name):
+                cmd = out["replayCmds"][rc_name]
+                self.assertFalse(any(ch in shell_meta_chars for ch in cmd), cmd)
+                toks = shlex.split(cmd)
+                self.assertEqual(toks[:3], ["python3", "-B", exp_script])
+                parsed = parser_obj.parse_args(toks[3:])
+                self.assertEqual(parsed.command, exp_sub)
+                self.assertTrue(parsed.replay)
+                if rc_name == "advSeriesDash":
+                    self.assertIn("--bundle=-s0=<dir-0>", cmd)
+                    self.assertIn("--bundle=-s1=<dir-1>", cmd)
+                    self.assertEqual(parsed.bundle, ["-s0=<dir-0>", "-s1=<dir-1>"])
+                elif rc_name == "advVerifySingle":
+                    for a_tok in parsed.artifacts:
+                        self.assertFalse(a_tok.startswith("-"), a_tok)
+                        self.assertTrue(a_tok.endswith(".json"), a_tok)
 
         # Full Browser-to-CLI round-trip: downloaded receipt + all 3 synthetic previews verify cleanly
         # under explorer_report_verify.py verify --json!

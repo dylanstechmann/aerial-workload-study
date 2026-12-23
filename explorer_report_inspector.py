@@ -2623,7 +2623,7 @@ function _cleanDl(r) {
   const s = _rRedactHostPaths(r.replace(/[\x00-\x1f\x7f-\x9f]/g, "")).trim();
   if (!s) return "";
   const g = s.split(/[/\\]+/).filter(Boolean), l = g[g.length - 1];
-  if (!l || l === "<host>" || l === "<repo>" || l === "<redacted>") return "";
+  if (!l || l.indexOf("<host>") !== -1 || l.indexOf("<repo>") !== -1 || l.indexOf("<redacted>") !== -1) return "";
   const t = l.replace(/^[A-Za-z]:/, "").replace(/\.json$/i, "").replace(/[^A-Za-z0-9._-]+/g, "-").replace(/\.{2,}/g, ".").replace(/-{2,}/g, "-").replace(/^[._-]+|[._-]+$/g, "").slice(0, 75).replace(/[._-]+$/g, "");
   return (!t || _R_WIN_RES.test(t.split(".")[0])) ? "" : t + ".json";
 }
@@ -2632,7 +2632,7 @@ function selectDownloadableArtifact(st, i) {
   if (!_o(st) || !_o(st.res) || !_ar(st.res.artifacts) || !_ar(st.reportItems) || !Number.isInteger(i) || i < 0) return null;
   const a = st.res.artifacts[i], it = st.reportItems[i];
   if (!_o(a) || a.valid !== true || !_o(it) || !(it.bytes instanceof Uint8Array) || !it.bytes.byteLength) return null;
-  if (_ts(a.sha256) && sha256Hex(it.bytes) !== a.sha256) return null;
+  if (!_sh(a.sha256) || it.bytes.byteLength > REPORT_MAX_ARTIFACT_BYTES || sha256Hex(it.bytes) !== a.sha256) return null;
   const p = Boolean(st.isSyntheticPreview);
   return { filename: sanitizeDownloadFilename(a.name || it.name, p ? "synthetic-preview.json" : "selected-report.json"), bytes: it.bytes, label: p ? "Download Preview JSON" : "Download Selected JSON" };
 }
@@ -2643,6 +2643,40 @@ function buildBundleVerifyCliHint(selName, hName) {
 function buildReceiptVerifyCliHints(src, rName) {
   const rf = sanitizeDownloadFilename(rName, "local-inspector-receipt.json");
   return { receiptFilename: rf, withHandoffs: buildBundleVerifyCliHint(rf, sanitizeDownloadFilename(src, "handoffs.json")), standalone: buildBundleVerifyCliHint(rf, null) };
+}
+function buildBundleReplayCliHint(res, loadedH, roles) {
+  const sd = sanitizeDownloadFilename, arts = _o(res) && _ar(res.artifacts) ? res.artifacts : [], lin = _o(res) && _o(res.lineage) ? res.lineage : {}, rl = _o(roles) ? roles : {}, lh = _ar(loadedH) ? loadedH : [];
+  if (arts.some(a => _o(a) && a.schema === REPORT_SCHEMA_BUNDLE_SERIES)) {
+    const sa = arts.find(a => _o(a) && a.schema === REPORT_SCHEMA_BUNDLE_SERIES && _o(a.parsed) && _ar(a.parsed.bundles));
+    const bArgs = sa ? sa.parsed.bundles.filter(b => _o(b) && _ts(b.label) && _R_SER_LBL.test(b.label) && b.label !== "." && b.label !== "..").slice(0, 16).map((b, i) => "--bundle=" + b.label + "=<dir-" + i + ">").join(" ") : "";
+    return "python3 -B artifact_bundle_series.py analyze " + (bArgs || "--bundle=s0=<dir-0> --bundle=s1=<dir-1>") + " --replay --check-generator-sha256";
+  }
+  if (arts.some(a => _o(a) && a.schema === REPORT_SCHEMA_BUNDLE_DIFF)) {
+    return "python3 -B artifact_bundle_diff.py diff --before-dir <before-dir> --after-dir <after-dir> --replay --check-generator-sha256";
+  }
+  const ea = arts.find(a => _o(a) && a.valid === true && a.schema === REPORT_SCHEMA_BUNDLE_EXPORT && _o(a.parsed) && _o(a.parsed.bundle) && _ar(a.parsed.bundle.files));
+  const eN = ea ? ea.parsed.bundle.files.filter(f => _o(f) && f.role === "report" && _ts(f.name)).map(f => sd(f.name, "report.json")) : [];
+  const rNames = eN.length ? eN : arts.map(a => sd(_o(a) ? a.name : "", "report.json"));
+  const cp = ["python3 -B artifact_bundle_verify.py verify", rNames.length ? rNames.join(" ") : "report.json"];
+  if (ea && _o(ea.parsed.inputs) && _o(ea.parsed.inputs.handoffs)) {
+    const hIn = ea.parsed.inputs.handoffs, hCli = sd(_ts(hIn.copied_as) ? hIn.copied_as : (_ts(hIn.name) ? hIn.name : ""), "handoffs.json");
+    cp.push("--handoffs " + hCli);
+    if (_o(ea.parsed.inputs.baseline)) {
+      const bIn = ea.parsed.inputs.baseline;
+      cp.push("--baseline " + sd(_ts(bIn.copied_as) ? bIn.copied_as : (_ts(bIn.name) ? bIn.name : ""), "baseline.json"), "--candidate " + hCli);
+    }
+    cp.push("--replay --check-generator-sha256");
+  } else {
+    if (lin.single_source_artifact_count > 0 || (rl.primary && lin.compare_artifact_count === 0)) {
+      cp.push("--handoffs " + sd(_o(rl.primary) ? rl.primary.name : (_o(lh[0]) ? lh[0].name : ""), "handoffs.json"));
+    }
+    if (lin.compare_artifact_count > 0) {
+      const bRaw = _o(rl.baseline) ? rl.baseline.name : (_o(rl.primary) && rl.primary !== rl.candidate ? rl.primary.name : "");
+      cp.push("--baseline " + sd(bRaw, "baseline.json") + " --candidate " + sd(_o(rl.candidate) ? rl.candidate.name : "", "candidate.json"));
+    }
+    cp.push("--replay");
+  }
+  return cp.join(" ");
 }
 """
 
@@ -2724,11 +2758,17 @@ REPORT_INSPECTOR_UI_JS: str = r"""// Section 10: Offline Local Handoff & Multi-K
 
   const R_FILE = "local-inspector-receipt.json";
   function dlJson(data, name, fb) {
-    if (typeof Blob !== "function" || typeof URL === "undefined" || !URL.createObjectURL) return;
+    if (typeof Blob !== "function" || typeof URL === "undefined" || !URL || typeof URL.createObjectURL !== "function") return;
     const p = data instanceof Uint8Array ? data : (data.endsWith("\n") ? data : data + "\n");
-    const u = URL.createObjectURL(new Blob([p], { type: "application/json" })), a = el("a", { href: u, download: sanitizeDownloadFilename(name, fb), rel: "noopener" });
-    a.style.display = "none"; document.body.appendChild(a);
-    try { a.click(); } finally { if (a.parentNode) a.parentNode.removeChild(a); setTimeout(() => { try { URL.revokeObjectURL(u); } catch (_e) {} }, 1500); }
+    const u = URL.createObjectURL(new Blob([p], { type: "application/json" }));
+    let a = null;
+    try {
+      a = el("a", { href: u, download: sanitizeDownloadFilename(name, fb), rel: "noopener" });
+      a.style.display = "none"; document.body.appendChild(a); a.click();
+    } finally {
+      if (a && a.parentNode) a.parentNode.removeChild(a);
+      setTimeout(() => { try { URL.revokeObjectURL(u); } catch (_e) {} }, 1500);
+    }
   }
   function setBDl(s) {
     if (!bDlBtn) return;
@@ -3433,7 +3473,7 @@ REPORT_INSPECTOR_UI_JS: str = r"""// Section 10: Offline Local Handoff & Multi-K
     if (typeof lin.diff_matched_side === "string") parts.push("matched bundle-diff/1 side: " + lin.diff_matched_side);
     if (Array.isArray(lin.series_matched_bundles) && lin.series_matched_bundles.length) parts.push("matched bundle-series/1 slot(s): " + lin.series_matched_bundles.join(", "));
     if (typeof lin.series_matched_transition === "string") parts.push("matched bundle-series/1 transition: " + lin.series_matched_transition);
-    const hasExpArt = bundleRes.artifacts.some(function (a) { return a.schema === REPORT_SCHEMA_BUNDLE_EXPORT; });
+    const hasExpArt = bundleRes.artifacts.some(a => a.valid === true && a.schema === REPORT_SCHEMA_BUNDLE_EXPORT);
     const hasDiffArt = bundleRes.artifacts.some(function (a) { return a.schema === REPORT_SCHEMA_BUNDLE_DIFF; });
     const hasSeriesArt = bundleRes.artifacts.some(function (a) { return a.schema === REPORT_SCHEMA_BUNDLE_SERIES; });
     if (hasExpArt && linOk) parts.push("export manifest verified");
@@ -3443,33 +3483,7 @@ REPORT_INSPECTOR_UI_JS: str = r"""// Section 10: Offline Local Handoff & Multi-K
 
     bundleTray.textContent = "";
     if (selectedArtifactIdx >= bundleRes.artifacts.length) selectedArtifactIdx = 0;
-    const roles = handoffRoles || {};
-    let replayCmd;
-    if (hasSeriesArt) {
-      const sa = bundleRes.artifacts.find(a => a.schema === REPORT_SCHEMA_BUNDLE_SERIES && _rObj(a.parsed) && Array.isArray(a.parsed.bundles));
-      const bArgs = sa ? sa.parsed.bundles.filter(b => _rObj(b) && typeof b.label === "string" && _R_SER_LBL.test(b.label) && b.label !== "." && b.label !== "..").slice(0, 16).map((b, i) => "--bundle " + b.label + "=<dir-" + i + ">").join(" ") : "";
-      replayCmd = "python3 -B artifact_bundle_series.py analyze " + (bArgs || "--bundle s0=<dir-0> --bundle s1=<dir-1>") + " --replay --check-generator-sha256";
-    } else if (hasDiffArt) {
-      replayCmd = "python3 -B artifact_bundle_diff.py diff --before-dir <before-dir> --after-dir <after-dir> --replay --check-generator-sha256";
-    } else {
-      const ea = bundleRes.artifacts.find(a => a.valid === true && a.schema === REPORT_SCHEMA_BUNDLE_EXPORT && _rObj(a.parsed) && _rObj(a.parsed.bundle) && Array.isArray(a.parsed.bundle.files));
-      const eN = ea ? ea.parsed.bundle.files.filter(f => _rObj(f) && f.role === "report" && typeof f.name === "string").map(f => _rSafeDisplayName(f.name)) : [];
-      const cp = ["python3 -B artifact_bundle_verify.py verify", eN.length ? eN.join(" ") : (bundleRes.artifacts.map(a => _rSafeDisplayName(a.name)).join(" ") || "report.json")];
-      if (ea && _rObj(ea.parsed.inputs) && _rObj(ea.parsed.inputs.handoffs)) {
-        const hIn = ea.parsed.inputs.handoffs, hCli = _rSafeDisplayName(typeof hIn.copied_as === "string" ? hIn.copied_as : (typeof hIn.name === "string" ? hIn.name : "handoffs.json"));
-        cp.push("--handoffs " + hCli);
-        if (_rObj(ea.parsed.inputs.baseline)) {
-          const bIn = ea.parsed.inputs.baseline;
-          cp.push("--baseline " + _rSafeDisplayName(typeof bIn.copied_as === "string" ? bIn.copied_as : (typeof bIn.name === "string" ? bIn.name : "baseline.json")), "--candidate " + hCli);
-        }
-        cp.push("--replay --check-generator-sha256");
-      } else {
-        if (lin.single_source_artifact_count > 0 || (roles.primary && lin.compare_artifact_count === 0)) cp.push("--handoffs " + (roles.primary ? roles.primary.name : (loadedHandoffs && loadedHandoffs.length ? loadedHandoffs[0].name : "handoffs.json")));
-        if (lin.compare_artifact_count > 0) cp.push("--baseline " + (roles.baseline ? roles.baseline.name : (roles.primary && roles.primary !== roles.candidate ? roles.primary.name : "baseline.json")) + " --candidate " + (roles.candidate ? roles.candidate.name : "candidate.json"));
-        cp.push("--replay");
-      }
-      replayCmd = cp.join(" ");
-    }
+    const roles = handoffRoles || {}, replayCmd = buildBundleReplayCliHint(bundleRes, loadedHandoffs, roles);
     const verifyH = roles.primary ? roles.primary.name : (loadedHandoffs && loadedHandoffs.length ? loadedHandoffs[0].name : null);
     function syncBundleSelectionAndHints() {
       setBDl(selectDownloadableArtifact(activeBundleState, selectedArtifactIdx));

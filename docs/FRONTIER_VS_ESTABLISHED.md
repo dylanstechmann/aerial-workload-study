@@ -1666,9 +1666,11 @@ gates** 100% untouched:
   - Migrated the final 5 unpinned CLIs (`artifact_bundle_export.py`,
     `queue_lifecycle.py`, `review_triage.py`, `staffing_envelope.py`,
     `repo_integrity_audit.py`) onto two-pass `cli_hygiene.finalize_redacted_errors()`
-    and `cli_hygiene.redact_cli_text()` stderr sanitization (`private_imports=0`),
-    achieving 100% uniform two-pass surrogate-safe error redaction across all
-    unpinned CLIs with cross-CLI regression coverage in `tests/test_cli_hygiene.py`.
+    and completed uniform `cli_hygiene.redact_cli_text()` stderr sanitization
+    across all unpinned CLIs (including `artifact_bundle_verify.py`,
+    `artifact_bundle_diff.py`, and `build_explorer.py`; `private_imports=0`),
+    achieving 100% uniform two-pass surrogate-safe error redaction and stderr
+    sanitization with cross-CLI regression coverage in `tests/test_cli_hygiene.py`.
 - **Section 10 offline `Blob` JSON downloads & `explorer_report_verify.py verify` CLI hints (`docs/index.html`):**
   - Added DOM-only `#inspectorDownloadReceiptBtn` (`Download JSON Receipt`) +
     `#inspectorReceiptHint` in Section 10.C (`build_explorer.py` +
@@ -1680,10 +1682,15 @@ gates** 100% untouched:
     `#inspectorReplayHint` emitting both `explorer_report_verify.py verify` and
     `--replay` commands.
   - Added strictly ASCII `.json` `sanitizeDownloadFilename()` (host-path
-    redaction before basename extraction, control/surrogate/traversal/leading-dash/
-    Windows-reserved rejection, `<= 80` chars) and regenerated deterministic
-    `docs/index.html` (`571,536` bytes `< 572,000` B and `< 575,000` B,
-    `sha256=9b68d5780aae57e3fccd9c581b69f423150d068ca31b785fa067c4eb074c8929`,
+    redaction before basename extraction with `<host>`/`<repo>`/`<redacted>`
+    substring rejection, control/surrogate/traversal/leading-dash/Windows-reserved
+    rejection, `<= 80` chars), hardened `selectDownloadableArtifact()` (requiring
+    strict 64-hex `sha256`, `<= REPORT_MAX_ARTIFACT_BYTES`, and exact byte-digest
+    equality), hardened `buildBundleReplayCliHint()` (`--bundle=<label>=<dir-i>`
+    for series and sanitized filenames across all replay hints), and regenerated
+    deterministic `docs/index.html` (`571,846` bytes `< 572,000` B and
+    `< 575,000` B,
+    `sha256=4eaaf2feea88cd31debefeb6bd43375aeb02339ef5f7c214d9da7dd101db8833`,
     `0` `_audit_offline_html` / CSP violations).
   - Verified full Browser-to-CLI round-trip parity (downloaded
     `local-inspector-receipt.json` + all 3 `synthetic-preview-{export,diff,series}.json`

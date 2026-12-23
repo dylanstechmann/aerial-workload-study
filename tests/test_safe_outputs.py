@@ -1435,6 +1435,12 @@ class FormatAndWriteJsonOutTests(unittest.TestCase):
                     self.assertTrue(bool(seen_flags[0] & os.O_NOFOLLOW))
                     self.assertTrue(bool(seen_flags[0] & os.O_NONBLOCK))
 
+            # M-R1-3: fsync_directory and preflight_target_outside_dirs tolerate ValueError from os.open/os.lstat.
+            with mock.patch("safe_outputs.os.open", side_effect=ValueError("embedded null byte")):
+                self.assertIsNone(safe_outputs.fsync_directory(empty_dir))
+            with mock.patch("safe_outputs.os.lstat", side_effect=ValueError("embedded null byte")):
+                safe_outputs.preflight_target_outside_dirs(root / "outside.json", [empty_dir], label="out")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -953,7 +953,10 @@ class SurrogateSafetyAndFinalizeErrorsTests(unittest.TestCase):
                     )
 
     def test_final_five_unpinned_clis_uniform_two_pass_surrogate_redaction_and_stderr(self) -> None:
+        import artifact_bundle_diff
         import artifact_bundle_export
+        import artifact_bundle_verify
+        import build_explorer
         import queue_lifecycle
         import review_triage
         import staffing_envelope
@@ -966,8 +969,12 @@ class SurrogateSafetyAndFinalizeErrorsTests(unittest.TestCase):
             ("staffing_envelope", staffing_envelope),
             ("repo_integrity_audit", repo_integrity_audit),
         )
+        stderr_mods = mods + (
+            ("artifact_bundle_verify", artifact_bundle_verify),
+            ("artifact_bundle_diff", artifact_bundle_diff),
+        )
 
-        # 1. All 5 CLIs share two-pass surrogate-safe error finalization (host paths with
+        # 1. All 5 newly migrated CLIs share two-pass surrogate-safe error finalization (host paths with
         #    embedded surrogates redacted BEFORE surrogate escape, and truncation cannot synthesize leaks).
         surr_root = Path("/opt/repo\udcff")
         samples = [
@@ -985,13 +992,15 @@ class SurrogateSafetyAndFinalizeErrorsTests(unittest.TestCase):
                     self.assertIsNone(cli_hygiene.find_host_path_leak(item), item)
                     self.assertIsInstance(item.encode("utf-8"), bytes)
 
-        # 2. All 5 CLIs reject surrogate --out at preflight (exit 2) and sanitize control chars +
+        # 2. All 8 CLIs reject surrogate --out at preflight (exit 2) and sanitize control chars +
         #    surrogates on stderr via cli_hygiene.redact_cli_text().
         with tempfile.TemporaryDirectory() as directory:
             tmp = Path(directory).resolve()
             bad_out = f"{tmp}/r\udcff.json"
             cli_invocations = (
                 ("artifact_bundle_export", artifact_bundle_export, ["check", "--out", bad_out]),
+                ("artifact_bundle_verify", artifact_bundle_verify, ["check", "--out", bad_out]),
+                ("artifact_bundle_diff", artifact_bundle_diff, ["check", "--out", bad_out]),
                 ("queue_lifecycle", queue_lifecycle, ["analyze", handoffs, "--out", bad_out]),
                 ("review_triage", review_triage, ["simulate", handoffs, "--zero-capacity", "--out", bad_out]),
                 (
@@ -1025,9 +1034,32 @@ class SurrogateSafetyAndFinalizeErrorsTests(unittest.TestCase):
                     self.assertIsNone(cli_hygiene.find_host_path_leak(stderr_txt))
                     self.assertEqual(list(tmp.iterdir()), [])
 
+            # build_explorer.py --check --out with control chars & host path escapes stderr cleanly.
+            ctrl_missing = f"{tmp}/missing\x1b[31m\x9b.html"
+            be_err = io.StringIO()
+            with contextlib.redirect_stderr(be_err):
+                be_rc = build_explorer.main(["--check", "--out", ctrl_missing])
+            self.assertEqual(be_rc, 1)
+            be_txt = be_err.getvalue()
+            self.assertNotIn("\x1b", be_txt)
+            self.assertNotIn("\x9b", be_txt)
+            self.assertIn("\\x1b", be_txt)
+            self.assertIn("\\x9b", be_txt)
+            self.assertFalse(cli_hygiene.has_surrogates(be_txt))
+            self.assertIsNone(cli_hygiene.find_host_path_leak(be_txt))
+
+            # build_explorer.py --out with lone surrogate fails fast via parser.error (exit 2) without writing.
+            be_surr_err = io.StringIO()
+            with contextlib.redirect_stderr(be_surr_err):
+                with self.assertRaises(SystemExit) as be_cm:
+                    build_explorer.main(["--out", f"{tmp}/out\udcff.html"])
+            self.assertEqual(be_cm.exception.code, 2)
+            self.assertFalse(cli_hygiene.has_surrogates(be_surr_err.getvalue()))
+            self.assertEqual(list(tmp.iterdir()), [])
+
             # Verify _redact_cli_error escapes C0/DEL/C1 control chars and lone surrogates on stderr.
             ctrl_sample = "bad \x1b[31m\x7f\x9b\udcff at /" + "home/\udcffalice/x"
-            for mod_name, mod in mods:
+            for mod_name, mod in stderr_mods:
                 with self.subTest(cli_stderr_ctrl=mod_name):
                     cleaned = mod._redact_cli_error(ctrl_sample, tmp)
                     self.assertNotIn("\x1b", cleaned)

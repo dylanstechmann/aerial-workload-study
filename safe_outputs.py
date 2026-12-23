@@ -234,7 +234,7 @@ def fsync_directory(parent: Path) -> None:
     flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NONBLOCK", 0)
     try:
         descriptor = os.open(parent, flags)
-    except OSError:
+    except (OSError, ValueError):
         return
     try:
         os.fsync(descriptor)
@@ -1070,7 +1070,7 @@ def preflight_target_outside_dirs(
     for res_out in out_candidates:
         try:
             o_stat: os.stat_result | None = os.lstat(res_out)
-        except OSError:
+        except (OSError, ValueError):
             o_stat = None
         out_stats.append((res_out, o_stat, res_out.name.lower()))
 
@@ -1113,7 +1113,7 @@ def preflight_target_outside_dirs(
         for cand_dir in dir_candidates:
             try:
                 dir_stat: os.stat_result | None = os.lstat(cand_dir)
-            except OSError:
+            except (OSError, ValueError):
                 dir_stat = None
             dir_name_lower = cand_dir.name.lower()
 
@@ -1131,7 +1131,7 @@ def preflight_target_outside_dirs(
                     for anc in (res_out, *res_out.parents):
                         try:
                             anc_stat = os.lstat(anc)
-                        except OSError:
+                        except (OSError, ValueError):
                             continue
                         if os.path.samestat(dir_stat, anc_stat):
                             _raise_overlap(fwd_msg)
@@ -1140,7 +1140,7 @@ def preflight_target_outside_dirs(
                     for anc in (cand_dir, *cand_dir.parents):
                         try:
                             anc_stat = os.lstat(anc)
-                        except OSError:
+                        except (OSError, ValueError):
                             continue
                         if os.path.samestat(out_stat, anc_stat):
                             _raise_overlap(rev_msg)
