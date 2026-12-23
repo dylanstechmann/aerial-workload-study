@@ -2184,6 +2184,64 @@ def _validate_local_inspector_receipt(art: dict[str, Any], label: str) -> dict[s
     }
 
 
+def validate_analytical_artifact(
+    art: Any,
+    *,
+    label: str = "artifact",
+) -> dict[str, Any]:
+    """Validate a single parsed analytical artifact dict across all 7 schemas.
+
+    Pure in-memory dispatcher over the 7 schema validators. Fails closed with
+    ``schema_errs`` when ``art`` is not a JSON object or its ``schema`` is
+    missing or outside :data:`SUPPORTED_ARTIFACT_SCHEMAS`.
+    """
+    eff_label = label if isinstance(label, str) and label else "artifact"
+    if not isinstance(art, dict):
+        return {
+            "schema": None,
+            "schema_errs": [f"{eff_label}: top-level JSON value must be an object"],
+            "cons_errs": [],
+            "lineage": None,
+            "generator": None,
+            "replay_ready": False,
+        }
+
+    schema = art.get("schema")
+    if not isinstance(schema, str) or schema not in SUPPORTED_ARTIFACT_SCHEMAS:
+        return {
+            "schema": None,
+            "schema_errs": [f"{eff_label}: unsupported or missing schema {schema!r}"],
+            "cons_errs": [],
+            "lineage": None,
+            "generator": None,
+            "replay_ready": False,
+        }
+
+    if schema == SCHEMA_STRICT_AUDIT:
+        v_res = _validate_strict_audit(art, eff_label)
+    elif schema == SCHEMA_QUEUE_LIFECYCLE:
+        v_res = _validate_queue_lifecycle(art, eff_label)
+    elif schema == SCHEMA_REVIEW_DECISION:
+        v_res = _validate_review_decision(art, eff_label)
+    elif schema == SCHEMA_REVIEW_TRIAGE:
+        v_res = _validate_review_triage(art, eff_label)
+    elif schema == SCHEMA_LIFECYCLE_COMPARISON:
+        v_res = _validate_lifecycle_comparison(art, eff_label)
+    elif schema == SCHEMA_STAFFING_ENVELOPE:
+        v_res = _validate_staffing_envelope(art, eff_label)
+    else:
+        v_res = _validate_local_inspector_receipt(art, eff_label)
+
+    return {
+        "schema": schema,
+        "schema_errs": v_res["schema_errs"],
+        "cons_errs": v_res["cons_errs"],
+        "lineage": v_res["lineage"],
+        "generator": v_res["generator"],
+        "replay_ready": v_res["replay_ready"],
+    }
+
+
 def _read_strict_handoffs(
     path: Path | str,
     *,
@@ -2662,33 +2720,14 @@ def verify_bundle(
             errors.append(f"{label}: {leak_label} leaked into artifact payload")
         hygiene_scanned_count += 1
 
-        if not isinstance(parsed, dict):
-            schema_failures += 1
-            errors.append(f"{label}: top-level JSON value must be an object")
-            continue
-
-        schema = parsed.get("schema")
-        if not isinstance(schema, str) or schema not in SUPPORTED_ARTIFACT_SCHEMAS:
-            schema_failures += 1
-            errors.append(f"{label}: unsupported or missing schema {schema!r}")
+        # 2b. Per-schema structure, fail-closed flags, and internal conservation.
+        v_res = validate_analytical_artifact(parsed, label=label)
+        schema = v_res["schema"]
+        if schema is None:
+            schema_failures += len(v_res["schema_errs"])
+            errors.extend(v_res["schema_errs"])
             continue
         rec["schema"] = schema
-
-        # 2b. Per-schema structure, fail-closed flags, and internal conservation.
-        if schema == SCHEMA_STRICT_AUDIT:
-            v_res = _validate_strict_audit(parsed, label)
-        elif schema == SCHEMA_QUEUE_LIFECYCLE:
-            v_res = _validate_queue_lifecycle(parsed, label)
-        elif schema == SCHEMA_REVIEW_DECISION:
-            v_res = _validate_review_decision(parsed, label)
-        elif schema == SCHEMA_REVIEW_TRIAGE:
-            v_res = _validate_review_triage(parsed, label)
-        elif schema == SCHEMA_LIFECYCLE_COMPARISON:
-            v_res = _validate_lifecycle_comparison(parsed, label)
-        elif schema == SCHEMA_STAFFING_ENVELOPE:
-            v_res = _validate_staffing_envelope(parsed, label)
-        else:
-            v_res = _validate_local_inspector_receipt(parsed, label)
 
         s_errs = v_res["schema_errs"]
         c_errs = v_res["cons_errs"]
