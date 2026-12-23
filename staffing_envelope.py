@@ -161,13 +161,20 @@ def _redact_host_paths(text: str, repo_root: Path | None = None) -> str:
     return cli_hygiene.redact_host_paths(text, repo_root, REPO_ROOT)
 
 
+def _redact_cli_error(text: Any, repo_root: Path | None = None) -> str:
+    return cli_hygiene.redact_cli_text(text, extra_roots=(repo_root, REPO_ROOT))
+
+
 def _resolve_repo_root(value: Path | str | None) -> Path:
     return cli_hygiene.resolve_repo_root(value, default_root=REPO_ROOT, error_cls=UsageError)
 
 
-def _dedupe_and_bound_errors(errors: list[str]) -> tuple[list[str], bool]:
-    return cli_hygiene.dedupe_and_bound_errors_with_flag(
+def _finalize_errors(
+    errors: Sequence[str], resolved_root: Path | None
+) -> tuple[list[str], bool]:
+    return cli_hygiene.finalize_redacted_errors(
         errors,
+        extra_roots=(resolved_root, REPO_ROOT),
         limit=MAX_ERRORS,
         max_chars=MAX_ERROR_CHARS,
         max_text_bytes=MAX_ERROR_TEXT_BYTES,
@@ -1997,8 +2004,7 @@ def evaluate_check(repo_root: Path | str | None = None) -> dict[str, Any]:
         else (CHECK_PASS if evaluated_any_read else CHECK_NOT_EVALUATED)
     )
 
-    redacted_errors = [_redact_host_paths(msg, resolved_root) for msg in errors]
-    bounded_errors, truncated = _dedupe_and_bound_errors(redacted_errors)
+    bounded_errors, truncated = _finalize_errors(errors, resolved_root)
     valid = (
         not unsafe_io
         and len(bounded_errors) == 0
@@ -2047,7 +2053,7 @@ def _cmd_sweep(args: argparse.Namespace) -> int:
             )
         except (safe_outputs.SafeOutputError, OSError) as exc:
             print(
-                f"REPORT_WRITE_FAILED: {_redact_host_paths(str(exc), REPO_ROOT)}",
+                f"REPORT_WRITE_FAILED: {_redact_cli_error(str(exc), REPO_ROOT)}",
                 file=sys.stderr,
             )
             return 2
@@ -2136,16 +2142,16 @@ def _cmd_sweep(args: argparse.Namespace) -> int:
             payload, max_bytes=max_out_bytes, label="staffing envelope output"
         )
     except UsageError as exc:
-        print(f"USAGE_ERROR: {_redact_host_paths(str(exc), REPO_ROOT)}", file=sys.stderr)
+        print(f"USAGE_ERROR: {_redact_cli_error(str(exc), REPO_ROOT)}", file=sys.stderr)
         return 2
     except UnsafeIOError as exc:
-        print(f"UNSAFE_IO: {_redact_host_paths(str(exc), REPO_ROOT)}", file=sys.stderr)
+        print(f"UNSAFE_IO: {_redact_cli_error(str(exc), REPO_ROOT)}", file=sys.stderr)
         return 2
     except OutputLimitError as exc:
-        print(f"REPORT_WRITE_FAILED: {_redact_host_paths(str(exc), REPO_ROOT)}", file=sys.stderr)
+        print(f"REPORT_WRITE_FAILED: {_redact_cli_error(str(exc), REPO_ROOT)}", file=sys.stderr)
         return 2
     except ValidationError as exc:
-        print(f"VALIDATION_ERROR: {_redact_host_paths(str(exc), REPO_ROOT)}", file=sys.stderr)
+        print(f"VALIDATION_ERROR: {_redact_cli_error(str(exc), REPO_ROOT)}", file=sys.stderr)
         return 1
 
     if args.out is not None:
@@ -2159,7 +2165,7 @@ def _cmd_sweep(args: argparse.Namespace) -> int:
             )
         except (safe_outputs.SafeOutputError, OSError) as exc:
             print(
-                f"REPORT_WRITE_FAILED: {_redact_host_paths(str(exc), REPO_ROOT)}",
+                f"REPORT_WRITE_FAILED: {_redact_cli_error(str(exc), REPO_ROOT)}",
                 file=sys.stderr,
             )
             return 2
@@ -2181,13 +2187,13 @@ def _cmd_check(args: argparse.Namespace) -> int:
                 )
             except (safe_outputs.SafeOutputError, OSError) as exc:
                 print(
-                    f"REPORT_WRITE_FAILED: {_redact_host_paths(str(exc), repo_root)}",
+                    f"REPORT_WRITE_FAILED: {_redact_cli_error(str(exc), repo_root)}",
                     file=sys.stderr,
                 )
                 return 2
         report = evaluate_check(repo_root)
     except UsageError as exc:
-        print(f"USAGE_ERROR: {_redact_host_paths(str(exc), repo_root)}", file=sys.stderr)
+        print(f"USAGE_ERROR: {_redact_cli_error(str(exc), repo_root)}", file=sys.stderr)
         return 2
 
     payload = canonical_json_bytes(report)
@@ -2196,7 +2202,7 @@ def _cmd_check(args: argparse.Namespace) -> int:
             payload, max_bytes=MAX_CHECK_OUTPUT_BYTES, label="staffing envelope check report"
         )
     except OutputLimitError as exc:
-        print(f"REPORT_WRITE_FAILED: {_redact_host_paths(str(exc), repo_root)}", file=sys.stderr)
+        print(f"REPORT_WRITE_FAILED: {_redact_cli_error(str(exc), repo_root)}", file=sys.stderr)
         return 2
 
     if args.out is not None:
@@ -2211,7 +2217,7 @@ def _cmd_check(args: argparse.Namespace) -> int:
             )
         except (safe_outputs.SafeOutputError, OSError) as exc:
             print(
-                f"REPORT_WRITE_FAILED: {_redact_host_paths(str(exc), repo_root)}",
+                f"REPORT_WRITE_FAILED: {_redact_cli_error(str(exc), repo_root)}",
                 file=sys.stderr,
             )
             return 2
@@ -2243,7 +2249,7 @@ def _cmd_check(args: argparse.Namespace) -> int:
             file=stream,
         )
         for err in report["errors"]:
-            print(f"- {err}", file=sys.stderr)
+            print(f"- {_redact_cli_error(err)}", file=sys.stderr)
 
     if report["valid"]:
         return 0

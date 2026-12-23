@@ -236,6 +236,19 @@ def _redact_host_paths(text: str, repo_root: Path | None = None) -> str:
     return cli_hygiene.redact_host_paths(text, repo_root, REPO_ROOT)
 
 
+def _redact_cli_error(text: Any, repo_root: Path | None = None) -> str:
+    return cli_hygiene.redact_cli_text(text, extra_roots=(repo_root, REPO_ROOT))
+
+
+def _finalize_errors(
+    errors: Sequence[str], resolved_root: Path | None
+) -> tuple[list[str], bool]:
+    return cli_hygiene.finalize_redacted_errors(
+        errors,
+        extra_roots=(resolved_root, REPO_ROOT),
+    )
+
+
 def _resolve_repo_root(value: Path | str | None) -> Path:
     return cli_hygiene.resolve_repo_root(value, default_root=REPO_ROOT, error_cls=UsageError)
 
@@ -1436,8 +1449,7 @@ def evaluate_check(repo_root: Path | str | None = None) -> dict[str, Any]:
     )
 
     unsafe_io = bool(saw_unsafe_file_io or saw_symlink_parent)
-    redacted_errors = [_redact_host_paths(msg, resolved_root) for msg in errors]
-    bounded_errors, truncated = cli_hygiene.dedupe_and_bound_errors_with_flag(redacted_errors)
+    bounded_errors, truncated = _finalize_errors(errors, resolved_root)
     valid = (
         not unsafe_io
         and len(bounded_errors) == 0
@@ -1505,7 +1517,7 @@ def _emit_check_summary(report: dict[str, Any]) -> None:
         file=stream,
     )
     for err in report["errors"]:
-        print(f"- {err}", file=sys.stderr)
+        print(f"- {_redact_cli_error(err)}", file=sys.stderr)
 
 
 def _cmd_export(args: argparse.Namespace) -> int:
@@ -1611,16 +1623,16 @@ def _cmd_export(args: argparse.Namespace) -> int:
             repo_root=repo_root,
         )
     except UsageError as exc:
-        print(f"USAGE_ERROR: {_redact_host_paths(str(exc), repo_root)}", file=sys.stderr)
+        print(f"USAGE_ERROR: {_redact_cli_error(str(exc), repo_root)}", file=sys.stderr)
         return 2
     except UnsafeIOError as exc:
-        print(f"UNSAFE_IO: {_redact_host_paths(str(exc), repo_root)}", file=sys.stderr)
+        print(f"UNSAFE_IO: {_redact_cli_error(str(exc), repo_root)}", file=sys.stderr)
         return 2
     except OutputLimitError as exc:
-        print(f"REPORT_WRITE_FAILED: {_redact_host_paths(str(exc), repo_root)}", file=sys.stderr)
+        print(f"REPORT_WRITE_FAILED: {_redact_cli_error(str(exc), repo_root)}", file=sys.stderr)
         return 2
     except ValidationError as exc:
-        print(f"VALIDATION_ERROR: {_redact_host_paths(str(exc), repo_root)}", file=sys.stderr)
+        print(f"VALIDATION_ERROR: {_redact_cli_error(str(exc), repo_root)}", file=sys.stderr)
         return 1
 
     payload = cli_hygiene.canonical_json_bytes(receipt)
@@ -1632,7 +1644,7 @@ def _cmd_export(args: argparse.Namespace) -> int:
             error_cls=OutputLimitError,
         )
     except OutputLimitError as exc:
-        print(f"REPORT_WRITE_FAILED: {_redact_host_paths(str(exc), repo_root)}", file=sys.stderr)
+        print(f"REPORT_WRITE_FAILED: {_redact_cli_error(str(exc), repo_root)}", file=sys.stderr)
         return 2
 
     if args.json:
@@ -1647,7 +1659,7 @@ def _cmd_check(args: argparse.Namespace) -> int:
     try:
         repo_root = _resolve_repo_root(args.repo_root)
     except UsageError as exc:
-        print(f"USAGE_ERROR: {_redact_host_paths(str(exc), repo_root)}", file=sys.stderr)
+        print(f"USAGE_ERROR: {_redact_cli_error(str(exc), repo_root)}", file=sys.stderr)
         return 2
 
     if args.out is not None:
@@ -1659,7 +1671,7 @@ def _cmd_check(args: argparse.Namespace) -> int:
             )
         except (safe_outputs.SafeOutputError, OSError) as exc:
             print(
-                f"REPORT_WRITE_FAILED: {_redact_host_paths(str(exc), repo_root)}",
+                f"REPORT_WRITE_FAILED: {_redact_cli_error(str(exc), repo_root)}",
                 file=sys.stderr,
             )
             return 2
@@ -1667,7 +1679,7 @@ def _cmd_check(args: argparse.Namespace) -> int:
     try:
         report = evaluate_check(repo_root)
     except UsageError as exc:
-        print(f"USAGE_ERROR: {_redact_host_paths(str(exc), repo_root)}", file=sys.stderr)
+        print(f"USAGE_ERROR: {_redact_cli_error(str(exc), repo_root)}", file=sys.stderr)
         return 2
 
     payload = cli_hygiene.canonical_json_bytes(report)
@@ -1679,7 +1691,7 @@ def _cmd_check(args: argparse.Namespace) -> int:
             error_cls=OutputLimitError,
         )
     except OutputLimitError as exc:
-        print(f"REPORT_WRITE_FAILED: {_redact_host_paths(str(exc), repo_root)}", file=sys.stderr)
+        print(f"REPORT_WRITE_FAILED: {_redact_cli_error(str(exc), repo_root)}", file=sys.stderr)
         return 2
 
     if args.out is not None:
@@ -1694,7 +1706,7 @@ def _cmd_check(args: argparse.Namespace) -> int:
             )
         except (safe_outputs.SafeOutputError, OSError) as exc:
             print(
-                f"REPORT_WRITE_FAILED: {_redact_host_paths(str(exc), repo_root)}",
+                f"REPORT_WRITE_FAILED: {_redact_cli_error(str(exc), repo_root)}",
                 file=sys.stderr,
             )
             return 2

@@ -64,7 +64,7 @@ before returning success:
 - **Early directory & receipt preflight (`safe_outputs.py`):** Before reading
   any input file or invoking any analytical engine, `--out-dir` is validated
   via `safe_outputs.preflight_empty_or_new_dir()` (using descriptor-based
-  `O_DIRECTORY | O_NOFOLLOW` + `os.scandir(fd)` on POSIX, rejecting non-empty
+  `O_DIRECTORY | O_NOFOLLOW | O_NONBLOCK` + `os.scandir(fd)` on POSIX, rejecting non-empty
   directories, symlinks, symlinked or non-directory parents, `..` after missing
   directories, FIFOs, and regular files without mutating disk). Optional
   `--receipt-out` is preflighted via `safe_outputs.preflight_exclusive_target()`

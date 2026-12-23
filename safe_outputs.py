@@ -68,7 +68,12 @@ class SafeOutputError(ValueError):
                 raw = os.fspath(path)
             except TypeError:
                 raw = None
-            if isinstance(raw, str) and raw and "\x00" not in raw:
+            if (
+                isinstance(raw, str)
+                and raw
+                and "\x00" not in raw
+                and not cli_hygiene.has_surrogates(raw)
+            ):
                 coerced = Path(raw)
         self.path = coerced
         self.reason = reason
@@ -89,6 +94,12 @@ def _coerce_path(path: Path | str, *, label: str) -> Path:
         raise SafeOutputError(".", f"{label} path must be text, not bytes", KIND_INVALID_PATH)
     if "\x00" in raw or raw == "":
         raise SafeOutputError(".", f"{label} path is invalid", KIND_INVALID_PATH)
+    if cli_hygiene.has_surrogates(raw):
+        raise SafeOutputError(
+            ".",
+            f"{label} path must not contain lone UTF-16 surrogates",
+            KIND_INVALID_PATH,
+        )
     normalized_sep = raw.replace("\\", "/") if os.sep == "\\" else raw
     stripped = normalized_sep.rstrip("/")
     if (
@@ -121,6 +132,12 @@ def _coerce_dir_path(path: Path | str, *, label: str) -> Path:
         raise SafeOutputError(".", f"{label} path must be text, not bytes", KIND_INVALID_PATH)
     if "\x00" in raw or raw == "":
         raise SafeOutputError(".", f"{label} path is invalid", KIND_INVALID_PATH)
+    if cli_hygiene.has_surrogates(raw):
+        raise SafeOutputError(
+            ".",
+            f"{label} path must not contain lone UTF-16 surrogates",
+            KIND_INVALID_PATH,
+        )
     normalized_sep = raw.replace("\\", "/") if os.sep == "\\" else raw
     stripped = normalized_sep.rstrip("/")
     if (
@@ -214,7 +231,7 @@ def default_dir_mode() -> int:
 
 def fsync_directory(parent: Path) -> None:
     """Best-effort fsync on a parent directory after atomic rename or file creation."""
-    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
+    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NONBLOCK", 0)
     try:
         descriptor = os.open(parent, flags)
     except OSError:
@@ -452,7 +469,7 @@ def _check_dir_empty(path: Path, *, label: str) -> None:
     o_directory = getattr(os, "O_DIRECTORY", 0)
     o_nofollow = getattr(os, "O_NOFOLLOW", 0)
     if o_directory and o_nofollow and _SCANDIR_SUPPORTS_FD:
-        flags = os.O_RDONLY | o_directory | o_nofollow
+        flags = os.O_RDONLY | o_directory | o_nofollow | getattr(os, "O_NONBLOCK", 0)
         try:
             descriptor = os.open(path, flags)
         except OSError as exc:
@@ -1007,6 +1024,14 @@ def preflight_target_outside_dirs(
         except TypeError:
             coerced_raw = ""
         if isinstance(coerced_raw, str) and coerced_raw and "\x00" not in coerced_raw:
+            if cli_hygiene.has_surrogates(coerced_raw):
+                if error_cls is not None:
+                    raise error_cls(f"{label} path must not contain lone UTF-16 surrogates")
+                raise SafeOutputError(
+                    Path("."),
+                    f"{label} path must not contain lone UTF-16 surrogates",
+                    KIND_INVALID_PATH,
+                )
             raw_target = coerced_raw
     target_path = Path(raw_target) if raw_target else Path(".")
 

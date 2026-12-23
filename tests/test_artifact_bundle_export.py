@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import contextlib
 import hashlib
 import io
 import json
@@ -1400,6 +1401,64 @@ class ArtifactBundleExportTests(unittest.TestCase):
                             create_parents=True,
                         )
                 self.assertFalse((tmp / "rt-nested").exists())
+
+    def test_surrogate_out_dir_and_receipt_out_rejected_at_preflight_and_stderr_sanitized(self):
+        with tempfile.TemporaryDirectory() as directory:
+            tmp = Path(directory).resolve()
+            handoffs = ROOT / "handoffs-with-dependencies.json"
+
+            # --out-dir containing lone UTF-16 surrogate fails fast with exit 2 and no disk mutation.
+            err_buf = io.StringIO()
+            with contextlib.redirect_stderr(err_buf):
+                rc = abe.main(
+                    [
+                        "export",
+                        str(handoffs),
+                        "--out-dir",
+                        f"{tmp}/dir\udcff",
+                        "--json",
+                    ]
+                )
+            self.assertEqual(rc, 2)
+            stderr_txt = err_buf.getvalue()
+            self.assertIn("UNSAFE_IO:", stderr_txt)
+            self.assertIn("surrogate", stderr_txt)
+            self.assertFalse(cli_hygiene.has_surrogates(stderr_txt))
+            self.assertIsNone(cli_hygiene.find_host_path_leak(stderr_txt))
+            self.assertEqual(list(tmp.iterdir()), [])
+
+            # --receipt-out containing lone UTF-16 surrogate fails fast with exit 2 and no disk mutation.
+            err_buf2 = io.StringIO()
+            with contextlib.redirect_stderr(err_buf2):
+                rc2 = abe.main(
+                    [
+                        "export",
+                        str(handoffs),
+                        "--out-dir",
+                        str(tmp / "bundle-ok"),
+                        "--receipt-out",
+                        f"{tmp}/r\udcff.json",
+                        "--json",
+                    ]
+                )
+            self.assertEqual(rc2, 2)
+            stderr_txt2 = err_buf2.getvalue()
+            self.assertIn("UNSAFE_IO:", stderr_txt2)
+            self.assertIn("surrogate", stderr_txt2)
+            self.assertFalse(cli_hygiene.has_surrogates(stderr_txt2))
+            self.assertIsNone(cli_hygiene.find_host_path_leak(stderr_txt2))
+            self.assertEqual(list(tmp.iterdir()), [])
+
+            # check --out containing lone UTF-16 surrogate + control char escapes stderr cleanly.
+            err_buf3 = io.StringIO()
+            with contextlib.redirect_stderr(err_buf3):
+                rc3 = abe.main(["check", "--out", f"{tmp}/c\x1b[31m\udcff.json"])
+            self.assertEqual(rc3, 2)
+            stderr_txt3 = err_buf3.getvalue()
+            self.assertIn("REPORT_WRITE_FAILED:", stderr_txt3)
+            self.assertFalse(cli_hygiene.has_surrogates(stderr_txt3))
+            self.assertNotIn("\x1b", stderr_txt3)
+            self.assertIsNone(cli_hygiene.find_host_path_leak(stderr_txt3))
 
 
 if __name__ == "__main__":
