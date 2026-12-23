@@ -762,5 +762,246 @@ class ExplorerReportVerifySelfCheckAndPreviewParityTests(unittest.TestCase):
                     self.assertEqual(rep["summary"]["meta_artifact_count"], 1)
 
 
+class ExplorerReportVerifyRound1HardeningTests(unittest.TestCase):
+    def test_i1_post_truncation_host_path_synthesis_redacted_without_runtime_error(self):
+        # Craft a 400+ char error where slicing at char 397 turns '/workspaceXXXXX' into '/workspace...'
+        # which matches find_host_path_leak() unless re-redacted post-truncation.
+        pad = "a" * 387
+        tricky_token = "/" + "workspaceXXXXX"
+        synthetic_err = pad + tricky_token + "tail"
+        self.assertIsNone(cli_hygiene.find_host_path_leak(synthetic_err))
+
+        with tempfile.TemporaryDirectory() as directory:
+            tmp = Path(directory).resolve()
+            h_base = ROOT / "handoffs.json"
+            dir_a = tmp / "bundle-a"
+            rcpt_a = tmp / "receipt-a.json"
+            _export_fast_bundle(handoffs_path=h_base, out_dir=dir_a, receipt_out=rcpt_a)
+
+            real_oracle = ebo.verify_v8_bundle_bytes
+
+            def inject_long_err(*args, **kwargs):
+                res = real_oracle(*args, **kwargs)
+                res["valid"] = False
+                res["errors"] = [synthetic_err]
+                return res
+
+            with mock.patch("explorer_bundle_oracle.verify_v8_bundle_bytes", side_effect=inject_long_err):
+                rep = erv.verify_report_paths([rcpt_a], repo_root=ROOT)
+
+            self.assertIs(rep["valid"], False)
+            serialized = erv.canonical_json_bytes(rep).decode("utf-8")
+            self.assertIsNone(cli_hygiene.find_host_path_leak(serialized), serialized)
+            self.assertEqual(len(rep["errors"]), 1)
+
+    def test_i2_non_utf8_surrogateescape_filenames_fail_closed_without_unicode_error(self):
+        with tempfile.TemporaryDirectory() as directory:
+            tmp = Path(directory).resolve()
+
+            # 1. Directory containing non-UTF-8 stray file
+            dir_stray = tmp / "dir-nonutf8-stray"
+            dir_stray.mkdir()
+            stray_bytes = os.fsencode(str(dir_stray)) + b"/stray\xff.txt"
+            try:
+                with open(stray_bytes, "wb") as fh:
+                    fh.write(b"x")
+            except OSError:
+                self.skipTest("filesystem does not allow non-UTF-8 raw byte filenames")
+
+            r_stray = erv.verify_report_paths([dir_stray], repo_root=ROOT)
+            self.assertIs(r_stray["valid"], False)
+            self.assertIs(r_stray["unsafe_io"], True)
+            self.assertTrue(erv.canonical_json_bytes(r_stray))
+
+            # 2. Directory containing non-UTF-8 .json regular file
+            dir_json = tmp / "dir-nonutf8-json"
+            dir_json.mkdir()
+            bad_json_bytes = os.fsencode(str(dir_json)) + b"/bad\xff.json"
+            with open(bad_json_bytes, "wb") as fh:
+                fh.write(b"{}\n")
+
+            r_djson = erv.verify_report_paths([dir_json], repo_root=ROOT)
+            self.assertIs(r_djson["valid"], False)
+            self.assertIs(r_djson["unsafe_io"], True)
+            self.assertTrue(erv.canonical_json_bytes(r_djson))
+
+            # 3. Direct positional non-UTF-8 .json regular file
+            bad_pos = os.fsdecode(bad_json_bytes)
+            r_pos = erv.verify_report_paths([bad_pos], repo_root=ROOT)
+            self.assertIs(r_pos["valid"], False)
+            self.assertIs(r_pos["unsafe_io"], True)
+            self.assertEqual(r_pos["checks"]["strict_regular_file"], erv.CHECK_FAIL)
+            self.assertTrue(erv.canonical_json_bytes(r_pos))
+
+    def test_i3_standalone_include_handoffs_receipt_with_two_explicit_handoffs_flags(self):
+        with tempfile.TemporaryDirectory() as directory:
+            tmp = Path(directory).resolve()
+            h_base = ROOT / "handoffs.json"
+            h_deps = ROOT / "handoffs-with-dependencies.json"
+            dir_full = tmp / "bundle-full"
+            rcpt_full = tmp / "receipt-full.json"
+            _export_fast_bundle(
+                handoffs_path=h_deps,
+                baseline_path=h_base,
+                out_dir=dir_full,
+                receipt_out=rcpt_full,
+                include_handoffs=True,
+            )
+
+            # Copy source handoffs under different filenames than copied manifest basenames
+            src_cand = tmp / "source-candidate-v2.json"
+            src_base = tmp / "source-baseline-v1.json"
+            shutil.copyfile(h_deps, src_cand)
+            shutil.copyfile(h_base, src_base)
+
+            rep = erv.verify_report_paths(
+                [rcpt_full],
+                handoffs_paths=[src_cand, src_base],
+                repo_root=ROOT,
+            )
+            self.assertIs(rep["valid"], True, rep["errors"])
+            self.assertIs(rep["unsafe_io"], False)
+
+    def test_i4_verify_report_bundle_bytes_strict_input_validation(self):
+        valid_item = ("a.json", b"{}")
+
+        # Bad items element shapes
+        for bad_items in (
+            [123],
+            [("only-one",)],
+            [("a", b"{}", "extra")],
+            ["not-a-pair"],
+        ):
+            with self.subTest(bad_items=bad_items):
+                with self.assertRaises(erv.UsageError):
+                    erv.verify_report_bundle_bytes(bad_items, repo_root=ROOT)
+
+        # Bad handoff_files container/element/cap
+        for bad_hf in (
+            "not-a-seq",
+            {"name": "h.json"},
+            [123],
+            [{} for _ in range(erv.MAX_HANDOFFS_SOURCES + 1)],
+        ):
+            with self.subTest(bad_hf=type(bad_hf).__name__):
+                with self.assertRaises(erv.UsageError):
+                    erv.verify_report_bundle_bytes(
+                        [valid_item], handoff_files=bad_hf, repo_root=ROOT
+                    )
+
+        # Bad *_bytes (float, bool, negative, str)
+        for kw in ("handoffs_bytes", "baseline_bytes", "candidate_bytes"):
+            for bad_b in (1.5, 0.0, True, False, -1, "10"):
+                with self.subTest(kw=kw, bad_b=bad_b):
+                    with self.assertRaises(erv.UsageError):
+                        erv.verify_report_bundle_bytes(
+                            [valid_item], repo_root=ROOT, **{kw: bad_b}
+                        )
+
+        # Bad *_failed (non-bool)
+        for kw in ("handoffs_failed", "baseline_failed", "candidate_failed"):
+            for bad_f in (1, 0, "true", None):
+                with self.subTest(kw=kw, bad_f=bad_f):
+                    with self.assertRaises(erv.UsageError):
+                        erv.verify_report_bundle_bytes(
+                            [valid_item], repo_root=ROOT, **{kw: bad_f}
+                        )
+
+    def test_m1_deep_analytical_verified_count_never_exceeds_verified_artifact_count(self):
+        with tempfile.TemporaryDirectory() as directory:
+            tmp = Path(directory).resolve()
+            h_base = ROOT / "handoffs.json"
+            dir_a = tmp / "bundle-a"
+            rcpt_a = tmp / "receipt-a.json"
+            _export_fast_bundle(handoffs_path=h_base, out_dir=dir_a, receipt_out=rcpt_a)
+
+            # Force lineage failure on a structurally valid analytical artifact via mismatched --expect-handoffs-sha256
+            audit_p = dir_a / "01-strict-audit.json"
+            rep = erv.verify_report_paths(
+                [audit_p], expect_handoffs_sha256="0" * 64, repo_root=ROOT
+            )
+            self.assertIs(rep["valid"], False)
+            self.assertEqual(rep["summary"]["verified_artifact_count"], 0)
+            self.assertEqual(rep["summary"]["deep_analytical_verified_count"], 0)
+            self.assertLessEqual(
+                rep["summary"]["deep_analytical_verified_count"],
+                rep["summary"]["verified_artifact_count"],
+            )
+
+    def test_m2_mixed_empty_dir_and_valid_receipt_never_reports_all_checks_pass(self):
+        with tempfile.TemporaryDirectory() as directory:
+            tmp = Path(directory).resolve()
+            h_base = ROOT / "handoffs.json"
+            dir_a = tmp / "bundle-a"
+            rcpt_a = tmp / "receipt-a.json"
+            _export_fast_bundle(handoffs_path=h_base, out_dir=dir_a, receipt_out=rcpt_a)
+
+            empty_dir = tmp / "empty-dir"
+            empty_dir.mkdir()
+            rep = erv.verify_report_paths([empty_dir, rcpt_a], repo_root=ROOT)
+            self.assertIs(rep["valid"], False)
+            self.assertIs(rep["unsafe_io"], True)
+            self.assertFalse(all(v == erv.CHECK_PASS for v in rep["checks"].values()))
+
+    def test_m3_handoff_source_cap_and_short_circuit_after_max_bundle_bytes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            tmp = Path(directory).resolve()
+            h_base = ROOT / "handoffs.json"
+            h_bytes = h_base.read_bytes()
+            dir_a = tmp / "bundle-a"
+            rcpt_a = tmp / "receipt-a.json"
+            _export_fast_bundle(handoffs_path=h_base, out_dir=dir_a, receipt_out=rcpt_a)
+
+            # 1. Combined discovered + explicit handoffs > MAX_HANDOFFS_SOURCES fails closed with unsafe_io=True
+            h_dir = tmp / "many-handoffs"
+            h_dir.mkdir()
+            for i in range(20):
+                (h_dir / f"h-{i:02d}.json").write_bytes(h_bytes)
+            explicit_list = [h_base] * 13  # 20 + 13 = 33 > MAX_HANDOFFS_SOURCES (32)
+            rep_cap = erv.verify_report_paths(
+                [h_dir, rcpt_a], handoffs_paths=explicit_list, repo_root=ROOT
+            )
+            self.assertIs(rep_cap["valid"], False)
+            self.assertIs(rep_cap["unsafe_io"], True)
+
+            # 2. Short-circuit explicit --handoffs/--baseline/--candidate once MAX_BUNDLE_BYTES exceeded
+            big_dir = tmp / "big-bundle"
+            big_dir.mkdir()
+            chunk = b" " * (erv.MAX_ARTIFACT_BYTES - 10) + b"{}"
+            for i in range(5):
+                (big_dir / f"big-{i}.json").write_bytes(chunk)
+
+            explicit_h = tmp / "explicit-h.json"
+            explicit_b = tmp / "explicit-b.json"
+            explicit_c = tmp / "explicit-c.json"
+            for p in (explicit_h, explicit_b, explicit_c):
+                p.write_bytes(h_bytes)
+
+            real_read = strict_inputs.read_regular_file
+            read_targets: list[Path] = []
+
+            def spy_read(path, *args, **kwargs):
+                read_targets.append(Path(path).resolve())
+                return real_read(path, *args, **kwargs)
+
+            with mock.patch("strict_inputs.read_regular_file", side_effect=spy_read):
+                rep_big = erv.verify_report_paths(
+                    [big_dir],
+                    handoffs_paths=[explicit_h],
+                    baseline_path=explicit_b,
+                    candidate_path=explicit_c,
+                    repo_root=ROOT,
+                )
+
+            self.assertIs(rep_big["valid"], False)
+            self.assertIs(rep_big["unsafe_io"], True)
+            for p in (explicit_h, explicit_b, explicit_c):
+                self.assertNotIn(
+                    p.resolve(),
+                    read_targets,
+                    f"explicit {p.name} should not be read after MAX_BUNDLE_BYTES exceeded",
+                )
+
+
 if __name__ == "__main__":
     unittest.main()

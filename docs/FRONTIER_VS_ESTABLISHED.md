@@ -1525,9 +1525,9 @@ byte-identically:
   (`immutable=82/82 | frozen=83/83 | jsons=65/65 | py39_ast=76 files (0 violations) | private_imports=0 | hygiene=0 violations`)
   across Python `3.9.18`, `3.11.18`, `3.12.16`, and `3.13.18`, plus
   `repo_integrity_audit.py check` (`cli_gates=19/19`), targeted verbose suite
-  (`98/98`: `tests/test_explorer_report_verify.py` `10`, `test_explorer` `35`,
+  (`105/105`: `tests/test_explorer_report_verify.py` `17`, `test_explorer` `35`,
   `tests/test_repo_integrity_audit.py` `11`, `tests/test_cli_hygiene.py` `15`,
-  `tests/test_safe_outputs.py` `27`), and **632/632 unit tests** (`unittest
+  `tests/test_safe_outputs.py` `27`), and **639/639 unit tests** (`unittest
   discover -q`, `2` Windows-only skips on Linux) on Python `3.12.16` (`0`
   `node -e` calls repo-wide).
 

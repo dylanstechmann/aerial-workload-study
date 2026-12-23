@@ -202,12 +202,49 @@ def _validate_max_output_bytes(value: Any) -> int:
     return value
 
 
+def _has_surrogates(text: str) -> bool:
+    """Return True if ``text`` contains lone UTF-16 surrogate code points (0xD800..0xDFFF)."""
+    return any(0xD800 <= ord(ch) <= 0xDFFF for ch in text)
+
+
+def _sanitize_surrogates(text: str) -> str:
+    """Replace any lone surrogate code points so UTF-8 encoding never raises UnicodeEncodeError."""
+    if not _has_surrogates(text):
+        return text
+    return "".join(
+        "<non-utf8>" if 0xD800 <= ord(ch) <= 0xDFFF else ch
+        for ch in text
+    )
+
+
+def _finalize_errors(
+    errors: Sequence[str],
+    resolved_root: Path | None,
+) -> tuple[list[str], bool]:
+    """Redact host paths before AND after error bounding so truncation cannot synthesize leaks."""
+    redacted = [
+        _redact_host_paths(_sanitize_surrogates(msg), resolved_root)
+        for msg in errors
+    ]
+    bounded, truncated = cli_hygiene.dedupe_and_bound_errors_with_flag(redacted)
+    finalized: list[str] = []
+    seen_final: set[str] = set()
+    for item in bounded:
+        post = _redact_host_paths(item, resolved_root)
+        if cli_hygiene.find_host_path_leak(post) is not None:
+            post = "<redacted>"
+        if post not in seen_final:
+            seen_final.add(post)
+            finalized.append(post)
+    return finalized, truncated
+
+
 def _safe_display_name(raw_path: Path | str, repo_root: Path | None = None) -> str:
     try:
         raw = os.fspath(raw_path)
     except TypeError:
         return "<invalid-path>"
-    if not isinstance(raw, str) or not raw or "\x00" in raw:
+    if not isinstance(raw, str) or not raw or "\x00" in raw or _has_surrogates(raw):
         return "<invalid-path>"
     parts = [p for p in raw.replace("\\", "/").split("/") if p]
     base = parts[-1] if parts else "<file>"
@@ -218,9 +255,9 @@ def _safe_display_name(raw_path: Path | str, repo_root: Path | None = None) -> s
 
 
 def _redact_structure(obj: Any, repo_root: Path | None = None) -> Any:
-    """Recursively redact any host-path markers inside strings and dict keys."""
+    """Recursively redact any host-path markers and lone surrogates inside strings and dict keys."""
     if isinstance(obj, str):
-        cleaned = _redact_host_paths(obj, repo_root)
+        cleaned = _redact_host_paths(_sanitize_surrogates(obj), repo_root)
         return "<redacted>" if cli_hygiene.find_host_path_leak(cleaned) is not None else cleaned
     if isinstance(obj, list):
         return [_redact_structure(item, repo_root) for item in obj]
@@ -503,25 +540,31 @@ def _scan_regular_json_names(
                             f"{label} directory exceeds maximum entry cap ({MAX_DIR_ENTRIES})",
                             strict_inputs.KIND_WORK_CAP,
                         )
+                    safe_entry_name = _safe_display_name(entry.name)
                     est = entry.stat(follow_symlinks=False)
                     if stat.S_ISLNK(est.st_mode):
                         raise UnsafeIOError(
-                            f"{label} directory contains symlink: {entry.name}",
+                            f"{label} directory contains symlink: {safe_entry_name}",
                             strict_inputs.KIND_SYMLINK,
                         )
                     if stat.S_ISDIR(est.st_mode):
                         raise UnsafeIOError(
-                            f"{label} directory contains subdirectory: {entry.name}",
+                            f"{label} directory contains subdirectory: {safe_entry_name}",
                             strict_inputs.KIND_NOT_REGULAR,
                         )
                     if not stat.S_ISREG(est.st_mode):
                         raise UnsafeIOError(
-                            f"{label} directory contains non-regular entry: {entry.name}",
+                            f"{label} directory contains non-regular entry: {safe_entry_name}",
                             strict_inputs.KIND_NOT_REGULAR,
+                        )
+                    if _has_surrogates(entry.name):
+                        raise UnsafeIOError(
+                            f"{label} directory contains non-UTF-8 filename: {safe_entry_name}",
+                            strict_inputs.KIND_PATH,
                         )
                     if not entry.name.endswith(".json"):
                         raise UnsafeIOError(
-                            f"{label} directory contains non-.json stray file: {entry.name}",
+                            f"{label} directory contains non-.json stray file: {safe_entry_name}",
                             strict_inputs.KIND_OTHER,
                         )
                     try:
@@ -553,25 +596,31 @@ def _scan_regular_json_names(
                             f"{label} directory exceeds maximum entry cap ({MAX_DIR_ENTRIES})",
                             strict_inputs.KIND_WORK_CAP,
                         )
+                    safe_entry_name = _safe_display_name(entry.name)
                     est = entry.stat(follow_symlinks=False)
                     if stat.S_ISLNK(est.st_mode):
                         raise UnsafeIOError(
-                            f"{label} directory contains symlink: {entry.name}",
+                            f"{label} directory contains symlink: {safe_entry_name}",
                             strict_inputs.KIND_SYMLINK,
                         )
                     if stat.S_ISDIR(est.st_mode):
                         raise UnsafeIOError(
-                            f"{label} directory contains subdirectory: {entry.name}",
+                            f"{label} directory contains subdirectory: {safe_entry_name}",
                             strict_inputs.KIND_NOT_REGULAR,
                         )
                     if not stat.S_ISREG(est.st_mode):
                         raise UnsafeIOError(
-                            f"{label} directory contains non-regular entry: {entry.name}",
+                            f"{label} directory contains non-regular entry: {safe_entry_name}",
                             strict_inputs.KIND_NOT_REGULAR,
+                        )
+                    if _has_surrogates(entry.name):
+                        raise UnsafeIOError(
+                            f"{label} directory contains non-UTF-8 filename: {safe_entry_name}",
+                            strict_inputs.KIND_PATH,
                         )
                     if not entry.name.endswith(".json"):
                         raise UnsafeIOError(
-                            f"{label} directory contains non-.json stray file: {entry.name}",
+                            f"{label} directory contains non-.json stray file: {safe_entry_name}",
                             strict_inputs.KIND_OTHER,
                         )
                     try:
@@ -699,7 +748,12 @@ def _verify_core(
     # Enforce cumulative bundle byte cap across report items.
     item_total_bytes = 0
     for idx, raw_item in enumerate(items):
-        raw_bytes = raw_item.get("bytes") if isinstance(raw_item, dict) else raw_item[1]
+        if isinstance(raw_item, dict):
+            raw_bytes = raw_item.get("bytes")
+        elif isinstance(raw_item, (tuple, list)) and len(raw_item) == 2:
+            raw_bytes = raw_item[1]
+        else:
+            raw_bytes = None
         if isinstance(raw_bytes, (bytes, bytearray)):
             item_total_bytes += len(raw_bytes)
     effective_total_bytes = (
@@ -772,7 +826,7 @@ def _verify_core(
                     deep_cons_fail = True
                     errors.extend(d_c_errs)
                     rec_out["valid"] = False
-                if not d_s_errs and not d_c_errs:
+                if rec_out["valid"] and not d_s_errs and not d_c_errs:
                     deep_analytical_verified_count += 1
 
             artifacts_out.append(rec_out)
@@ -877,8 +931,7 @@ def _verify_core(
         or oracle_unsafe_io
     )
 
-    redacted_errors = [_redact_host_paths(msg, resolved_root) for msg in errors]
-    bounded_errors, truncated = cli_hygiene.dedupe_and_bound_errors_with_flag(redacted_errors)
+    bounded_errors, truncated = _finalize_errors(errors, resolved_root)
     errors_truncated = bool(
         truncated or (oracle_res is not None and oracle_res.get("errors_truncated"))
     )
@@ -956,6 +1009,37 @@ def verify_report_bundle_bytes(
         raise UsageError(
             f"artifact count must be between 1 and {MAX_ARTIFACTS}, got {len(items)}"
         )
+    for idx, item in enumerate(items):
+        if not (isinstance(item, dict) or (isinstance(item, (tuple, list)) and len(item) == 2)):
+            raise UsageError(
+                f"items[{idx}] must be a dict or 2-element (name, bytes) pair"
+            )
+    if handoff_files is not None:
+        if isinstance(handoff_files, (str, bytes, bytearray, dict)) or not isinstance(
+            handoff_files, Sequence
+        ):
+            raise UsageError("handoff_files must be a sequence of dict records")
+        if len(handoff_files) > MAX_HANDOFFS_SOURCES:
+            raise UsageError(
+                f"handoff_files count ({len(handoff_files)}) exceeds MAX_HANDOFFS_SOURCES ({MAX_HANDOFFS_SOURCES})"
+            )
+        for h_idx, hf in enumerate(handoff_files):
+            if not isinstance(hf, dict):
+                raise UsageError(f"handoff_files[{h_idx}] must be a dict")
+    for bytes_name, bytes_val in (
+        ("handoffs_bytes", handoffs_bytes),
+        ("baseline_bytes", baseline_bytes),
+        ("candidate_bytes", candidate_bytes),
+    ):
+        if bytes_val is not None and (type(bytes_val) is not int or bytes_val < 0):
+            raise UsageError(f"{bytes_name} must be a non-negative integer")
+    for flag_name, flag_val in (
+        ("handoffs_failed", handoffs_failed),
+        ("baseline_failed", baseline_failed),
+        ("candidate_failed", candidate_failed),
+    ):
+        if type(flag_val) is not bool:
+            raise UsageError(f"{flag_name} must be a boolean")
     if expected_handoffs_sha256 is not None and not _is_sha256(expected_handoffs_sha256):
         raise UsageError(
             "expected_handoffs_sha256 must be a 64-character lowercase hex digest"
@@ -1155,6 +1239,7 @@ def verify_report_paths(
                 pre_errors.append(_redact_host_paths(str(exc), resolved_root))
                 continue
             if not names:
+                io_state["saw_unsafe_discovery"] = True
                 pre_errors.append(f"{p_label}: directory contains 0 .json files")
                 continue
             for fname in names:
@@ -1174,6 +1259,10 @@ def verify_report_paths(
                 discovered_files.append((fname, abs_target / fname, f"{disp}/{fname}"))
         else:
             fname = abs_target.name
+            if _has_surrogates(fname):
+                io_state["saw_unsafe_file_io"] = True
+                pre_errors.append(f"{p_label}: filename contains non-UTF-8 surrogate bytes")
+                continue
             try:
                 cli_hygiene.validate_input_name(fname, field="input filename")
             except ValueError as exc:
@@ -1252,6 +1341,13 @@ def verify_report_paths(
                     f"{disp_lbl}: invalid handoffs document: {_redact_host_paths(str(exc), resolved_root)}"
                 )
                 continue
+            if len(discovered_handoffs) >= MAX_HANDOFFS_SOURCES:
+                io_state["saw_unsafe_discovery"] = True
+                handoffs_failed = True
+                pre_errors.append(
+                    f"discovered handoffs count exceeds MAX_HANDOFFS_SOURCES ({MAX_HANDOFFS_SOURCES})"
+                )
+                continue
             discovered_handoffs.append(
                 {
                     "bytes": len(raw),
@@ -1270,23 +1366,33 @@ def verify_report_paths(
 
     # 3. Single-read optional explicit --handoffs / --baseline / --candidate files.
     explicit_handoffs: list[dict[str, Any]] = []
-    for h_idx, h_path in enumerate(explicit_h_paths):
-        rec_h = _read_explicit_handoffs_file(
-            h_path,
-            label=f"--handoffs[{h_idx}]",
-            repo_root=resolved_root,
-            io_state=io_state,
-            errors=pre_errors,
+    if len(discovered_handoffs) + len(explicit_h_paths) > MAX_HANDOFFS_SOURCES:
+        io_state["saw_unsafe_discovery"] = True
+        handoffs_failed = True
+        pre_errors.append(
+            f"total handoffs source count ({len(discovered_handoffs) + len(explicit_h_paths)}) "
+            f"exceeds MAX_HANDOFFS_SOURCES ({MAX_HANDOFFS_SOURCES})"
         )
-        if rec_h is None:
-            handoffs_failed = True
-        else:
-            explicit_handoffs.append(rec_h)
+    elif io_state["total_bytes"] <= MAX_BUNDLE_BYTES:
+        for h_idx, h_path in enumerate(explicit_h_paths):
+            if io_state["total_bytes"] > MAX_BUNDLE_BYTES:
+                break
+            rec_h = _read_explicit_handoffs_file(
+                h_path,
+                label=f"--handoffs[{h_idx}]",
+                repo_root=resolved_root,
+                io_state=io_state,
+                errors=pre_errors,
+            )
+            if rec_h is None:
+                handoffs_failed = True
+            else:
+                explicit_handoffs.append(rec_h)
 
     opt_baseline_sha: str | None = None
     opt_baseline_bytes: int | None = None
     baseline_failed = False
-    if baseline_path is not None:
+    if baseline_path is not None and io_state["total_bytes"] <= MAX_BUNDLE_BYTES:
         rec_b = _read_explicit_handoffs_file(
             baseline_path,
             label="--baseline",
@@ -1303,7 +1409,7 @@ def verify_report_paths(
     opt_candidate_sha: str | None = None
     opt_candidate_bytes: int | None = None
     candidate_failed = False
-    if candidate_path is not None:
+    if candidate_path is not None and io_state["total_bytes"] <= MAX_BUNDLE_BYTES:
         rec_c = _read_explicit_handoffs_file(
             candidate_path,
             label="--candidate",
@@ -1460,7 +1566,12 @@ def verify_report_paths(
     elif len(explicit_handoffs) > 1:
         for eh in explicit_handoffs:
             eh_tup = (eh["name"], eh["bytes"], eh["sha256"])
-            if eh_tup not in seen_hf_tuples:
+            allow_in_hf = (
+                not has_export_include_handoffs
+                or has_diff_or_series
+                or (bool(discovered_handoffs) and eh["name"] in export_manifest_handoff_names)
+            )
+            if allow_in_hf and eh_tup not in seen_hf_tuples:
                 combined_handoff_files.append(eh)
                 seen_hf_tuples.add(eh_tup)
         if not (has_diff_or_series and not has_non_diff_series):
@@ -1991,8 +2102,7 @@ def evaluate_check(repo_root: Path | str | None = None) -> dict[str, Any]:
                     checks["determinism_and_safety"] = CHECK_PASS
 
     unsafe_io = bool(saw_unsafe_file_io or saw_symlink_parent)
-    redacted_errors = [_redact_host_paths(msg, resolved_root) for msg in errors]
-    bounded_errors, truncated = cli_hygiene.dedupe_and_bound_errors_with_flag(redacted_errors)
+    bounded_errors, truncated = _finalize_errors(errors, resolved_root)
     valid = (
         not unsafe_io
         and len(bounded_errors) == 0
