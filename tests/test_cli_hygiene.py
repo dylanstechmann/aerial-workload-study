@@ -640,6 +640,25 @@ class TerminalSanitizeContainsFloatAndParserTests(unittest.TestCase):
         )
         self.assertEqual(single_root, "err at a.json")
 
+        # Non-str inputs and extra_roots=None are coerced and redacted cleanly.
+        self.assertEqual(
+            cli_hygiene.redact_cli_text(
+                Path("/" + "home/alice/secret.json"), extra_roots=None  # type: ignore[arg-type]
+            ),
+            "<host>/secret.json",
+        )
+        self.assertEqual(
+            cli_hygiene.redact_cli_text(
+                ValueError("boom at " + "/" + "workspace/secret\x1b[31m"),  # type: ignore[arg-type]
+                extra_roots=None,  # type: ignore[arg-type]
+            ),
+            "boom at <host>/secret\\x1b[31m",
+        )
+        self.assertEqual(
+            cli_hygiene.redact_cli_text(12345, extra_roots=None),  # type: ignore[arg-type]
+            "12345",
+        )
+
     def test_promoted_public_contracts_and_backward_compat_aliases(self) -> None:
         import artifact_bundle_verify
         import queue_lifecycle

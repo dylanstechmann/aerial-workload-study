@@ -844,12 +844,14 @@ def write_json_out(
     host-path-redacted, terminal-sanitized messages.
     """
     try:
-        preflight_atomic_target(path, label=label, create_parents=create_parents)
+        coerced = _coerce_path(path, label=label)
+        limit = _check_max_bytes(coerced, max_bytes, label=label)
+        preflight_atomic_target(coerced, label=label, create_parents=create_parents)
         data = serializer(payload)
         written = write_atomic_bytes(
-            path,
+            coerced,
             data,
-            max_bytes=max_bytes,
+            max_bytes=limit,
             label=label,
             create_parents=create_parents,
             fsync=fsync,

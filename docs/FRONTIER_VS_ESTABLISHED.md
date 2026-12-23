@@ -1325,12 +1325,16 @@ across Python `3.9.18`, `3.11.18`, `3.12.16`, and `3.13.18` plus Node
 - **Permanent static AST ratchet (`repo_integrity_audit.py`):**
   - Added scope-aware `audit_cross_module_private_imports(repo_root)` and
     `audit_cross_module_private_imports_source()` scanning all unpinned non-test
-    `.py` files for `from <local_mod> import _name`, `<mod_alias>._name`
-    (including reassigned aliases, store mutations, dotted submodules, and
-    relative package imports while respecting parameter/local-variable shadowing
-    and class-body lexical scope), and `getattr`/`setattr`/`hasattr(<mod_alias>, "_name")`
-    while allowing `__dunder__`, `self._x`, frozen-to-frozen references, and
-    `tests/`.
+    `.py` files for `from <local_mod> import _name`, private dotted module
+    segments (`import pkg._private`), `<mod_alias>._name` (using `frozenset`
+    possible-module sets merged across `if`/`else`, `try`/`except`/`finally`,
+    `for`/`while` loops, tuple/list unpacking, comprehension walrus bindings,
+    deferred top-level imports, `global`/`nonlocal`, reassigned aliases, store
+    mutations, dotted submodules, and relative package imports while respecting
+    parameter/local-variable shadowing, bare `AnnAssign`, and class-body lexical
+    scope), and `getattr`/`setattr`/`hasattr`/`delattr(<mod_alias>, "_name")`
+    while allowing strict `__dunder__` identifiers (`len >= 5`, no triple-underscore
+    edges), `self._x`, frozen-to-frozen references, and `tests/`.
   - Integrated into `hygiene_and_privacy` (preserving exact `STATIC_CHECK_KEYS`
     and `FULL_CHECK_KEYS`), added `summary["cross_module_private_import_count"]`
     (verified `0` live), surfaced `private_imports=0` in `static-check` summary

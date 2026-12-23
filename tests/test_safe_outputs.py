@@ -1269,6 +1269,81 @@ class FormatAndWriteJsonOutTests(unittest.TestCase):
             self.assertNotIn("alice", str(ser_ctx.exception))
             self.assertFalse((root / "ser-fail.json").exists())
 
+            # Invalid max_bytes (bool / negative) fails fast with KIND_LIMIT BEFORE calling serializer.
+            called = {"count": 0}
+
+            def _spy_serializer(_obj: object) -> bytes:
+                called["count"] += 1
+                return b"{}\n"
+
+            for bad_limit in (True, False, -1):
+                with self.subTest(bad_limit=bad_limit):
+                    with self.assertRaises(safe_outputs.SafeOutputError) as lim_ctx:
+                        safe_outputs.write_json_out(
+                            root / "bad-limit.json",
+                            {"ok": True},
+                            max_bytes=bad_limit,  # type: ignore[arg-type]
+                            create_parents=True,
+                            serializer=_spy_serializer,
+                            extra_roots=(root,),
+                        )
+                    self.assertEqual(lim_ctx.exception.kind, safe_outputs.KIND_LIMIT)
+                    self.assertEqual(called["count"], 0)
+
+            # Default error_cls=SafeOutputError preserves exc.kind across symlink, non-regular, and too-large.
+            with self.assertRaises(safe_outputs.SafeOutputError) as def_sym_ctx:
+                safe_outputs.write_json_out(
+                    sym,
+                    {"ok": True},
+                    max_bytes=4096,
+                    create_parents=True,
+                    serializer=_spy_serializer,
+                    extra_roots=(root,),
+                )
+            self.assertEqual(def_sym_ctx.exception.kind, safe_outputs.KIND_SYMLINK)
+            self.assertIn("symlink", str(def_sym_ctx.exception).lower())
+            self.assertEqual(called["count"], 0)
+
+            if hasattr(os, "mkfifo"):
+                with self.assertRaises(safe_outputs.SafeOutputError) as def_fifo_ctx:
+                    safe_outputs.write_json_out(
+                        fifo,
+                        {"ok": True},
+                        max_bytes=4096,
+                        create_parents=True,
+                        serializer=_spy_serializer,
+                        extra_roots=(root,),
+                    )
+                self.assertEqual(def_fifo_ctx.exception.kind, safe_outputs.KIND_NOT_REGULAR)
+                self.assertIn("non-regular", str(def_fifo_ctx.exception).lower())
+                self.assertEqual(called["count"], 0)
+
+            with self.assertRaises(safe_outputs.SafeOutputError) as def_big_ctx:
+                safe_outputs.write_json_out(
+                    root / "too-big-default.json",
+                    {"payload": "x" * 50},
+                    max_bytes=8,
+                    create_parents=True,
+                    serializer=lambda obj: json.dumps(obj).encode("utf-8"),
+                    extra_roots=(root,),
+                )
+            self.assertEqual(def_big_ctx.exception.kind, safe_outputs.KIND_TOO_LARGE)
+
+            # Non-str / non-PathLike path fails fast with KIND_INVALID_PATH before calling serializer.
+            for bad_path in (123, b"/tmp/out.json", None):
+                with self.subTest(bad_path=bad_path):
+                    with self.assertRaises(safe_outputs.SafeOutputError) as bad_p_ctx:
+                        safe_outputs.write_json_out(
+                            bad_path,  # type: ignore[arg-type]
+                            {"ok": True},
+                            max_bytes=4096,
+                            create_parents=True,
+                            serializer=_spy_serializer,
+                            extra_roots=(root,),
+                        )
+                    self.assertEqual(bad_p_ctx.exception.kind, safe_outputs.KIND_INVALID_PATH)
+                    self.assertEqual(called["count"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

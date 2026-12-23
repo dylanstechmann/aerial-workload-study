@@ -322,7 +322,9 @@ class RepoIntegrityStaticTests(unittest.TestCase):
                 )
 
     def test_cross_module_private_import_ast_ratchet_catches_and_allows_expected_cases(self):
-        local_mods = frozenset({"cli_hygiene", "safe_outputs", "pkg", "pkg.sub"})
+        local_mods = frozenset(
+            {"cli_hygiene", "safe_outputs", "consumer", "pkg", "pkg.sub", "pkg._private"}
+        )
 
         # Allowed cases (must produce zero violations).
         allowed_cases = [
@@ -332,7 +334,8 @@ class RepoIntegrityStaticTests(unittest.TestCase):
                 "import safe_outputs as so\n"
                 "A = so.__file__\n"
                 "B = getattr(so, '__name__')\n"
-                "C = so.format_safe_output_error\n",
+                "C = so.__a__\n"
+                "D = so.format_safe_output_error\n",
                 "consumer.py",
             ),
             (
@@ -459,6 +462,171 @@ class RepoIntegrityStaticTests(unittest.TestCase):
                 "consumer.py",
                 ("attribute", "pkg.sub", "_helper"),
             ),
+            # Round 1 I-1: try/except, for, while control-flow merges & M-1 frozenset branch union.
+            (
+                "try-except-import-error",
+                "try:\n"
+                "    import cli_hygiene as ch\n"
+                "except ImportError:\n"
+                "    ch = None\n"
+                "X = ch._HOST_USER_TOKEN\n",
+                "consumer.py",
+                ("attribute", "cli_hygiene", "_HOST_USER_TOKEN"),
+            ),
+            (
+                "try-shadow-does-not-leak-into-except",
+                "import cli_hygiene as ch\n"
+                "try:\n"
+                "    may_fail()\n"
+                "    ch = None\n"
+                "except Exception:\n"
+                "    X = ch._HOST_USER_TOKEN\n",
+                "consumer.py",
+                ("attribute", "cli_hygiene", "_HOST_USER_TOKEN"),
+            ),
+            (
+                "try-shadow-does-not-leak-into-finally",
+                "import cli_hygiene as ch\n"
+                "try:\n"
+                "    may_fail()\n"
+                "    ch = None\n"
+                "finally:\n"
+                "    X = ch._HOST_USER_TOKEN\n",
+                "consumer.py",
+                ("attribute", "cli_hygiene", "_HOST_USER_TOKEN"),
+            ),
+            (
+                "for-zero-iter-shadow-preserved",
+                "import cli_hygiene as ch\n"
+                "for _ in ():\n"
+                "    ch = None\n"
+                "X = ch._HOST_USER_TOKEN\n",
+                "consumer.py",
+                ("attribute", "cli_hygiene", "_HOST_USER_TOKEN"),
+            ),
+            (
+                "while-false-shadow-preserved",
+                "import cli_hygiene as ch\n"
+                "while False:\n"
+                "    ch = None\n"
+                "X = ch._HOST_USER_TOKEN\n",
+                "consumer.py",
+                ("attribute", "cli_hygiene", "_HOST_USER_TOKEN"),
+            ),
+            (
+                "branch-union-self-mod-does-not-mask-other-mod",
+                "import consumer\n"
+                "import cli_hygiene\n"
+                "if cond:\n"
+                "    x = consumer\n"
+                "else:\n"
+                "    x = cli_hygiene\n"
+                "Y = x._HOST_USER_TOKEN\n",
+                "consumer.py",
+                ("attribute", "cli_hygiene", "_HOST_USER_TOKEN"),
+            ),
+            # Round 1 I-2: delattr.
+            (
+                "delattr-private",
+                "import safe_outputs as so\n"
+                "delattr(so, '_coerce_path')\n",
+                "consumer.py",
+                ("delattr", "safe_outputs", "_coerce_path"),
+            ),
+            # Round 1 I-3: tuple/list unpacking, bare AnnAssign, comprehension walrus,
+            # deferred top-level import, global & nonlocal.
+            (
+                "tuple-unpack-tracks-alias",
+                "import cli_hygiene\n"
+                "m, _ = cli_hygiene, 1\n"
+                "X = m._HOST_USER_TOKEN\n",
+                "consumer.py",
+                ("attribute", "cli_hygiene", "_HOST_USER_TOKEN"),
+            ),
+            (
+                "tuple-unpack-self-rebind-does-not-untrack",
+                "import cli_hygiene\n"
+                "cli_hygiene, _ = cli_hygiene, 1\n"
+                "X = cli_hygiene._HOST_USER_TOKEN\n",
+                "consumer.py",
+                ("attribute", "cli_hygiene", "_HOST_USER_TOKEN"),
+            ),
+            (
+                "tuple-swap-preserves-binding",
+                "import cli_hygiene\n"
+                "a, b = cli_hygiene, None\n"
+                "a, b = b, a\n"
+                "X = b._HOST_USER_TOKEN\n",
+                "consumer.py",
+                ("attribute", "cli_hygiene", "_HOST_USER_TOKEN"),
+            ),
+            (
+                "bare-annassign-does-not-shadow",
+                "import cli_hygiene\n"
+                "cli_hygiene: object\n"
+                "X = cli_hygiene._HOST_USER_TOKEN\n",
+                "consumer.py",
+                ("attribute", "cli_hygiene", "_HOST_USER_TOKEN"),
+            ),
+            (
+                "comprehension-walrus-binds-enclosing-scope",
+                "import cli_hygiene\n"
+                "_ = [m := cli_hygiene for _ in (1,)]\n"
+                "X = m._HOST_USER_TOKEN\n",
+                "consumer.py",
+                ("attribute", "cli_hygiene", "_HOST_USER_TOKEN"),
+            ),
+            (
+                "deferred-top-level-import-seen-by-earlier-def",
+                "def f():\n"
+                "    return cli_hygiene._HOST_USER_TOKEN\n"
+                "import cli_hygiene\n",
+                "consumer.py",
+                ("attribute", "cli_hygiene", "_HOST_USER_TOKEN"),
+            ),
+            (
+                "global-declaration-tracks-module-alias",
+                "import cli_hygiene\n"
+                "m = None\n"
+                "def bind_it():\n"
+                "    global m\n"
+                "    m = cli_hygiene\n"
+                "def use_it():\n"
+                "    return m._HOST_USER_TOKEN\n",
+                "consumer.py",
+                ("attribute", "cli_hygiene", "_HOST_USER_TOKEN"),
+            ),
+            (
+                "global-lookup-bypasses-enclosing-local-shadow",
+                "import cli_hygiene as ch\n"
+                "def outer():\n"
+                "    ch = None\n"
+                "    def inner():\n"
+                "        global ch\n"
+                "        return ch._HOST_USER_TOKEN\n",
+                "consumer.py",
+                ("attribute", "cli_hygiene", "_HOST_USER_TOKEN"),
+            ),
+            (
+                "nonlocal-declaration-tracks-enclosing-alias",
+                "import cli_hygiene\n"
+                "def outer():\n"
+                "    m = None\n"
+                "    def inner():\n"
+                "        nonlocal m\n"
+                "        m = cli_hygiene\n"
+                "    inner()\n"
+                "    return m._HOST_USER_TOKEN\n",
+                "consumer.py",
+                ("attribute", "cli_hygiene", "_HOST_USER_TOKEN"),
+            ),
+            # Round 1 M-1: private segment in `import pkg._private as p`.
+            (
+                "import-private-submodule-segment",
+                "import pkg._private as p\n",
+                "consumer.py",
+                ("import", "pkg", "_private"),
+            ),
         ]
         for label, src, rel, expected in violation_cases:
             with self.subTest(violation=label):
@@ -471,6 +639,25 @@ class RepoIntegrityStaticTests(unittest.TestCase):
                 )
                 self.assertEqual(hit["file"], rel)
                 self.assertGreaterEqual(hit["line"], 1)
+
+        # Round 1 I-4: strict dunder boundary identifiers.
+        for bad_sym in ("_", "__", "___", "____", "_____", "___secret__", "__secret___", "__private"):
+            with self.subTest(dunder_boundary_private=bad_sym):
+                hits = ria.audit_cross_module_private_imports_source(
+                    f"import cli_hygiene\nX = getattr(cli_hygiene, {bad_sym!r})\n",
+                    "consumer.py",
+                    local_mods,
+                )
+                self.assertEqual(len(hits), 1, f"expected violation for {bad_sym!r}: {hits!r}")
+                self.assertEqual(hits[0]["symbol"], bad_sym)
+        for ok_dunder in ("__a__", "__name__", "__file__", "__doc__"):
+            with self.subTest(dunder_boundary_allowed=ok_dunder):
+                hits = ria.audit_cross_module_private_imports_source(
+                    f"import cli_hygiene\nX = getattr(cli_hygiene, {ok_dunder!r})\n",
+                    "consumer.py",
+                    local_mods,
+                )
+                self.assertEqual(hits, [], f"expected dunder {ok_dunder!r} allowed")
 
         # Frozen files and tests/ files are exempt when scanning a repo_root directly.
         with tempfile.TemporaryDirectory() as directory:
