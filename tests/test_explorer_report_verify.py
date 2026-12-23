@@ -1003,5 +1003,80 @@ class ExplorerReportVerifyRound1HardeningTests(unittest.TestCase):
                 )
 
 
+class ExplorerReportVerifyRound2HardeningTests(unittest.TestCase):
+    def test_i_r2_1_surrogate_item_name_rejected_in_verify_report_bundle_bytes(self):
+        surrogate_name = os.fsdecode(b"bad\xff.json")
+        for bad_items in (
+            [(surrogate_name, b"{}")],
+            [{"name": surrogate_name, "bytes": b"{}"}],
+        ):
+            with self.subTest(kind=type(bad_items[0]).__name__):
+                with self.assertRaises(erv.UsageError):
+                    erv.verify_report_bundle_bytes(bad_items, repo_root=ROOT)
+
+    def test_i_r2_2_handoff_files_dict_fields_validated_fail_closed(self):
+        valid_item = ("a.json", b"{}")
+        good_sha = "a" * 64
+        surrogate_name = os.fsdecode(b"h\xff.json")
+        bad_records = [
+            {},
+            {"sha256": "BADSHA", "bytes": 10, "name": "h.json"},
+            {"sha256": good_sha, "bytes": 10.0, "name": "h.json"},
+            {"sha256": good_sha, "bytes": True, "name": "h.json"},
+            {"sha256": good_sha, "bytes": -1, "name": "h.json"},
+            {"sha256": good_sha, "bytes": 10, "name": 123},
+            {"sha256": good_sha, "bytes": 10, "name": "bad\x00.json"},
+            {"sha256": good_sha, "bytes": 10, "name": surrogate_name},
+        ]
+        for bad_hf in bad_records:
+            with self.subTest(bad_hf=bad_hf):
+                with self.assertRaises(erv.UsageError):
+                    erv.verify_report_bundle_bytes(
+                        [valid_item], handoff_files=[bad_hf], repo_root=ROOT
+                    )
+
+        # Valid handoff_files entry with name=None or clean string does NOT raise UsageError
+        for ok_name in (None, "handoffs.json"):
+            res = erv.verify_report_bundle_bytes(
+                [valid_item],
+                handoff_files=[{"sha256": good_sha, "bytes": 10, "name": ok_name}],
+                repo_root=ROOT,
+            )
+            self.assertEqual(res["summary"]["handoff_file_count"], 1)
+
+    def test_m_r2_1_finalize_errors_enforces_max_error_chars_after_pass2_redaction(self):
+        # Verify Pass-2 redaction expansion past MAX_ERROR_CHARS is re-truncated and leak-checked.
+        short_root = Path("/tmp")
+        long_msg = "x" * (cli_hygiene.MAX_ERROR_CHARS + 20)
+        call_count = {"n": 0}
+
+        def expanding_redact(text, root=None):
+            call_count["n"] += 1
+            if call_count["n"] == 2:
+                return text + "EXTRA_EXPANSION"
+            return text
+
+        with mock.patch("explorer_report_verify._redact_host_paths", side_effect=expanding_redact):
+            finalized, _ = erv._finalize_errors([long_msg], short_root)
+
+        self.assertEqual(len(finalized), 1)
+        self.assertLessEqual(len(finalized[0]), cli_hygiene.MAX_ERROR_CHARS)
+        self.assertIsNone(cli_hygiene.find_host_path_leak(finalized[0]))
+
+    def test_m_r2_2_verify_report_paths_type_checks_handoffs_paths(self):
+        h_base = ROOT / "handoffs.json"
+        for bad_hp in (
+            str(h_base),
+            h_base,
+            b"handoffs.json",
+            bytearray(b"handoffs.json"),
+            {"path": str(h_base)},
+            123,
+        ):
+            with self.subTest(bad_hp=type(bad_hp).__name__):
+                with self.assertRaises(erv.UsageError):
+                    erv.verify_report_paths([h_base], handoffs_paths=bad_hp, repo_root=ROOT)
+
+
 if __name__ == "__main__":
     unittest.main()

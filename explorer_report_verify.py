@@ -231,7 +231,10 @@ def _finalize_errors(
     seen_final: set[str] = set()
     for item in bounded:
         post = _redact_host_paths(item, resolved_root)
-        if cli_hygiene.find_host_path_leak(post) is not None:
+        if len(post) > cli_hygiene.MAX_ERROR_CHARS:
+            post = post[: cli_hygiene.MAX_ERROR_CHARS - 3] + "..."
+            post = _redact_host_paths(post, resolved_root)
+        if len(post) > cli_hygiene.MAX_ERROR_CHARS or cli_hygiene.find_host_path_leak(post) is not None:
             post = "<redacted>"
         if post not in seen_final:
             seen_final.add(post)
@@ -1014,6 +1017,9 @@ def verify_report_bundle_bytes(
             raise UsageError(
                 f"items[{idx}] must be a dict or 2-element (name, bytes) pair"
             )
+        raw_name = item.get("name") if isinstance(item, dict) else item[0]
+        if isinstance(raw_name, str) and _has_surrogates(raw_name):
+            raise UsageError(f"items[{idx}] name must not contain lone UTF-16 surrogates")
     if handoff_files is not None:
         if isinstance(handoff_files, (str, bytes, bytearray, dict)) or not isinstance(
             handoff_files, Sequence
@@ -1026,6 +1032,24 @@ def verify_report_bundle_bytes(
         for h_idx, hf in enumerate(handoff_files):
             if not isinstance(hf, dict):
                 raise UsageError(f"handoff_files[{h_idx}] must be a dict")
+            if not _is_sha256(hf.get("sha256")):
+                raise UsageError(
+                    f"handoff_files[{h_idx}].sha256 must be a 64-character lowercase hex digest"
+                )
+            hf_bytes = hf.get("bytes")
+            if type(hf_bytes) is not int or hf_bytes < 0:
+                raise UsageError(
+                    f"handoff_files[{h_idx}].bytes must be a non-negative integer"
+                )
+            hf_name = hf.get("name")
+            if hf_name is not None and (
+                not isinstance(hf_name, str)
+                or "\x00" in hf_name
+                or _has_surrogates(hf_name)
+            ):
+                raise UsageError(
+                    f"handoff_files[{h_idx}].name must be None or a valid UTF-8 string without NUL bytes"
+                )
     for bytes_name, bytes_val in (
         ("handoffs_bytes", handoffs_bytes),
         ("baseline_bytes", baseline_bytes),
@@ -1172,6 +1196,11 @@ def verify_report_paths(
         raise UsageError(
             f"input path count must be between 1 and {MAX_ARTIFACTS}, got {len(paths)}"
         )
+    if handoffs_paths is not None and (
+        isinstance(handoffs_paths, (str, bytes, bytearray, dict, os.PathLike))
+        or not isinstance(handoffs_paths, Sequence)
+    ):
+        raise UsageError("handoffs_paths must be a sequence of file paths")
     explicit_h_paths = list(handoffs_paths) if handoffs_paths is not None else []
     if len(explicit_h_paths) > MAX_HANDOFFS_SOURCES:
         raise UsageError(
