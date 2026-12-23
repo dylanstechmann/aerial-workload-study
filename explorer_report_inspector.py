@@ -363,6 +363,16 @@ def _scan_css_unquoted_url(css: str, start: int) -> tuple[str, int] | None:
     raise ValueError("unterminated url() in compact_css")
 
 
+def _is_bare_hex_escape(tok: tuple[str, str]) -> bool:
+    """Return True if ``tok`` is a CSS hex escape without an already-consumed trailing space."""
+    return (
+        tok[0] == "ESC"
+        and len(tok[1]) >= 2
+        and tok[1][1] in _CSS_HEX_DIGITS
+        and tok[1][-1] not in _CSS_WS_CHARS
+    )
+
+
 def _css_comment_needs_space(
     prev: tuple[str, str],
     nxt: tuple[str, str],
@@ -377,7 +387,7 @@ def _css_comment_needs_space(
         return True
     if (pk == "ESC" or (pk == "CH" and _is_css_ident_char(pv))) and nk == "CH" and nv == "(":
         return True
-    if pk == "CH" and pv in "#@" and (nk == "ESC" or (nk == "CH" and _is_css_ident_char(nv))):
+    if pk == "CH" and pv in "#@" and (nk in ("ESC", "URL") or (nk == "CH" and _is_css_ident_char(nv))):
         return True
     if pk == "CH" and nk == "CH":
         nxt_dot_digit = (
@@ -570,15 +580,7 @@ def compact_css(css: str) -> str:
             nxt = filtered[idx + 1] if idx + 1 < f_len else None
             nxt2 = filtered[idx + 2] if idx + 2 < f_len else None
             if prev is not None and nxt is not None and _css_comment_needs_space(prev, nxt, nxt2):
-                if (
-                    prev[0] == "ESC"
-                    and len(prev[1]) >= 2
-                    and prev[1][1] in _CSS_HEX_DIGITS
-                    and prev[1][-1] not in _CSS_WS_CHARS
-                ):
-                    out.append(("WS", "  "))
-                else:
-                    out.append(("WS", " "))
+                out.append(("WS", "  ") if _is_bare_hex_escape(prev) else ("WS", " "))
             continue
         if kind == "WS":
             prev = out[-1] if out else None
@@ -595,7 +597,7 @@ def compact_css(css: str) -> str:
                 continue
             if nk == "CH" and (nv in "{};,>~)" or (nv == "+" and not preserve_plus)):
                 continue
-            out.append(tok)
+            out.append(("WS", "  ") if _is_bare_hex_escape(prev) else tok)
             continue
         if kind == "CH":
             if val == "(":

@@ -4272,6 +4272,23 @@ class ExplorerTests(unittest.TestCase):
                 "@url(foo bar) { .a { color: red; } }",
                 "@url(foo bar){.a{color:red}}",
             ),
+            # Wave 18 R3 M-1: bare hex escape followed by comment + whitespace emits double space.
+            (
+                "bare-hex-escape-comment-plus-ws",
+                r"a{content:\61/*c*/ b}",
+                r"a{content:\61  b}",
+            ),
+            (
+                "bare-hex-escape-media-comment-plus-ws",
+                r"@media an\64/*c*/ (min-width: 0) { .a { color: red; } }",
+                r"@media an\64  (min-width:0){.a{color:red}}",
+            ),
+            # Wave 18 R3 M-2: comment between '@'/'#' and unquoted url(...) preserves space.
+            (
+                "at-and-hash-comment-before-url-token",
+                "@/*c*/url(foo.png) #/*c*/url(bar.png)",
+                "@ url(foo.png) # url(bar.png)",
+            ),
         ]
         for label, raw_css, expected_css in css_cases:
             with self.subTest(compact_css=label):
