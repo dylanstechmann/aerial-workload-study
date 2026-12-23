@@ -1422,6 +1422,127 @@ class ArtifactBundleHardeningRegressionTests(unittest.TestCase):
             self.assertIs(res_rd_miss["valid"], False)
             self.assertEqual(res_rd_miss["checks"]["schema_and_fail_closed"], abv.CHECK_FAIL)
 
+    def test_validate_analytical_artifact_public_dispatcher_across_all_7_schemas(self):
+        expected_keys = {
+            "schema",
+            "schema_errs",
+            "cons_errs",
+            "lineage",
+            "generator",
+            "replay_ready",
+        }
+        # 1. Fail-closed on non-dict top-level inputs
+        for bad_obj in (None, [], "text", 42, True):
+            res = abv.validate_analytical_artifact(bad_obj, label="bad-top")
+            self.assertEqual(set(res.keys()), expected_keys)
+            self.assertIsNone(res["schema"])
+            self.assertTrue(res["schema_errs"])
+            self.assertIn("bad-top", res["schema_errs"][0])
+            self.assertEqual(res["cons_errs"], [])
+            self.assertIsNone(res["lineage"])
+            self.assertIsNone(res["generator"])
+            self.assertIs(res["replay_ready"], False)
+
+        # 2. Fail-closed on missing / non-string / unsupported schema
+        for bad_schema in (None, 123, "synthetic-aerial-artifact-bundle-export/1", "unknown/1"):
+            payload: dict[str, Any] = {} if bad_schema is None else {"schema": bad_schema}
+            res = abv.validate_analytical_artifact(payload, label="bad-sc")
+            self.assertEqual(set(res.keys()), expected_keys)
+            self.assertIsNone(res["schema"])
+            self.assertTrue(res["schema_errs"])
+            self.assertIn("bad-sc", res["schema_errs"][0])
+            self.assertEqual(res["cons_errs"], [])
+            self.assertIs(res["replay_ready"], False)
+
+        # Fallback label when empty or non-string
+        res_lbl = abv.validate_analytical_artifact([], label="")
+        self.assertTrue(res_lbl["schema_errs"][0].startswith("artifact:"))
+
+        # 3. Valid dispatch across all 7 analytical schemas
+        h_deps = ROOT / "handoffs-with-dependencies.json"
+        h_base = ROOT / "handoffs.json"
+        raw_deps = h_deps.read_bytes()
+        sha_deps = hashlib.sha256(raw_deps).hexdigest()
+        doc_deps = json.loads(raw_deps.decode("utf-8"))
+        raw_base = h_base.read_bytes()
+        sha_base = hashlib.sha256(raw_base).hexdigest()
+        doc_base = json.loads(raw_base.decode("utf-8"))
+
+        strict_audit = queue_lifecycle.run_strict_audit_file(
+            h_deps, as_of=55, compare_from=46, expected_sha256=sha_deps
+        )
+        ql_art = queue_lifecycle.analyze_document(
+            doc_deps,
+            input_name=h_deps.name,
+            input_sha256=sha_deps,
+            input_bytes=len(raw_deps),
+            include_latency_sweep=False,
+        )
+        rd_art = review_decision.build_review_decision(
+            doc_deps,
+            queue_sha256=sha_deps,
+            job_id="bw-016-restoration-photos",
+            decision="acknowledged_in_simulation",
+            as_of=55,
+        )
+        rt_art = review_triage.simulate_review_triage(
+            doc_deps,
+            shifts=[("shift-01", 55, 75)],
+            review_minutes_per_item=10,
+            policy=review_triage.POLICY_ROOT_CAUSE_FIRST,
+            input_name=h_deps.name,
+            input_sha256=sha_deps,
+            input_bytes=len(raw_deps),
+        )
+        cmp_art = review_triage.compare_handoff_documents(
+            doc_base,
+            doc_deps,
+            baseline_name=h_base.name,
+            baseline_sha256=sha_base,
+            baseline_bytes=len(raw_base),
+            candidate_name=h_deps.name,
+            candidate_sha256=sha_deps,
+            candidate_bytes=len(raw_deps),
+        )
+        se_art = staffing_envelope.sweep_document(
+            doc_deps,
+            shift_starts=[55],
+            shift_durations=[20],
+            review_minutes=[10],
+            receipt_deltas=[0],
+            sla_max_wait=20,
+            policies=[review_triage.POLICY_ROOT_CAUSE_FIRST],
+            input_name=h_deps.name,
+            input_sha256=sha_deps,
+            input_bytes=len(raw_deps),
+        )
+        lir_art = _build_local_inspector_receipt(
+            doc_deps, raw=raw_deps, source_name=h_deps.name
+        )
+
+        all_seven = [strict_audit, ql_art, rd_art, rt_art, cmp_art, se_art, lir_art]
+        self.assertEqual(
+            tuple(a["schema"] for a in all_seven),
+            abv.SUPPORTED_ARTIFACT_SCHEMAS,
+        )
+        for art in all_seven:
+            with self.subTest(schema=art["schema"]):
+                res = abv.validate_analytical_artifact(art, label=art["schema"])
+                self.assertEqual(set(res.keys()), expected_keys)
+                self.assertEqual(res["schema"], art["schema"])
+                self.assertEqual(res["schema_errs"], [])
+                self.assertEqual(res["cons_errs"], [])
+                self.assertIsNotNone(res["lineage"])
+                self.assertIs(res["replay_ready"], True)
+
+        # 4. Inner conservation tamper detected via public dispatcher
+        rt_bad = copy.deepcopy(rt_art)
+        rt_bad["summary"]["untriaged_persistent_count"] += 1
+        res_bad = abv.validate_analytical_artifact(rt_bad, label="rt-tamper")
+        self.assertEqual(res_bad["schema"], abv.SCHEMA_REVIEW_TRIAGE)
+        self.assertEqual(res_bad["schema_errs"], [])
+        self.assertTrue(res_bad["cons_errs"])
+
 
 if __name__ == "__main__":
     unittest.main()

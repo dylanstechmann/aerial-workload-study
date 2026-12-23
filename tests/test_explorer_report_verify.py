@@ -1,0 +1,1082 @@
+from __future__ import annotations
+
+import copy
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+import artifact_bundle_diff as abd
+import artifact_bundle_export as abe
+import artifact_bundle_series as abs_mod
+import artifact_bundle_verify as abv
+import cli_hygiene
+import explorer_bundle_oracle as ebo
+import explorer_report_verify as erv
+import strict_inputs
+from tests import _node_harness
+
+
+ROOT = Path(__file__).resolve().parent.parent
+INDEX_HTML = ROOT / "docs" / "index.html"
+
+
+def _write_json(path: Path, obj: object) -> Path:
+    path.write_bytes(cli_hygiene.canonical_json_bytes(obj))
+    return path
+
+
+def _export_fast_bundle(
+    *,
+    handoffs_path: Path,
+    out_dir: Path,
+    receipt_out: Path,
+    baseline_path: Path | None = None,
+    as_of: int = 55,
+    compare_from: int = 46,
+    shift_start: int = 55,
+    shift_end: int = 75,
+    decision_job_id: str | None = None,
+    decision: str | None = None,
+    decision_as_of: int | None = None,
+    include_handoffs: bool = True,
+) -> dict:
+    return abe.export_bundle(
+        handoffs_path=handoffs_path,
+        out_dir=out_dir,
+        baseline_path=baseline_path,
+        as_of=as_of,
+        compare_from=compare_from,
+        shifts=[("shift-01", shift_start, shift_end)],
+        triage_policy="root_cause_first",
+        triage_review_minutes=10,
+        envelope_shift_starts=[shift_start],
+        envelope_shift_durations=[shift_end - shift_start],
+        envelope_review_minutes=[10],
+        envelope_receipt_deltas=[0],
+        envelope_sla_max_wait=20,
+        envelope_policies=["root_cause_first"],
+        decision_job_id=decision_job_id,
+        decision=decision,
+        decision_as_of=decision_as_of,
+        include_handoffs=include_handoffs,
+        receipt_out=receipt_out,
+        repo_root=ROOT,
+    )
+
+
+class ExplorerReportVerifyCoreTests(unittest.TestCase):
+    def test_public_contract_and_standalone_meta_and_codrop_verification(self):
+        self.assertEqual(erv.SCHEMA_VERIFY, "synthetic-aerial-explorer-report-verify/1")
+        self.assertEqual(erv.SCHEMA_CHECK, "synthetic-aerial-explorer-report-verify-check/1")
+        self.assertEqual(
+            erv.VERIFY_CHECK_KEYS,
+            (
+                "strict_regular_file",
+                "no_symlink_parent",
+                "strict_json",
+                "schema_and_fail_closed",
+                "hygiene_and_privacy",
+                "internal_conservation",
+                "lineage_consistency",
+            ),
+        )
+        self.assertEqual(
+            erv.SELF_CHECK_KEYS,
+            (
+                "pinned_inputs",
+                "meta_and_codrop_verification",
+                "deep_analytical_delegation",
+                "adversarial_rejections",
+                "determinism_and_safety",
+            ),
+        )
+
+        with tempfile.TemporaryDirectory() as directory:
+            tmp = Path(directory).resolve()
+            h_base = ROOT / "handoffs.json"
+            h_del = ROOT / "handoffs-with-delayed-evidence.json"
+            h_deps = ROOT / "handoffs-with-dependencies.json"
+
+            dir_a = tmp / "bundle-a"
+            rcpt_a = tmp / "receipt-a.json"
+            _export_fast_bundle(handoffs_path=h_base, out_dir=dir_a, receipt_out=rcpt_a)
+
+            dir_b = tmp / "bundle-b"
+            rcpt_b = tmp / "receipt-b.json"
+            _export_fast_bundle(
+                handoffs_path=h_del,
+                out_dir=dir_b,
+                receipt_out=rcpt_b,
+                as_of=40,
+                compare_from=30,
+                shift_start=40,
+                shift_end=60,
+            )
+
+            # Full 6-report bundle with baseline + decision + 2 co-located handoffs
+            dir_full = tmp / "bundle-full"
+            rcpt_full = tmp / "receipt-full.json"
+            _export_fast_bundle(
+                handoffs_path=h_deps,
+                baseline_path=h_base,
+                out_dir=dir_full,
+                receipt_out=rcpt_full,
+                decision_job_id="bw-016-restoration-photos",
+                decision="acknowledged_in_simulation",
+                decision_as_of=55,
+            )
+
+            diff_ab = abd.diff_bundles(
+                before_dir=dir_a,
+                after_dir=dir_b,
+                replay=False,
+                check_generator_sha256=False,
+                repo_root=ROOT,
+            )
+            self.assertTrue(diff_ab["valid"], diff_ab["errors"])
+            diff_path = _write_json(tmp / "diff-ab.json", diff_ab)
+
+            ser_aba = abs_mod.analyze_series(
+                [("a0", dir_a), ("b1", dir_b), ("a2", dir_a)],
+                replay=False,
+                check_generator_sha256=False,
+                repo_root=ROOT,
+            )
+            self.assertTrue(ser_aba["valid"], ser_aba["errors"])
+            ser_path = _write_json(tmp / "series-aba.json", ser_aba)
+
+            # 1. Standalone export receipt
+            r_exp = erv.verify_report_paths([rcpt_a], repo_root=ROOT)
+            self.assertIs(r_exp["valid"], True, r_exp["errors"])
+            self.assertIs(r_exp["unsafe_io"], False)
+            self.assertEqual(r_exp["schema"], erv.SCHEMA_VERIFY)
+            self.assertEqual(r_exp["authorizes"], [])
+            self.assertEqual(r_exp["bg_gates_status"], "BG-001..015 UNRESOLVED")
+            for k, v in cli_hygiene.FAIL_CLOSED_FLAGS.items():
+                self.assertIs(r_exp[k], v, k)
+            self.assertEqual(r_exp["checks"], {k: erv.CHECK_PASS for k in erv.VERIFY_CHECK_KEYS})
+            self.assertEqual(r_exp["summary"]["meta_artifact_count"], 1)
+            self.assertEqual(r_exp["summary"]["deep_analytical_verified_count"], 0)
+            self.assertFalse(r_exp["replay_hint"]["replay_performed"])
+            self.assertTrue(
+                any("artifact_bundle_verify.py" in c and "--replay" in c for c in r_exp["replay_hint"]["commands"])
+            )
+            self.assertFalse(cli_hygiene.contains_float(r_exp))
+            self.assertIsNone(
+                cli_hygiene.find_host_path_leak(erv.canonical_json_bytes(r_exp).decode("utf-8"))
+            )
+
+            # 2. Standalone receipt + explicit --handoffs with original source filename != 'handoffs.json'
+            r_exp_h = erv.verify_report_paths(
+                [rcpt_full],
+                handoffs_paths=[h_deps],
+                baseline_path=h_base,
+                expect_handoffs_sha256=hashlib.sha256(h_deps.read_bytes()).hexdigest(),
+                repo_root=ROOT,
+            )
+            self.assertIs(r_exp_h["valid"], True, r_exp_h["errors"])
+
+            # 3. Standalone diff report
+            r_diff = erv.verify_report_paths([diff_path], repo_root=ROOT)
+            self.assertIs(r_diff["valid"], True, r_diff["errors"])
+            self.assertTrue(
+                any("artifact_bundle_diff.py" in c and "--replay" in c for c in r_diff["replay_hint"]["commands"])
+            )
+
+            # 4. Standalone series report
+            r_ser = erv.verify_report_paths([ser_path], repo_root=ROOT)
+            self.assertIs(r_ser["valid"], True, r_ser["errors"])
+            self.assertTrue(
+                any("artifact_bundle_series.py" in c and "--replay" in c for c in r_ser["replay_hint"]["commands"])
+            )
+
+            # 5. Directory + export receipt co-drop (4 reports + 1 handoff + receipt)
+            r_codrop = erv.verify_report_paths([dir_a, rcpt_a], repo_root=ROOT)
+            self.assertIs(r_codrop["valid"], True, r_codrop["errors"])
+            self.assertEqual(r_codrop["summary"]["artifact_count"], 5)
+            self.assertEqual(r_codrop["summary"]["verified_artifact_count"], 5)
+            self.assertEqual(r_codrop["summary"]["deep_analytical_verified_count"], 4)
+            self.assertEqual(r_codrop["summary"]["meta_artifact_count"], 1)
+            for rec in r_codrop["artifacts"]:
+                self.assertNotIn("parsed", rec)
+                self.assertIs(rec["valid"], True)
+
+            # 6. Full 6-report directory (with baseline + decision + 2 co-located handoffs) + receipt
+            r_full = erv.verify_report_paths([dir_full, rcpt_full], repo_root=ROOT)
+            self.assertIs(r_full["valid"], True, r_full["errors"])
+            self.assertEqual(r_full["summary"]["deep_analytical_verified_count"], 6)
+            self.assertEqual(r_full["summary"]["handoff_file_count"], 2)
+
+            # 7. Diff + series co-drop (matches step[0] transition)
+            r_ds = erv.verify_report_paths([diff_path, ser_path], repo_root=ROOT)
+            self.assertIs(r_ds["valid"], True, r_ds["errors"])
+            self.assertEqual(r_ds["lineage"]["series_matched_transition"], "step:0 (a0->b1)")
+            self.assertTrue(any("artifact_bundle_diff.py" in c for c in r_ds["replay_hint"]["commands"]))
+            self.assertTrue(any("artifact_bundle_series.py" in c for c in r_ds["replay_hint"]["commands"]))
+
+            # 8. Deterministic double-run byte equality
+            r_codrop_2 = erv.verify_report_paths([dir_a, rcpt_a], repo_root=ROOT)
+            self.assertEqual(
+                erv.canonical_json_bytes(r_codrop),
+                erv.canonical_json_bytes(r_codrop_2),
+            )
+
+    def test_single_read_zero_toctou_each_input_file_read_exactly_once(self):
+        with tempfile.TemporaryDirectory() as directory:
+            tmp = Path(directory).resolve()
+            h_base = ROOT / "handoffs.json"
+            dir_a = tmp / "bundle-a"
+            rcpt_a = tmp / "receipt-a.json"
+            _export_fast_bundle(handoffs_path=h_base, out_dir=dir_a, receipt_out=rcpt_a)
+
+            real_read = strict_inputs.read_regular_file
+            read_counts: dict[Path, int] = {}
+
+            def counting_read(path, *args, **kwargs):
+                resolved = Path(path).resolve()
+                read_counts[resolved] = read_counts.get(resolved, 0) + 1
+                return real_read(path, *args, **kwargs)
+
+            with mock.patch("strict_inputs.read_regular_file", side_effect=counting_read):
+                rep = erv.verify_report_paths(
+                    [dir_a, rcpt_a],
+                    baseline_path=h_base,
+                    repo_root=ROOT,
+                )
+
+            self.assertIs(rep["valid"], True, rep["errors"])
+            expected_files = sorted(list(dir_a.glob("*.json")) + [rcpt_a, h_base])
+            for fpath in expected_files:
+                self.assertEqual(
+                    read_counts.get(fpath.resolve(), 0),
+                    1,
+                    f"expected exactly 1 read for {fpath.name}, got {read_counts.get(fpath.resolve(), 0)}",
+                )
+
+
+class ExplorerReportVerifyDeepDelegationTests(unittest.TestCase):
+    def test_deep_analytical_conservation_tamper_caught_when_raw_oracle_passes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            tmp = Path(directory).resolve()
+            h_base = ROOT / "handoffs.json"
+            dir_a = tmp / "bundle-a"
+            rcpt_a = tmp / "receipt-a.json"
+            receipt_obj = _export_fast_bundle(handoffs_path=h_base, out_dir=dir_a, receipt_out=rcpt_a)
+
+            # Tamper 04-review-triage.json inner conservation field while updating manifest SHA/bytes
+            triage_path = dir_a / "04-review-triage.json"
+            triage_obj = json.loads(triage_path.read_text(encoding="utf-8"))
+            triage_obj["summary"]["untriaged_persistent_count"] += 1
+            triage_bytes = cli_hygiene.canonical_json_bytes(triage_obj)
+            triage_path.write_bytes(triage_bytes)
+
+            tampered_rcpt = copy.deepcopy(receipt_obj)
+            for mf in tampered_rcpt["bundle"]["files"]:
+                if mf["name"] == "04-review-triage.json":
+                    mf["bytes"] = len(triage_bytes)
+                    mf["sha256"] = hashlib.sha256(triage_bytes).hexdigest()
+            tampered_rcpt["bundle"]["total_bytes"] = sum(
+                mf["bytes"] for mf in tampered_rcpt["bundle"]["files"]
+            )
+            rcpt_tampered = _write_json(tmp / "receipt-tampered.json", tampered_rcpt)
+
+            # 1. Confirm raw shallow explorer_bundle_oracle alone does NOT flag this inner conservation tamper
+            raw_items = [
+                (p.name, p.read_bytes())
+                for p in sorted(dir_a.glob("*.json"))
+                if p.name != "handoffs.json"
+            ] + [(rcpt_tampered.name, rcpt_tampered.read_bytes())]
+            h_bytes = (dir_a / "handoffs.json").read_bytes()
+            oracle_only = ebo.verify_v8_bundle_bytes(
+                raw_items,
+                handoff_files=[
+                    {
+                        "name": "handoffs.json",
+                        "bytes": len(h_bytes),
+                        "sha256": hashlib.sha256(h_bytes).hexdigest(),
+                    }
+                ],
+                handoffs_sha256=hashlib.sha256(h_bytes).hexdigest(),
+                handoffs_bytes=len(h_bytes),
+            )
+            self.assertIs(oracle_only["valid"], True, oracle_only["errors"])
+
+            # 2. Confirm explorer_report_verify catches it via deep analytical delegation
+            rep = erv.verify_report_paths([dir_a, rcpt_tampered], repo_root=ROOT)
+            self.assertIs(rep["valid"], False)
+            self.assertIs(rep["unsafe_io"], False)
+            self.assertEqual(rep["checks"]["schema_and_fail_closed"], erv.CHECK_PASS)
+            self.assertEqual(rep["checks"]["internal_conservation"], erv.CHECK_FAIL)
+            triage_rec = next(a for a in rep["artifacts"] if a["name"] == "04-review-triage.json")
+            self.assertIs(triage_rec["valid"], False)
+            self.assertNotIn("parsed", triage_rec)
+            self.assertEqual(rep["summary"]["deep_analytical_verified_count"], 3)
+
+            # 3. CLI returns exit code 1 (validation failure, not unsafe_io)
+            proc = subprocess.run(
+                [sys.executable, "-B", "explorer_report_verify.py", "verify", str(dir_a), str(rcpt_tampered)],
+                cwd=ROOT,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 1, proc.stderr)
+
+    def test_deep_analytical_schema_failure_sets_conservation_not_evaluated(self):
+        with tempfile.TemporaryDirectory() as directory:
+            tmp = Path(directory).resolve()
+            h_base = ROOT / "handoffs.json"
+            dir_a = tmp / "bundle-a"
+            rcpt_a = tmp / "receipt-a.json"
+            _export_fast_bundle(handoffs_path=h_base, out_dir=dir_a, receipt_out=rcpt_a)
+
+            # Corrupt an inner schema field (not checked by shallow oracle) with 0 cons_errs
+            triage_path = dir_a / "04-review-triage.json"
+            triage_obj = json.loads(triage_path.read_text(encoding="utf-8"))
+            triage_obj["parameters"]["review_minutes_per_item"] = "ten"
+            triage_path.write_bytes(cli_hygiene.canonical_json_bytes(triage_obj))
+
+            rep = erv.verify_report_paths([triage_path], repo_root=ROOT)
+            self.assertIs(rep["valid"], False)
+            self.assertIs(rep["unsafe_io"], False)
+            self.assertEqual(rep["checks"]["schema_and_fail_closed"], erv.CHECK_FAIL)
+            self.assertEqual(rep["checks"]["internal_conservation"], erv.CHECK_NOT_EVALUATED)
+
+
+class ExplorerReportVerifyAdversarialTests(unittest.TestCase):
+    def test_directory_and_file_hardening_rejections(self):
+        with tempfile.TemporaryDirectory() as directory:
+            tmp = Path(directory).resolve()
+            h_base = ROOT / "handoffs.json"
+            dir_a = tmp / "bundle-a"
+            rcpt_a = tmp / "receipt-a.json"
+            _export_fast_bundle(handoffs_path=h_base, out_dir=dir_a, receipt_out=rcpt_a)
+
+            # 1. Symlink input file -> unsafe_io=True, exit 2
+            sym_file = tmp / "sym-receipt.json"
+            os.symlink(rcpt_a, sym_file)
+            r_sym = erv.verify_report_paths([sym_file], repo_root=ROOT)
+            self.assertIs(r_sym["valid"], False)
+            self.assertIs(r_sym["unsafe_io"], True)
+            self.assertEqual(r_sym["checks"]["strict_regular_file"], erv.CHECK_FAIL)
+
+            # 2. Symlinked parent directory -> no_symlink_parent=fail, unsafe_io=True
+            sym_parent = tmp / "sym-parent"
+            os.symlink(dir_a, sym_parent, target_is_directory=True)
+            r_sp = erv.verify_report_paths([sym_parent / "01-strict-audit.json"], repo_root=ROOT)
+            self.assertIs(r_sp["valid"], False)
+            self.assertIs(r_sp["unsafe_io"], True)
+            self.assertEqual(r_sp["checks"]["no_symlink_parent"], erv.CHECK_FAIL)
+
+            # 3. Symlinked directory passed directly -> strict_regular_file=fail, unsafe_io=True
+            r_sdir = erv.verify_report_paths([sym_parent], repo_root=ROOT)
+            self.assertIs(r_sdir["valid"], False)
+            self.assertIs(r_sdir["unsafe_io"], True)
+            self.assertEqual(r_sdir["checks"]["strict_regular_file"], erv.CHECK_FAIL)
+
+            # 4. Subdirectory inside scanned dir -> unsafe_io=True
+            dir_sub = tmp / "dir-sub"
+            shutil.copytree(dir_a, dir_sub)
+            (dir_sub / "nested").mkdir()
+            r_sub = erv.verify_report_paths([dir_sub], repo_root=ROOT)
+            self.assertIs(r_sub["valid"], False)
+            self.assertIs(r_sub["unsafe_io"], True)
+
+            # 5. Stray non-.json file inside scanned dir -> unsafe_io=True
+            dir_stray = tmp / "dir-stray"
+            shutil.copytree(dir_a, dir_stray)
+            (dir_stray / "notes.txt").write_text("stray", encoding="utf-8")
+            r_stray = erv.verify_report_paths([dir_stray], repo_root=ROOT)
+            self.assertIs(r_stray["valid"], False)
+            self.assertIs(r_stray["unsafe_io"], True)
+
+            # 6. Symlink file inside scanned dir -> unsafe_io=True
+            dir_sym_in = tmp / "dir-sym-in"
+            shutil.copytree(dir_a, dir_sym_in)
+            os.symlink(rcpt_a, dir_sym_in / "link.json")
+            r_symin = erv.verify_report_paths([dir_sym_in], repo_root=ROOT)
+            self.assertIs(r_symin["valid"], False)
+            self.assertIs(r_symin["unsafe_io"], True)
+
+            # 7. FIFO input and FIFO inside scanned dir (POSIX)
+            if hasattr(os, "mkfifo"):
+                fifo_p = tmp / "pipe.json"
+                os.mkfifo(fifo_p)
+                r_fifo = erv.verify_report_paths([fifo_p], repo_root=ROOT)
+                self.assertIs(r_fifo["valid"], False)
+                self.assertIs(r_fifo["unsafe_io"], True)
+                self.assertEqual(r_fifo["checks"]["strict_regular_file"], erv.CHECK_FAIL)
+
+                dir_fifo = tmp / "dir-fifo"
+                shutil.copytree(dir_a, dir_fifo)
+                os.mkfifo(dir_fifo / "pipe.json")
+                r_dfifo = erv.verify_report_paths([dir_fifo], repo_root=ROOT)
+                self.assertIs(r_dfifo["valid"], False)
+                self.assertIs(r_dfifo["unsafe_io"], True)
+
+            # 8. Duplicate basenames across positional inputs -> unsafe_io=True
+            dup_dir = tmp / "dup-dir"
+            dup_dir.mkdir()
+            shutil.copyfile(rcpt_a, dup_dir / rcpt_a.name)
+            r_dup = erv.verify_report_paths([rcpt_a, dup_dir / rcpt_a.name], repo_root=ROOT)
+            self.assertIs(r_dup["valid"], False)
+            self.assertIs(r_dup["unsafe_io"], True)
+
+            # 9. Empty directory -> valid=False
+            empty_dir = tmp / "empty-dir"
+            empty_dir.mkdir()
+            r_empty = erv.verify_report_paths([empty_dir], repo_root=ROOT)
+            self.assertIs(r_empty["valid"], False)
+
+            # 10. > MAX_ARTIFACTS inside a directory -> unsafe_io=True
+            dir_many = tmp / "dir-many"
+            dir_many.mkdir()
+            raw_r = rcpt_a.read_bytes()
+            for idx in range(erv.MAX_ARTIFACTS + 1):
+                (dir_many / f"r-{idx:02d}.json").write_bytes(raw_r)
+            r_many = erv.verify_report_paths([dir_many], repo_root=ROOT)
+            self.assertIs(r_many["valid"], False)
+            self.assertIs(r_many["unsafe_io"], True)
+
+            # 11. Cumulative > MAX_BUNDLE_BYTES -> unsafe_io=True
+            chunk = b" " * (erv.MAX_ARTIFACT_BYTES - 10) + b"{}"
+            big_items = [(f"b-{i}.json", chunk) for i in range(5)]
+            r_big = erv.verify_report_bundle_bytes(big_items, repo_root=ROOT)
+            self.assertIs(r_big["valid"], False)
+            self.assertIs(r_big["unsafe_io"], True)
+
+    def test_host_path_leak_redaction_float_rejection_and_json_hazards(self):
+        with tempfile.TemporaryDirectory() as directory:
+            tmp = Path(directory).resolve()
+            h_base = ROOT / "handoffs.json"
+            dir_a = tmp / "bundle-a"
+            rcpt_a = tmp / "receipt-a.json"
+            receipt_obj = _export_fast_bundle(handoffs_path=h_base, out_dir=dir_a, receipt_out=rcpt_a)
+
+            # 1. Host-path leak in manifest filename AND note -> hygiene fail, ZERO leak in output report!
+            leak_str = "/" + "home/alice/secret.json"
+            leaked_rcpt = copy.deepcopy(receipt_obj)
+            leaked_rcpt["notes"][0] = f"leaked {leak_str}"
+            leaked_rcpt["bundle"]["files"][0]["name"] = leak_str
+            leaked_path = _write_json(tmp / "leaked.json", leaked_rcpt)
+
+            r_leak = erv.verify_report_paths([leaked_path], repo_root=ROOT)
+            self.assertIs(r_leak["valid"], False)
+            self.assertIs(r_leak["unsafe_io"], False)
+            self.assertEqual(r_leak["checks"]["hygiene_and_privacy"], erv.CHECK_FAIL)
+            serialized = erv.canonical_json_bytes(r_leak).decode("utf-8")
+            self.assertIsNone(cli_hygiene.find_host_path_leak(serialized), serialized)
+            self.assertNotIn("alice", serialized)
+
+            # 2. Float spoof in meta-report -> schema fail, ZERO float in verifier output!
+            float_rcpt = copy.deepcopy(receipt_obj)
+            float_rcpt["bundle"]["report_file_count"] = 4.0
+            float_path = _write_json(tmp / "float-rcpt.json", float_rcpt)
+            r_flt = erv.verify_report_paths([float_path], repo_root=ROOT)
+            self.assertIs(r_flt["valid"], False)
+            self.assertIs(r_flt["unsafe_io"], False)
+            self.assertEqual(r_flt["checks"]["schema_and_fail_closed"], erv.CHECK_FAIL)
+            self.assertFalse(cli_hygiene.contains_float(r_flt))
+
+            # 3. Duplicate JSON key -> unsafe_io=True, exit 2
+            dup_json = tmp / "dup-key.json"
+            dup_json.write_text('{"a": 1, "a": 2}\n', encoding="utf-8")
+            r_dk = erv.verify_report_paths([dup_json], repo_root=ROOT)
+            self.assertIs(r_dk["valid"], False)
+            self.assertIs(r_dk["unsafe_io"], True)
+            self.assertEqual(r_dk["checks"]["strict_json"], erv.CHECK_FAIL)
+
+            # 4. Invalid --handoffs (corrupted handoff doc) -> exit 1
+            bad_h = _write_json(tmp / "bad-handoffs.json", {"schema": "synthetic-aerial-handoffs/1", "scenarios": []})
+            r_bh = erv.verify_report_paths([rcpt_a], handoffs_paths=[bad_h], repo_root=ROOT)
+            self.assertIs(r_bh["valid"], False)
+            self.assertIs(r_bh["unsafe_io"], False)
+            self.assertEqual(r_bh["checks"]["lineage_consistency"], erv.CHECK_FAIL)
+
+            # 5. Symlinked --handoffs -> unsafe_io=True, strict_regular_file=fail
+            sym_h = tmp / "sym-handoffs.json"
+            os.symlink(h_base, sym_h)
+            r_sh = erv.verify_report_paths([rcpt_a], handoffs_paths=[sym_h], repo_root=ROOT)
+            self.assertIs(r_sh["valid"], False)
+            self.assertIs(r_sh["unsafe_io"], True)
+            self.assertEqual(r_sh["checks"]["strict_regular_file"], erv.CHECK_FAIL)
+
+            # 6. --expect-handoffs-sha256 mismatch -> valid=False, unsafe_io=False
+            r_mis = erv.verify_report_paths(
+                [rcpt_a], expect_handoffs_sha256="0" * 64, repo_root=ROOT
+            )
+            self.assertIs(r_mis["valid"], False)
+            self.assertIs(r_mis["unsafe_io"], False)
+            self.assertEqual(r_mis["checks"]["lineage_consistency"], erv.CHECK_FAIL)
+
+            # 7. Positional handoffs-only input (no report artifacts) -> valid=False
+            r_honly = erv.verify_report_paths([h_base], repo_root=ROOT)
+            self.assertIs(r_honly["valid"], False)
+            self.assertIs(r_honly["unsafe_io"], False)
+
+            # 8. Multiple explicit --handoffs with an extraneous unmatched log -> lineage fail
+            h_deps = ROOT / "handoffs-with-dependencies.json"
+            h_del = ROOT / "handoffs-with-delayed-evidence.json"
+            dir_cmp = tmp / "bundle-cmp"
+            rcpt_cmp = tmp / "receipt-cmp.json"
+            _export_fast_bundle(
+                handoffs_path=h_deps,
+                baseline_path=h_base,
+                out_dir=dir_cmp,
+                receipt_out=rcpt_cmp,
+                include_handoffs=False,
+            )
+            r_extra_h = erv.verify_report_paths(
+                [rcpt_cmp], handoffs_paths=[h_deps, h_del], repo_root=ROOT
+            )
+            self.assertIs(r_extra_h["valid"], False)
+            self.assertIs(r_extra_h["unsafe_io"], False)
+            self.assertEqual(r_extra_h["checks"]["lineage_consistency"], erv.CHECK_FAIL)
+
+            # 9. Invalid SHA-256 kwargs raise UsageError fail-closed
+            with self.assertRaises(erv.UsageError):
+                erv.verify_report_bundle_bytes(
+                    [(rcpt_a.name, rcpt_a.read_bytes())],
+                    handoffs_sha256="not-a-sha",
+                    repo_root=ROOT,
+                )
+            with self.assertRaises(erv.UsageError):
+                erv.verify_report_paths(
+                    [rcpt_a], expect_handoffs_sha256="BADHEX", repo_root=ROOT
+                )
+
+    def test_cli_out_preflight_overlap_and_output_byte_caps(self):
+        with tempfile.TemporaryDirectory() as directory:
+            tmp = Path(directory).resolve()
+            h_base = ROOT / "handoffs.json"
+            dir_a = tmp / "bundle-a"
+            rcpt_a = tmp / "receipt-a.json"
+            _export_fast_bundle(handoffs_path=h_base, out_dir=dir_a, receipt_out=rcpt_a)
+
+            # 1. --out overlapping input dir rejected BEFORE reading inputs (rc=2)
+            overlap = dir_a / "verify-out.json"
+            proc_ov = subprocess.run(
+                [
+                    sys.executable,
+                    "-B",
+                    "explorer_report_verify.py",
+                    "verify",
+                    str(dir_a),
+                    str(rcpt_a),
+                    "--out",
+                    str(overlap),
+                ],
+                cwd=ROOT,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc_ov.returncode, 2, proc_ov.stderr)
+            self.assertIn("REPORT_WRITE_FAILED", proc_ov.stderr)
+            self.assertEqual(proc_ov.stdout, "")
+            self.assertFalse(overlap.exists())
+
+            # 2. --out to existing file refused (exclusive create)
+            existing = tmp / "existing.json"
+            existing.write_text("keep", encoding="utf-8")
+            proc_ex = subprocess.run(
+                [
+                    sys.executable,
+                    "-B",
+                    "explorer_report_verify.py",
+                    "verify",
+                    str(rcpt_a),
+                    "--out",
+                    str(existing),
+                ],
+                cwd=ROOT,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc_ex.returncode, 2, proc_ex.stderr)
+            self.assertIn("REPORT_WRITE_FAILED", proc_ex.stderr)
+            self.assertEqual(existing.read_text(encoding="utf-8"), "keep")
+
+            # 3. --max-output-bytes exceeded -> rc=2, REPORT_WRITE_FAILED
+            cap_out = tmp / "cap-out.json"
+            proc_cap = subprocess.run(
+                [
+                    sys.executable,
+                    "-B",
+                    "explorer_report_verify.py",
+                    "verify",
+                    str(rcpt_a),
+                    "--max-output-bytes",
+                    "32",
+                    "--out",
+                    str(cap_out),
+                    "--json",
+                ],
+                cwd=ROOT,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc_cap.returncode, 2, proc_cap.stderr)
+            self.assertIn("REPORT_WRITE_FAILED", proc_cap.stderr)
+            self.assertEqual(proc_cap.stdout, "")
+            self.assertFalse(cap_out.exists())
+
+            # 4. Valid CLI verify with --json and --out writes exact canonical JSON
+            good_out = tmp / "verified.json"
+            proc_ok = subprocess.run(
+                [
+                    sys.executable,
+                    "-B",
+                    "explorer_report_verify.py",
+                    "verify",
+                    str(dir_a),
+                    str(rcpt_a),
+                    "--out",
+                    str(good_out),
+                    "--json",
+                ],
+                cwd=ROOT,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc_ok.returncode, 0, proc_ok.stderr)
+            self.assertEqual(good_out.read_text(encoding="utf-8"), proc_ok.stdout)
+            parsed = json.loads(proc_ok.stdout)
+            self.assertIs(parsed["valid"], True)
+            self.assertEqual(parsed["summary"]["deep_analytical_verified_count"], 4)
+
+
+class ExplorerReportVerifySelfCheckAndPreviewParityTests(unittest.TestCase):
+    def test_evaluate_check_passes_deterministically_and_cli_roundtrip(self):
+        first = erv.evaluate_check(ROOT)
+        second = erv.evaluate_check(ROOT)
+        b1 = erv.canonical_json_bytes(first)
+        b2 = erv.canonical_json_bytes(second)
+        self.assertEqual(b1, b2)
+
+        self.assertEqual(first["schema"], erv.SCHEMA_CHECK)
+        self.assertIs(first["valid"], True, first["errors"])
+        self.assertIs(first["unsafe_io"], False)
+        self.assertEqual(first["error_count"], 0)
+        self.assertEqual(first["errors"], [])
+        self.assertEqual(first["authorizes"], [])
+        self.assertEqual(first["bg_gates_status"], "BG-001..015 UNRESOLVED")
+        self.assertEqual(first["checks"], {k: erv.CHECK_PASS for k in erv.SELF_CHECK_KEYS})
+        self.assertFalse(cli_hygiene.contains_float(first))
+        self.assertIsNone(cli_hygiene.find_host_path_leak(b1.decode("utf-8")))
+        for k, v in cli_hygiene.FAIL_CLOSED_FLAGS.items():
+            self.assertIs(first[k], v, k)
+
+        with tempfile.TemporaryDirectory() as directory:
+            out_p = Path(directory) / "nested" / "check.json"
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    "-B",
+                    "explorer_report_verify.py",
+                    "check",
+                    "--json",
+                    "--out",
+                    str(out_p),
+                ],
+                cwd=ROOT,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual(out_p.read_bytes(), b1)
+            self.assertEqual(proc.stdout.encode("utf-8"), b1)
+
+    def test_evaluate_check_fails_closed_on_tampered_or_symlinked_pin(self):
+        with tempfile.TemporaryDirectory() as directory:
+            tmp = Path(directory).resolve()
+            iso = tmp / "iso-repo"
+            iso.mkdir()
+            (iso / "examples").mkdir()
+            for rel_path, _, _ in erv.PINNED_CHECK_FILES:
+                dst = iso / rel_path
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(ROOT / rel_path, dst)
+
+            # 1. Content drift on handoffs.json -> valid=False, unsafe_io=False, pinned_inputs=fail
+            (iso / "handoffs.json").write_text('{"schema": "synthetic-aerial-handoffs/1"}\n', encoding="utf-8")
+            r_drift = erv.evaluate_check(iso)
+            self.assertIs(r_drift["valid"], False)
+            self.assertIs(r_drift["unsafe_io"], False)
+            self.assertEqual(r_drift["checks"]["pinned_inputs"], erv.CHECK_FAIL)
+
+            # 2. Symlinked pinned file -> valid=False, unsafe_io=True, pinned_inputs=fail
+            (iso / "handoffs.json").unlink()
+            os.symlink(ROOT / "handoffs.json", iso / "handoffs.json")
+            r_sym = erv.evaluate_check(iso)
+            self.assertIs(r_sym["valid"], False)
+            self.assertIs(r_sym["unsafe_io"], True)
+            self.assertEqual(r_sym["checks"]["pinned_inputs"], erv.CHECK_FAIL)
+
+    @unittest.skipUnless(shutil.which("node"), "node not available for Section 10 preview CLI parity")
+    def test_explorer_section10_synthetic_previews_verify_via_standalone_cli(self):
+        html = INDEX_HTML.read_text(encoding="utf-8")
+        engine_js = _node_harness.extract_audit_engine_js(html)
+        match = html.find('<script id="explorer-data" type="application/json">')
+        self.assertNotEqual(match, -1)
+        start = match + len('<script id="explorer-data" type="application/json">')
+        end = html.find("</script>", start)
+        data = json.loads(html[start:end].replace("<\\/", "</"))
+        fx = next((f for f in data["fixtures"] if f["id"] == "handoffs-deps"), data["fixtures"][0])
+
+        js_script = (
+            engine_js
+            + "\nconst fx = JSON.parse(require('fs').readFileSync(0, 'utf8'));\n"
+            + "const out = {};\n"
+            + "for (const k of ['export', 'diff', 'series']) {\n"
+            + "  const p = buildSyntheticSamplePreview(k, fx);\n"
+            + "  out[k] = { filename: p.filename, text: JSON.stringify(p.payload, null, 2) + '\\n' };\n"
+            + "}\n"
+            + "process.stdout.write(JSON.stringify(out));\n"
+        )
+        proc = _node_harness.run_node_script(js_script, stdin_text=json.dumps(fx))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        previews = json.loads(proc.stdout)
+
+        with tempfile.TemporaryDirectory() as directory:
+            tmp = Path(directory).resolve()
+            for kind in ("export", "diff", "series"):
+                with self.subTest(preview_kind=kind):
+                    item = previews[kind]
+                    fp = tmp / item["filename"]
+                    fp.write_bytes(item["text"].encode("utf-8"))
+                    rep = erv.verify_report_paths([fp], repo_root=ROOT)
+                    self.assertIs(rep["valid"], True, rep["errors"])
+                    self.assertIs(rep["unsafe_io"], False)
+                    self.assertEqual(rep["summary"]["meta_artifact_count"], 1)
+
+
+class ExplorerReportVerifyRound1HardeningTests(unittest.TestCase):
+    def test_i1_post_truncation_host_path_synthesis_redacted_without_runtime_error(self):
+        # Craft a 400+ char error where slicing at char 397 turns '/workspaceXXXXX' into '/workspace...'
+        # which matches find_host_path_leak() unless re-redacted post-truncation.
+        pad = "a" * 387
+        tricky_token = "/" + "workspaceXXXXX"
+        synthetic_err = pad + tricky_token + "tail"
+        self.assertIsNone(cli_hygiene.find_host_path_leak(synthetic_err))
+
+        with tempfile.TemporaryDirectory() as directory:
+            tmp = Path(directory).resolve()
+            h_base = ROOT / "handoffs.json"
+            dir_a = tmp / "bundle-a"
+            rcpt_a = tmp / "receipt-a.json"
+            _export_fast_bundle(handoffs_path=h_base, out_dir=dir_a, receipt_out=rcpt_a)
+
+            real_oracle = ebo.verify_v8_bundle_bytes
+
+            def inject_long_err(*args, **kwargs):
+                res = real_oracle(*args, **kwargs)
+                res["valid"] = False
+                res["errors"] = [synthetic_err]
+                return res
+
+            with mock.patch("explorer_bundle_oracle.verify_v8_bundle_bytes", side_effect=inject_long_err):
+                rep = erv.verify_report_paths([rcpt_a], repo_root=ROOT)
+
+            self.assertIs(rep["valid"], False)
+            serialized = erv.canonical_json_bytes(rep).decode("utf-8")
+            self.assertIsNone(cli_hygiene.find_host_path_leak(serialized), serialized)
+            self.assertEqual(len(rep["errors"]), 1)
+
+    def test_i2_non_utf8_surrogateescape_filenames_fail_closed_without_unicode_error(self):
+        with tempfile.TemporaryDirectory() as directory:
+            tmp = Path(directory).resolve()
+
+            # 1. Directory containing non-UTF-8 stray file
+            dir_stray = tmp / "dir-nonutf8-stray"
+            dir_stray.mkdir()
+            stray_bytes = os.fsencode(str(dir_stray)) + b"/stray\xff.txt"
+            try:
+                with open(stray_bytes, "wb") as fh:
+                    fh.write(b"x")
+            except OSError:
+                self.skipTest("filesystem does not allow non-UTF-8 raw byte filenames")
+
+            r_stray = erv.verify_report_paths([dir_stray], repo_root=ROOT)
+            self.assertIs(r_stray["valid"], False)
+            self.assertIs(r_stray["unsafe_io"], True)
+            self.assertTrue(erv.canonical_json_bytes(r_stray))
+
+            # 2. Directory containing non-UTF-8 .json regular file
+            dir_json = tmp / "dir-nonutf8-json"
+            dir_json.mkdir()
+            bad_json_bytes = os.fsencode(str(dir_json)) + b"/bad\xff.json"
+            with open(bad_json_bytes, "wb") as fh:
+                fh.write(b"{}\n")
+
+            r_djson = erv.verify_report_paths([dir_json], repo_root=ROOT)
+            self.assertIs(r_djson["valid"], False)
+            self.assertIs(r_djson["unsafe_io"], True)
+            self.assertTrue(erv.canonical_json_bytes(r_djson))
+
+            # 3. Direct positional non-UTF-8 .json regular file
+            bad_pos = os.fsdecode(bad_json_bytes)
+            r_pos = erv.verify_report_paths([bad_pos], repo_root=ROOT)
+            self.assertIs(r_pos["valid"], False)
+            self.assertIs(r_pos["unsafe_io"], True)
+            self.assertEqual(r_pos["checks"]["strict_regular_file"], erv.CHECK_FAIL)
+            self.assertTrue(erv.canonical_json_bytes(r_pos))
+
+    def test_i3_standalone_include_handoffs_receipt_with_two_explicit_handoffs_flags(self):
+        with tempfile.TemporaryDirectory() as directory:
+            tmp = Path(directory).resolve()
+            h_base = ROOT / "handoffs.json"
+            h_deps = ROOT / "handoffs-with-dependencies.json"
+            dir_full = tmp / "bundle-full"
+            rcpt_full = tmp / "receipt-full.json"
+            _export_fast_bundle(
+                handoffs_path=h_deps,
+                baseline_path=h_base,
+                out_dir=dir_full,
+                receipt_out=rcpt_full,
+                include_handoffs=True,
+            )
+
+            # Copy source handoffs under different filenames than copied manifest basenames
+            src_cand = tmp / "source-candidate-v2.json"
+            src_base = tmp / "source-baseline-v1.json"
+            shutil.copyfile(h_deps, src_cand)
+            shutil.copyfile(h_base, src_base)
+
+            rep = erv.verify_report_paths(
+                [rcpt_full],
+                handoffs_paths=[src_cand, src_base],
+                repo_root=ROOT,
+            )
+            self.assertIs(rep["valid"], True, rep["errors"])
+            self.assertIs(rep["unsafe_io"], False)
+
+    def test_i4_verify_report_bundle_bytes_strict_input_validation(self):
+        valid_item = ("a.json", b"{}")
+
+        # Bad items element shapes
+        for bad_items in (
+            [123],
+            [("only-one",)],
+            [("a", b"{}", "extra")],
+            ["not-a-pair"],
+        ):
+            with self.subTest(bad_items=bad_items):
+                with self.assertRaises(erv.UsageError):
+                    erv.verify_report_bundle_bytes(bad_items, repo_root=ROOT)
+
+        # Bad handoff_files container/element/cap
+        for bad_hf in (
+            "not-a-seq",
+            {"name": "h.json"},
+            [123],
+            [{} for _ in range(erv.MAX_HANDOFFS_SOURCES + 1)],
+        ):
+            with self.subTest(bad_hf=type(bad_hf).__name__):
+                with self.assertRaises(erv.UsageError):
+                    erv.verify_report_bundle_bytes(
+                        [valid_item], handoff_files=bad_hf, repo_root=ROOT
+                    )
+
+        # Bad *_bytes (float, bool, negative, str)
+        for kw in ("handoffs_bytes", "baseline_bytes", "candidate_bytes"):
+            for bad_b in (1.5, 0.0, True, False, -1, "10"):
+                with self.subTest(kw=kw, bad_b=bad_b):
+                    with self.assertRaises(erv.UsageError):
+                        erv.verify_report_bundle_bytes(
+                            [valid_item], repo_root=ROOT, **{kw: bad_b}
+                        )
+
+        # Bad *_failed (non-bool)
+        for kw in ("handoffs_failed", "baseline_failed", "candidate_failed"):
+            for bad_f in (1, 0, "true", None):
+                with self.subTest(kw=kw, bad_f=bad_f):
+                    with self.assertRaises(erv.UsageError):
+                        erv.verify_report_bundle_bytes(
+                            [valid_item], repo_root=ROOT, **{kw: bad_f}
+                        )
+
+    def test_m1_deep_analytical_verified_count_never_exceeds_verified_artifact_count(self):
+        with tempfile.TemporaryDirectory() as directory:
+            tmp = Path(directory).resolve()
+            h_base = ROOT / "handoffs.json"
+            dir_a = tmp / "bundle-a"
+            rcpt_a = tmp / "receipt-a.json"
+            _export_fast_bundle(handoffs_path=h_base, out_dir=dir_a, receipt_out=rcpt_a)
+
+            # Force lineage failure on a structurally valid analytical artifact via mismatched --expect-handoffs-sha256
+            audit_p = dir_a / "01-strict-audit.json"
+            rep = erv.verify_report_paths(
+                [audit_p], expect_handoffs_sha256="0" * 64, repo_root=ROOT
+            )
+            self.assertIs(rep["valid"], False)
+            self.assertEqual(rep["summary"]["verified_artifact_count"], 0)
+            self.assertEqual(rep["summary"]["deep_analytical_verified_count"], 0)
+            self.assertLessEqual(
+                rep["summary"]["deep_analytical_verified_count"],
+                rep["summary"]["verified_artifact_count"],
+            )
+
+    def test_m2_mixed_empty_dir_and_valid_receipt_never_reports_all_checks_pass(self):
+        with tempfile.TemporaryDirectory() as directory:
+            tmp = Path(directory).resolve()
+            h_base = ROOT / "handoffs.json"
+            dir_a = tmp / "bundle-a"
+            rcpt_a = tmp / "receipt-a.json"
+            _export_fast_bundle(handoffs_path=h_base, out_dir=dir_a, receipt_out=rcpt_a)
+
+            empty_dir = tmp / "empty-dir"
+            empty_dir.mkdir()
+            rep = erv.verify_report_paths([empty_dir, rcpt_a], repo_root=ROOT)
+            self.assertIs(rep["valid"], False)
+            self.assertIs(rep["unsafe_io"], True)
+            self.assertFalse(all(v == erv.CHECK_PASS for v in rep["checks"].values()))
+
+    def test_m3_handoff_source_cap_and_short_circuit_after_max_bundle_bytes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            tmp = Path(directory).resolve()
+            h_base = ROOT / "handoffs.json"
+            h_bytes = h_base.read_bytes()
+            dir_a = tmp / "bundle-a"
+            rcpt_a = tmp / "receipt-a.json"
+            _export_fast_bundle(handoffs_path=h_base, out_dir=dir_a, receipt_out=rcpt_a)
+
+            # 1. Combined discovered + explicit handoffs > MAX_HANDOFFS_SOURCES fails closed with unsafe_io=True
+            h_dir = tmp / "many-handoffs"
+            h_dir.mkdir()
+            for i in range(20):
+                (h_dir / f"h-{i:02d}.json").write_bytes(h_bytes)
+            explicit_list = [h_base] * 13  # 20 + 13 = 33 > MAX_HANDOFFS_SOURCES (32)
+            rep_cap = erv.verify_report_paths(
+                [h_dir, rcpt_a], handoffs_paths=explicit_list, repo_root=ROOT
+            )
+            self.assertIs(rep_cap["valid"], False)
+            self.assertIs(rep_cap["unsafe_io"], True)
+
+            # 2. Short-circuit explicit --handoffs/--baseline/--candidate once MAX_BUNDLE_BYTES exceeded
+            big_dir = tmp / "big-bundle"
+            big_dir.mkdir()
+            chunk = b" " * (erv.MAX_ARTIFACT_BYTES - 10) + b"{}"
+            for i in range(5):
+                (big_dir / f"big-{i}.json").write_bytes(chunk)
+
+            explicit_h = tmp / "explicit-h.json"
+            explicit_b = tmp / "explicit-b.json"
+            explicit_c = tmp / "explicit-c.json"
+            for p in (explicit_h, explicit_b, explicit_c):
+                p.write_bytes(h_bytes)
+
+            real_read = strict_inputs.read_regular_file
+            read_targets: list[Path] = []
+
+            def spy_read(path, *args, **kwargs):
+                read_targets.append(Path(path).resolve())
+                return real_read(path, *args, **kwargs)
+
+            with mock.patch("strict_inputs.read_regular_file", side_effect=spy_read):
+                rep_big = erv.verify_report_paths(
+                    [big_dir],
+                    handoffs_paths=[explicit_h],
+                    baseline_path=explicit_b,
+                    candidate_path=explicit_c,
+                    repo_root=ROOT,
+                )
+
+            self.assertIs(rep_big["valid"], False)
+            self.assertIs(rep_big["unsafe_io"], True)
+            for p in (explicit_h, explicit_b, explicit_c):
+                self.assertNotIn(
+                    p.resolve(),
+                    read_targets,
+                    f"explicit {p.name} should not be read after MAX_BUNDLE_BYTES exceeded",
+                )
+
+
+class ExplorerReportVerifyRound2HardeningTests(unittest.TestCase):
+    def test_i_r2_1_surrogate_item_name_rejected_in_verify_report_bundle_bytes(self):
+        surrogate_name = os.fsdecode(b"bad\xff.json")
+        for bad_items in (
+            [(surrogate_name, b"{}")],
+            [{"name": surrogate_name, "bytes": b"{}"}],
+        ):
+            with self.subTest(kind=type(bad_items[0]).__name__):
+                with self.assertRaises(erv.UsageError):
+                    erv.verify_report_bundle_bytes(bad_items, repo_root=ROOT)
+
+    def test_i_r2_2_handoff_files_dict_fields_validated_fail_closed(self):
+        valid_item = ("a.json", b"{}")
+        good_sha = "a" * 64
+        surrogate_name = os.fsdecode(b"h\xff.json")
+        bad_records = [
+            {},
+            {"sha256": "BADSHA", "bytes": 10, "name": "h.json"},
+            {"sha256": good_sha, "bytes": 10.0, "name": "h.json"},
+            {"sha256": good_sha, "bytes": True, "name": "h.json"},
+            {"sha256": good_sha, "bytes": -1, "name": "h.json"},
+            {"sha256": good_sha, "bytes": 10, "name": 123},
+            {"sha256": good_sha, "bytes": 10, "name": "bad\x00.json"},
+            {"sha256": good_sha, "bytes": 10, "name": surrogate_name},
+        ]
+        for bad_hf in bad_records:
+            with self.subTest(bad_hf=bad_hf):
+                with self.assertRaises(erv.UsageError):
+                    erv.verify_report_bundle_bytes(
+                        [valid_item], handoff_files=[bad_hf], repo_root=ROOT
+                    )
+
+        # Valid handoff_files entry with name=None or clean string does NOT raise UsageError
+        for ok_name in (None, "handoffs.json"):
+            res = erv.verify_report_bundle_bytes(
+                [valid_item],
+                handoff_files=[{"sha256": good_sha, "bytes": 10, "name": ok_name}],
+                repo_root=ROOT,
+            )
+            self.assertEqual(res["summary"]["handoff_file_count"], 1)
+
+    def test_m_r2_1_finalize_errors_enforces_max_error_chars_after_pass2_redaction(self):
+        # Verify Pass-2 redaction expansion past MAX_ERROR_CHARS is re-truncated and leak-checked.
+        short_root = Path("/tmp")
+        long_msg = "x" * (cli_hygiene.MAX_ERROR_CHARS + 20)
+        call_count = {"n": 0}
+
+        def expanding_redact(text, root=None):
+            call_count["n"] += 1
+            if call_count["n"] == 2:
+                return text + "EXTRA_EXPANSION"
+            return text
+
+        with mock.patch("explorer_report_verify._redact_host_paths", side_effect=expanding_redact):
+            finalized, _ = erv._finalize_errors([long_msg], short_root)
+
+        self.assertEqual(len(finalized), 1)
+        self.assertLessEqual(len(finalized[0]), cli_hygiene.MAX_ERROR_CHARS)
+        self.assertIsNone(cli_hygiene.find_host_path_leak(finalized[0]))
+
+    def test_m_r2_2_verify_report_paths_type_checks_handoffs_paths(self):
+        h_base = ROOT / "handoffs.json"
+        for bad_hp in (
+            str(h_base),
+            h_base,
+            b"handoffs.json",
+            bytearray(b"handoffs.json"),
+            {"path": str(h_base)},
+            123,
+        ):
+            with self.subTest(bad_hp=type(bad_hp).__name__):
+                with self.assertRaises(erv.UsageError):
+                    erv.verify_report_paths([h_base], handoffs_paths=bad_hp, repo_root=ROOT)
+
+
+if __name__ == "__main__":
+    unittest.main()

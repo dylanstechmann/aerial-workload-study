@@ -8,7 +8,7 @@ three pure-standard-library Python 3.9-3.13 modules —
 direct-CLI strict I/O and hygiene gaps across unpinned emitters and analyzers
 and provides a single offline verifier for the repository's 83 frozen files (82
 immutable files plus `strict_inputs.py`), 65/65 JSON inventory, Python 3.9 AST
-portability, fail-closed hygiene/privacy boundaries, and all 18 CLI check gates.
+portability, fail-closed hygiene/privacy boundaries, and all 19 CLI check gates.
 
 ## Shared hardened output layer (`safe_outputs.py`) & CLI hygiene (`cli_hygiene.py`)
 
@@ -27,8 +27,8 @@ structured `SafeOutputError.kind` taxonomy:
   rendering/evaluation in `build_explorer.py`, `queue_lifecycle.py`,
   `review_triage.py`, `staffing_envelope.py`, `artifact_bundle_verify.py`,
   `artifact_bundle_export.py`, `artifact_bundle_diff.py`,
-  `artifact_bundle_series.py`, `sensitivity_sweep.py`,
-  `domain_rollup_v2.py`, and `repo_integrity_audit.py`.
+  `artifact_bundle_series.py`, `explorer_report_verify.py`,
+  `sensitivity_sweep.py`, `domain_rollup_v2.py`, and `repo_integrity_audit.py`.
 - `preflight_empty_or_new_dir(path, *, label="output directory", create_parents=False)` and
   `ensure_empty_regular_dir(path, *, label="output directory", create_parents=False)`:
   validate and safely create empty/new regular directories for multi-file bundle
@@ -44,7 +44,8 @@ structured `SafeOutputError.kind` taxonomy:
   `build_explorer.py`, `repo_integrity_audit.py`, `queue_lifecycle.py check`,
   `review_triage.py check`, `staffing_envelope.py check`,
   `artifact_bundle_verify.py check`, `artifact_bundle_export.py check`,
-  `artifact_bundle_diff.py check`, `artifact_bundle_series.py check`). Enforces path sanity (no
+  `artifact_bundle_diff.py check`, `artifact_bundle_series.py check`,
+  `explorer_report_verify.py check`). Enforces path sanity (no
   empty, `.`, `..`, trailing-slash, or NUL paths), payload byte caps before any
   directory creation, top-down `os.lstat` parent validation (rejecting symlinks,
   non-directories, and `..` traversal after missing directories), safe
@@ -58,7 +59,8 @@ structured `SafeOutputError.kind` taxonomy:
   for create-new-only outputs (`domain_rollup_v2.py`, `sensitivity_sweep.py`,
   `queue_lifecycle.py`, `review_triage.py`, `staffing_envelope.py`,
   `artifact_bundle_verify.py verify`, `artifact_bundle_export.py export`,
-  `artifact_bundle_diff.py diff`, `artifact_bundle_series.py analyze`).
+  `artifact_bundle_diff.py diff`, `artifact_bundle_series.py analyze`,
+  `explorer_report_verify.py verify`).
   Validates all existing parent directories via `os.lstat`, refuses any
   existing, symlinked, or non-regular target, creates exclusively via
   `O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_NONBLOCK`, calls `os.fsync` on
@@ -91,12 +93,12 @@ parents even when `--repo-root` is omitted), `validate_input_name` (rejecting
 ASCII control characters, `\`, `..`, absolute paths, and embedded host-path
 markers), `dedupe_and_bound_errors`, `canonical_json_bytes`,
 `check_output_byte_limit`, and strict `generator_sha256_with_kind` across all
-18 unpinned CLIs plus `explorer_bundle_oracle.py`.
+19 unpinned CLIs plus `explorer_bundle_oracle.py`.
 
 ## Unified repository integrity auditor (`repo_integrity_audit.py`)
 
 `repo_integrity_audit.py` enforces six fast static offline checks plus optional
-execution of all 18 deterministic CLI check gates:
+execution of all 19 deterministic CLI check gates:
 
 | Check | Scope | Enforces |
 | --- | --- | --- |
@@ -106,7 +108,7 @@ execution of all 18 deterministic CLI check gates:
 | `json_inventory_complete` | static & full | Non-symlink repository walk (skipping only a real top-level `.git` entry and regular `.pyc` files inside real `__pycache__` dirs) discovers the exact set of **65/65 registered immutable regular `.json` files** case-insensitively (zero missing fixtures, zero uncatalogued/case-variant/non-regular/directory JSON entries) |
 | `python39_ast_portability` | static & full | Every `.py` file parses with `ast.parse(..., feature_version=(3, 9))` and passes a 2-pass AST audit catching Python 3.10+ runtime hazards (PEP 604 `\|` unions in `isinstance`/`issubclass`, un-future-annotated annotations, or runtime type expressions, `zip(..., strict=...)`, `bisect*(..., key=...)`, `dataclass(..., slots=/kw_only=/match_args=)`, `datetime.UTC`, `tomllib`, `itertools.pairwise`/`batched`, `contextlib.chdir`/`aclosing`, `inspect.get_annotations`, 3.10+ `typing`/`sys`/`os` symbols, `ExceptionGroup`/`aiter`/`anext`, `.bit_count()`/`.is_junction()`) |
 | `hygiene_and_privacy` | static & full | Zero host workspace or user-home path leaks across JSON, Markdown, HTML, YAML, and unpinned runtime Python files; HTML-parsed `docs/index.html` verification enforcing a real `<meta>` `default-src 'none'` CSP without permissive sources, zero external URLs/protocol-relative links/embed tags/network primitives, and all 8 fail-closed boundary badges; zero forbidden coordinate/GPS/PII keys across all 65/65 JSON files; and a permanent static AST ratchet (`audit_cross_module_private_imports()`, `summary.cross_module_private_import_count == 0`, surfaced as `private_imports=0` in `static-check` summary output) forbidding `from <local_mod> import _name`, private dotted module segments (`import pkg._private`, `from pkg._private import ...`), `<mod_alias>._name`, and `getattr`/`setattr`/`hasattr`/`delattr(<mod_alias>, "_name")` across all unpinned non-test Python files (tracking `frozenset` branch/try/mid-block/loop-carried/`break` unions, tuple/list/starred unpacking, `IfExp`/`BoolOp`/comprehension walrus bindings, suffix deferred top-level imports, and `global`/`nonlocal` while allowing strict `__dunder__` identifiers, `self._x`, local shadowing, frozen-to-frozen references, and `tests/`) |
-| `cli_gates` | full only | Runs all 18 deterministic repository CLI gates (`settlement_preflight.py check`, `settlement_preflight_coverage.py check`, `evidence_preflight.py check`, `settlement_operations_contribution.py check`, `settlement_004..007_contribution.py check`, `settlement_006..007_dispatch_audit.py check`, `build_explorer.py --check`, `queue_lifecycle.py check`, `review_triage.py check`, `staffing_envelope.py check`, `artifact_bundle_verify.py check`, `artifact_bundle_export.py check`, `artifact_bundle_diff.py check`, `artifact_bundle_series.py check`) |
+| `cli_gates` | full only | Runs all 19 deterministic repository CLI gates (`settlement_preflight.py check`, `settlement_preflight_coverage.py check`, `evidence_preflight.py check`, `settlement_operations_contribution.py check`, `settlement_004..007_contribution.py check`, `settlement_006..007_dispatch_audit.py check`, `build_explorer.py --check`, `queue_lifecycle.py check`, `review_triage.py check`, `staffing_envelope.py check`, `artifact_bundle_verify.py check`, `artifact_bundle_export.py check`, `artifact_bundle_diff.py check`, `artifact_bundle_series.py check`, `explorer_report_verify.py check`) |
 
 ## CLI usage & exit codes
 

@@ -514,11 +514,11 @@ class TerminalSanitizeContainsFloatAndParserTests(unittest.TestCase):
         self.assertNotIn("\x9b", nested_out)
         self.assertIn("\\x9b", nested_out)
 
-    def test_all_18_unpinned_clis_redact_host_paths_on_invalid_flags(self) -> None:
+    def test_all_19_unpinned_clis_redact_host_paths_on_invalid_flags(self) -> None:
         bad_flag = "--bad-/" + "home/alice/secret"
         bad_cmd = "/" + "home/alice/secret"
         cli_invocations: list[tuple[str, list[str]]] = [
-            # 7 previously duplicating _RedactingArgumentParser
+            # 8 bundle/explorer CLIs
             ("artifact_bundle_diff.py", [bad_cmd]),
             ("artifact_bundle_diff.py", ["check", bad_flag]),
             ("artifact_bundle_export.py", [bad_cmd]),
@@ -527,6 +527,9 @@ class TerminalSanitizeContainsFloatAndParserTests(unittest.TestCase):
             ("artifact_bundle_series.py", ["check", bad_flag]),
             ("artifact_bundle_verify.py", [bad_cmd]),
             ("artifact_bundle_verify.py", ["check", bad_flag]),
+            ("explorer_report_verify.py", [bad_cmd]),
+            ("explorer_report_verify.py", ["verify", "r.json", bad_flag]),
+            ("explorer_report_verify.py", ["check", bad_flag]),
             ("build_explorer.py", [bad_flag]),
             ("domain_rollup_v2.py", ["--receipt", "r.json", "--out", "o.json", bad_flag]),
             ("sensitivity_sweep.py", [bad_flag]),
@@ -554,7 +557,7 @@ class TerminalSanitizeContainsFloatAndParserTests(unittest.TestCase):
             ("settlement_007_dispatch_audit.py", ["emit", bad_flag]),
         ]
         distinct_scripts = {script for script, _ in cli_invocations}
-        self.assertEqual(len(distinct_scripts), 18)
+        self.assertEqual(len(distinct_scripts), 19)
 
         for script, cli_args in cli_invocations:
             with self.subTest(script=script, args=cli_args):
