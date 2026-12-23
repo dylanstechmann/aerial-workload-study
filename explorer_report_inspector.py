@@ -92,6 +92,7 @@ __all__ = [
     "MIN_SERIES_BUNDLES",
     "REPORT_INSPECTOR_CSS",
     "REPORT_INSPECTOR_HTML",
+    "REPORT_INSPECTOR_PREVIEW_HTML",
     "REPORT_INSPECTOR_UI_JS",
     "REPORT_VERIFY_JS",
     "SCHEMA_BUNDLE_DIFF",
@@ -2250,6 +2251,88 @@ function verifyReportArtifactBytes(inputBytes, sourceName) {
   const a = res.artifacts[0] || null;
   return { valid: res.valid, unsafe_io: res.unsafe_io, schema: a ? a.schema : null, sha256: a ? a.sha256 : null, bytes: a ? a.bytes : null, checks: res.checks, errors: res.errors, summary: a ? a.summary : null, lineage: res.lineage, parsed: a ? a.parsed : null };
 }
+
+function buildSyntheticSamplePreview(kind, fixture) {
+  if (kind !== "export" && kind !== "diff" && kind !== "series") throw new Error("bad preview kind");
+  const f = _o(fixture) && _ar(fixture.scenarios) && fixture.scenarios.length ? fixture : { path: "handoffs.json", scenarios: [] };
+  const E = new TextEncoder(), hN = _rSafeDisplayName(f.path || "handoffs.json");
+  const hR = E.encode(JSON.stringify({ schema: AUDIT_SCHEMA_ID, scenarios: f.scenarios }, null, 2) + "\n");
+  const hB = hR.byteLength, hS = sha256Hex(hR), H = t => sha256Hex(E.encode("synthetic-preview:" + t));
+  const F = (ks, v, x) => { const o = {}; for (const k of ks) o[k] = v; return Object.assign(o, x); };
+  const gen = (k, s) => ({ name: "artifact_bundle_" + k + ".py", version: "1", sha256: H("g:" + (s || k)) });
+  const T = (sc, k, x) => ({ ...Object.fromEntries(_R_FC9), schema: sc, bg_gates_status: "BG-001..015 UNRESOLVED", authorizes: [], generator: gen(k), repo_root: { anchored: false, marker: "artifact_bundle_" + k + ".py" }, notes: ["SYNTHETIC IN-BROWSER PREVIEW generated client-side from embedded study fixtures (not an uploaded local file)."], ...x });
+  const vC = F(_R_VCHK_KEYS, "pass", { explorer_html: "not_evaluated" });
+  const vL = (n, e) => F(_R_VLIN_KEYS, null, { primary_handoffs_sha256: hS, primary_handoffs_bytes: hB, expect_handoffs_sha256: e ? hS : null, single_source_artifact_count: n, compare_artifact_count: 0 });
+  const out = (label, payload) => ({ filename: "synthetic-preview-" + kind + ".json", label, payload });
+  if (kind === "export") {
+    const fs = _R_EXP_REQ_FILES.map((n, i) => ({ name: n, role: "report", schema: _R_EXP_RMAP[n], bytes: (i + 2) * 1024, sha256: H("e" + i) }));
+    fs.push({ name: hN, role: "handoffs", schema: AUDIT_SCHEMA_ID, bytes: hB, sha256: hS });
+    return out("Export Receipt (bundle-export/1)", T(REPORT_SCHEMA_BUNDLE_EXPORT, "export", {
+      inputs: { handoffs: { name: hN, sha256: hS, bytes: hB, copied_as: hN }, baseline: null },
+      options: F(_R_EXP_OKEYS, null, { as_of_minute: 55, compare_from_minute: 46, doc_steady_state_minute: 60, include_handoffs: true, queue_lifecycle_latency_deltas: [0, 15], triage_policy: "audit_queue_order", triage_review_minutes: 10, triage_shifts: [], envelope_policies: ["audit_queue_order"], envelope_receipt_deltas: [0], envelope_receipt_scope: "all_recorded", envelope_review_minutes: [10], envelope_shift_starts: [40], envelope_shift_durations: [20], envelope_sla_max_wait: 35 }),
+      bundle: { files: fs, report_file_count: 4, handoff_file_count: 1, total_file_count: 5, total_bytes: fs.reduce((a, x) => a + x.bytes, 0), include_handoffs: true, receipt_excluded_from_out_dir: true },
+      self_verification: { valid: true, unsafe_io: false, error_count: 0, artifact_count: 4, verified_artifact_count: 4, replayed_artifact_count: 4, checks: vC, lineage: vL(4, true), verifier_generator: gen("verify", "v") }
+    }));
+  }
+  const [, QL, , RT, , , LI] = REPORT_ANALYTICAL_SCHEMAS;
+  const D = (b, a) => ({ before: b, after: a, delta: a - b }), V = (b, a) => ({ before: b, after: a, changed: b !== a });
+  const zH = F(_R_DIFF_HKEYS, null, { changed: false });
+  const hld = { primary: { before_sha256: hS, after_sha256: hS, before_bytes: hB, after_bytes: hB, bytes_delta: 0, changed: false }, baseline: zH, candidate: zH };
+  const I = (bM, aM) => {
+    const inv = {}; let cmp = 0, idC = 0, chgC = 0;
+    for (const s of REPORT_ANALYTICAL_SCHEMAS) {
+      const bf = bM[s], af = aM[s];
+      if (!bf && !af) inv[s] = F(_R_DIFF_IKEYS, null, { status: "absent" });
+      else {
+        const [bn, bb, bs] = bf, [an, ab, as] = af, eq = bs === as && bb === ab;
+        inv[s] = { status: eq ? "identical" : "changed", before_name: bn, before_bytes: bb, before_sha256: bs, after_name: an, after_bytes: ab, after_sha256: as, bytes_delta: ab - bb };
+        cmp++; if (eq) idC++; else chgC++;
+      }
+    }
+    return { inv, cmp, idC, chgC };
+  };
+  const S = (c, i, ch, r, im, id) => F(_R_DIFF_SCKS, 0, { compared_schema_count: c, identical_schema_count: i, changed_schema_count: ch, regression_count: r, improvement_count: im, identical: id });
+  const L = (schema, metric, b, a) => ({ schema, scope: "document", metric, before: b, after: a, delta: a - b, direction: a > b ? "regressed" : "improved" });
+  const M = (scs, x) => ({ artifact_count: scs.length, handoff_file_count: 1, unsafe_io: false, verified: true, schemas: scs, checks: vC, lineage: vL(scs.length, false), ...x });
+  const Z = (inv, regs, imps) => ({ schema_inventory: inv, handoffs_lineage_diff: hld, generator_drift: [], regressions: regs, improvements: imps });
+  const ok = { valid: true, unsafe_io: false, error_count: 0, errors: [], errors_truncated: false }, G0 = { check_generator_sha256: true, replay: true };
+  if (kind === "diff") {
+    const liN = "07-local-receipt.json", scs = [LI], { inv } = I({ [LI]: [liN, 1024, H("li0")] }, { [LI]: [liN, 1056, H("li1")] }), scD = {}, d0 = v => D(v, v);
+    for (const s of REPORT_ANALYTICAL_SCHEMAS) scD[s] = { status: "absent" };
+    scD[LI] = { status: "changed", as_of_minute: d0(55), compare_from_minute: d0(46), dependency_issue_count: d0(2), max_queue_depth: D(2, 3), steady_state_minute: d0(60), total_queue_job_minutes: D(45, 38), scenario: V("s0", "s0"), source_name: V(hN, hN), review_queue_diff: { count_delta: 0, entered: [], exited: [] } };
+    return out("2-Bundle Diff (bundle-diff/1)", T(REPORT_SCHEMA_BUNDLE_DIFF, "diff", {
+      ...ok, options: G0, checks: F(_R_DCHK_KEYS, "pass"), bundles: { before: M(scs), after: M(scs) }, summary: S(1, 0, 1, 1, 1, false),
+      diff: { identical: false, ...Z(inv, [L(LI, "max_queue_depth", 2, 3)], [L(LI, "total_queue_job_minutes", 45, 38)]), schemas: scD }
+    }));
+  }
+  const scs = [QL, RT], B = ["s0-base", "s1-spike", "s2-recover"], qN = "02-queue-lifecycle.json", rN = "04-review-triage.json", rt0 = [rN, 3072, H("rt0")];
+  const G = [{ [QL]: [qN, 4096, H("ql0")], [RT]: rt0 }, { [QL]: [qN, 4210, H("ql1")], [RT]: [rN, 3184, H("rt1")] }, { [QL]: [qN, 4052, H("ql2")], [RT]: rt0 }];
+  const mD = [[QL, "total_queue_job_minutes", [42, 78, 30]], [RT, "triaged_transient_churn_count", [1, 3, 1]], [RT, "untriaged_persistent_count", [1, 4, 1]]];
+  const P = (i0, i1, si) => {
+    const { inv, cmp, idC, chgC } = I(G[i0], G[i1]), regs = [], imps = [];
+    for (const [s, m, vs] of mD) { const b = vs[i0], a = vs[i1]; if (a > b) regs.push(L(s, m, b, a)); else if (a < b) imps.push(L(s, m, b, a)); }
+    const id = !chgC && !regs.length && !imps.length, o = { from_index: i0, to_index: i1, from_label: B[i0], to_label: B[i1], identical: id, ...Z(inv, regs, imps), summary: S(cmp, idC, chgC, regs.length, imps.length, id) };
+    if (si !== null) o.step_index = si;
+    return o;
+  };
+  const mS = mD.map(([schema, metric, values]) => {
+    const sd = [values[1] - values[0], values[2] - values[1]];
+    return { schema, scope: "document", metric, direction: "lower_is_better", kind: "integer", present: [true, true, true], values, step_deltas: sd, net_delta: values[2] - values[0], step_delta_sum: sd[0] + sd[1], telescoping_exact: true, trajectory: "non_monotonic", improving_steps: 1, regressing_steps: 1, unchanged_steps: 0, null_transition_steps: 0, feasibility_transitions: [] };
+  });
+  const nmK = (_R_SER_NMC + ",net_delta,step_deltas").split(",");
+  const nm = mS.map(m => { const o = { round_trip_zero_net: m.values[0] === m.values[2] }; for (const k of nmK) o[k] = m[k]; return o; });
+  return out("3-Bundle Series (bundle-series/1)", T(REPORT_SCHEMA_BUNDLE_SERIES, "series", {
+    ...ok, options: { ...G0, handoffs_source_count: 1 }, checks: F(_R_SCHK_KEYS, "pass"),
+    bundles: B.map((label, index) => M(scs, { index, label })),
+    summary: F(_R_SER_SCKS, 0, { bundle_count: 3, step_count: 2, all_identical: false, telescoping_exact: true, tracked_metric_count: 3, non_monotonic_metric_count: 3, total_step_regressions: 3, total_step_improvements: 3, steps_with_regressions: 1, net_improvement_count: 1 }),
+    series: {
+      steps: [P(0, 1, 0), P(1, 2, 1)], net: P(0, 2, null), metric_series: mS, non_monotonic_metrics: nm,
+      telescoping_audit: { all_exact: true, checked_metric_count: 3, checked_subspan_count: 3, mismatch_count: 0 },
+      boolean_cell_summary: F(_R_SER_BCSCKS, 0, { non_monotonic_boolean_metrics: [] }),
+      campaign_drift: { all_bundles_identical: false, generator_drift_steps: [], lineage_change_steps: [], schema_churn_steps: [] }
+    }
+  }));
+}
 """
 
 REPORT_VERIFY_JS: str = "\n" + compact_js(_REPORT_VERIFY_JS_SRC) + "\n"
@@ -2278,10 +2361,25 @@ REPORT_INSPECTOR_CSS: str = r"""    .bundle-panel { margin-top: 14px; padding-to
     .series-controls { display: flex; flex-wrap: wrap; gap: 10px; align-items: end; margin-bottom: 10px; }
     .series-controls .control { flex: 1 1 210px; min-width: 0; }
     .series-controls select { width: 100%; max-width: 100%; }
+    .preview-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 10px; padding-top: 10px; border-top: 1px dashed var(--border); }
+    .preview-bar-label { font-size: 0.82rem; font-weight: 600; color: var(--muted); }
+    .preview-banner { padding: 10px 12px; border-radius: 8px; border: 1px solid var(--warn); background: var(--warn-soft); color: var(--text); font-size: 0.84rem; margin-bottom: 12px; overflow-wrap: anywhere; }
+    .preview-banner strong { color: var(--warn); font-family: var(--mono); letter-spacing: 0.02em; }
 """
 
 
-REPORT_INSPECTOR_HTML: str = r"""        <div id="inspectorBundlePanel" class="bundle-panel hidden">
+REPORT_INSPECTOR_PREVIEW_HTML: str = r"""          <div class="preview-bar" role="group" aria-label="Try built-in synthetic previews">
+            <span class="preview-bar-label">Try built-in synthetic previews:</span>
+            <button id="inspectorPreviewExportBtn" class="preset-btn" type="button" aria-pressed="false">Preview Export Receipt</button>
+            <button id="inspectorPreviewDiffBtn" class="preset-btn" type="button" aria-pressed="false">Preview 2-Bundle Diff</button>
+            <button id="inspectorPreviewSeriesBtn" class="preset-btn" type="button" aria-pressed="false">Preview 3-Bundle Series</button>
+          </div>"""
+
+
+REPORT_INSPECTOR_HTML: str = r"""        <div id="inspectorPreviewBanner" class="preview-banner hidden" role="status" aria-live="polite" hidden>
+          <strong>SYNTHETIC IN-BROWSER PREVIEW</strong> &mdash; generated client-side from embedded study fixtures for offline exploration (not an uploaded local file). <span id="inspectorPreviewMeta" class="mono"></span>
+        </div>
+        <div id="inspectorBundlePanel" class="bundle-panel hidden">
           <h3 class="sub-heading" style="margin-top:0;">Offline Analytical Report &amp; Multi-File Bundle Verification (5 Read-Only Checks)</h3>
           <div id="inspectorChecksGrid" class="checks-grid"></div>
           <div id="inspectorLineageBanner" class="lineage-banner" aria-live="polite"></div>
@@ -2303,8 +2401,17 @@ REPORT_INSPECTOR_UI_JS: str = r"""// Section 10: Offline Local Handoff & Multi-K
   const qCur = $("inspectorQueueCurrent"), qEnt = $("inspectorQueueEntered"), qClr = $("inspectorQueueCleared"), qStl = $("inspectorQueueStill");
   const depthFrame = $("inspectorDepthSvgFrame"), dwellBody = $("inspectorDwellBody"), issuesBody = $("inspectorIssuesBody"), receiptPre = $("inspectorReceiptPre"), copyBtn = $("inspectorCopyBtn");
   const bundlePanel = $("inspectorBundlePanel"), checksGrid = $("inspectorChecksGrid"), lineageBanner = $("inspectorLineageBanner"), bundleTray = $("inspectorBundleTray"), reportDetail = $("inspectorReportDetail"), replayHint = $("inspectorReplayHint");
+  const previewBtns = [["export", $("inspectorPreviewExportBtn")], ["diff", $("inspectorPreviewDiffBtn")], ["series", $("inspectorPreviewSeriesBtn")]];
+  const previewBanner = $("inspectorPreviewBanner"), previewMeta = $("inspectorPreviewMeta");
 
   let activeState = null, activeBundleState = null, selectedArtifactIdx = 0, readSeq = 0, copyResetTimer = null;
+
+  function setPreviewBanner(info) {
+    const show = Boolean(info);
+    if (previewBanner) { previewBanner.hidden = !show; previewBanner.classList.toggle("hidden", !show); }
+    if (previewMeta) previewMeta.textContent = show ? ("[" + info.label + " | " + info.filename + "]") : "";
+    for (const [k, btn] of previewBtns) if (btn) btn.setAttribute("aria-pressed", String(show && k === info.kind));
+  }
 
   templateSelect.appendChild(el("option", { value: "" }, "-- Load a canonical fixture template --"));
   for (const fx of DATA.fixtures) templateSelect.appendChild(el("option", { value: fx.id }, fx.title + " (" + fx.path + ")"));
@@ -2325,7 +2432,7 @@ REPORT_INSPECTOR_UI_JS: str = r"""// Section 10: Offline Local Handoff & Multi-K
     lineageBanner.className = "lineage-banner";
     bundlePanel.classList.add("hidden");
   }
-  function resetInspectorResults() { resetHandoffResults(); resetBundleResults(); }
+  function resetInspectorResults() { setPreviewBanner(null); resetHandoffResults(); resetBundleResults(); }
 
   function setDiagnostic(statusText, badgeCls, byteLen, byteCap, shaHex, schemaText, errMsg, fileCount) {
     statusBadge.className = "badge " + badgeCls;
@@ -2962,8 +3069,8 @@ REPORT_INSPECTOR_UI_JS: str = r"""// Section 10: Offline Local Handoff & Multi-K
     }
   }
 
-  function renderBundleView(bundleRes, loadedHandoffs, reportItems, handoffRoles) {
-    activeBundleState = { res: bundleRes, handoffs: loadedHandoffs || [], reportItems: reportItems || [] };
+  function renderBundleView(bundleRes, loadedHandoffs, reportItems, handoffRoles, isSyntheticPreview) {
+    activeBundleState = { res: bundleRes, handoffs: loadedHandoffs || [], reportItems: reportItems || [], isSyntheticPreview: Boolean(isSyntheticPreview) };
     bundlePanel.classList.remove("hidden");
     checksGrid.textContent = "";
     for (const key of ["strict_json", "schema_and_fail_closed", "hygiene_and_privacy", "internal_conservation", "lineage_consistency"]) {
@@ -3080,6 +3187,8 @@ REPORT_INSPECTOR_UI_JS: str = r"""// Section 10: Offline Local Handoff & Multi-K
 
   function inspectSingleBytes(bytes, sourceName, singleOpts) {
     const isTpl = Boolean(singleOpts && singleOpts.isTemplateClone);
+    const isPrev = Boolean(singleOpts && singleOpts.isSyntheticPreview);
+    if (!isPrev) setPreviewBanner(null);
     const byteLen = bytes.byteLength;
     if (byteLen > REPORT_MAX_ARTIFACT_BYTES) {
       resetInspectorResults();
@@ -3103,7 +3212,7 @@ REPORT_INSPECTOR_UI_JS: str = r"""// Section 10: Offline Local Handoff & Multi-K
       }
       try {
         validateDocument(val, parsed.floatMarkers);
-        const prior = (!isTpl && activeBundleState && Array.isArray(activeBundleState.reportItems) && activeBundleState.reportItems.length) ? activeBundleState.reportItems : null;
+        const prior = (!isTpl && activeBundleState && !activeBundleState.isSyntheticPreview && Array.isArray(activeBundleState.reportItems) && activeBundleState.reportItems.length) ? activeBundleState.reportItems : null;
         const priorOnlyDiffOrSer = Boolean(prior && activeBundleState && activeBundleState.res && activeBundleState.res.artifacts.length && activeBundleState.res.artifacts.every(function (a) { return a.schema === REPORT_SCHEMA_BUNDLE_DIFF || a.schema === REPORT_SCHEMA_BUNDLE_SERIES; }));
         activateHandoffDoc(val, parsed.floatMarkers, bytes, sourceName, digest, isTpl);
         if (prior) {
@@ -3158,7 +3267,8 @@ REPORT_INSPECTOR_UI_JS: str = r"""// Section 10: Offline Local Handoff & Multi-K
       }
       selectedArtifactIdx = 0;
       setDiagnostic(res.valid ? "VALID" : "REJECTED", res.valid ? "ok" : "danger", byteLen, REPORT_MAX_ARTIFACT_BYTES, digest, "schema: " + schema, res.valid ? null : res.errors.join("\n"));
-      renderBundleView(res, linkedH, singleItems, roles);
+      renderBundleView(res, linkedH, singleItems, roles, isPrev);
+      if (isPrev) setPreviewBanner({ kind: singleOpts.previewKind, filename: sourceName, label: singleOpts.previewLabel || singleOpts.previewKind });
       return;
     }
     resetInspectorResults();
@@ -3168,6 +3278,7 @@ REPORT_INSPECTOR_UI_JS: str = r"""// Section 10: Offline Local Handoff & Multi-K
   }
 
   function inspectMultipleEntries(entries) {
+    setPreviewBanner(null);
     if (entries.length === 1) { inspectSingleBytes(entries[0].bytes, entries[0].name); return; }
     resetInspectorResults();
     let totalBytes = 0;
@@ -3298,6 +3409,7 @@ REPORT_INSPECTOR_UI_JS: str = r"""// Section 10: Offline Local Handoff & Multi-K
   }
   function readLocalFiles(fileList) {
     if (!fileList || !fileList.length) return;
+    setPreviewBanner(null);
     const files = Array.from(fileList), token = ++readSeq;
     templateSelect.value = "";
     if (files.length > REPORT_MAX_ARTIFACTS) {
@@ -3325,8 +3437,18 @@ REPORT_INSPECTOR_UI_JS: str = r"""// Section 10: Offline Local Handoff & Multi-K
     });
   }
 
+  function loadSyntheticPreview(kind) {
+    readSeq += 1; fileInput.value = ""; templateSelect.value = ""; resetInspectorResults();
+    const fx = DATA.fixtures.find(f => f.id === "handoffs-deps") || DATA.fixtures[0];
+    const s = buildSyntheticSamplePreview(kind, fx), text = JSON.stringify(s.payload, null, 2) + "\n";
+    jsonArea.value = text;
+    inspectSingleBytes(new TextEncoder().encode(text), s.filename, { isSyntheticPreview: true, previewKind: kind, previewLabel: s.label });
+  }
+  for (const [k, btn] of previewBtns) if (btn) btn.addEventListener("click", () => loadSyntheticPreview(k));
+
   templateSelect.addEventListener("change", function () {
     readSeq += 1;
+    setPreviewBanner(null);
     if (!templateSelect.value) return;
     fileInput.value = "";
     const fx = DATA.fixtures.find(function (f) { return f.id === templateSelect.value; });
@@ -3336,7 +3458,7 @@ REPORT_INSPECTOR_UI_JS: str = r"""// Section 10: Offline Local Handoff & Multi-K
     resetInspectorResults();
     inspectSingleBytes(new TextEncoder().encode(text), fx.path, { isTemplateClone: true });
   });
-  validateBtn.addEventListener("click", function () { readSeq += 1; inspectSingleBytes(new TextEncoder().encode(jsonArea.value), "local-editor.json"); });
+  validateBtn.addEventListener("click", function () { readSeq += 1; setPreviewBanner(null); inspectSingleBytes(new TextEncoder().encode(jsonArea.value), "local-editor.json"); });
   clearBtn.addEventListener("click", function () {
     readSeq += 1; fileInput.value = ""; templateSelect.value = ""; jsonArea.value = "";
     resetInspectorResults(); setDiagnostic("IDLE", "info", null, AUDIT_MAX_LOG_BYTES, null, "schema: \u2014", null);

@@ -4964,6 +4964,173 @@ class ExplorerTests(unittest.TestCase):
                             f"{lbl} check {ck}: js={js_res['checks'][ck]} py={py_res['checks'][ck]} js_errs={js_res['errors']} py_errs={py_res['errors']}",
                         )
 
+    @unittest.skipUnless(shutil.which("node"), "node not available for Section 10 sample previews parity")
+    def test_explorer_v8_sample_previews_markers_and_oracle_parity(self):
+        import explorer_bundle_oracle as ebo
+
+        self.assertIn("REPORT_INSPECTOR_PREVIEW_HTML", eri.__all__)
+        html = INDEX_HTML.read_text(encoding="utf-8")
+        html_bytes = html.encode("utf-8")
+        # Net size strictly smaller than Wave 17 baseline (568,892 B) and comfortably under 575,000 B cap.
+        self.assertLess(len(html_bytes), 568_892)
+        self.assertLess(len(html_bytes), 575_000)
+
+        for marker in (
+            "Try built-in synthetic previews:",
+            'id="inspectorPreviewExportBtn"',
+            "Preview Export Receipt",
+            'id="inspectorPreviewDiffBtn"',
+            "Preview 2-Bundle Diff",
+            'id="inspectorPreviewSeriesBtn"',
+            "Preview 3-Bundle Series",
+            'id="inspectorPreviewBanner"',
+            'role="status"',
+            "SYNTHETIC IN-BROWSER PREVIEW",
+            "generated client-side from embedded study fixtures",
+            "not an uploaded local file",
+            "function buildSyntheticSamplePreview(",
+        ):
+            with self.subTest(preview_marker=marker):
+                self.assertIn(marker, html)
+
+        # Verify UI wiring invariants in readable source: banner clears on real file/validate/template/clear,
+        # and preview clicks increment readSeq and route through inspectSingleBytes().
+        ui_src = eri.REPORT_INSPECTOR_UI_JS
+        for wiring in (
+            "inspectorPreviewExportBtn",
+            "inspectorPreviewDiffBtn",
+            "inspectorPreviewSeriesBtn",
+            "inspectorPreviewBanner",
+            "setPreviewBanner",
+            "setPreviewBanner(null)",
+            "function loadSyntheticPreview(kind)",
+            "isSyntheticPreview: true",
+            "!activeBundleState.isSyntheticPreview",
+            "buildSyntheticSamplePreview(",
+        ):
+            with self.subTest(ui_wiring=wiring):
+                self.assertIn(wiring, ui_src)
+        prev_fn = ui_src[ui_src.index("function loadSyntheticPreview(kind)"):]
+        prev_fn = prev_fn[: prev_fn.index("\n  for (const [k, btn] of previewBtns)")]
+        self.assertIn("readSeq += 1", prev_fn)
+        self.assertIn("resetInspectorResults()", prev_fn)
+        self.assertIn("inspectSingleBytes(", prev_fn)
+
+        engine_js = _extract_audit_engine_js(html)
+        self.assertIn("synthetic-preview-", engine_js)
+        data = _extract_embedded_json(html)
+        fixtures = data["fixtures"]
+        fx = next((f for f in fixtures if f["id"] == "handoffs-deps"), fixtures[0])
+
+        js_harness = (
+            engine_js
+            + "\nconst fx = JSON.parse(require('fs').readFileSync(0, 'utf8'));\n"
+            + "const enc = new TextEncoder();\n"
+            + "const kinds = ['export', 'diff', 'series'];\n"
+            + "const out = {};\n"
+            + "for (const k of kinds) {\n"
+            + "  const p1 = buildSyntheticSamplePreview(k, fx);\n"
+            + "  const p2 = buildSyntheticSamplePreview(k, fx);\n"
+            + "  const s1 = JSON.stringify(p1.payload, null, 2) + '\\n';\n"
+            + "  const s2 = JSON.stringify(p2.payload, null, 2) + '\\n';\n"
+            + "  const bytes = enc.encode(s1);\n"
+            + "  const res = verifyReportBundle([{ name: p1.filename, bytes }], {});\n"
+            + "  const hText = JSON.stringify({ schema: AUDIT_SCHEMA_ID, scenarios: fx.scenarios }, null, 2) + '\\n';\n"
+            + "  const hBytes = enc.encode(hText);\n"
+            + "  const hSha = sha256Hex(hBytes);\n"
+            + "  const codropOpts = k === 'export'\n"
+            + "    ? { handoffsSha256: hSha, handoffsBytes: hBytes.byteLength, handoffFiles: [{ name: p1.payload.inputs.handoffs.copied_as, bytes: hBytes.byteLength, sha256: hSha }] }\n"
+            + "    : { handoffFiles: [{ name: 'handoffs.json', bytes: hBytes.byteLength, sha256: hSha }] };\n"
+            + "  const codropRes = verifyReportBundle([{ name: p1.filename, bytes }], codropOpts);\n"
+            + "  out[k] = {\n"
+            + "    filename: p1.filename,\n"
+            + "    deterministic: s1 === s2 && p1.filename === p2.filename,\n"
+            + "    jsonText: s1,\n"
+            + "    handoffsSha: hSha,\n"
+            + "    handoffsBytes: hBytes.byteLength,\n"
+            + "    jsValid: res.valid,\n"
+            + "    jsUnsafeIo: res.unsafe_io,\n"
+            + "    jsChecks: res.checks,\n"
+            + "    jsErrors: res.errors,\n"
+            + "    jsCodropValid: codropRes.valid,\n"
+            + "    jsCodropErrors: codropRes.errors,\n"
+            + "  };\n"
+            + "}\n"
+            + "let badThrew = false;\n"
+            + "try { buildSyntheticSamplePreview('unknown-kind', fx); } catch (_e) { badThrew = true; }\n"
+            + "out._badThrew = badThrew;\n"
+            + "process.stdout.write(JSON.stringify(out));\n"
+        )
+        proc = _node_harness.run_node_script(js_harness, stdin_text=json.dumps(fx))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        res_map = json.loads(proc.stdout)
+        self.assertTrue(res_map["_badThrew"], "buildSyntheticSamplePreview must fail closed on unknown kind")
+
+        expected_schemas = {
+            "export": ebo.SCHEMA_BUNDLE_EXPORT,
+            "diff": ebo.SCHEMA_BUNDLE_DIFF,
+            "series": ebo.SCHEMA_BUNDLE_SERIES,
+        }
+        expected_checks = {
+            "strict_json": "pass",
+            "schema_and_fail_closed": "pass",
+            "hygiene_and_privacy": "pass",
+            "internal_conservation": "pass",
+            "lineage_consistency": "pass",
+        }
+        for kind, exp_schema in expected_schemas.items():
+            with self.subTest(preview_kind=kind):
+                item = res_map[kind]
+                self.assertTrue(item["deterministic"])
+                self.assertEqual(item["filename"], f"synthetic-preview-{kind}.json")
+                self.assertTrue(item["jsValid"], item["jsErrors"])
+                self.assertFalse(item["jsUnsafeIo"])
+                self.assertEqual(item["jsErrors"], [])
+                self.assertEqual(item["jsChecks"], expected_checks)
+                self.assertTrue(item["jsCodropValid"], item["jsCodropErrors"])
+
+                raw_bytes = item["jsonText"].encode("utf-8")
+                py_res = ebo.verify_v8_bundle_bytes([(item["filename"], raw_bytes)])
+                self.assertTrue(py_res["valid"], py_res["errors"])
+                self.assertFalse(py_res["unsafe_io"])
+                self.assertEqual(py_res["errors"], [])
+                self.assertEqual(py_res["checks"], expected_checks)
+                self.assertEqual(py_res["artifacts"][0]["schema"], exp_schema)
+
+                parsed = strict_inputs.parse_strict_json(raw_bytes, item["filename"])
+                self.assertFalse(cli_hygiene.contains_float(parsed))
+                self.assertEqual(cli_hygiene.find_forbidden_privacy_keys(parsed), [])
+                self.assertIsNone(cli_hygiene.find_host_path_leak(item["jsonText"]))
+                for flag, expected_val in cli_hygiene.FAIL_CLOSED_FLAGS.items():
+                    self.assertIs(parsed[flag], expected_val, f"{kind} flag {flag}")
+                self.assertEqual(parsed["authorizes"], [])
+                self.assertEqual(parsed["bg_gates_status"], "BG-001..015 UNRESOLVED")
+
+                if kind == "export":
+                    self.assertEqual(parsed["inputs"]["handoffs"]["sha256"], item["handoffsSha"])
+                    self.assertEqual(parsed["inputs"]["handoffs"]["bytes"], item["handoffsBytes"])
+                    self.assertEqual(parsed["bundle"]["report_file_count"], 4)
+                    self.assertEqual(parsed["bundle"]["handoff_file_count"], 1)
+                    self.assertIs(parsed["self_verification"]["valid"], True)
+                elif kind == "diff":
+                    self.assertIs(parsed["diff"]["identical"], False)
+                    self.assertEqual(parsed["summary"]["regression_count"], 1)
+                    self.assertEqual(parsed["summary"]["improvement_count"], 1)
+                    self.assertEqual(len(parsed["diff"]["regressions"]), 1)
+                    self.assertEqual(len(parsed["diff"]["improvements"]), 1)
+                elif kind == "series":
+                    self.assertEqual(
+                        [b["label"] for b in parsed["bundles"]],
+                        ["s0-base", "s1-spike", "s2-recover"],
+                    )
+                    self.assertIs(parsed["summary"]["telescoping_exact"], True)
+                    self.assertIs(parsed["series"]["telescoping_audit"]["all_exact"], True)
+                    self.assertEqual(parsed["series"]["telescoping_audit"]["mismatch_count"], 0)
+                    nm = parsed["series"]["non_monotonic_metrics"]
+                    self.assertGreaterEqual(len(nm), 2)
+                    self.assertTrue(any(m["round_trip_zero_net"] is True for m in nm))
+                    self.assertTrue(any(m["round_trip_zero_net"] is False for m in nm))
+
 
 if __name__ == "__main__":
     unittest.main()

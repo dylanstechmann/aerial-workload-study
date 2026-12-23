@@ -4620,6 +4620,30 @@ _EXPLORER_UI_JS = r"""      function el(tag, attrs, text) {
       })();"""
 
 
+_BEFORE_ENGINE_JS = explorer_report_inspector.compact_js(
+    r"""(function () {
+  "use strict";
+  const DATA = JSON.parse(document.getElementById("explorer-data").textContent);
+  const themeBtn = document.getElementById("themeToggle");
+  const schemeMeta = document.querySelector('meta[name="color-scheme"]');
+  const themeModes = ["auto", "light", "dark"];
+  let themeIdx = 0;
+  themeBtn.addEventListener("click", function () {
+    themeIdx = (themeIdx + 1) % themeModes.length;
+    const mode = themeModes[themeIdx];
+    if (mode === "auto") {
+      document.documentElement.removeAttribute("data-theme");
+      if (schemeMeta) schemeMeta.setAttribute("content", "light dark");
+      themeBtn.textContent = "Theme: Auto";
+    } else {
+      document.documentElement.setAttribute("data-theme", mode);
+      if (schemeMeta) schemeMeta.setAttribute("content", mode);
+      themeBtn.textContent = "Theme: " + (mode === "dark" ? "Dark" : "Light");
+    }
+  });"""
+)
+
+
 _AFTER_ENGINE_JS = explorer_report_inspector.compact_js(
     _EXPLORER_UI_JS + "\n" + _INSPECTOR_UI_JS + "\n" + _STAFFING_UI_JS
 )
@@ -5332,6 +5356,7 @@ def render_explorer_html(payload: dict[str, Any] | None = None) -> str:
               <select id="inspector-template"></select>
             </div>
           </div>
+{explorer_report_inspector.REPORT_INSPECTOR_PREVIEW_HTML}
         </div>
 
         <div class="control" style="margin-bottom:8px;">
@@ -5563,34 +5588,10 @@ def render_explorer_html(payload: dict[str, Any] | None = None) -> str:
 
   <script id="explorer-data" type="application/json">{embedded_json}</script>
   <script>
-    (function () {{
-      "use strict";
-      const DATA = JSON.parse(document.getElementById("explorer-data").textContent);
-
-      // Theme toggle (light/dark/auto) synced with meta color-scheme
-      const themeBtn = document.getElementById("themeToggle");
-      const schemeMeta = document.querySelector('meta[name="color-scheme"]');
-      const themeModes = ["auto", "light", "dark"];
-      let themeIdx = 0;
-      themeBtn.addEventListener("click", function () {{
-        themeIdx = (themeIdx + 1) % themeModes.length;
-        const mode = themeModes[themeIdx];
-        if (mode === "auto") {{
-          document.documentElement.removeAttribute("data-theme");
-          if (schemeMeta) schemeMeta.setAttribute("content", "light dark");
-          themeBtn.textContent = "Theme: Auto";
-        }} else {{
-          document.documentElement.setAttribute("data-theme", mode);
-          if (schemeMeta) schemeMeta.setAttribute("content", mode);
-          themeBtn.textContent = "Theme: " + (mode === "dark" ? "Dark" : "Light");
-        }}
-      }});
-
-      // Exact JavaScript mirror of strict_inputs.py, audit.py, and queue_lifecycle.py
+{_BEFORE_ENGINE_JS}
 {_AUDIT_ENGINE_JS}
-
 {_AFTER_ENGINE_JS}
-    }})();
+}})();
   </script>
 </body>
 </html>
