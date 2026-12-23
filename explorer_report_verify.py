@@ -39,7 +39,6 @@ from __future__ import annotations
 import argparse
 import contextlib
 import copy
-import errno
 import hashlib
 import io
 import json
@@ -48,7 +47,6 @@ from pathlib import Path
 import platform
 import re
 import shutil
-import stat
 import sys
 import tempfile
 from typing import Any, Sequence
@@ -61,6 +59,7 @@ import audit
 import cli_hygiene
 import explorer_bundle_oracle
 import safe_outputs
+import strict_dir_inputs
 import strict_inputs
 
 SCHEMA_VERIFY = "synthetic-aerial-explorer-report-verify/1"
@@ -154,7 +153,6 @@ NOTES: tuple[str, ...] = (
 )
 
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
-_SCANDIR_SUPPORTS_FD = os.scandir in getattr(os, "supports_fd", ())
 
 
 class UsageError(ValueError):
@@ -165,12 +163,7 @@ class OutputLimitError(ValueError):
     """Serialized JSON output exceeded byte cap (exit code 2)."""
 
 
-class UnsafeIOError(ValueError):
-    """Strict input/directory I/O safety violation carrying a stable kind (exit code 2)."""
-
-    def __init__(self, message: str, kind: str = strict_inputs.KIND_OTHER) -> None:
-        self.kind = kind
-        super().__init__(message)
+UnsafeIOError = strict_dir_inputs.StrictDirInputError
 
 
 def canonical_json_bytes(obj: Any) -> bytes:
@@ -202,65 +195,24 @@ def _validate_max_output_bytes(value: Any) -> int:
     return value
 
 
-def _has_surrogates(text: str) -> bool:
-    """Return True if ``text`` contains lone UTF-16 surrogate code points (0xD800..0xDFFF)."""
-    return any(0xD800 <= ord(ch) <= 0xDFFF for ch in text)
-
-
-def _sanitize_surrogates(text: str) -> str:
-    """Replace any lone surrogate code points so UTF-8 encoding never raises UnicodeEncodeError."""
-    if not _has_surrogates(text):
-        return text
-    return "".join(
-        "<non-utf8>" if 0xD800 <= ord(ch) <= 0xDFFF else ch
-        for ch in text
-    )
-
-
 def _finalize_errors(
     errors: Sequence[str],
     resolved_root: Path | None,
 ) -> tuple[list[str], bool]:
     """Redact host paths before AND after error bounding so truncation cannot synthesize leaks."""
-    redacted = [
-        _redact_host_paths(_sanitize_surrogates(msg), resolved_root)
-        for msg in errors
-    ]
-    bounded, truncated = cli_hygiene.dedupe_and_bound_errors_with_flag(redacted)
-    finalized: list[str] = []
-    seen_final: set[str] = set()
-    for item in bounded:
-        post = _redact_host_paths(item, resolved_root)
-        if len(post) > cli_hygiene.MAX_ERROR_CHARS:
-            post = post[: cli_hygiene.MAX_ERROR_CHARS - 3] + "..."
-            post = _redact_host_paths(post, resolved_root)
-        if len(post) > cli_hygiene.MAX_ERROR_CHARS or cli_hygiene.find_host_path_leak(post) is not None:
-            post = "<redacted>"
-        if post not in seen_final:
-            seen_final.add(post)
-            finalized.append(post)
-    return finalized, truncated
-
-
-def _safe_display_name(raw_path: Path | str, repo_root: Path | None = None) -> str:
-    try:
-        raw = os.fspath(raw_path)
-    except TypeError:
-        return "<invalid-path>"
-    if not isinstance(raw, str) or not raw or "\x00" in raw or _has_surrogates(raw):
-        return "<invalid-path>"
-    parts = [p for p in raw.replace("\\", "/").split("/") if p]
-    base = parts[-1] if parts else "<file>"
-    cleaned = _redact_host_paths(base, repo_root)
-    if cli_hygiene.find_host_path_leak(cleaned) is not None:
-        return "<redacted>"
-    return cleaned
+    return cli_hygiene.finalize_redacted_errors(
+        errors,
+        redactor=lambda msg: _redact_host_paths(msg, resolved_root),
+    )
 
 
 def _redact_structure(obj: Any, repo_root: Path | None = None) -> Any:
     """Recursively redact any host-path markers and lone surrogates inside strings and dict keys."""
     if isinstance(obj, str):
-        cleaned = _redact_host_paths(_sanitize_surrogates(obj), repo_root)
+        redacted = _redact_host_paths(obj, repo_root)
+        cleaned = cli_hygiene.sanitize_surrogates(redacted)
+        if cleaned != redacted:
+            cleaned = _redact_host_paths(cleaned, repo_root)
         return "<redacted>" if cli_hygiene.find_host_path_leak(cleaned) is not None else cleaned
     if isinstance(obj, list):
         return [_redact_structure(item, repo_root) for item in obj]
@@ -309,341 +261,6 @@ def _build_replay_hint(detected_schemas: set[str]) -> dict[str, Any]:
         ),
         "replay_performed": False,
     }
-
-
-def _validate_raw_regular_file_path(path: Path | str, *, label: str) -> Path:
-    """Validate path string and dual ancestor chains before reading a regular file."""
-    if not isinstance(path, (str, os.PathLike)):
-        raise UnsafeIOError(f"{label} path must be a string or Path", strict_inputs.KIND_PATH)
-    try:
-        raw = os.fspath(path)
-    except TypeError as exc:
-        raise UnsafeIOError(
-            f"{label} path must be a string or Path", strict_inputs.KIND_PATH
-        ) from exc
-    if isinstance(raw, bytes):
-        raise UnsafeIOError(f"{label} path must be text, not bytes", strict_inputs.KIND_PATH)
-    if raw == "" or "\x00" in raw:
-        raise UnsafeIOError(f"{label} path is invalid", strict_inputs.KIND_PATH)
-
-    norm = raw.replace("\\", "/") if os.sep == "\\" else raw
-    stripped = norm.rstrip("/")
-    if (
-        norm.endswith("/")
-        or stripped in ("", ".", "..")
-        or stripped.endswith("/.")
-        or stripped.endswith("/..")
-    ):
-        raise UnsafeIOError(
-            f"{label} must be a regular non-symlink file", strict_inputs.KIND_PATH
-        )
-
-    raw_path = Path(raw)
-    try:
-        abs_path = Path(os.path.abspath(raw))
-    except (OSError, ValueError) as exc:
-        detail = getattr(exc, "strerror", None) or str(exc)
-        raise UnsafeIOError(
-            f"{label} path cannot be resolved ({detail})", strict_inputs.KIND_READ_ERROR
-        ) from exc
-
-    chains: list[list[Path]] = [list(reversed(raw_path.parents))]
-    if abs_path != raw_path:
-        chains.append(list(reversed(abs_path.parents)))
-    for chain in chains:
-        for parent in chain:
-            try:
-                p_st = os.lstat(parent)
-            except FileNotFoundError as exc:
-                raise UnsafeIOError(
-                    f"{label} parent directory does not exist",
-                    strict_inputs.KIND_PARENT_MISSING,
-                ) from exc
-            except ValueError as exc:
-                raise UnsafeIOError(
-                    f"{label} parent path is invalid: {exc}", strict_inputs.KIND_PATH
-                ) from exc
-            except OSError as exc:
-                raise UnsafeIOError(
-                    f"{label} parent directory is not accessible: {exc.strerror or exc}",
-                    strict_inputs.KIND_READ_ERROR,
-                ) from exc
-            if stat.S_ISLNK(p_st.st_mode):
-                raise UnsafeIOError(
-                    f"{label} has a symlinked parent component",
-                    strict_inputs.KIND_SYMLINK_PARENT,
-                )
-            if not stat.S_ISDIR(p_st.st_mode):
-                raise UnsafeIOError(
-                    f"{label} has a non-directory parent component",
-                    strict_inputs.KIND_PARENT_NOT_DIR,
-                )
-    return abs_path
-
-
-def _inspect_positional_input_path(
-    raw_input: Path | str,
-    *,
-    label: str,
-) -> tuple[str, Path, os.stat_result]:
-    """Validate dual ancestor chains and classify one positional path as ``file`` or ``dir``."""
-    if not isinstance(raw_input, (str, os.PathLike)):
-        raise UnsafeIOError(f"{label} path must be a string or Path", strict_inputs.KIND_PATH)
-    try:
-        raw = os.fspath(raw_input)
-    except TypeError as exc:
-        raise UnsafeIOError(
-            f"{label} path must be a string or Path", strict_inputs.KIND_PATH
-        ) from exc
-    if isinstance(raw, bytes):
-        raise UnsafeIOError(f"{label} path must be text, not bytes", strict_inputs.KIND_PATH)
-    if raw == "" or "\x00" in raw:
-        raise UnsafeIOError(f"{label} path is invalid", strict_inputs.KIND_PATH)
-
-    norm = raw.replace("\\", "/") if os.sep == "\\" else raw
-    had_trailing_slash = norm.endswith("/") and norm != "/"
-    stripped = norm.rstrip("/") or "/"
-    if stripped in (".", "..") or stripped.endswith("/.") or stripped.endswith("/.."):
-        raise UnsafeIOError(
-            f"{label} path must name a regular file or directory", strict_inputs.KIND_PATH
-        )
-
-    raw_path = Path(stripped)
-    try:
-        abs_path = Path(os.path.abspath(stripped))
-    except (OSError, ValueError) as exc:
-        detail = getattr(exc, "strerror", None) or str(exc)
-        raise UnsafeIOError(
-            f"{label} path cannot be resolved ({detail})", strict_inputs.KIND_READ_ERROR
-        ) from exc
-
-    # Inspect unnormalized raw_path ancestors FIRST so 'sym/..' catches 'sym' before collapse,
-    # then lexically normalized abs_path ancestors (catching symlinked CWD ancestors too).
-    chains: list[list[Path]] = [list(reversed(raw_path.parents))]
-    if abs_path != raw_path:
-        chains.append(list(reversed(abs_path.parents)))
-
-    for chain in chains:
-        for parent in chain:
-            try:
-                p_st = os.lstat(parent)
-            except FileNotFoundError as exc:
-                raise UnsafeIOError(
-                    f"{label} parent directory does not exist",
-                    strict_inputs.KIND_PARENT_MISSING,
-                ) from exc
-            except ValueError as exc:
-                raise UnsafeIOError(
-                    f"{label} parent path is invalid: {exc}", strict_inputs.KIND_PATH
-                ) from exc
-            except OSError as exc:
-                raise UnsafeIOError(
-                    f"{label} parent directory is not accessible: {exc.strerror or exc}",
-                    strict_inputs.KIND_READ_ERROR,
-                ) from exc
-            if stat.S_ISLNK(p_st.st_mode):
-                raise UnsafeIOError(
-                    f"{label} has a symlinked parent component",
-                    strict_inputs.KIND_SYMLINK_PARENT,
-                )
-            if not stat.S_ISDIR(p_st.st_mode):
-                raise UnsafeIOError(
-                    f"{label} has a non-directory parent component",
-                    strict_inputs.KIND_PARENT_NOT_DIR,
-                )
-
-    t_st: os.stat_result | None = None
-    for candidate in (raw_path, abs_path) if abs_path != raw_path else (abs_path,):
-        try:
-            t_st = os.lstat(candidate)
-        except FileNotFoundError as exc:
-            raise UnsafeIOError(f"{label} does not exist", strict_inputs.KIND_MISSING) from exc
-        except ValueError as exc:
-            raise UnsafeIOError(
-                f"{label} path is invalid: {exc}", strict_inputs.KIND_PATH
-            ) from exc
-        except OSError as exc:
-            raise UnsafeIOError(
-                f"{label} is not accessible: {exc.strerror or exc}",
-                strict_inputs.KIND_READ_ERROR,
-            ) from exc
-        if stat.S_ISLNK(t_st.st_mode):
-            raise UnsafeIOError(f"{label} must not be a symlink", strict_inputs.KIND_SYMLINK)
-        if not (stat.S_ISREG(t_st.st_mode) or stat.S_ISDIR(t_st.st_mode)):
-            raise UnsafeIOError(
-                f"{label} is not a regular file or directory", strict_inputs.KIND_NOT_REGULAR
-            )
-
-    assert t_st is not None
-    if stat.S_ISDIR(t_st.st_mode):
-        return "dir", abs_path, t_st
-    if had_trailing_slash:
-        raise UnsafeIOError(
-            f"{label} must be a regular non-symlink file", strict_inputs.KIND_PATH
-        )
-    return "file", abs_path, t_st
-
-
-def _scan_regular_json_names(
-    abs_dir: Path,
-    *,
-    lstat_res: os.stat_result,
-    label: str,
-) -> list[str]:
-    """Open directory via O_RDONLY|O_DIRECTORY|O_NOFOLLOW and list regular .json entries."""
-    o_directory = getattr(os, "O_DIRECTORY", 0)
-    o_nofollow = getattr(os, "O_NOFOLLOW", 0)
-    names: list[str] = []
-
-    if o_directory and o_nofollow and _SCANDIR_SUPPORTS_FD:
-        flags = os.O_RDONLY | o_directory | o_nofollow
-        try:
-            descriptor = os.open(abs_dir, flags)
-        except OSError as exc:
-            if exc.errno == errno.ELOOP:
-                raise UnsafeIOError(
-                    f"{label} directory must not be a symlink", strict_inputs.KIND_SYMLINK
-                ) from exc
-            if exc.errno == errno.ENOTDIR:
-                try:
-                    re_st = os.lstat(abs_dir)
-                except OSError:
-                    re_st = None
-                if re_st is not None and stat.S_ISLNK(re_st.st_mode):
-                    raise UnsafeIOError(
-                        f"{label} directory must not be a symlink", strict_inputs.KIND_SYMLINK
-                    ) from exc
-                raise UnsafeIOError(
-                    f"{label} is not a regular directory", strict_inputs.KIND_NOT_REGULAR
-                ) from exc
-            if exc.errno == errno.ENOENT:
-                raise UnsafeIOError(
-                    f"{label} directory does not exist", strict_inputs.KIND_MISSING
-                ) from exc
-            raise UnsafeIOError(
-                f"{label} directory could not be opened: {exc.strerror or exc}",
-                strict_inputs.KIND_READ_ERROR,
-            ) from exc
-
-        try:
-            fd_stat = os.fstat(descriptor)
-            if not stat.S_ISDIR(fd_stat.st_mode):
-                raise UnsafeIOError(
-                    f"{label} is not a regular directory", strict_inputs.KIND_NOT_REGULAR
-                )
-            if not os.path.samestat(fd_stat, lstat_res):
-                raise UnsafeIOError(
-                    f"{label} directory changed concurrently during inspection",
-                    strict_inputs.KIND_READ_ERROR,
-                )
-            with os.scandir(descriptor) as entries:
-                for entry in entries:
-                    if len(names) >= MAX_DIR_ENTRIES:
-                        raise UnsafeIOError(
-                            f"{label} directory exceeds maximum entry cap ({MAX_DIR_ENTRIES})",
-                            strict_inputs.KIND_WORK_CAP,
-                        )
-                    safe_entry_name = _safe_display_name(entry.name)
-                    est = entry.stat(follow_symlinks=False)
-                    if stat.S_ISLNK(est.st_mode):
-                        raise UnsafeIOError(
-                            f"{label} directory contains symlink: {safe_entry_name}",
-                            strict_inputs.KIND_SYMLINK,
-                        )
-                    if stat.S_ISDIR(est.st_mode):
-                        raise UnsafeIOError(
-                            f"{label} directory contains subdirectory: {safe_entry_name}",
-                            strict_inputs.KIND_NOT_REGULAR,
-                        )
-                    if not stat.S_ISREG(est.st_mode):
-                        raise UnsafeIOError(
-                            f"{label} directory contains non-regular entry: {safe_entry_name}",
-                            strict_inputs.KIND_NOT_REGULAR,
-                        )
-                    if _has_surrogates(entry.name):
-                        raise UnsafeIOError(
-                            f"{label} directory contains non-UTF-8 filename: {safe_entry_name}",
-                            strict_inputs.KIND_PATH,
-                        )
-                    if not entry.name.endswith(".json"):
-                        raise UnsafeIOError(
-                            f"{label} directory contains non-.json stray file: {safe_entry_name}",
-                            strict_inputs.KIND_OTHER,
-                        )
-                    try:
-                        cli_hygiene.validate_input_name(entry.name, field="bundle filename")
-                    except ValueError as exc:
-                        raise UnsafeIOError(
-                            f"{label} directory contains invalid filename: {exc}",
-                            strict_inputs.KIND_PATH,
-                        ) from exc
-                    names.append(entry.name)
-        except UnsafeIOError:
-            raise
-        except OSError as exc:
-            raise UnsafeIOError(
-                f"{label} directory could not be scanned: {exc.strerror or exc}",
-                strict_inputs.KIND_READ_ERROR,
-            ) from exc
-        finally:
-            try:
-                os.close(descriptor)
-            except OSError:
-                pass
-    else:
-        try:
-            with os.scandir(abs_dir) as entries:
-                for entry in entries:
-                    if len(names) >= MAX_DIR_ENTRIES:
-                        raise UnsafeIOError(
-                            f"{label} directory exceeds maximum entry cap ({MAX_DIR_ENTRIES})",
-                            strict_inputs.KIND_WORK_CAP,
-                        )
-                    safe_entry_name = _safe_display_name(entry.name)
-                    est = entry.stat(follow_symlinks=False)
-                    if stat.S_ISLNK(est.st_mode):
-                        raise UnsafeIOError(
-                            f"{label} directory contains symlink: {safe_entry_name}",
-                            strict_inputs.KIND_SYMLINK,
-                        )
-                    if stat.S_ISDIR(est.st_mode):
-                        raise UnsafeIOError(
-                            f"{label} directory contains subdirectory: {safe_entry_name}",
-                            strict_inputs.KIND_NOT_REGULAR,
-                        )
-                    if not stat.S_ISREG(est.st_mode):
-                        raise UnsafeIOError(
-                            f"{label} directory contains non-regular entry: {safe_entry_name}",
-                            strict_inputs.KIND_NOT_REGULAR,
-                        )
-                    if _has_surrogates(entry.name):
-                        raise UnsafeIOError(
-                            f"{label} directory contains non-UTF-8 filename: {safe_entry_name}",
-                            strict_inputs.KIND_PATH,
-                        )
-                    if not entry.name.endswith(".json"):
-                        raise UnsafeIOError(
-                            f"{label} directory contains non-.json stray file: {safe_entry_name}",
-                            strict_inputs.KIND_OTHER,
-                        )
-                    try:
-                        cli_hygiene.validate_input_name(entry.name, field="bundle filename")
-                    except ValueError as exc:
-                        raise UnsafeIOError(
-                            f"{label} directory contains invalid filename: {exc}",
-                            strict_inputs.KIND_PATH,
-                        ) from exc
-                    names.append(entry.name)
-        except UnsafeIOError:
-            raise
-        except OSError as exc:
-            raise UnsafeIOError(
-                f"{label} directory could not be scanned: {exc.strerror or exc}",
-                strict_inputs.KIND_READ_ERROR,
-            ) from exc
-
-    names.sort()
-    return names
 
 
 def _scan_handoff_hygiene(
@@ -809,7 +426,9 @@ def _verify_core(
             rec_out: dict[str, Any] = {
                 "bytes": rec.get("bytes"),
                 "index": rec.get("index"),
-                "name": _safe_display_name(rec.get("name", "<file>"), resolved_root),
+                "name": strict_dir_inputs.safe_display_name(
+                    rec.get("name", "<file>"), repo_root=resolved_root
+                ),
                 "schema": schema,
                 "sha256": rec.get("sha256"),
                 "summary": _redact_structure(rec.get("summary"), resolved_root),
@@ -1018,7 +637,7 @@ def verify_report_bundle_bytes(
                 f"items[{idx}] must be a dict or 2-element (name, bytes) pair"
             )
         raw_name = item.get("name") if isinstance(item, dict) else item[0]
-        if isinstance(raw_name, str) and _has_surrogates(raw_name):
+        if isinstance(raw_name, str) and cli_hygiene.has_surrogates(raw_name):
             raise UsageError(f"items[{idx}] name must not contain lone UTF-16 surrogates")
     if handoff_files is not None:
         if isinstance(handoff_files, (str, bytes, bytearray, dict)) or not isinstance(
@@ -1045,7 +664,7 @@ def verify_report_bundle_bytes(
             if hf_name is not None and (
                 not isinstance(hf_name, str)
                 or "\x00" in hf_name
-                or _has_surrogates(hf_name)
+                or cli_hygiene.has_surrogates(hf_name)
             ):
                 raise UsageError(
                     f"handoff_files[{h_idx}].name must be None or a valid UTF-8 string without NUL bytes"
@@ -1120,13 +739,13 @@ def _read_explicit_handoffs_file(
 ) -> dict[str, Any] | None:
     """Read, strict-parse, audit-validate, and hygiene-scan one explicit handoffs file ONCE."""
     io_state["evaluated_any_read"] = True
-    disp = _safe_display_name(raw_path, repo_root)
+    disp = strict_dir_inputs.safe_display_name(raw_path, repo_root=repo_root)
     try:
-        abs_path = _validate_raw_regular_file_path(raw_path, label=label)
+        abs_path = strict_dir_inputs.validate_regular_file_path(raw_path, label=label)
         raw = strict_inputs.read_regular_file(
             abs_path, max_bytes=MAX_HANDOFFS_BYTES, label=label
         )
-    except UnsafeIOError as exc:
+    except strict_dir_inputs.StrictDirInputError as exc:
         if exc.kind == strict_inputs.KIND_SYMLINK_PARENT:
             io_state["saw_symlink_parent"] = True
         if exc.kind in UNSAFE_FILE_KINDS:
@@ -1196,16 +815,19 @@ def verify_report_paths(
         raise UsageError(
             f"input path count must be between 1 and {MAX_ARTIFACTS}, got {len(paths)}"
         )
-    if handoffs_paths is not None and (
-        isinstance(handoffs_paths, (str, bytes, bytearray, dict, os.PathLike))
-        or not isinstance(handoffs_paths, Sequence)
-    ):
-        raise UsageError("handoffs_paths must be a sequence of file paths")
-    explicit_h_paths = list(handoffs_paths) if handoffs_paths is not None else []
-    if len(explicit_h_paths) > MAX_HANDOFFS_SOURCES:
-        raise UsageError(
-            f"--handoffs count ({len(explicit_h_paths)}) exceeds MAX_HANDOFFS_SOURCES ({MAX_HANDOFFS_SOURCES})"
-        )
+    if handoffs_paths is not None:
+        if (
+            isinstance(handoffs_paths, (str, bytes, bytearray, dict, os.PathLike))
+            or not isinstance(handoffs_paths, Sequence)
+        ):
+            raise UsageError("handoffs_paths must be a sequence of file paths")
+        if len(handoffs_paths) > MAX_HANDOFFS_SOURCES:
+            raise UsageError(
+                f"--handoffs count ({len(handoffs_paths)}) exceeds MAX_HANDOFFS_SOURCES ({MAX_HANDOFFS_SOURCES})"
+            )
+        explicit_h_paths = list(handoffs_paths)
+    else:
+        explicit_h_paths = []
     if expect_handoffs_sha256 is not None and not _is_sha256(expect_handoffs_sha256):
         raise UsageError(
             "--expect-handoffs-sha256 must be a 64-character lowercase hex digest"
@@ -1239,11 +861,21 @@ def verify_report_paths(
 
     for idx, raw_p in enumerate(paths):
         io_state["evaluated_any_read"] = True
-        disp = _safe_display_name(raw_p, resolved_root)
+        disp = strict_dir_inputs.safe_display_name(raw_p, repo_root=resolved_root)
         p_label = f"input[{idx}] ({disp})"
         try:
-            kind, abs_target, target_stat = _inspect_positional_input_path(raw_p, label=p_label)
-        except UnsafeIOError as exc:
+            abs_target, is_dir, names = strict_dir_inputs.inspect_or_scan_regular_json_dir(
+                raw_p,
+                label=p_label,
+                dir_label=f"{p_label} directory",
+                allow_dir=True,
+                allow_file=True,
+                max_entries=MAX_DIR_ENTRIES,
+                max_json_files=MAX_DIR_ENTRIES,
+                allow_empty=False,
+                strict_json_only=True,
+            )
+        except strict_dir_inputs.StrictDirInputError as exc:
             if exc.kind == strict_inputs.KIND_SYMLINK_PARENT:
                 io_state["saw_symlink_parent"] = True
             if exc.kind in UNSAFE_FILE_KINDS:
@@ -1253,24 +885,8 @@ def verify_report_paths(
             pre_errors.append(_redact_host_paths(str(exc), resolved_root))
             continue
 
-        if kind == "dir":
-            try:
-                names = _scan_regular_json_names(
-                    abs_target, lstat_res=target_stat, label=p_label
-                )
-            except UnsafeIOError as exc:
-                if exc.kind == strict_inputs.KIND_SYMLINK_PARENT:
-                    io_state["saw_symlink_parent"] = True
-                if exc.kind in UNSAFE_FILE_KINDS:
-                    io_state["saw_unsafe_file_io"] = True
-                else:
-                    io_state["saw_unsafe_discovery"] = True
-                pre_errors.append(_redact_host_paths(str(exc), resolved_root))
-                continue
-            if not names:
-                io_state["saw_unsafe_discovery"] = True
-                pre_errors.append(f"{p_label}: directory contains 0 .json files")
-                continue
+        if is_dir:
+            assert names is not None
             for fname in names:
                 if fname in seen_basenames:
                     io_state["saw_unsafe_discovery"] = True
@@ -1288,7 +904,7 @@ def verify_report_paths(
                 discovered_files.append((fname, abs_target / fname, f"{disp}/{fname}"))
         else:
             fname = abs_target.name
-            if _has_surrogates(fname):
+            if cli_hygiene.has_surrogates(fname):
                 io_state["saw_unsafe_file_io"] = True
                 pre_errors.append(f"{p_label}: filename contains non-UTF-8 surrogate bytes")
                 continue

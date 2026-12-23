@@ -33,12 +33,18 @@ depth**:
      `safe_outputs.write_exclusive_new_bytes()`, default `2 MiB` cap, hard cap
      `8 MiB`; `check --out` uses `preflight_atomic_target(create_parents=True)`
      and `write_atomic_bytes()`).
-   - Scans directories fail-closed via POSIX `O_RDONLY | O_DIRECTORY | O_NOFOLLOW`,
-     `os.fstat`/`os.path.samestat`, `os.scandir(fd)`, and dual ancestor
-     `os.lstat` checks, rejecting symlinks, symlinked parents, subdirectories,
-     FIFOs/devices, stray non-`.json` files, duplicate basenames, `> 32`
-     report artifacts (`MAX_ARTIFACTS`), and `> 16 MiB` cumulative bytes
-     (`MAX_BUNDLE_BYTES`).
+   - Scans directories fail-closed via shared
+     [strict_dir_inputs.py](../strict_dir_inputs.py) (`inspect_or_scan_regular_json_dir()`,
+     `validate_regular_file_path()`, `inspect_strict_path()`,
+     `inspect_strict_path_stat()`, `open_and_scan_regular_json_dir()`,
+     `scan_regular_json_dir()`, `safe_display_name()`), enforcing POSIX
+     `O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_NONBLOCK`, `os.fstat`/`os.path.samestat`,
+     `os.scandir(fd)`, and dual ancestor `os.lstat` checks, rejecting symlinks,
+     symlinked parents, subdirectories, FIFOs/devices, non-UTF-8
+     `surrogateescape` filenames, stray non-`.json` files, duplicate basenames,
+     `> 32` report artifacts (`MAX_ARTIFACTS`), and `> 16 MiB` cumulative bytes
+     (`MAX_BUNDLE_BYTES`), and finalizes bounded errors through
+     `cli_hygiene.finalize_redacted_errors()`.
    - Reads every file **exactly once** via frozen
      `strict_inputs.read_regular_file()`. Validates every discovered or explicit
      `synthetic-aerial-handoffs/1` file via `strict_inputs.parse_strict_json()`
@@ -109,6 +115,15 @@ python3 -B explorer_report_verify.py check --json --out /tmp/explorer-report-ver
 
 Wired as the **19th CLI gate** (`explorer-report-verify`) in
 `repo_integrity_audit.py` and `.github/workflows/tests.yml`.
+`tests/test_explorer_report_verify.py` additionally runs a 3-way check-by-check
+parity suite (via `tests/_node_harness.py`, zero `node -e` calls) verifying
+exact verdict and check-by-check equality across in-page JS
+`verifyReportBundle()`, Python `explorer_bundle_oracle.verify_v8_bundle_bytes()`,
+and the `explorer_report_verify.py verify --json` CLI subprocess across all 3
+Section 10 synthetic previews (standalone, handoff-co-dropped, and tampered),
+real multi-file bundles (`bundle-export/1`, `bundle-diff/1`, `bundle-series/1`),
+and the intentional deep-delegation boundary (inner analytical conservation
+tamper caught identically by JS and CLI where raw shallow Oracle passes).
 
 ## Non-claims
 

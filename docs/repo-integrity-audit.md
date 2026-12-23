@@ -1,9 +1,10 @@
 # Additive repository integrity audit & hardened shared output layer
 
 An AI-assisted, agent-run, owner-review-pending additive layer consisting of
-three pure-standard-library Python 3.9-3.13 modules —
+four pure-standard-library Python 3.9-3.13 modules —
 [safe_outputs.py](../safe_outputs.py),
-[cli_hygiene.py](../cli_hygiene.py), and
+[cli_hygiene.py](../cli_hygiene.py),
+[strict_dir_inputs.py](../strict_dir_inputs.py), and
 [repo_integrity_audit.py](../repo_integrity_audit.py) — that closes the
 direct-CLI strict I/O and hygiene gaps across unpinned emitters and analyzers
 and provides a single offline verifier for the repository's 83 frozen files (82
@@ -86,14 +87,34 @@ All five unpinned settlement CLIs
 iterative `find_forbidden_privacy_keys` (re-exported by
 `repo_integrity_audit.py` and shared with `artifact_bundle_verify.py`),
 `HOST_PATH_PATTERNS` / `find_host_path_leak` / sibling-safe `redact_host_paths`,
-`sanitize_terminal_text` / `redact_cli_text`, subparser-propagating
+`has_surrogates` / `sanitize_surrogates`, `finalize_redacted_errors` (two-pass
+surrogate-safe host-path redaction preventing post-truncation pattern synthesis
+and enforcing `<= MAX_ERROR_CHARS` + deduplication with `"<redacted>"`
+fallback), `sanitize_terminal_text` / `redact_cli_text`, subparser-propagating
 `RedactingArgumentParser`, `contains_float`, parent-`lstat` `resolve_repo_root`
 (catching `TypeError` on broken `os.PathLike` objects and auditing ancestor
 parents even when `--repo-root` is omitted), `validate_input_name` (rejecting
-ASCII control characters, `\`, `..`, absolute paths, and embedded host-path
-markers), `dedupe_and_bound_errors`, `canonical_json_bytes`,
+lone UTF-16 surrogates, ASCII control characters, `\`, `..`, absolute paths,
+and embedded host-path markers), surrogate-safe `dedupe_and_bound_errors` /
+`dedupe_and_bound_errors_with_flag`, `canonical_json_bytes`,
 `check_output_byte_limit`, and strict `generator_sha256_with_kind` across all
 19 unpinned CLIs plus `explorer_bundle_oracle.py`.
+
+`strict_dir_inputs.py` (importing only stdlib + frozen `strict_inputs` +
+`cli_hygiene`, acyclic with zero circular imports) consolidates shared
+fail-closed path and directory-input primitives across
+`artifact_bundle_verify.py`, `artifact_bundle_diff.py`,
+`artifact_bundle_series.py`, and `explorer_report_verify.py`:
+`StrictDirInputError` (carrying `strict_inputs.KIND_*`), surrogate- and
+control-char-safe `safe_display_name(..., prefer_repo_relative=...)`,
+dual-chain raw+normalized ancestor `os.lstat` `validate_regular_file_path()`,
+`inspect_strict_path()`, `inspect_strict_path_stat()`, single-walk
+`open_and_scan_regular_json_dir()` and `inspect_or_scan_regular_json_dir()`,
+and POSIX `O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_NONBLOCK` +
+`fstat`/`samestat` + `os.scandir(fd)` `scan_regular_json_dir()` (rejecting
+symlinks, symlinked parents, FIFOs/devices, subdirectories, non-UTF-8
+`surrogateescape` filenames, stray non-`.json` files, duplicate names, and
+entry/file caps).
 
 ## Unified repository integrity auditor (`repo_integrity_audit.py`)
 

@@ -1934,6 +1934,79 @@ class ArtifactBundleDiffTests(unittest.TestCase):
         self.assertIs(res_with["identical"], True)
         self.assertEqual(res_with["summary"], res_without["summary"])
 
+    def test_non_utf8_surrogateescape_filenames_fail_closed_without_unicode_encode_error(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            tmp = Path(directory).resolve()
+            clean = tmp / "clean"
+            _export_canonical_bundle(clean, handoffs_path=BASE_PATH, include_handoffs=True)
+
+            for tag, raw_name, payload in (
+                ("surrogate-json", b"/bad\xff.json", b"{}\n"),
+                ("surrogate-stray", b"/stray\xff.txt", b"x\n"),
+            ):
+                with self.subTest(case=tag):
+                    bad_dir = tmp / tag
+                    shutil.copytree(clean, bad_dir)
+                    raw_path = os.fsencode(str(bad_dir)) + raw_name
+                    try:
+                        with open(raw_path, "wb") as fh:
+                            fh.write(payload)
+                    except OSError:
+                        self.skipTest("filesystem does not allow non-UTF-8 raw byte filenames")
+
+                    rep = abd.diff_bundles(before_dir=bad_dir, after_dir=clean, repo_root=ROOT)
+                    self.assertIs(rep["valid"], False)
+                    self.assertIs(rep["unsafe_io"], True)
+                    self.assertEqual(rep["checks"]["strict_regular_file"], abd.CHECK_FAIL)
+                    self.assertEqual(rep["checks"]["strict_bundle_discovery"], abd.CHECK_FAIL)
+                    self.assertIsNone(rep["diff"])
+                    raw_out = cli_hygiene.canonical_json_bytes(rep).decode("utf-8")
+                    self.assertFalse(cli_hygiene.has_surrogates(raw_out))
+                    self.assertIsNone(cli_hygiene.find_host_path_leak(raw_out))
+
+    def test_discover_bundle_dir_supports_dot_dotdot_and_preserves_symlink_kinds(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            tmp = Path(directory).resolve()
+            clean = tmp / "clean"
+            _export_canonical_bundle(clean, handoffs_path=BASE_PATH, include_handoffs=True)
+            nested_child = tmp / "sibling-cwd"
+            nested_child.mkdir()
+            sym = tmp / "sym-clean"
+            os.symlink(clean, sym)
+
+            # '.' and './' inside clean bundle dir succeed cleanly
+            old_cwd = os.getcwd()
+            try:
+                os.chdir(clean)
+                d_dot = abd.discover_bundle_dir(".", side="before")
+                self.assertGreaterEqual(len(d_dot["analytical"]), 4)
+                d_slash = abd.discover_bundle_dir("./", side="before")
+                self.assertEqual(len(d_slash["analytical"]), len(d_dot["analytical"]))
+            finally:
+                os.chdir(old_cwd)
+
+            # bundle/. succeeds cleanly
+            d_bdot = abd.discover_bundle_dir(f"{clean}/.", side="before")
+            self.assertEqual(len(d_bdot["analytical"]), len(d_dot["analytical"]))
+
+            # '..' from a subdirectory inside clean (when clean itself has no subdirs, use tmp/clean via ../clean)
+            old_cwd = os.getcwd()
+            try:
+                os.chdir(nested_child)
+                d_rel = abd.discover_bundle_dir("../clean", side="before")
+                self.assertEqual(len(d_rel["analytical"]), len(d_dot["analytical"]))
+            finally:
+                os.chdir(old_cwd)
+
+            # sym/. -> KIND_SYMLINK; sym/.. -> KIND_SYMLINK_PARENT
+            with self.assertRaises(abd.UnsafeIOError) as sd_ctx:
+                abd.discover_bundle_dir(f"{sym}/.", side="before")
+            self.assertEqual(sd_ctx.exception.kind, abd.strict_inputs.KIND_SYMLINK)
+
+            with self.assertRaises(abd.UnsafeIOError) as sp_ctx:
+                abd.discover_bundle_dir(f"{sym}/..", side="before")
+            self.assertEqual(sp_ctx.exception.kind, abd.strict_inputs.KIND_SYMLINK_PARENT)
+
 
 if __name__ == "__main__":
     unittest.main()
