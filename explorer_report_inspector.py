@@ -272,17 +272,177 @@ def compact_js(source: str) -> str:
 _compact_js = compact_js
 
 
-_CSS_MATH_FUNCS = frozenset({"calc", "min", "max", "clamp"})
+_CSS_MATH_FUNCS = frozenset(
+    {
+        "calc",
+        "min",
+        "max",
+        "clamp",
+        "abs",
+        "sign",
+        "round",
+        "mod",
+        "rem",
+        "sin",
+        "cos",
+        "tan",
+        "asin",
+        "acos",
+        "atan",
+        "atan2",
+        "pow",
+        "sqrt",
+        "hypot",
+        "log",
+        "exp",
+        "calc-size",
+    }
+)
 _CSS_WS_CHARS = " \t\r\n\f"
+_CSS_HEX_DIGITS = "0123456789abcdefABCDEF"
+
+
+def _is_css_ident_char(ch: str) -> bool:
+    return ch.isalnum() or ch in "-_" or ord(ch) >= 0x80
+
+
+def _scan_css_escape(css: str, start: int) -> int:
+    """Return end index of a CSS backslash escape beginning at ``start``."""
+    n = len(css)
+    if start + 1 >= n:
+        return start + 1
+    nxt = css[start + 1]
+    if nxt in _CSS_HEX_DIGITS:
+        j = start + 1
+        limit = min(n, start + 7)
+        while j < limit and css[j] in _CSS_HEX_DIGITS:
+            j += 1
+        if j < n and css[j] in _CSS_WS_CHARS:
+            if css[j] == "\r" and j + 1 < n and css[j + 1] == "\n":
+                j += 2
+            else:
+                j += 1
+        return j
+    if nxt == "\r" and start + 2 < n and css[start + 2] == "\n":
+        return start + 3
+    return start + 2
+
+
+def _scan_css_unquoted_url(css: str, start: int) -> tuple[str, int] | None:
+    """If ``css[start:]`` begins an unquoted ``url(...)``, return ``(token, end)``."""
+    n = len(css)
+    if css[start : start + 4].lower() != "url(":
+        return None
+    j = start + 4
+    while j < n and css[j] in _CSS_WS_CHARS:
+        j += 1
+    if j < n and css[j] in ('"', "'"):
+        return None
+    body_parts: list[str] = []
+    while j < n:
+        c2 = css[j]
+        if c2 == ")":
+            return css[start : start + 4] + "".join(body_parts) + ")", j + 1
+        if c2 in "\r\n\f":
+            raise ValueError("unescaped newline in unquoted url() in compact_css")
+        if c2 in ('"', "'", "("):
+            raise ValueError("invalid character in unquoted url() in compact_css")
+        if c2 in _CSS_WS_CHARS:
+            while j < n and css[j] in _CSS_WS_CHARS:
+                if css[j] in "\r\n\f":
+                    raise ValueError("unescaped newline in unquoted url() in compact_css")
+                j += 1
+            if j < n and css[j] == ")":
+                return css[start : start + 4] + "".join(body_parts) + ")", j + 1
+            raise ValueError("invalid unquoted url() in compact_css")
+        if c2 == "\\":
+            if j + 1 >= n or css[j + 1] in "\r\n\f":
+                raise ValueError("unterminated escape in unquoted url() in compact_css")
+            esc_end = _scan_css_escape(css, j)
+            body_parts.append(css[j:esc_end])
+            j = esc_end
+            continue
+        body_parts.append(c2)
+        j += 1
+    raise ValueError("unterminated url() in compact_css")
+
+
+def _css_comment_needs_space(prev: tuple[str, str], nxt: tuple[str, str]) -> bool:
+    """Return True if dropping a CSS comment between ``prev`` and ``nxt`` would fuse tokens."""
+    pk, pv = prev
+    nk, nv = nxt
+    prev_word = pk in ("ESC", "URL") or (pk == "CH" and (_is_css_ident_char(pv) or pv == "%"))
+    nxt_word = nk in ("ESC", "URL") or (nk == "CH" and (_is_css_ident_char(nv) or nv == "%"))
+    if prev_word and nxt_word:
+        return True
+    if (pk == "ESC" or (pk == "CH" and _is_css_ident_char(pv))) and nk == "CH" and nv == "(":
+        return True
+    if pk == "CH" and pv in "#@" and (nk == "ESC" or (nk == "CH" and _is_css_ident_char(nv))):
+        return True
+    if pk == "CH" and nk == "CH":
+        if pv.isdigit() and nv == ".":
+            return True
+        if pv == "." and nv.isdigit():
+            return True
+        if pv == "/" and nv == "*":
+            return True
+        if pv == "<" and nv == "!":
+            return True
+        if pv == "-" and nv in ".>":
+            return True
+        if pv == "+" and (nv.isdigit() or nv in ".+"):
+            return True
+        if pv in "eE" and nv == "+":
+            return True
+        if pv in "~^$*|" and nv == "=":
+            return True
+        if pv == "|" and nv == "|":
+            return True
+    return False
+
+
+def _inspect_css_stmt(toks: list[tuple[str, str]], start: int) -> tuple[bool, bool]:
+    """Return ``(is_declaration, is_custom_property)`` for a statement inside ``{ ... }``."""
+    n = len(toks)
+    k = start
+    while k < n and toks[k][0] in ("WS", "CMT"):
+        k += 1
+    is_custom = k + 1 < n and toks[k] == ("CH", "-") and toks[k + 1] == ("CH", "-")
+    p_d = 0
+    b_d = 0
+    saw_colon = False
+    while k < n:
+        tk, tv = toks[k]
+        if tk == "CH":
+            if tv == "(":
+                p_d += 1
+            elif tv == ")" and p_d > 0:
+                p_d -= 1
+            elif tv == "[":
+                b_d += 1
+            elif tv == "]" and b_d > 0:
+                b_d -= 1
+            elif p_d == 0 and b_d == 0:
+                if tv == "{":
+                    return False, False
+                if tv in (";", "}"):
+                    return saw_colon, (saw_colon and is_custom)
+                if tv == ":":
+                    saw_colon = True
+        k += 1
+    return saw_colon, (saw_colon and is_custom)
 
 
 def compact_css(css: str) -> str:
     """Deterministically strip CSS comments and redundant whitespace safely.
 
-    Preserves quoted strings (honoring backslash escapes), ``calc(...)`` / math
-    function operator spacing, ``@media`` / ``@supports`` keyword spacing before
-    ``(``, negative-sign spacing, and descendant pseudo-class spacing before
-    ``:``. Raises :class:`ValueError` on unterminated strings or comments.
+    Preserves quoted strings, unquoted ``url(...)`` tokens, hex/character
+    escapes, CSS Values 4 math-function and declaration-value ``+`` spacing,
+    custom-property whitespace toggles (``--flag: ;``), ``@media`` /
+    ``@supports`` keyword spacing before ``(``, negative-sign spacing, and
+    descendant pseudo-class spacing before ``:``, while dropping comments
+    without fabricating descendant combinators. Raises :class:`ValueError` on
+    unterminated strings, comments, or malformed unquoted ``url(...)`` tokens.
     """
     if not isinstance(css, str):
         raise TypeError("compact_css expects a str")
@@ -321,27 +481,44 @@ def compact_css(css: str) -> str:
             end = css.find("*/", i + 2)
             if end == -1:
                 raise ValueError("unterminated comment in compact_css")
-            if not toks or toks[-1][0] != "WS":
-                toks.append(("WS", " "))
+            if toks and toks[-1][0] not in ("WS", "CMT"):
+                toks.append(("CMT", ""))
             i = end + 2
             continue
         if ch in _CSS_WS_CHARS:
             while i < n and css[i] in _CSS_WS_CHARS:
                 i += 1
+            if toks and toks[-1][0] == "CMT":
+                toks.pop()
             if not toks or toks[-1][0] != "WS":
                 toks.append(("WS", " "))
             continue
         if ch == "\\":
-            end = i + 2 if i + 1 < n else i + 1
+            end = _scan_css_escape(css, i)
             toks.append(("ESC", css[i:end]))
             i = end
             continue
+        if ch in ("u", "U"):
+            prev_tok = toks[-1] if toks else None
+            can_start_url = prev_tok is None or (
+                prev_tok[0] != "ESC"
+                and not (
+                    prev_tok[0] == "CH"
+                    and (_is_css_ident_char(prev_tok[1]) or prev_tok[1] in ".#")
+                )
+            )
+            if can_start_url:
+                url_res = _scan_css_unquoted_url(css, i)
+                if url_res is not None:
+                    toks.append(("URL", url_res[0]))
+                    i = url_res[1]
+                    continue
         toks.append(("CH", ch))
         i += 1
 
-    while toks and toks[0][0] == "WS":
+    while toks and toks[0][0] in ("WS", "CMT"):
         toks.pop(0)
-    while toks and toks[-1][0] == "WS":
+    while toks and toks[-1][0] in ("WS", "CMT"):
         toks.pop()
 
     # Drop redundant trailing semicolons immediately before '}' outside parens.
@@ -355,51 +532,98 @@ def compact_css(css: str) -> str:
             p_depth -= 1
         elif tok == ("CH", ";") and p_depth == 0:
             k = idx + 1
-            while k < t_len and (toks[k][0] == "WS" or toks[k] == ("CH", ";")):
+            while k < t_len and (toks[k][0] in ("WS", "CMT") or toks[k] == ("CH", ";")):
                 k += 1
             if k < t_len and toks[k] == ("CH", "}"):
                 continue
-        if tok[0] == "WS" and filtered and filtered[-1][0] == "WS":
-            continue
+        if tok[0] == "WS":
+            if filtered and filtered[-1][0] == "CMT":
+                filtered.pop()
+            if filtered and filtered[-1][0] == "WS":
+                continue
+        elif tok[0] == "CMT":
+            if not filtered or filtered[-1][0] in ("WS", "CMT"):
+                continue
         filtered.append(tok)
 
     out: list[tuple[str, str]] = []
     paren_stack: list[bool] = []
+    bracket_depth = 0
+    brace_depth = 0
+    stmt_is_decl = False
+    stmt_is_custom_prop = False
+    in_decl_value = False
     f_len = len(filtered)
     for idx, tok in enumerate(filtered):
         kind, val = tok
+        if kind == "CMT":
+            prev = out[-1] if out else None
+            nxt = filtered[idx + 1] if idx + 1 < f_len else None
+            if prev is not None and nxt is not None and _css_comment_needs_space(prev, nxt):
+                out.append(("WS", " "))
+            continue
         if kind == "WS":
             prev = out[-1] if out else None
             nxt = filtered[idx + 1] if idx + 1 < f_len else None
             if prev is None or nxt is None:
                 continue
-            in_math = bool(paren_stack and paren_stack[-1])
             pk, pv = prev
             nk, nv = nxt
-            if pk == "CH" and (pv in "{};,:>~(" or (pv == "+" and not in_math)):
+            if stmt_is_custom_prop and pk == "CH" and pv == ":" and nk == "CH" and nv in ";}":
+                out.append(tok)
                 continue
-            if nk == "CH" and (nv in "{};,>~)" or (nv == "+" and not in_math)):
+            preserve_plus = bool(paren_stack and paren_stack[-1]) or in_decl_value
+            if pk == "CH" and (pv in "{};,:>~(" or (pv == "+" and not preserve_plus)):
+                continue
+            if nk == "CH" and (nv in "{};,>~)" or (nv == "+" and not preserve_plus)):
                 continue
             out.append(tok)
             continue
-        if kind == "CH" and val == "(":
-            if paren_stack and paren_stack[-1]:
-                paren_stack.append(True)
-            else:
-                chars: list[str] = []
-                k = len(out) - 1
-                while k >= 0 and out[k][0] == "CH" and (out[k][1].isalnum() or out[k][1] in "-_"):
-                    chars.append(out[k][1])
-                    k -= 1
-                ident = "".join(reversed(chars)).lower()
-                paren_stack.append(ident in _CSS_MATH_FUNCS)
-        elif kind == "CH" and val == ")" and paren_stack:
-            paren_stack.pop()
+        if kind == "CH":
+            if val == "(":
+                if paren_stack and paren_stack[-1]:
+                    paren_stack.append(True)
+                else:
+                    chars: list[str] = []
+                    k = len(out) - 1
+                    while k >= 0 and out[k][0] == "CH" and (out[k][1].isalnum() or out[k][1] in "-_"):
+                        chars.append(out[k][1])
+                        k -= 1
+                    ident = "".join(reversed(chars)).lower()
+                    paren_stack.append(ident in _CSS_MATH_FUNCS or ident.endswith("-calc"))
+            elif val == ")" and paren_stack:
+                paren_stack.pop()
+            elif val == "[":
+                bracket_depth += 1
+            elif val == "]" and bracket_depth > 0:
+                bracket_depth -= 1
+            elif not paren_stack and bracket_depth == 0:
+                if val == "{":
+                    brace_depth += 1
+                    in_decl_value = False
+                    stmt_is_decl, stmt_is_custom_prop = _inspect_css_stmt(filtered, idx + 1)
+                elif val == "}":
+                    if brace_depth > 0:
+                        brace_depth -= 1
+                    in_decl_value = False
+                    if brace_depth > 0:
+                        stmt_is_decl, stmt_is_custom_prop = _inspect_css_stmt(filtered, idx + 1)
+                    else:
+                        stmt_is_decl, stmt_is_custom_prop = False, False
+                elif val == ";":
+                    in_decl_value = False
+                    if brace_depth > 0:
+                        stmt_is_decl, stmt_is_custom_prop = _inspect_css_stmt(filtered, idx + 1)
+                    else:
+                        stmt_is_decl, stmt_is_custom_prop = False, False
+                elif val == ":" and stmt_is_decl and not in_decl_value:
+                    in_decl_value = True
         out.append(tok)
     return "".join(v for _, v in out)
 
 
 _HTML_RAW_TAGS = frozenset({"script", "style", "textarea"})
+_HTML_METADATA_PHRASING_TAGS = frozenset({"script", "style"})
 _HTML_BLOCK_TAGS = frozenset(
     {
         "html",
@@ -409,8 +633,6 @@ _HTML_BLOCK_TAGS = frozenset(
         "title",
         "link",
         "base",
-        "style",
-        "script",
         "header",
         "nav",
         "main",
@@ -463,6 +685,23 @@ _HTML_WS_RE = re.compile(r"[ \t\r\n\f]+")
 _HTML_WS_CHARS = " \t\r\n\f"
 
 
+def _scan_html_comment_end(html: str, start: int) -> int:
+    """Return end index of an HTML5 comment starting at ``start`` (``<!--``)."""
+    n = len(html)
+    body = start + 4
+    if body < n and html[body] == ">":
+        return body + 1
+    if body + 1 < n and html[body : body + 2] == "->":
+        return body + 2
+    end_std = html.find("-->", body)
+    end_bang = html.find("--!>", body)
+    if end_std == -1 and end_bang == -1:
+        raise ValueError("unterminated HTML comment in compact_html")
+    if end_std != -1 and (end_bang == -1 or end_std < end_bang):
+        return end_std + 3
+    return end_bang + 4
+
+
 def _scan_html_tag_end(html: str, start: int) -> int:
     """Return index immediately past ``>`` closing a tag starting at ``start``."""
     n = len(html)
@@ -481,8 +720,8 @@ def _scan_html_tag_end(html: str, start: int) -> int:
     raise ValueError("unterminated HTML tag in compact_html")
 
 
-def _parse_html_tag_head(raw_tag: str) -> tuple[bool, str, bool]:
-    """Return ``(is_close, lower_tag_name, is_self_closing)`` for a ``<...>`` tag."""
+def _parse_html_tag_head(raw_tag: str) -> tuple[bool, str]:
+    """Return ``(is_close, lower_tag_name)`` for a ``<...>`` tag."""
     inner = raw_tag[1:-1]
     is_close = inner.startswith("/")
     k = 1 if is_close else 0
@@ -490,8 +729,7 @@ def _parse_html_tag_head(raw_tag: str) -> tuple[bool, str, bool]:
     while k < len(inner) and (inner[k].isalnum() or inner[k] in "-:"):
         k += 1
     tag_name = inner[start:k].lower()
-    is_self_closing = (not is_close) and inner.rstrip(_HTML_WS_CHARS).endswith("/")
-    return is_close, tag_name, is_self_closing
+    return is_close, tag_name
 
 
 def _compact_html_tag(raw_tag: str) -> str:
@@ -500,6 +738,8 @@ def _compact_html_tag(raw_tag: str) -> str:
     i = 0
     n = len(raw_tag)
     quote: str | None = None
+    # 0 = tag/attr name or after quoted value, 1 = saw '=', 2 = inside unquoted value.
+    attr_state = 0
     while i < n:
         ch = raw_tag[i]
         if quote is not None:
@@ -510,6 +750,7 @@ def _compact_html_tag(raw_tag: str) -> str:
             continue
         if ch in ('"', "'"):
             quote = ch
+            attr_state = 0
             out.append(ch)
             i += 1
             continue
@@ -519,11 +760,24 @@ def _compact_html_tag(raw_tag: str) -> str:
             if i >= n:
                 break
             nxt = raw_tag[i]
-            if nxt == ">" or (nxt == "/" and i + 1 < n and raw_tag[i + 1] == ">"):
+            if nxt == ">":
+                attr_state = 0
                 continue
-            if out and out[-1] not in ("<", "/"):
+            if nxt == "/" and i + 1 < n and raw_tag[i + 1] == ">":
+                if attr_state == 0:
+                    continue
+                attr_state = 0
+                out.append(" ")
+                continue
+            if attr_state == 2:
+                attr_state = 0
+            if out and out[-1] != "<" and not (len(out) == 2 and out[0] == "<" and out[1] == "/"):
                 out.append(" ")
             continue
+        if ch == "=":
+            attr_state = 1
+        elif attr_state == 1:
+            attr_state = 2
         out.append(ch)
         i += 1
     return "".join(out)
@@ -547,10 +801,12 @@ def compact_html(html: str) -> str:
 
     Leaves ``<pre>``, ``<textarea>``, ``<code>``, ``<script>``, and ``<style>``
     inner content 100% verbatim (handling mixed-case tags, attributes with
-    quoted ``>``, and nested ``<pre>``/``<code>`` safely), preserves quoted
-    attribute values verbatim, strips non-conditional HTML comments, collapses
-    inter-block-tag whitespace, and preserves a single space between adjacent
-    inline tags so inline text never visually concatenates.
+    quoted ``>`` or unquoted trailing ``/``, and nested ``<pre>``/``<code>``
+    safely), preserves quoted attribute values verbatim, strips non-conditional
+    HTML5 comments, collapses inter-block-tag whitespace, and preserves a
+    single space between adjacent inline/phrasing nodes so inline text never
+    visually concatenates. Raises :class:`ValueError` on unterminated tags,
+    comments, raw elements, ``<pre>``, or ``<code>``.
     """
     if not isinstance(html, str):
         raise TypeError("compact_html expects a str")
@@ -587,17 +843,15 @@ def compact_html(html: str) -> str:
                 i = lt
                 continue
             if html.startswith("<!--", i):
-                end = html.find("-->", i + 4)
-                if end == -1:
-                    raise ValueError("unterminated HTML comment in compact_html")
-                toks.append(("RAW", "", html[i : end + 3], False))
-                i = end + 3
+                end = _scan_html_comment_end(html, i)
+                toks.append(("RAW", "", html[i:end], False))
+                i = end
                 continue
             if _is_html_markup_start(html, i) and not html.startswith("<!", i):
                 end = _scan_html_tag_end(html, i)
                 chunk = html[i:end]
-                is_close, tname, is_self = _parse_html_tag_head(chunk)
-                if not is_close and not is_self:
+                is_close, tname = _parse_html_tag_head(chunk)
+                if not is_close:
                     if tname == "pre":
                         pre_depth += 1
                     elif tname == "code":
@@ -625,13 +879,11 @@ def compact_html(html: str) -> str:
 
         if html[i] == "<":
             if html.startswith("<!--", i):
-                end = html.find("-->", i + 4)
-                if end == -1:
-                    raise ValueError("unterminated HTML comment in compact_html")
-                comment = html[i : end + 3]
+                end = _scan_html_comment_end(html, i)
+                comment = html[i:end]
                 if comment[:7].lower() == "<!--[if":
                     toks.append(("RAW", "", comment, False))
-                i = end + 3
+                i = end
                 continue
             if html.startswith("<!", i):
                 end = _scan_html_tag_end(html, i)
@@ -642,9 +894,9 @@ def compact_html(html: str) -> str:
                 end = _scan_html_tag_end(html, i)
                 chunk = html[i:end]
                 compact_chunk = _compact_html_tag(chunk)
-                is_close, tname, is_self = _parse_html_tag_head(chunk)
+                is_close, tname = _parse_html_tag_head(chunk)
                 toks.append(("TAG", tname, compact_chunk, is_close))
-                if not is_close and not is_self:
+                if not is_close:
                     if tname in _HTML_RAW_TAGS:
                         raw_tag = tname
                     elif tname == "pre":
@@ -672,6 +924,13 @@ def compact_html(html: str) -> str:
             if text[-1] in _HTML_WS_CHARS:
                 emit_ws()
 
+    if raw_tag is not None:
+        raise ValueError(f"unterminated <{raw_tag}> in compact_html")
+    if pre_depth > 0:
+        raise ValueError("unterminated <pre> in compact_html")
+    if code_depth > 0:
+        raise ValueError("unterminated <code> in compact_html")
+
     out: list[str] = []
     t_len = len(toks)
     for idx, tok in enumerate(toks):
@@ -685,6 +944,10 @@ def compact_html(html: str) -> str:
         prev_block = prev[0] == "DECL" or (prev[0] == "TAG" and prev[1] in _HTML_BLOCK_TAGS)
         nxt_block = nxt[0] == "DECL" or (nxt[0] == "TAG" and nxt[1] in _HTML_BLOCK_TAGS)
         if prev_block or nxt_block:
+            continue
+        prev_meta = prev[0] == "TAG" and prev[1] in _HTML_METADATA_PHRASING_TAGS
+        nxt_meta = nxt[0] == "TAG" and nxt[1] in _HTML_METADATA_PHRASING_TAGS
+        if prev_meta and nxt_meta:
             continue
         out.append(" ")
     return "".join(out)
@@ -3409,7 +3672,6 @@ REPORT_INSPECTOR_UI_JS: str = r"""// Section 10: Offline Local Handoff & Multi-K
   }
   function readLocalFiles(fileList) {
     if (!fileList || !fileList.length) return;
-    setPreviewBanner(null);
     const files = Array.from(fileList), token = ++readSeq;
     templateSelect.value = "";
     if (files.length > REPORT_MAX_ARTIFACTS) {

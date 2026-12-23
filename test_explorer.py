@@ -4192,6 +4192,56 @@ class ExplorerTests(unittest.TestCase):
                 ".g { grid-template-columns: repeat(auto-fit, minmax(min(100%, 175px), 1fr)); }",
                 ".g{grid-template-columns:repeat(auto-fit,minmax(min(100%,175px),1fr))}",
             ),
+            # Round 1 I-1: CSS comments must not fabricate descendant combinators, yet still prevent token fusion.
+            (
+                "comment-no-descendant-fabrication",
+                'div/*c*/.cls, a/*c*/:hover, input/*c*/[type="text"], button/*c*/#ok, .a/*c*/.b { border: 1px/*c*/solid red; }',
+                'div.cls,a:hover,input[type="text"],button#ok,.a.b{border:1px solid red}',
+            ),
+            (
+                "comment-token-fusion-guards",
+                "@media screen and/*c*/(min-width: 0) { .x { margin: 1/*c*/.5; content: 10%/*c*/20%; z: a-/*c*/b; } }",
+                "@media screen and (min-width:0){.x{margin:1 .5;content:10% 20%;z:a- b}}",
+            ),
+            (
+                "comment-slash-star-guard",
+                ".x { font: 12px//*c*/*1.5 sans-serif; }",
+                ".x{font:12px/ *1.5 sans-serif}",
+            ),
+            # Round 1 M-2a: CSS hex escape consumes 1..6 hex digits + optional single trailing whitespace.
+            (
+                "hex-escape-preserves-descendant-space",
+                r".\31  .b { color: red; }",
+                r".\31  .b{color:red}",
+            ),
+            # Round 1 M-2b: custom-property whitespace toggle preserved between ':' and ';'/'}'.
+            (
+                "custom-property-space-toggle-trailing",
+                ":root { --flag: ; }",
+                ":root{--flag: }",
+            ),
+            (
+                "custom-property-space-toggle-mid-block",
+                ":root { --flag:   ; color: red; }",
+                ":root{--flag: ;color:red}",
+            ),
+            # Round 1 I-2: unquoted url(...) containing comment-like sequences and escapes.
+            (
+                "unquoted-url-with-comment-markers",
+                ".u1 { background: url(data:text/plain;utf8,/*unclosed); } .u2 { background: url(data:text/plain;utf8,/*keep*/); } .u3 { background: url(a\\)b.png); }",
+                ".u1{background:url(data:text/plain;utf8,/*unclosed)}.u2{background:url(data:text/plain;utf8,/*keep*/)}.u3{background:url(a\\)b.png)}",
+            ),
+            (
+                "quoted-url-with-leading-newline",
+                '.q { background: url(\n  "data:text/plain;utf8,/*keep*/"\n); }',
+                '.q{background:url("data:text/plain;utf8,/*keep*/")}',
+            ),
+            # Round 1 I-2: '+' whitespace preserved in declaration values & CSS Values 4 math functions, compacted in selectors.
+            (
+                "decl-value-and-values4-math-plus-spacing",
+                ".a + .b { --w: 100% + 20px; width: abs(10px + 2px); height: -webkit-calc(50% + 4px); } @media (min-width: 1px) { div + span { --w: 100% + 20px; color: red; } }",
+                ".a+.b{--w:100% + 20px;width:abs(10px + 2px);height:-webkit-calc(50% + 4px)}@media (min-width:1px){div+span{--w:100% + 20px;color:red}}",
+            ),
         ]
         for label, raw_css, expected_css in css_cases:
             with self.subTest(compact_css=label):
@@ -4204,6 +4254,11 @@ class ExplorerTests(unittest.TestCase):
             "body { content: 'unterminated single; }",
             'body { content: "line1\nline2"; }',
             'body { content: "trailing-backslash\\',
+            ".u { background: url(unterminated; }",
+            '.u { background: url(a"b.png); }',
+            ".u { background: url(a'b.png); }",
+            ".u { background: url(a(b.png); }",
+            ".u { background: url(a\nb.png); }",
         ):
             with self.subTest(bad_css=bad_css):
                 with self.assertRaises(ValueError):
@@ -4236,14 +4291,42 @@ class ExplorerTests(unittest.TestCase):
                 "<div><!-- remove me --><p>Hi <!-- mid --> there</p></div>",
                 "<div><p>Hi there</p></div>",
             ),
+            # Round 1 I-4: unquoted trailing '/' attributes and non-void raw/verbatim start tags.
+            (
+                "unquoted-slash-attr-and-self-close-spacing",
+                '<a href=/ class="home">Home</a> <input type=text /> <input type = text /> <input type="text" /> <input disabled /> <br />',
+                '<a href=/ class="home">Home</a> <input type=text /> <input type = text /> <input type="text"/> <input disabled/><br/>',
+            ),
+            (
+                "non-void-raw-and-pre-code-with-trailing-slash-attr",
+                '<pre data-dir=/tmp/>  line1\n  line2  </pre><script data-x=/>// c\nconst x = 1;\n</script><code data-x=/>  a   b  </code>',
+                '<pre data-dir=/tmp/>  line1\n  line2  </pre><script data-x=/>// c\nconst x = 1;\n</script><code data-x=/>  a   b  </code>',
+            ),
+            # Round 1 M-1: phrasing script/style whitespace and HTML5 comment closers.
+            (
+                "phrasing-script-style-inline-spacing-vs-block-collapse",
+                "<head>\n  <title>T</title>\n  <style>.a{}</style>\n</head>\n<body>\n  <p>Hello <script>x=1;</script> world</p>\n  <p>A <style>.b{}</style> B</p>\n  <script>a=1;</script>\n  <script>b=2;</script>\n</body>",
+                "<head><title>T</title><style>.a{}</style></head><body><p>Hello <script>x=1;</script> world</p><p>A <style>.b{}</style> B</p><script>a=1;</script><script>b=2;</script></body>",
+            ),
+            (
+                "html5-comment-closers",
+                "<div><!-->A<!---><p>Hi <!-- bang --!> there</p></div>",
+                "<div>A<p>Hi there</p></div>",
+            ),
         ]
         for label, raw_html, expected_html in html_cases:
             with self.subTest(compact_html=label):
                 self.assertEqual(eri.compact_html(raw_html), expected_html)
 
-        # compact_html negative fail-closed cases
+        # compact_html negative fail-closed cases (including Round 1 I-3 EOF checks)
         for bad_html in (
             "<div><!-- unterminated comment",
+            "<script>",
+            "<style>",
+            "<textarea>",
+            "<div><script>",
+            "<pre>  abc",
+            "<code>  abc",
             "<script>const x = 1;",
             "<style>body{color:red}",
             "<textarea>unterminated",
@@ -5015,6 +5098,10 @@ class ExplorerTests(unittest.TestCase):
         self.assertIn("readSeq += 1", prev_fn)
         self.assertIn("resetInspectorResults()", prev_fn)
         self.assertIn("inspectSingleBytes(", prev_fn)
+        # Round 1 M-3: readLocalFiles must not clear preview banner before async read settles.
+        rlf_fn = ui_src[ui_src.index("function readLocalFiles(fileList)"):]
+        rlf_fn = rlf_fn[: rlf_fn.index("\n  function loadSyntheticPreview(kind)")]
+        self.assertNotIn("setPreviewBanner(null)", rlf_fn)
 
         engine_js = _extract_audit_engine_js(html)
         self.assertIn("synthetic-preview-", engine_js)

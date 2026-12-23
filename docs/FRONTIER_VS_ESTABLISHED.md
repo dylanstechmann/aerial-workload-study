@@ -1397,7 +1397,7 @@ byte-identically:
     verbatim, collapsing inter-block whitespace, and preserving a single space
     between adjacent inline tags).
   - Wired `compact_css()`, `compact_html()`, and pre-engine `compact_js()` into
-    `build_explorer.py` (`build_html()`), reclaiming `10,929` raw bytes from the
+    `build_explorer.py` (`render_explorer_html()`), reclaiming `10,929` raw bytes from the
     Wave 17 baseline (`<style>` `15,720 -> 13,145 B`, HTML markup `-8,354 B`;
     `568,892 -> 557,963 B` prior to adding preview UI/builder) with `0`
     cross-module private accesses and `0` offline-HTML audit violations.
@@ -1420,10 +1420,10 @@ byte-identically:
     local handoff drops never cross-link against stale preview state, and
     auto-cleared `#inspectorPreviewBanner` on real file drop/select, Validate
     click, handoff template load, and `Clear Local Data -> IDLE`.
-  - Regenerated deterministic `docs/index.html` at **`567,576` bytes** (net
-    `-1,316` bytes smaller than Wave 17 `568,892` B and `-7,424` bytes under the
+  - Regenerated deterministic `docs/index.html` at **`567,553` bytes** (net
+    `-1,339` bytes smaller than Wave 17 `568,892` B and `-7,447` bytes under the
     `575,000` B cap;
-    `sha256=0efe02a23deee9fdb08f6150549918f8ac1120717483c8525bbc46bbd1a9556f`).
+    `sha256=eea3548be9aa2b99fe1cba5435bf46ce6e3e91959f6c08681e2932f722b37773`).
 - **Tests & Wave 17 R5 M-1 AST ratchet coverage:**
   - Added positive/negative unit tests for `compact_css()` / `compact_html()`,
     updated the 5 raw CSS/HTML formatting assertions to dual source+compacted
