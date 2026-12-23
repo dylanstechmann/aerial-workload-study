@@ -807,7 +807,7 @@ def format_safe_output_error(
     exc: SafeOutputError,
     *,
     out_path: Path | str | None = None,
-    extra_roots: Sequence[Path | str | None] = (),
+    extra_roots: Sequence[Path | str | None] | None = (),
 ) -> str:
     """Format and redact a :class:`SafeOutputError` for CLI stderr diagnostics.
 
@@ -835,7 +835,7 @@ def write_json_out(
     label: str = "JSON output",
     fsync: bool = True,
     error_cls: type[Exception] = SafeOutputError,
-    extra_roots: Sequence[Path | str | None] = (),
+    extra_roots: Sequence[Path | str | None] | None = (),
 ) -> int:
     """Serialize ``payload`` and atomically write it via :func:`write_atomic_bytes`.
 

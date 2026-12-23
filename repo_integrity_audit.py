@@ -1150,6 +1150,18 @@ def _is_private_symbol(name: Any) -> bool:
     return not is_dunder
 
 
+def _first_private_module_segment(mod_name: str) -> tuple[str, str] | None:
+    """Return ``(parent_module, private_segment)`` for the first private dotted segment."""
+    if not mod_name:
+        return None
+    segments = mod_name.split(".")
+    for idx, seg in enumerate(segments):
+        if _is_private_symbol(seg):
+            parent = ".".join(segments[:idx]) if idx > 0 else ""
+            return parent, seg
+    return None
+
+
 def _module_name_for_rel_path(rel_path: str) -> str:
     stripped = rel_path[:-3] if rel_path.lower().endswith(".py") else rel_path
     parts = stripped.split("/")
@@ -1179,12 +1191,19 @@ _EMPTY_MODS: frozenset[str] = frozenset()
 class _Scope:
     """Lexical scope frame tracking possible bound local module names per identifier."""
 
-    __slots__ = ("bindings", "is_class", "is_comp", "globals", "nonlocals")
+    __slots__ = ("bindings", "is_class", "is_comp", "is_deferred", "globals", "nonlocals")
 
-    def __init__(self, *, is_class: bool = False, is_comp: bool = False) -> None:
+    def __init__(
+        self,
+        *,
+        is_class: bool = False,
+        is_comp: bool = False,
+        is_deferred: bool = False,
+    ) -> None:
         self.bindings: dict[str, frozenset[str]] = {}
         self.is_class = is_class
         self.is_comp = is_comp
+        self.is_deferred = is_deferred
         self.globals: set[str] = set()
         self.nonlocals: set[str] = set()
 
@@ -1255,6 +1274,11 @@ class _CrossModulePrivateImportVisitor(ast.NodeVisitor):
         else:
             self._pkg_parts = ()
         self._scopes: list[_Scope] = [_Scope()]
+        self._deferred_module_imports: dict[str, frozenset[str]] = {}
+        self._loop_break_stack: list[list[dict[str, frozenset[str]]]] = []
+        self._loop_pass2_depth = 0
+        self._try_finally_depth = 0
+        self._seen_violations: set[tuple[int, str, str, str]] = set()
         self.violations: list[dict[str, Any]] = []
 
     def _resolve_import_from_module(self, node: ast.ImportFrom) -> str:
@@ -1269,53 +1293,55 @@ class _CrossModulePrivateImportVisitor(ast.NodeVisitor):
             return ""
         return node.module or ""
 
-    def _prebind_top_level_imports(self, stmts: Sequence[ast.stmt]) -> None:
-        """Pre-bind module-level imports without recording violations for deferred defs."""
-        mod_bindings = self._scopes[0].bindings
-        stack: list[ast.stmt] = list(reversed(stmts))
+    def _extract_top_level_imports(self, stmt: ast.stmt) -> dict[str, frozenset[str]]:
+        """Collect module-level local-module import aliases inside ``stmt`` without entering defs/classes."""
+        found: dict[str, frozenset[str]] = {}
+        stack: list[ast.stmt] = [stmt]
         while stack:
-            stmt = stack.pop()
-            if isinstance(stmt, ast.Import):
-                for alias in stmt.names:
+            cur = stack.pop()
+            if isinstance(cur, ast.Import):
+                for alias in cur.names:
                     if alias.asname:
                         if alias.name in self._local_modules:
-                            mod_bindings[alias.asname] = (
-                                mod_bindings.get(alias.asname, _EMPTY_MODS)
+                            found[alias.asname] = (
+                                found.get(alias.asname, _EMPTY_MODS)
                                 | frozenset((alias.name,))
                             )
                     else:
                         root = alias.name.split(".", 1)[0]
                         if root in self._local_modules:
-                            mod_bindings[root] = (
-                                mod_bindings.get(root, _EMPTY_MODS)
-                                | frozenset((root,))
+                            found[root] = (
+                                found.get(root, _EMPTY_MODS) | frozenset((root,))
                             )
-            elif isinstance(stmt, ast.ImportFrom):
-                target_mod = self._resolve_import_from_module(stmt)
-                for alias in stmt.names:
+            elif isinstance(cur, ast.ImportFrom):
+                target_mod = self._resolve_import_from_module(cur)
+                for alias in cur.names:
                     if alias.name == "*":
                         continue
                     local_name = alias.asname or alias.name
                     sub_mod = f"{target_mod}.{alias.name}" if target_mod else alias.name
                     if sub_mod in self._local_modules:
-                        mod_bindings[local_name] = (
-                            mod_bindings.get(local_name, _EMPTY_MODS)
-                            | frozenset((sub_mod,))
+                        found[local_name] = (
+                            found.get(local_name, _EMPTY_MODS) | frozenset((sub_mod,))
                         )
-            elif isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            elif isinstance(cur, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
                 continue
             else:
-                children: list[ast.stmt] = []
                 for field_name in ("body", "orelse", "finalbody"):
-                    sub = getattr(stmt, field_name, None)
+                    sub = getattr(cur, field_name, None)
                     if isinstance(sub, list):
-                        children.extend(sub)
-                handlers = getattr(stmt, "handlers", None)
+                        stack.extend(sub)
+                handlers = getattr(cur, "handlers", None)
                 if isinstance(handlers, list):
                     for handler in handlers:
-                        children.extend(handler.body)
-                for child in reversed(children):
-                    stack.append(child)
+                        stack.extend(handler.body)
+        return found
+
+    def _lookup_module_scope(self, name: str) -> frozenset[str]:
+        cur = self._scopes[0].bindings.get(name, _EMPTY_MODS)
+        if any(scope.is_deferred for scope in self._scopes):
+            return cur | self._deferred_module_imports.get(name, _EMPTY_MODS)
+        return cur
 
     def _target_scope_for_write(
         self, name: str, *, for_walrus: bool = False
@@ -1350,7 +1376,7 @@ class _CrossModulePrivateImportVisitor(ast.NodeVisitor):
     def _lookup(self, name: str) -> frozenset[str]:
         top = self._scopes[-1]
         if name in top.globals:
-            return self._scopes[0].bindings.get(name, _EMPTY_MODS)
+            return self._lookup_module_scope(name)
         if name in top.nonlocals:
             for idx in range(len(self._scopes) - 2, 0, -1):
                 scope = self._scopes[idx]
@@ -1359,13 +1385,17 @@ class _CrossModulePrivateImportVisitor(ast.NodeVisitor):
                 if name in scope.bindings:
                     return scope.bindings[name]
             return _EMPTY_MODS
+        if top is self._scopes[0]:
+            return self._lookup_module_scope(name)
         if name in top.bindings:
             return top.bindings[name]
         for scope in reversed(self._scopes[:-1]):
+            if scope is self._scopes[0]:
+                return self._lookup_module_scope(name)
             if scope.is_class:
                 continue
             if name in scope.globals:
-                return self._scopes[0].bindings.get(name, _EMPTY_MODS)
+                return self._lookup_module_scope(name)
             if name in scope.bindings:
                 return scope.bindings[name]
         return _EMPTY_MODS
@@ -1391,20 +1421,46 @@ class _CrossModulePrivateImportVisitor(ast.NodeVisitor):
             mods = snap if isinstance(snap, frozenset) else _EMPTY_MODS
             self._bind(target.id, mods)
             return
-        if (
-            isinstance(target, (ast.Tuple, ast.List))
-            and isinstance(snap, tuple)
-            and not any(isinstance(elt, ast.Starred) for elt in target.elts)
-            and len(target.elts) == len(snap)
-        ):
-            for tgt_elt, snap_elt in zip(target.elts, snap):
-                self._apply_rhs_snapshot(tgt_elt, snap_elt)
-            return
+        if isinstance(target, (ast.Tuple, ast.List)) and isinstance(snap, tuple):
+            starred_indices = [
+                idx for idx, elt in enumerate(target.elts) if isinstance(elt, ast.Starred)
+            ]
+            if not starred_indices and len(target.elts) == len(snap):
+                for tgt_elt, snap_elt in zip(target.elts, snap):
+                    self._apply_rhs_snapshot(tgt_elt, snap_elt)
+                return
+            if len(starred_indices) == 1 and len(snap) >= len(target.elts) - 1:
+                s_idx = starred_indices[0]
+                for tgt_elt, snap_elt in zip(target.elts[:s_idx], snap[:s_idx]):
+                    self._apply_rhs_snapshot(tgt_elt, snap_elt)
+                self._shadow_target(target.elts[s_idx])
+                suffix_len = len(target.elts) - 1 - s_idx
+                if suffix_len > 0:
+                    for tgt_elt, snap_elt in zip(
+                        target.elts[s_idx + 1 :], snap[len(snap) - suffix_len :]
+                    ):
+                        self._apply_rhs_snapshot(tgt_elt, snap_elt)
+                return
         self._shadow_target(target)
 
     def _resolve_module_expr(self, node: ast.AST) -> frozenset[str]:
         if isinstance(node, ast.Name):
             return self._lookup(node.id)
+        if isinstance(node, ast.NamedExpr):
+            return self._resolve_module_expr(node.value)
+        if isinstance(node, ast.IfExp):
+            return self._resolve_module_expr(node.body) | self._resolve_module_expr(
+                node.orelse
+            )
+        if isinstance(node, ast.BoolOp):
+            if isinstance(node.op, ast.Or):
+                acc: frozenset[str] = _EMPTY_MODS
+                for val in node.values:
+                    acc = acc | self._resolve_module_expr(val)
+                return acc
+            if isinstance(node.op, ast.And) and node.values:
+                return self._resolve_module_expr(node.values[-1])
+            return _EMPTY_MODS
         if isinstance(node, ast.Attribute):
             base_mods = self._resolve_module_expr(node.value)
             if base_mods:
@@ -1417,6 +1473,11 @@ class _CrossModulePrivateImportVisitor(ast.NodeVisitor):
         return _EMPTY_MODS
 
     def _record(self, lineno: int, kind: str, target_mod: str, symbol: str) -> None:
+        key = (lineno, kind, target_mod, symbol)
+        if key in self._seen_violations:
+            return
+        self._seen_violations.add(key)
+        qualified = symbol if (not target_mod or target_mod == symbol) else f"{target_mod}.{symbol}"
         self.violations.append(
             {
                 "file": self._rel_path,
@@ -1424,7 +1485,7 @@ class _CrossModulePrivateImportVisitor(ast.NodeVisitor):
                 "line": lineno,
                 "message": (
                     f"{self._rel_path}:{lineno}: cross-module private access "
-                    f"({kind}) {target_mod}.{symbol}"
+                    f"({kind}) {qualified}"
                 ),
                 "symbol": symbol,
                 "target_module": target_mod,
@@ -1432,9 +1493,22 @@ class _CrossModulePrivateImportVisitor(ast.NodeVisitor):
         )
 
     def visit_Module(self, node: ast.Module) -> None:
-        self._prebind_top_level_imports(node.body)
-        for stmt in node.body:
-            self.visit(stmt)
+        count = len(node.body)
+        per_stmt = [self._extract_top_level_imports(stmt) for stmt in node.body]
+        suffix_imports: list[dict[str, frozenset[str]]] = [{} for _ in range(count + 1)]
+        for idx in range(count - 1, -1, -1):
+            cur = dict(suffix_imports[idx + 1])
+            for name, mods in per_stmt[idx].items():
+                cur[name] = cur.get(name, _EMPTY_MODS) | mods
+            suffix_imports[idx] = cur
+
+        prev_deferred = self._deferred_module_imports
+        try:
+            for idx, stmt in enumerate(node.body):
+                self._deferred_module_imports = suffix_imports[idx]
+                self.visit(stmt)
+        finally:
+            self._deferred_module_imports = prev_deferred
 
     def visit_Global(self, node: ast.Global) -> None:
         self._scopes[-1].globals.update(node.names)
@@ -1442,15 +1516,17 @@ class _CrossModulePrivateImportVisitor(ast.NodeVisitor):
     def visit_Nonlocal(self, node: ast.Nonlocal) -> None:
         self._scopes[-1].nonlocals.update(node.names)
 
+    def visit_Break(self, node: ast.Break) -> None:
+        if self._loop_break_stack:
+            self._loop_break_stack[-1].append(dict(self._scopes[-1].bindings))
+
     def visit_Import(self, node: ast.Import) -> None:
         for alias in node.names:
             if alias.name in self._local_modules and alias.name != self._self_mod:
-                segments = alias.name.split(".")
-                for idx, seg in enumerate(segments):
-                    if _is_private_symbol(seg):
-                        parent_mod = ".".join(segments[:idx]) if idx > 0 else alias.name
-                        self._record(node.lineno, "import", parent_mod, seg)
-                        break
+                priv_seg = _first_private_module_segment(alias.name)
+                if priv_seg is not None:
+                    parent_mod, seg = priv_seg
+                    self._record(node.lineno, "import", parent_mod or seg, seg)
             if alias.asname:
                 mods = (
                     frozenset((alias.name,))
@@ -1469,6 +1545,12 @@ class _CrossModulePrivateImportVisitor(ast.NodeVisitor):
 
     def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
         target_mod = self._resolve_import_from_module(node)
+        if target_mod in self._local_modules and target_mod != self._self_mod:
+            priv_seg = _first_private_module_segment(target_mod)
+            if priv_seg is not None:
+                parent_mod, seg = priv_seg
+                self._record(node.lineno, "from_import", parent_mod or seg, seg)
+
         for alias in node.names:
             if alias.name == "*":
                 continue
@@ -1478,12 +1560,13 @@ class _CrossModulePrivateImportVisitor(ast.NodeVisitor):
                 self._bind(local_name, frozenset((sub_mod,)))
             else:
                 self._bind(local_name, _EMPTY_MODS)
-            if (
-                target_mod in self._local_modules
-                and target_mod != self._self_mod
-                and _is_private_symbol(alias.name)
-            ):
-                self._record(node.lineno, "from_import", target_mod, alias.name)
+            if _is_private_symbol(alias.name) and sub_mod != self._self_mod:
+                if sub_mod in self._local_modules or (
+                    target_mod in self._local_modules and target_mod != self._self_mod
+                ):
+                    self._record(
+                        node.lineno, "from_import", target_mod or alias.name, alias.name
+                    )
 
     def visit_Attribute(self, node: ast.Attribute) -> None:
         self.visit(node.value)
@@ -1493,6 +1576,9 @@ class _CrossModulePrivateImportVisitor(ast.NodeVisitor):
                     self._record(node.lineno, "attribute", target_mod, node.attr)
 
     def visit_Call(self, node: ast.Call) -> None:
+        self.visit(node.func)
+        if node.args:
+            self.visit(node.args[0])
         if (
             isinstance(node.func, ast.Name)
             and node.func.id in ("getattr", "setattr", "hasattr", "delattr")
@@ -1505,7 +1591,31 @@ class _CrossModulePrivateImportVisitor(ast.NodeVisitor):
                         self._record(
                             node.lineno, node.func.id, target_mod, str(attr_node.value)
                         )
-        self.generic_visit(node)
+        for arg in node.args[1:]:
+            self.visit(arg)
+        for kw in node.keywords:
+            self.visit(kw)
+
+    def visit_IfExp(self, node: ast.IfExp) -> None:
+        self.visit(node.test)
+        top = self._scopes[-1]
+        saved = dict(top.bindings)
+        self.visit(node.body)
+        body_scope = dict(top.bindings)
+        top.bindings = dict(saved)
+        self.visit(node.orelse)
+        else_scope = dict(top.bindings)
+        top.bindings = _merge_bindings(body_scope, else_scope)
+
+    def visit_BoolOp(self, node: ast.BoolOp) -> None:
+        if not node.values:
+            return
+        self.visit(node.values[0])
+        top = self._scopes[-1]
+        for val in node.values[1:]:
+            before = dict(top.bindings)
+            self.visit(val)
+            top.bindings = _merge_bindings(before, top.bindings)
 
     def visit_Assign(self, node: ast.Assign) -> None:
         self.visit(node.value)
@@ -1546,17 +1656,39 @@ class _CrossModulePrivateImportVisitor(ast.NodeVisitor):
         self.visit(node.iter)
         top = self._scopes[-1]
         saved = dict(top.bindings)
-        self.visit(node.target)
-        self._shadow_target(node.target)
-        for stmt in node.body:
-            self.visit(stmt)
-        body_scope = dict(top.bindings)
-        loop_merged = _merge_bindings(saved, body_scope)
+        break_exits: list[dict[str, frozenset[str]]] = []
+        self._loop_break_stack.append(break_exits)
+        try:
+            self.visit(node.target)
+            self._shadow_target(node.target)
+            for stmt in node.body:
+                self.visit(stmt)
+            after_pass1 = dict(top.bindings)
+            loop_entry2 = _merge_bindings(saved, after_pass1)
+            if loop_entry2 != saved and self._loop_pass2_depth < 4:
+                self._loop_pass2_depth += 1
+                try:
+                    top.bindings = dict(loop_entry2)
+                    self.visit(node.target)
+                    self._shadow_target(node.target)
+                    for stmt in node.body:
+                        self.visit(stmt)
+                    after_pass2 = dict(top.bindings)
+                    loop_merged = _merge_bindings(loop_entry2, after_pass2)
+                finally:
+                    self._loop_pass2_depth -= 1
+            else:
+                loop_merged = loop_entry2
+        finally:
+            self._loop_break_stack.pop()
+
         top.bindings = dict(loop_merged)
         for stmt in node.orelse:
             self.visit(stmt)
-        orelse_scope = dict(top.bindings)
-        top.bindings = _merge_bindings(loop_merged, orelse_scope)
+        post_loop = dict(top.bindings)
+        for brk in break_exits:
+            post_loop = _merge_bindings(post_loop, brk)
+        top.bindings = post_loop
 
     visit_AsyncFor = visit_For
 
@@ -1564,15 +1696,36 @@ class _CrossModulePrivateImportVisitor(ast.NodeVisitor):
         self.visit(node.test)
         top = self._scopes[-1]
         saved = dict(top.bindings)
-        for stmt in node.body:
-            self.visit(stmt)
-        body_scope = dict(top.bindings)
-        loop_merged = _merge_bindings(saved, body_scope)
+        break_exits: list[dict[str, frozenset[str]]] = []
+        self._loop_break_stack.append(break_exits)
+        try:
+            for stmt in node.body:
+                self.visit(stmt)
+            after_pass1 = dict(top.bindings)
+            loop_entry2 = _merge_bindings(saved, after_pass1)
+            if loop_entry2 != saved and self._loop_pass2_depth < 4:
+                self._loop_pass2_depth += 1
+                try:
+                    top.bindings = dict(loop_entry2)
+                    self.visit(node.test)
+                    for stmt in node.body:
+                        self.visit(stmt)
+                    after_pass2 = dict(top.bindings)
+                    loop_merged = _merge_bindings(loop_entry2, after_pass2)
+                finally:
+                    self._loop_pass2_depth -= 1
+            else:
+                loop_merged = loop_entry2
+        finally:
+            self._loop_break_stack.pop()
+
         top.bindings = dict(loop_merged)
         for stmt in node.orelse:
             self.visit(stmt)
-        orelse_scope = dict(top.bindings)
-        top.bindings = _merge_bindings(loop_merged, orelse_scope)
+        post_loop = dict(top.bindings)
+        for brk in break_exits:
+            post_loop = _merge_bindings(post_loop, brk)
+        top.bindings = post_loop
 
     def visit_With(self, node: ast.With) -> None:
         for item in node.items:
@@ -1585,44 +1738,50 @@ class _CrossModulePrivateImportVisitor(ast.NodeVisitor):
 
     visit_AsyncWith = visit_With
 
-    def visit_ExceptHandler(self, node: ast.ExceptHandler) -> None:
-        if node.type is not None:
-            self.visit(node.type)
-        had_prev = False
-        prev_val: frozenset[str] = _EMPTY_MODS
-        top_bindings = self._scopes[-1].bindings
-        if node.name:
-            had_prev = node.name in top_bindings
-            prev_val = top_bindings.get(node.name, _EMPTY_MODS)
-            top_bindings[node.name] = _EMPTY_MODS
-        try:
-            for stmt in node.body:
-                self.visit(stmt)
-        finally:
-            if node.name:
-                cur_bindings = self._scopes[-1].bindings
-                if had_prev:
-                    cur_bindings[node.name] = prev_val
-                else:
-                    cur_bindings.pop(node.name, None)
+    def _visit_stmt_seq_tracking_any(
+        self,
+        stmts: Sequence[ast.stmt],
+        any_acc: dict[str, frozenset[str]],
+    ) -> dict[str, frozenset[str]]:
+        top = self._scopes[-1]
+        for stmt in stmts:
+            self.visit(stmt)
+            any_acc = _merge_bindings(any_acc, top.bindings)
+        return any_acc
 
     def visit_Try(self, node: ast.Try) -> None:
         top = self._scopes[-1]
         saved = dict(top.bindings)
-        for stmt in node.body:
-            self.visit(stmt)
+        body_any = self._visit_stmt_seq_tracking_any(node.body, dict(saved))
         body_scope = dict(top.bindings)
 
-        handler_entry = _merge_bindings(saved, body_scope)
+        finally_any = dict(body_any)
         handler_exits: list[dict[str, frozenset[str]]] = []
         for handler in node.handlers:
-            top.bindings = dict(handler_entry)
-            self.visit(handler)
+            top.bindings = dict(body_any)
+            if handler.type is not None:
+                self.visit(handler.type)
+            had_prev = False
+            prev_val: frozenset[str] = _EMPTY_MODS
+            if handler.name:
+                had_prev = handler.name in top.bindings
+                prev_val = top.bindings.get(handler.name, _EMPTY_MODS)
+                top.bindings[handler.name] = _EMPTY_MODS
+            try:
+                finally_any = self._visit_stmt_seq_tracking_any(
+                    handler.body, finally_any
+                )
+            finally:
+                if handler.name:
+                    cur_bindings = self._scopes[-1].bindings
+                    if had_prev:
+                        cur_bindings[handler.name] = prev_val
+                    else:
+                        cur_bindings.pop(handler.name, None)
             handler_exits.append(dict(top.bindings))
 
         top.bindings = dict(body_scope)
-        for stmt in node.orelse:
-            self.visit(stmt)
+        finally_any = self._visit_stmt_seq_tracking_any(node.orelse, finally_any)
         body_or_else = dict(top.bindings)
 
         merged = body_or_else
@@ -1630,9 +1789,22 @@ class _CrossModulePrivateImportVisitor(ast.NodeVisitor):
             merged = _merge_bindings(merged, h_exit)
 
         if node.finalbody:
-            top.bindings = _merge_bindings(saved, merged)
-            for stmt in node.finalbody:
-                self.visit(stmt)
+            finally_entry_abrupt = _merge_bindings(finally_any, merged)
+            if finally_entry_abrupt != merged and self._try_finally_depth < 4:
+                self._try_finally_depth += 1
+                try:
+                    top.bindings = dict(finally_entry_abrupt)
+                    for stmt in node.finalbody:
+                        self.visit(stmt)
+                    top.bindings = dict(merged)
+                    for stmt in node.finalbody:
+                        self.visit(stmt)
+                finally:
+                    self._try_finally_depth -= 1
+            else:
+                top.bindings = dict(finally_entry_abrupt)
+                for stmt in node.finalbody:
+                    self.visit(stmt)
         else:
             top.bindings = merged
 
@@ -1680,10 +1852,12 @@ class _CrossModulePrivateImportVisitor(ast.NodeVisitor):
         if node.returns is not None:
             self.visit(node.returns)
         self._bind(node.name, _EMPTY_MODS)
-        fn_scope = _Scope()
+        fn_scope = _Scope(is_deferred=True)
         fn_globals, fn_nonlocals = _collect_scope_decls(node.body)
         fn_scope.globals.update(fn_globals)
         fn_scope.nonlocals.update(fn_nonlocals)
+        prev_breaks = self._loop_break_stack
+        self._loop_break_stack = []
         self._scopes.append(fn_scope)
         try:
             self._bind_args_inner(node.args)
@@ -1691,6 +1865,7 @@ class _CrossModulePrivateImportVisitor(ast.NodeVisitor):
                 self.visit(stmt)
         finally:
             self._scopes.pop()
+            self._loop_break_stack = prev_breaks
 
     visit_FunctionDef = _visit_function
     visit_AsyncFunctionDef = _visit_function
@@ -1707,21 +1882,27 @@ class _CrossModulePrivateImportVisitor(ast.NodeVisitor):
         cls_globals, cls_nonlocals = _collect_scope_decls(node.body)
         cls_scope.globals.update(cls_globals)
         cls_scope.nonlocals.update(cls_nonlocals)
+        prev_breaks = self._loop_break_stack
+        self._loop_break_stack = []
         self._scopes.append(cls_scope)
         try:
             for stmt in node.body:
                 self.visit(stmt)
         finally:
             self._scopes.pop()
+            self._loop_break_stack = prev_breaks
 
     def visit_Lambda(self, node: ast.Lambda) -> None:
         self._visit_args_enclosing(node.args)
-        self._scopes.append(_Scope())
+        prev_breaks = self._loop_break_stack
+        self._loop_break_stack = []
+        self._scopes.append(_Scope(is_deferred=True))
         try:
             self._bind_args_inner(node.args)
             self.visit(node.body)
         finally:
             self._scopes.pop()
+            self._loop_break_stack = prev_breaks
 
     def _visit_comp(
         self, generators: list[ast.comprehension], exprs: Sequence[ast.AST]
