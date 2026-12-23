@@ -5456,9 +5456,13 @@ def render_explorer_html(payload: dict[str, Any] | None = None) -> str:
 
           <div class="receipt-head">
             <h3 class="sub-heading" style="margin:0;">C. Local Canonical Read-Only JSON Receipt</h3>
-            <button id="inspectorCopyBtn" class="preset-btn" type="button">Copy JSON Receipt</button>
+            <div class="receipt-actions">
+              <button id="inspectorCopyBtn" class="preset-btn" type="button">Copy JSON Receipt</button>
+              <button id="inspectorDownloadReceiptBtn" class="preset-btn" type="button" disabled>Download JSON Receipt</button>
+            </div>
           </div>
           <pre id="inspectorReceiptPre" class="receipt-pre"></pre>
+          <div id="inspectorReceiptHint" class="replay-hint hidden"></div>
         </div>
       </section>
 
