@@ -410,5 +410,173 @@ class ScanRegularJsonDirTests(unittest.TestCase):
                 self.assertEqual(dup_ctx.exception.kind, strict_inputs.KIND_OTHER)
 
 
+class Round1HardeningTests(unittest.TestCase):
+    def test_i2_dot_and_dotdot_directory_paths_and_symlink_kind_precision(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            tmp = Path(directory).resolve()
+            bundle = tmp / "bundle"
+            bundle.mkdir()
+            reg = bundle / "01-a.json"
+            reg.write_text("{}\n", encoding="utf-8")
+            nested = bundle / "nested"
+            nested.mkdir()
+
+            sym = tmp / "sym-bundle"
+            os.symlink(bundle, sym)
+
+            # '.', './', '..', and 'bundle/.' succeed when allow_dir=True!
+            old_cwd = os.getcwd()
+            try:
+                os.chdir(bundle)
+                p_dot, is_d_dot = sdi.inspect_strict_path(".", allow_dir=True, allow_file=False)
+                self.assertEqual(p_dot, bundle)
+                self.assertIs(is_d_dot, True)
+
+                p_slash, is_d_slash = sdi.inspect_strict_path("./", allow_dir=True, allow_file=True)
+                self.assertEqual(p_slash, bundle)
+                self.assertIs(is_d_slash, True)
+
+                os.chdir(nested)
+                p_up, is_d_up = sdi.inspect_strict_path("..", allow_dir=True, allow_file=False)
+                self.assertEqual(p_up, bundle)
+                self.assertIs(is_d_up, True)
+            finally:
+                os.chdir(old_cwd)
+
+            p_bdot, is_d_bdot = sdi.inspect_strict_path(
+                f"{bundle}/.", allow_dir=True, allow_file=True
+            )
+            self.assertEqual(p_bdot, bundle)
+            self.assertIs(is_d_bdot, True)
+
+            # file.json/ and file.json/. rejected as KIND_PATH even when allow_dir=True!
+            for bad_file in (f"{reg}/", f"{reg}/."):
+                with self.subTest(bad_file=bad_file):
+                    with self.assertRaises(sdi.StrictDirInputError) as f_ctx:
+                        sdi.inspect_strict_path(bad_file, allow_dir=True, allow_file=True)
+                    self.assertEqual(f_ctx.exception.kind, strict_inputs.KIND_PATH)
+
+            # '.' / '..' / 'bundle/.' rejected upfront when allow_dir=False (file-only mode).
+            for bad_fonly in (".", "..", f"{bundle}/."):
+                with self.subTest(bad_fonly=bad_fonly):
+                    with self.assertRaises(sdi.StrictDirInputError) as fo_ctx:
+                        sdi.inspect_strict_path(bad_fonly, allow_dir=False, allow_file=True)
+                    self.assertEqual(fo_ctx.exception.kind, strict_inputs.KIND_PATH)
+
+            # sym/. -> KIND_SYMLINK; sym/.. -> KIND_SYMLINK_PARENT (not masked as KIND_PATH)!
+            with self.assertRaises(sdi.StrictDirInputError) as sym_dot_ctx:
+                sdi.inspect_strict_path(f"{sym}/.", allow_dir=True, allow_file=False)
+            self.assertEqual(sym_dot_ctx.exception.kind, strict_inputs.KIND_SYMLINK)
+
+            with self.assertRaises(sdi.StrictDirInputError) as sym_up_ctx:
+                sdi.inspect_strict_path(f"{sym}/..", allow_dir=True, allow_file=False)
+            self.assertEqual(sym_up_ctx.exception.kind, strict_inputs.KIND_SYMLINK_PARENT)
+
+            # Tailored wording when allow_file=False on non-regular FIFO
+            if hasattr(os, "mkfifo"):
+                fifo = tmp / "pipe"
+                os.mkfifo(fifo)
+                with self.assertRaises(sdi.StrictDirInputError) as fifo_dir_ctx:
+                    sdi.inspect_strict_path(fifo, allow_dir=True, allow_file=False)
+                self.assertEqual(fifo_dir_ctx.exception.kind, strict_inputs.KIND_NOT_REGULAR)
+                self.assertNotIn("file or directory", str(fifo_dir_ctx.exception))
+
+    def test_m1_samestat_raw_vs_abs_expected_stat_single_walk_and_nonblock(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            tmp = Path(directory).resolve()
+            bundle = tmp / "bundle"
+            bundle.mkdir()
+            (bundle / "01-a.json").write_text("{}\n", encoding="utf-8")
+
+            # 1. open_and_scan_regular_json_dir performs a single ancestor walk and returns (abs_dir, names).
+            lstat_calls: list[Path] = []
+            real_lstat = os.lstat
+
+            def spy_lstat(p, *args, **kwargs):
+                lstat_calls.append(Path(p))
+                return real_lstat(p, *args, **kwargs)
+
+            with mock.patch("strict_dir_inputs.os.lstat", side_effect=spy_lstat):
+                abs_d, names = sdi.open_and_scan_regular_json_dir(bundle)
+            self.assertEqual(abs_d, bundle)
+            self.assertEqual(names, ["01-a.json"])
+            # Each ancestor + target stat'd at most once (single ancestor walk).
+            self.assertEqual(lstat_calls.count(bundle), 1)
+            self.assertEqual(lstat_calls.count(tmp), 1)
+
+            # 2. inspect_strict_path_stat + scan_regular_json_dir(expected_stat=...) binds initial stat to dir_fd
+            #    in a single ancestor walk and detects concurrent directory swap via samestat!
+            lstat_calls.clear()
+            with mock.patch("strict_dir_inputs.os.lstat", side_effect=spy_lstat):
+                abs_p, is_dir, initial_st = sdi.inspect_strict_path_stat(bundle)
+                scanned = sdi.scan_regular_json_dir(abs_p, expected_stat=initial_st)
+            self.assertEqual(abs_p, bundle)
+            self.assertIs(is_dir, True)
+            self.assertEqual(scanned, ["01-a.json"])
+            self.assertEqual(lstat_calls.count(tmp), 1)
+
+            other_dir = tmp / "other"
+            other_dir.mkdir()
+            other_st = os.lstat(other_dir)
+            with self.assertRaises(sdi.StrictDirInputError) as swap_ctx:
+                sdi.scan_regular_json_dir(abs_p, expected_stat=other_st)
+            self.assertEqual(swap_ctx.exception.kind, strict_inputs.KIND_READ_ERROR)
+
+            # 3. _inspect_strict_path_with_stat verifies samestat when raw_obj != abs_path.
+            old_cwd = os.getcwd()
+            try:
+                os.chdir(tmp)
+                with mock.patch("strict_dir_inputs.os.path.samestat", return_value=False):
+                    with self.assertRaises(sdi.StrictDirInputError) as raw_abs_ctx:
+                        sdi.inspect_strict_path("bundle")
+                    self.assertEqual(raw_abs_ctx.exception.kind, strict_inputs.KIND_SYMLINK)
+            finally:
+                os.chdir(old_cwd)
+
+            # 4. O_NONBLOCK is OR'd into os.open flags when available.
+            if getattr(os, "O_DIRECTORY", 0) and getattr(os, "O_NOFOLLOW", 0) and getattr(os, "O_NONBLOCK", 0):
+                seen_flags: list[int] = []
+                real_open = os.open
+
+                def spy_open(path, flags, *args, **kwargs):
+                    seen_flags.append(flags)
+                    return real_open(path, flags, *args, **kwargs)
+
+                with mock.patch("strict_dir_inputs.os.open", side_effect=spy_open):
+                    sdi.scan_regular_json_dir(bundle)
+                self.assertEqual(len(seen_flags), 1)
+                self.assertTrue(bool(seen_flags[0] & os.O_NONBLOCK))
+
+    def test_m3_windows_drive_root_and_bare_drive_handling(self) -> None:
+        # Bare 'C:' rejected in validate_regular_file_path under os.sep == '\\'.
+        with mock.patch("strict_dir_inputs.os.sep", "\\"):
+            for bad_win in ("C:", "d:", "C:\\", "C:/"):
+                with self.subTest(bad_win=bad_win):
+                    with self.assertRaises(sdi.StrictDirInputError) as ctx:
+                        sdi.validate_regular_file_path(bad_win, label="win-input")
+                    self.assertEqual(ctx.exception.kind, strict_inputs.KIND_PATH)
+
+            # Under os.sep == '\\', drive root 'C:\\' / 'C://' is preserved as 'C:/' (not 'C:')
+            # and does NOT trip had_trailing_slash when allow_dir=True.
+            class _FakeDirStat:
+                st_mode = stat.S_IFDIR | 0o755
+                st_ino = 1
+                st_dev = 1
+
+            seen_abspath_args: list[str] = []
+
+            def fake_abspath(p: str) -> str:
+                seen_abspath_args.append(p)
+                return p
+
+            with mock.patch("strict_dir_inputs.os.path.abspath", side_effect=fake_abspath), mock.patch(
+                "strict_dir_inputs.os.lstat", return_value=_FakeDirStat()
+            ):
+                res_p, res_is_dir = sdi.inspect_strict_path("C:\\\\", allow_dir=True, allow_file=False)
+            self.assertIs(res_is_dir, True)
+            self.assertEqual(seen_abspath_args, ["C:/"])
+            self.assertEqual(res_p, Path("C:/"))
+
+
 if __name__ == "__main__":
     unittest.main()

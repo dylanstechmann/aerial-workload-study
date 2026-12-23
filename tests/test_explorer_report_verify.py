@@ -1092,6 +1092,23 @@ class ExplorerReportVerifyRound2HardeningTests(unittest.TestCase):
         with self.assertRaises(erv.UsageError):
             erv.verify_report_paths([h_base], handoffs_paths=_HugeLazySequence(), repo_root=ROOT)
 
+    def test_w20_r1_i1_redact_structure_redacts_host_paths_before_escaping_surrogates(self):
+        surrogate_root = Path("/opt/dir\udcff")
+        payload = {
+            "a": "/" + "home/\udcffalice/secret.json",
+            "b": "/" + "home/al\udcffice/secret.json",
+            "c": "/" + "Users/\udcffbob/secret.json",
+            "d": "C:\\" + "Users\\\udcffalice\\secret.json",
+            "e": f"{surrogate_root}/sub/report.json",
+            "/" + "home/\udcffkey/k": "v",
+        }
+        cleaned = erv._redact_structure(payload, surrogate_root)
+        serialized = erv.canonical_json_bytes(cleaned).decode("utf-8")
+        self.assertFalse(cli_hygiene.has_surrogates(serialized))
+        self.assertIsNone(cli_hygiene.find_host_path_leak(serialized), serialized)
+        for secret in ("alice", "bob", "al\\udcffice", "opt/dir"):
+            self.assertNotIn(secret, serialized, serialized)
+
 
 @unittest.skipUnless(shutil.which("node"), "node not available for 3-way JS/Oracle/CLI parity")
 class ExplorerReportVerifyThreeWayParityTests(unittest.TestCase):
@@ -1169,6 +1186,7 @@ class ExplorerReportVerifyThreeWayParityTests(unittest.TestCase):
         cli_res: dict,
         expected_valid: bool,
         expected_unsafe_io: bool,
+        expected_failed_check: str | None = None,
         check_lineage_extras: bool = False,
     ) -> None:
         expected_rc = 0 if expected_valid else (2 if expected_unsafe_io else 1)
@@ -1190,6 +1208,25 @@ class ExplorerReportVerifyThreeWayParityTests(unittest.TestCase):
                 oracle_res["checks"][ck],
                 cli_res["checks"][ck],
                 f"{label} check {ck}: oracle={oracle_res['checks'][ck]} cli={cli_res['checks'][ck]}",
+            )
+            if expected_valid:
+                self.assertEqual(cli_res["checks"][ck], erv.CHECK_PASS, f"{label}: {ck}")
+
+        if expected_failed_check is not None:
+            self.assertEqual(
+                js_res["checks"][expected_failed_check],
+                erv.CHECK_FAIL,
+                f"{label}: expected JS check {expected_failed_check}=fail, got {js_res['checks']}",
+            )
+            self.assertEqual(
+                oracle_res["checks"][expected_failed_check],
+                erv.CHECK_FAIL,
+                f"{label}: expected Oracle check {expected_failed_check}=fail, got {oracle_res['checks']}",
+            )
+            self.assertEqual(
+                cli_res["checks"][expected_failed_check],
+                erv.CHECK_FAIL,
+                f"{label}: expected CLI check {expected_failed_check}=fail, got {cli_res['checks']}",
             )
 
         def _art_sig(res_obj: dict) -> list[tuple]:
@@ -1264,6 +1301,7 @@ class ExplorerReportVerifyThreeWayParityTests(unittest.TestCase):
                 cli_args: list[str],
                 expected_valid: bool,
                 expected_unsafe_io: bool,
+                expected_failed_check: str | None = None,
             ) -> None:
                 js_batch.append(
                     {
@@ -1283,6 +1321,7 @@ class ExplorerReportVerifyThreeWayParityTests(unittest.TestCase):
                         "cli_args": cli_args,
                         "expected_valid": expected_valid,
                         "expected_unsafe_io": expected_unsafe_io,
+                        "expected_failed_check": expected_failed_check,
                     }
                 )
 
@@ -1350,6 +1389,7 @@ class ExplorerReportVerifyThreeWayParityTests(unittest.TestCase):
                     cli_args=[str(tc_path)],
                     expected_valid=False,
                     expected_unsafe_io=False,
+                    expected_failed_check="internal_conservation",
                 )
 
                 # 4. Tampered hygiene preview (host-path leak in notes)
@@ -1367,6 +1407,7 @@ class ExplorerReportVerifyThreeWayParityTests(unittest.TestCase):
                     cli_args=[str(th_path)],
                     expected_valid=False,
                     expected_unsafe_io=False,
+                    expected_failed_check="hygiene_and_privacy",
                 )
 
             # 5. Tampered export lineage with co-dropped handoffs (mismatching SHA-256)
@@ -1397,6 +1438,7 @@ class ExplorerReportVerifyThreeWayParityTests(unittest.TestCase):
                 cli_args=[str(bl_path), str(h_path)],
                 expected_valid=False,
                 expected_unsafe_io=False,
+                expected_failed_check="lineage_consistency",
             )
 
             # 6. Strict JSON duplicate-key hazard (unsafe_io=True, strict_json=fail across all 3)
@@ -1412,6 +1454,7 @@ class ExplorerReportVerifyThreeWayParityTests(unittest.TestCase):
                 cli_args=[str(dup_path)],
                 expected_valid=False,
                 expected_unsafe_io=True,
+                expected_failed_check="strict_json",
             )
 
             js_by_label = self._run_js_verify_batch(engine_js, js_batch)
@@ -1427,6 +1470,7 @@ class ExplorerReportVerifyThreeWayParityTests(unittest.TestCase):
                         cli_res=cli_res,
                         expected_valid=spec["expected_valid"],
                         expected_unsafe_io=spec["expected_unsafe_io"],
+                        expected_failed_check=spec["expected_failed_check"],
                     )
 
     def test_3way_parity_real_multifile_bundles_and_intentional_deep_delegation_divergence(

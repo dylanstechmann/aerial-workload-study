@@ -209,7 +209,10 @@ def _finalize_errors(
 def _redact_structure(obj: Any, repo_root: Path | None = None) -> Any:
     """Recursively redact any host-path markers and lone surrogates inside strings and dict keys."""
     if isinstance(obj, str):
-        cleaned = _redact_host_paths(cli_hygiene.sanitize_surrogates(obj), repo_root)
+        redacted = _redact_host_paths(obj, repo_root)
+        cleaned = cli_hygiene.sanitize_surrogates(redacted)
+        if cleaned != redacted:
+            cleaned = _redact_host_paths(cleaned, repo_root)
         return "<redacted>" if cli_hygiene.find_host_path_leak(cleaned) is not None else cleaned
     if isinstance(obj, list):
         return [_redact_structure(item, repo_root) for item in obj]
@@ -861,7 +864,7 @@ def verify_report_paths(
         disp = strict_dir_inputs.safe_display_name(raw_p, repo_root=resolved_root)
         p_label = f"input[{idx}] ({disp})"
         try:
-            abs_target, is_dir = strict_dir_inputs.inspect_strict_path(
+            abs_target, is_dir, target_stat = strict_dir_inputs.inspect_strict_path_stat(
                 raw_p, label=p_label, allow_dir=True, allow_file=True
             )
         except strict_dir_inputs.StrictDirInputError as exc:
@@ -883,6 +886,7 @@ def verify_report_paths(
                     max_json_files=MAX_DIR_ENTRIES,
                     allow_empty=False,
                     strict_json_only=True,
+                    expected_stat=target_stat,
                 )
             except strict_dir_inputs.StrictDirInputError as exc:
                 if exc.kind == strict_inputs.KIND_SYMLINK_PARENT:

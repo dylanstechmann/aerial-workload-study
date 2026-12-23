@@ -312,11 +312,8 @@ def discover_bundle_dir(
     """Strictly discover, classify, and auto-bind one read-only bundle directory."""
     dir_label = f"{side} bundle directory"
     try:
-        abs_dir, _ = strict_dir_inputs.inspect_strict_path(
-            dir_path, label=dir_label, allow_dir=True, allow_file=False
-        )
-        names = strict_dir_inputs.scan_regular_json_dir(
-            abs_dir,
+        abs_dir, names = strict_dir_inputs.open_and_scan_regular_json_dir(
+            dir_path,
             label=dir_label,
             max_entries=MAX_DIR_ENTRIES,
             max_json_files=MAX_DIR_ENTRIES,

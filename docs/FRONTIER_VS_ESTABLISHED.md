@@ -1554,40 +1554,45 @@ all **19/19 CLI check gates** 100% untouched:
 
 - **Root-cause UTF-16 surrogate crash fix & two-pass redaction (`cli_hygiene.py`):**
   - Added public `has_surrogates()`, `sanitize_surrogates()`, and two-pass
-    `finalize_redacted_errors()` (sanitizing surrogates and redacting host
-    paths before AND after error bounding so truncation cannot synthesize
-    host-path leaks, enforcing `<= MAX_ERROR_CHARS` + deduplication with
-    `"<redacted>"` fallback).
+    `finalize_redacted_errors()` (validating bounds upfront, rejecting
+    `bytes`/`bytearray` `extra_roots`, redacting raw text before escaping lone
+    UTF-16 surrogates so surrogates inside host usernames or roots cannot
+    bypass redaction, preventing post-truncation host-path synthesis, and
+    enforcing `<= MAX_ERROR_CHARS` + deduplication with `"<redacted>"`
+    fallback).
   - Hardened `validate_input_name()` to fail closed on lone UTF-16 surrogates,
     hardened `dedupe_and_bound_errors_with_flag()` with `sanitize_surrogates()`
     before `.encode("utf-8")` (eliminating `UnicodeEncodeError` crashes across
     all callers), and hardened `sanitize_terminal_text()` to escape lone
-    surrogates (`tests/test_cli_hygiene.py` `20/20`).
-- **Shared pure-stdlib `strict_dir_inputs.py` & 4-CLI consolidation (net `-319` runtime LOC):**
-  - Added pure-stdlib `strict_dir_inputs.py` (`346` lines; importing only
+    surrogates (`tests/test_cli_hygiene.py` `21/21`).
+- **Shared pure-stdlib `strict_dir_inputs.py` & 4-CLI consolidation (net `-182` runtime LOC):**
+  - Added pure-stdlib `strict_dir_inputs.py` (`464` lines; importing only
     stdlib + frozen `strict_inputs` + `cli_hygiene`, acyclic with zero circular
     imports and `cross_module_private_import_count == 0`) exporting
     `StrictDirInputError`, `safe_display_name(..., prefer_repo_relative=...)`,
-    dual-chain raw+normalized ancestor `os.lstat` `validate_regular_file_path()`
-    and `inspect_strict_path()`, and single-scanner POSIX
-    `O_RDONLY | O_DIRECTORY | O_NOFOLLOW` + `fstat`/`samestat` +
-    `os.scandir(fd)` `scan_regular_json_dir()` (`tests/test_strict_dir_inputs.py`
-    `7/7`).
+    dual-chain raw+normalized ancestor `os.lstat` `validate_regular_file_path()`,
+    `inspect_strict_path()`, `inspect_strict_path_stat()`,
+    `open_and_scan_regular_json_dir()`, and single-walk POSIX
+    `O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_NONBLOCK` + `fstat`/`samestat`
+    (with `expected_stat` initial-stat binding and raw-vs-normalized `samestat`
+    check) + `os.scandir(fd)` `scan_regular_json_dir()` (`tests/test_strict_dir_inputs.py`
+    `10/10`).
   - Migrated `artifact_bundle_verify.py`, `artifact_bundle_diff.py`,
     `artifact_bundle_series.py`, and `explorer_report_verify.py` onto public
     `strict_dir_inputs.*` and `cli_hygiene.finalize_redacted_errors()`
-    (deleting `~745` duplicated lines across the 4 CLIs for net `-319` runtime
+    (deleting `~750` duplicated lines across the 4 CLIs for net `-182` runtime
     LOC while preserving every CLI schema, exit code, and error contract), with
-    non-UTF-8 `surrogateescape` filename regression tests in
-    `tests/test_artifact_bundle_diff.py` (`11/11`) and
+    non-UTF-8 `surrogateescape` filename and `.`/`..`/`sym/.`/`sym/..`
+    regression tests in `tests/test_artifact_bundle_diff.py` (`12/12`) and
     `tests/test_artifact_bundle_series.py` (`14/14`).
 - **3-way JS Section 10 ↔ Oracle ↔ CLI check-by-check parity & Wave 19 R3 minors:**
   - Added `ExplorerReportVerifyThreeWayParityTests` in
-    `tests/test_explorer_report_verify.py` (`24/24`, via
+    `tests/test_explorer_report_verify.py` (`25/25`, via
     `tests/_node_harness.py`, `0` `node -e` calls repo-wide) verifying exact
     verdict (`valid`, `unsafe_io`), check-by-check parity (`strict_json`,
     `schema_and_fail_closed`, `hygiene_and_privacy`, `internal_conservation`,
-    `lineage_consistency`), and per-artifact parity across in-page JS
+    `lineage_consistency`, including explicit failing-check assertions across
+    all 8 negative tamper cases), and per-artifact parity across in-page JS
     `verifyReportBundle()`, Python `explorer_bundle_oracle.verify_v8_bundle_bytes()`,
     and `explorer_report_verify.py verify --json` CLI subprocesses for all 3
     Section 10 synthetic previews (standalone, handoff-co-dropped, tampered
@@ -1607,13 +1612,13 @@ all **19/19 CLI check gates** 100% untouched:
   (`immutable=82/82 | frozen=83/83 | jsons=65/65 | py39_ast=78 files (0 violations) | private_imports=0 | hygiene=0 violations`)
   across Python `3.9.18`, `3.11.18`, `3.12.16`, and `3.13.18`, plus
   `repo_integrity_audit.py check` (`cli_gates=19/19`), targeted verbose suite
-  (`87/87`: `tests/test_strict_dir_inputs.py` `7`,
-  `tests/test_explorer_report_verify.py` `24`, `tests/test_cli_hygiene.py` `20`,
-  `tests/test_artifact_bundle_diff.py` `11`,
+  (`93/93`: `tests/test_strict_dir_inputs.py` `10`,
+  `tests/test_explorer_report_verify.py` `25`, `tests/test_cli_hygiene.py` `21`,
+  `tests/test_artifact_bundle_diff.py` `12`,
   `tests/test_artifact_bundle_series.py` `14`,
-  `tests/test_repo_integrity_audit.py` `11`), and **660/660 unit tests**
-  (`unittest discover -q`, `2` Windows-only skips on Linux) on Python
-  `3.12.16` (`0` `node -e` calls repo-wide).
+  `tests/test_repo_integrity_audit.py` `11`), and **666/666 unit tests**
+  (`unittest discover -q`, `2` Windows-only skips on Linux) across Python
+  `3.9.18`, `3.11.18`, `3.12.16`, and `3.13.18` (`0` `node -e` calls repo-wide).
 
 This remains synthetic offline bookkeeping. The frontier below is unchanged:
 neither `strict_dir_inputs.py`, `cli_hygiene.py`, nor the 3-way parity suite

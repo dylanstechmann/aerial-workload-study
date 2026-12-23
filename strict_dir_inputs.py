@@ -21,6 +21,7 @@ from __future__ import annotations
 import errno
 import os
 from pathlib import Path
+import re
 import stat
 from typing import Any
 
@@ -28,6 +29,8 @@ import cli_hygiene
 import strict_inputs
 
 _SCANDIR_SUPPORTS_FD = os.scandir in getattr(os, "supports_fd", ())
+_WIN_DRIVE_ROOT_RE = re.compile(r"^[A-Za-z]:/+$")
+_WIN_BARE_DRIVE_RE = re.compile(r"^[A-Za-z]:$")
 
 
 class StrictDirInputError(ValueError):
@@ -149,7 +152,13 @@ def validate_regular_file_path(
     raw = _coerce_raw_path_text(raw_path, label=label)
     norm = raw.replace("\\", "/") if os.sep == "\\" else raw
     stripped = norm.rstrip("/")
-    if norm.endswith("/") or stripped in ("", ".", "..") or stripped.endswith("/.") or stripped.endswith("/.."):
+    if (
+        norm.endswith("/")
+        or stripped in ("", ".", "..")
+        or stripped.endswith("/.")
+        or stripped.endswith("/..")
+        or (os.sep == "\\" and bool(_WIN_BARE_DRIVE_RE.fullmatch(stripped)))
+    ):
         raise StrictDirInputError(f"{label} must be a regular non-symlink file", strict_inputs.KIND_PATH)
 
     raw_obj = Path(raw)
@@ -170,19 +179,29 @@ def _inspect_strict_path_with_stat(
         raise StrictDirInputError(f"{label}: allow_dir and allow_file must be booleans with at least one True", strict_inputs.KIND_LIMIT)
     raw = _coerce_raw_path_text(raw_path, label=label)
     norm = raw.replace("\\", "/") if os.sep == "\\" else raw
-    had_trailing_slash = norm.endswith("/") and norm != "/"
-    stripped = norm.rstrip("/") or "/"
-    if stripped in (".", "..") or stripped.endswith("/.") or stripped.endswith("/.."):
-        raise StrictDirInputError(f"{label} path must name a regular file or directory", strict_inputs.KIND_PATH)
-    if not allow_dir and had_trailing_slash:
+    if os.sep == "\\" and _WIN_DRIVE_ROOT_RE.fullmatch(norm):
+        had_trailing_slash = False
+        stripped = f"{norm[:2]}/"
+    else:
+        had_trailing_slash = norm.endswith("/") and norm != "/"
+        stripped = norm.rstrip("/") or "/"
+    has_dot_tail = stripped in (".", "..") or stripped.endswith("/.") or stripped.endswith("/..")
+    is_bare_win_drive = os.sep == "\\" and bool(_WIN_BARE_DRIVE_RE.fullmatch(stripped))
+    if not allow_dir and (had_trailing_slash or has_dot_tail or is_bare_win_drive):
         raise StrictDirInputError(f"{label} must be a regular non-symlink file", strict_inputs.KIND_PATH)
 
     raw_obj = Path(stripped)
     abs_path = _resolve_lexical_abs(stripped, label=label)
     _check_ancestor_chains(raw_obj, abs_path, label=label)
 
-    t_st: os.stat_result | None = None
-    for candidate in (raw_obj, abs_path) if abs_path != raw_obj else (abs_path,):
+    expected_desc = (
+        "a regular file or directory"
+        if (allow_dir and allow_file)
+        else ("a regular directory" if allow_dir else "a regular file")
+    )
+    candidates = (raw_obj, abs_path) if abs_path != raw_obj else (abs_path,)
+    stats: list[os.stat_result] = []
+    for candidate in candidates:
         try:
             t_st = os.lstat(candidate)
         except FileNotFoundError as exc:
@@ -194,18 +213,37 @@ def _inspect_strict_path_with_stat(
         if stat.S_ISLNK(t_st.st_mode):
             raise StrictDirInputError(f"{label} must not be a symlink", strict_inputs.KIND_SYMLINK)
         if not (stat.S_ISREG(t_st.st_mode) or stat.S_ISDIR(t_st.st_mode)):
-            raise StrictDirInputError(f"{label} is not a regular file or directory", strict_inputs.KIND_NOT_REGULAR)
+            raise StrictDirInputError(f"{label} is not {expected_desc}", strict_inputs.KIND_NOT_REGULAR)
+        stats.append(t_st)
+    if len(stats) == 2 and not os.path.samestat(stats[0], stats[1]):
+        raise StrictDirInputError(
+            f"{label} resolved differently between raw and normalized paths",
+            strict_inputs.KIND_SYMLINK,
+        )
 
-    assert t_st is not None
+    t_st = stats[-1]
     if stat.S_ISDIR(t_st.st_mode):
         if not allow_dir:
             raise StrictDirInputError(f"{label} is not a regular file", strict_inputs.KIND_NOT_REGULAR)
         return abs_path, True, t_st
     if not allow_file:
         raise StrictDirInputError(f"{label} is not a regular directory", strict_inputs.KIND_NOT_REGULAR)
-    if had_trailing_slash:
+    if had_trailing_slash or has_dot_tail or is_bare_win_drive:
         raise StrictDirInputError(f"{label} must be a regular non-symlink file", strict_inputs.KIND_PATH)
     return abs_path, False, t_st
+
+
+def inspect_strict_path_stat(
+    raw_path: Any,
+    *,
+    label: str = "input",
+    allow_dir: bool = True,
+    allow_file: bool = True,
+) -> tuple[Path, bool, os.stat_result]:
+    """Inspect a path with dual ancestor ``os.lstat`` chains and return ``(abs_path, is_dir, lstat_res)``."""
+    return _inspect_strict_path_with_stat(
+        raw_path, label=label, allow_dir=allow_dir, allow_file=allow_file
+    )
 
 
 def inspect_strict_path(
@@ -293,34 +331,35 @@ def _scan_entries(
     return names
 
 
-def scan_regular_json_dir(
-    dir_path: Any,
+def _scan_verified_dir(
+    abs_dir: Path,
+    lstat_res: os.stat_result,
     *,
-    label: str = "directory",
-    max_entries: int = 64,
-    max_json_files: int = 32,
-    allow_empty: bool = False,
-    strict_json_only: bool = True,
+    label: str,
+    max_entries: int,
+    max_json_files: int,
+    allow_empty: bool,
+    strict_json_only: bool,
 ) -> list[str]:
-    """Open ``dir_path`` via ``O_RDONLY|O_DIRECTORY|O_NOFOLLOW`` + ``samestat`` and list regular ``.json`` names."""
-    if isinstance(max_entries, bool) or not isinstance(max_entries, int) or max_entries < 1:
-        raise StrictDirInputError(f"{label}: max_entries must be a positive integer", strict_inputs.KIND_LIMIT)
-    if isinstance(max_json_files, bool) or not isinstance(max_json_files, int) or max_json_files < 0:
-        raise StrictDirInputError(f"{label}: max_json_files must be a non-negative integer", strict_inputs.KIND_LIMIT)
-    if type(allow_empty) is not bool or type(strict_json_only) is not bool:
-        raise StrictDirInputError(f"{label}: allow_empty and strict_json_only must be booleans", strict_inputs.KIND_LIMIT)
-
-    abs_dir, _, lstat_res = _inspect_strict_path_with_stat(
-        dir_path, label=label, allow_dir=True, allow_file=False
-    )
     o_directory = getattr(os, "O_DIRECTORY", 0)
     o_nofollow = getattr(os, "O_NOFOLLOW", 0)
     descriptor: int | None = None
     try:
         if o_directory and o_nofollow and _SCANDIR_SUPPORTS_FD:
-            descriptor = _open_dir_fd_strict(abs_dir, lstat_res, label, os.O_RDONLY | o_directory | o_nofollow)
+            open_flags = os.O_RDONLY | o_directory | o_nofollow | getattr(os, "O_NONBLOCK", 0)
+            descriptor = _open_dir_fd_strict(abs_dir, lstat_res, label, open_flags)
             scan_target: Any = descriptor
         else:
+            try:
+                cur_st = os.lstat(abs_dir)
+            except FileNotFoundError as exc:
+                raise StrictDirInputError(f"{label} does not exist", strict_inputs.KIND_MISSING) from exc
+            if stat.S_ISLNK(cur_st.st_mode):
+                raise StrictDirInputError(f"{label} must not be a symlink", strict_inputs.KIND_SYMLINK)
+            if not stat.S_ISDIR(cur_st.st_mode):
+                raise StrictDirInputError(f"{label} is not a regular directory", strict_inputs.KIND_NOT_REGULAR)
+            if not os.path.samestat(cur_st, lstat_res):
+                raise StrictDirInputError(f"{label} changed concurrently during inspection", strict_inputs.KIND_READ_ERROR)
             scan_target = abs_dir
         with os.scandir(scan_target) as entries:
             names = _scan_entries(
@@ -343,4 +382,83 @@ def scan_regular_json_dir(
 
     if not allow_empty and not names:
         raise StrictDirInputError(f"{label} contains 0 .json files", strict_inputs.KIND_OTHER)
+    return names
+
+
+def _validate_scan_bounds(
+    label: str, max_entries: Any, max_json_files: Any, allow_empty: Any, strict_json_only: Any
+) -> None:
+    if isinstance(max_entries, bool) or not isinstance(max_entries, int) or max_entries < 1:
+        raise StrictDirInputError(f"{label}: max_entries must be a positive integer", strict_inputs.KIND_LIMIT)
+    if isinstance(max_json_files, bool) or not isinstance(max_json_files, int) or max_json_files < 0:
+        raise StrictDirInputError(f"{label}: max_json_files must be a non-negative integer", strict_inputs.KIND_LIMIT)
+    if type(allow_empty) is not bool or type(strict_json_only) is not bool:
+        raise StrictDirInputError(f"{label}: allow_empty and strict_json_only must be booleans", strict_inputs.KIND_LIMIT)
+
+
+def open_and_scan_regular_json_dir(
+    dir_path: Any,
+    *,
+    label: str = "directory",
+    max_entries: int = 64,
+    max_json_files: int = 32,
+    allow_empty: bool = False,
+    strict_json_only: bool = True,
+) -> tuple[Path, list[str]]:
+    """Inspect ``dir_path`` once, bind its ``lstat`` via ``samestat``, and return ``(abs_dir, names)``."""
+    _validate_scan_bounds(label, max_entries, max_json_files, allow_empty, strict_json_only)
+    abs_dir, _, lstat_res = _inspect_strict_path_with_stat(
+        dir_path, label=label, allow_dir=True, allow_file=False
+    )
+    names = _scan_verified_dir(
+        abs_dir,
+        lstat_res,
+        label=label,
+        max_entries=max_entries,
+        max_json_files=max_json_files,
+        allow_empty=allow_empty,
+        strict_json_only=strict_json_only,
+    )
+    return abs_dir, names
+
+
+def scan_regular_json_dir(
+    dir_path: Any,
+    *,
+    label: str = "directory",
+    max_entries: int = 64,
+    max_json_files: int = 32,
+    allow_empty: bool = False,
+    strict_json_only: bool = True,
+    expected_stat: os.stat_result | None = None,
+) -> list[str]:
+    """Open ``dir_path`` via ``O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_NONBLOCK`` + ``samestat`` and list regular ``.json`` names.
+
+    When ``expected_stat`` is supplied (from :func:`inspect_strict_path_stat`),
+    skips redundant ancestor re-walking and binds ``expected_stat`` directly to
+    the opened directory descriptor via ``os.path.samestat()``.
+    """
+    _validate_scan_bounds(label, max_entries, max_json_files, allow_empty, strict_json_only)
+    if expected_stat is not None:
+        if not isinstance(expected_stat, os.stat_result):
+            raise StrictDirInputError(f"{label}: expected_stat must be an os.stat_result", strict_inputs.KIND_LIMIT)
+        raw = _coerce_raw_path_text(dir_path, label=label)
+        abs_dir = _resolve_lexical_abs(raw, label=label)
+        return _scan_verified_dir(
+            abs_dir,
+            expected_stat,
+            label=label,
+            max_entries=max_entries,
+            max_json_files=max_json_files,
+            allow_empty=allow_empty,
+            strict_json_only=strict_json_only,
+        )
+    _, names = open_and_scan_regular_json_dir(
+        dir_path,
+        label=label,
+        max_entries=max_entries,
+        max_json_files=max_json_files,
+        allow_empty=allow_empty,
+        strict_json_only=strict_json_only,
+    )
     return names

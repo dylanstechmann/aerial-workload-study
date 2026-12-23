@@ -278,6 +278,15 @@ def validate_input_name(
     return name
 
 
+def _validate_error_bounds(limit: Any, max_chars: Any, max_text_bytes: Any) -> None:
+    if isinstance(limit, bool) or not isinstance(limit, int) or limit < 0:
+        raise ValueError(f"limit must be a non-negative integer, got {limit!r}")
+    if isinstance(max_chars, bool) or not isinstance(max_chars, int) or max_chars < 1:
+        raise ValueError(f"max_chars must be a positive integer, got {max_chars!r}")
+    if isinstance(max_text_bytes, bool) or not isinstance(max_text_bytes, int) or max_text_bytes < 0:
+        raise ValueError(f"max_text_bytes must be a non-negative integer, got {max_text_bytes!r}")
+
+
 def dedupe_and_bound_errors_with_flag(
     errors: Sequence[str],
     *,
@@ -286,12 +295,7 @@ def dedupe_and_bound_errors_with_flag(
     max_text_bytes: int = MAX_ERROR_TEXT_BYTES,
 ) -> tuple[list[str], bool]:
     """Deduplicate, sanitize surrogates, truncate per-line length, and bound error count and UTF-8 bytes."""
-    if isinstance(limit, bool) or not isinstance(limit, int) or limit < 0:
-        raise ValueError(f"limit must be a non-negative integer, got {limit!r}")
-    if isinstance(max_chars, bool) or not isinstance(max_chars, int) or max_chars < 1:
-        raise ValueError(f"max_chars must be a positive integer, got {max_chars!r}")
-    if isinstance(max_text_bytes, bool) or not isinstance(max_text_bytes, int) or max_text_bytes < 0:
-        raise ValueError(f"max_text_bytes must be a non-negative integer, got {max_text_bytes!r}")
+    _validate_error_bounds(limit, max_chars, max_text_bytes)
 
     seen: set[str] = set()
     unique: list[str] = []
@@ -344,26 +348,40 @@ def finalize_redacted_errors(
     max_chars: int = MAX_ERROR_CHARS,
     max_text_bytes: int = MAX_ERROR_TEXT_BYTES,
 ) -> tuple[list[str], bool]:
-    """Sanitize surrogates and redact host paths before AND after error bounding.
+    """Redact host paths and sanitize surrogates before AND after error bounding.
 
-    Prevents post-truncation host-path pattern synthesis, enforces ``<= max_chars``,
+    Redacts raw text before escaping lone UTF-16 surrogates so surrogate code
+    points inside host usernames or roots cannot bypass redaction, prevents
+    post-truncation host-path pattern synthesis, enforces ``<= max_chars``,
     deduplicates, and falls back to ``'<redacted>'`` if a bounded entry still
     exceeds ``max_chars`` or matches :func:`find_host_path_leak`.
     """
+    _validate_error_bounds(limit, max_chars, max_text_bytes)
     roots: tuple[Path | str | None, ...]
     if extra_roots is None:
         roots = ()
+    elif isinstance(extra_roots, (bytes, bytearray)):
+        raise TypeError("extra_roots must not be bytes or bytearray")
     elif isinstance(extra_roots, (str, os.PathLike)):
         roots = (extra_roots,)
     else:
         roots = tuple(extra_roots)
 
     def _apply_redact(text: str) -> str:
-        safe = sanitize_surrogates(text)
         if redactor is not None:
-            out = sanitize_surrogates(redactor(safe))
-            return redact_host_paths(out, *roots) if roots else out
-        return redact_host_paths(safe, *roots)
+            try:
+                raw_out = redactor(text)
+            except UnicodeEncodeError:
+                raw_out = redactor(sanitize_surrogates(text))
+            if roots:
+                raw_out = redact_host_paths(raw_out, *roots)
+            safe_out = sanitize_surrogates(raw_out)
+            if safe_out != raw_out and roots:
+                safe_out = redact_host_paths(safe_out, *roots)
+            return safe_out
+        redacted_raw = redact_host_paths(text, *roots)
+        safe = sanitize_surrogates(redacted_raw)
+        return redact_host_paths(safe, *roots) if safe != redacted_raw else safe
 
     redacted = [_apply_redact(msg if isinstance(msg, str) else str(msg)) for msg in errors]
     bounded, truncated = dedupe_and_bound_errors_with_flag(
