@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 from collections.abc import Sequence as AbcSequence
 import copy
 import hashlib
@@ -1090,6 +1091,640 @@ class ExplorerReportVerifyRound2HardeningTests(unittest.TestCase):
 
         with self.assertRaises(erv.UsageError):
             erv.verify_report_paths([h_base], handoffs_paths=_HugeLazySequence(), repo_root=ROOT)
+
+
+@unittest.skipUnless(shutil.which("node"), "node not available for 3-way JS/Oracle/CLI parity")
+class ExplorerReportVerifyThreeWayParityTests(unittest.TestCase):
+    """3-way check-by-check parity: in-page JS verifyReportBundle <-> Oracle <-> CLI subprocess."""
+
+    SHARED_CHECKS = (
+        "strict_json",
+        "schema_and_fail_closed",
+        "hygiene_and_privacy",
+        "internal_conservation",
+        "lineage_consistency",
+    )
+
+    @staticmethod
+    def _load_explorer_js_and_fixture() -> tuple[str, dict]:
+        html = INDEX_HTML.read_text(encoding="utf-8")
+        engine_js = _node_harness.extract_audit_engine_js(html)
+        marker = '<script id="explorer-data" type="application/json">'
+        start = html.find(marker)
+        if start == -1:
+            raise AssertionError("missing embedded explorer-data JSON")
+        start += len(marker)
+        end = html.find("</script>", start)
+        data = json.loads(html[start:end].replace("<\\/", "</"))
+        fx = next((f for f in data["fixtures"] if f["id"] == "handoffs-deps"), data["fixtures"][0])
+        return engine_js, fx
+
+    def _run_js_verify_batch(self, engine_js: str, cases: list[dict]) -> dict[str, dict]:
+        js_harness = (
+            engine_js
+            + "\nconst batch = JSON.parse(require('fs').readFileSync(0, 'utf8'));\n"
+            + "const out = batch.map(c => {\n"
+            + "  const items = c.items.map(it => ({ name: it.name, bytes: Uint8Array.from(Buffer.from(it.b64, 'base64')) }));\n"
+            + "  const res = verifyReportBundle(items, c.options || {});\n"
+            + "  return {\n"
+            + "    label: c.label,\n"
+            + "    valid: res.valid,\n"
+            + "    unsafe_io: res.unsafe_io,\n"
+            + "    checks: res.checks,\n"
+            + "    artifacts: res.artifacts.map(a => ({\n"
+            + "      name: a.name, schema: a.schema, bytes: a.bytes, sha256: a.sha256, valid: a.valid\n"
+            + "    })),\n"
+            + "    lineage: {\n"
+            + "      diff_matched_side: res.lineage && res.lineage.diff_matched_side !== undefined ? res.lineage.diff_matched_side : null,\n"
+            + "      series_matched_bundles: res.lineage && res.lineage.series_matched_bundles !== undefined ? res.lineage.series_matched_bundles : null,\n"
+            + "      series_matched_transition: res.lineage && res.lineage.series_matched_transition !== undefined ? res.lineage.series_matched_transition : null,\n"
+            + "    },\n"
+            + "    errors: res.errors,\n"
+            + "  };\n"
+            + "});\n"
+            + "process.stdout.write(JSON.stringify(out));\n"
+        )
+        proc = _node_harness.run_node_script(js_harness, stdin_text=json.dumps(cases))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        return {entry["label"]: entry for entry in json.loads(proc.stdout)}
+
+    def _run_cli_verify(self, cli_args: list[str]) -> tuple[int, dict]:
+        proc = subprocess.run(
+            [sys.executable, "-B", "explorer_report_verify.py", "verify", *cli_args, "--json"],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertTrue(proc.stdout.strip(), f"CLI produced empty stdout (rc={proc.returncode}): {proc.stderr}")
+        return proc.returncode, json.loads(proc.stdout)
+
+    def _assert_3way_equal(
+        self,
+        *,
+        label: str,
+        js_res: dict,
+        oracle_res: dict,
+        cli_rc: int,
+        cli_res: dict,
+        expected_valid: bool,
+        expected_unsafe_io: bool,
+        check_lineage_extras: bool = False,
+    ) -> None:
+        expected_rc = 0 if expected_valid else (2 if expected_unsafe_io else 1)
+        self.assertEqual(cli_rc, expected_rc, f"{label}: cli rc={cli_rc}, errors={cli_res.get('errors')}")
+        self.assertIs(js_res["valid"], expected_valid, f"{label} JS errors={js_res['errors']}")
+        self.assertIs(oracle_res["valid"], expected_valid, f"{label} Oracle errors={oracle_res['errors']}")
+        self.assertIs(cli_res["valid"], expected_valid, f"{label} CLI errors={cli_res['errors']}")
+        self.assertIs(js_res["unsafe_io"], expected_unsafe_io, label)
+        self.assertIs(oracle_res["unsafe_io"], expected_unsafe_io, label)
+        self.assertIs(cli_res["unsafe_io"], expected_unsafe_io, label)
+
+        for ck in self.SHARED_CHECKS:
+            self.assertEqual(
+                js_res["checks"][ck],
+                oracle_res["checks"][ck],
+                f"{label} check {ck}: js={js_res['checks'][ck]} oracle={oracle_res['checks'][ck]}",
+            )
+            self.assertEqual(
+                oracle_res["checks"][ck],
+                cli_res["checks"][ck],
+                f"{label} check {ck}: oracle={oracle_res['checks'][ck]} cli={cli_res['checks'][ck]}",
+            )
+
+        def _art_sig(res_obj: dict) -> list[tuple]:
+            return sorted(
+                (a["name"], a["schema"], a["bytes"], a["sha256"], bool(a["valid"]))
+                for a in res_obj["artifacts"]
+            )
+
+        self.assertEqual(_art_sig(js_res), _art_sig(oracle_res), f"{label}: JS vs Oracle artifacts")
+        self.assertEqual(_art_sig(oracle_res), _art_sig(cli_res), f"{label}: Oracle vs CLI artifacts")
+
+        if check_lineage_extras:
+            for lk in ("diff_matched_side", "series_matched_bundles", "series_matched_transition"):
+                self.assertEqual(
+                    js_res["lineage"].get(lk),
+                    oracle_res["lineage"].get(lk),
+                    f"{label} lineage.{lk}: js vs oracle",
+                )
+                self.assertEqual(
+                    oracle_res["lineage"].get(lk),
+                    cli_res["lineage"].get(lk),
+                    f"{label} lineage.{lk}: oracle vs cli",
+                )
+
+    def test_3way_parity_section10_previews_standalone_codropped_and_tampered(self) -> None:
+        engine_js, fx = self._load_explorer_js_and_fixture()
+
+        # Generate all 3 Section 10 synthetic previews + matching handoffs document from JS.
+        gen_js = (
+            engine_js
+            + "\nconst fx = JSON.parse(require('fs').readFileSync(0, 'utf8'));\n"
+            + "const enc = new TextEncoder();\n"
+            + "const hText = JSON.stringify({ schema: AUDIT_SCHEMA_ID, scenarios: fx.scenarios }, null, 2) + '\\n';\n"
+            + "const hBytes = enc.encode(hText);\n"
+            + "const previews = {};\n"
+            + "for (const k of ['export', 'diff', 'series']) {\n"
+            + "  const p = buildSyntheticSamplePreview(k, fx);\n"
+            + "  previews[k] = { filename: p.filename, payload: p.payload, text: JSON.stringify(p.payload, null, 2) + '\\n' };\n"
+            + "}\n"
+            + "process.stdout.write(JSON.stringify({\n"
+            + "  handoffsName: previews.export.payload.inputs.handoffs.copied_as,\n"
+            + "  handoffsText: hText,\n"
+            + "  handoffsSha: sha256Hex(hBytes),\n"
+            + "  handoffsBytes: hBytes.byteLength,\n"
+            + "  previews,\n"
+            + "}));\n"
+        )
+        gen_proc = _node_harness.run_node_script(gen_js, stdin_text=json.dumps(fx))
+        self.assertEqual(gen_proc.returncode, 0, gen_proc.stderr)
+        gen = json.loads(gen_proc.stdout)
+
+        h_name: str = gen["handoffsName"]
+        h_bytes: bytes = gen["handoffsText"].encode("utf-8")
+        h_sha: str = gen["handoffsSha"]
+        self.assertEqual(h_sha, hashlib.sha256(h_bytes).hexdigest())
+        self.assertEqual(gen["handoffsBytes"], len(h_bytes))
+
+        with tempfile.TemporaryDirectory() as directory:
+            tmp = Path(directory).resolve()
+            h_path = tmp / h_name
+            h_path.write_bytes(h_bytes)
+
+            js_batch: list[dict] = []
+            specs: list[dict] = []
+
+            def _add_case(
+                *,
+                label: str,
+                items: list[tuple[str, bytes]],
+                js_opts: dict,
+                oracle_kwargs: dict,
+                cli_args: list[str],
+                expected_valid: bool,
+                expected_unsafe_io: bool,
+            ) -> None:
+                js_batch.append(
+                    {
+                        "label": label,
+                        "items": [
+                            {"name": n, "b64": base64.b64encode(b).decode("ascii")}
+                            for n, b in items
+                        ],
+                        "options": js_opts,
+                    }
+                )
+                specs.append(
+                    {
+                        "label": label,
+                        "items": items,
+                        "oracle_kwargs": oracle_kwargs,
+                        "cli_args": cli_args,
+                        "expected_valid": expected_valid,
+                        "expected_unsafe_io": expected_unsafe_io,
+                    }
+                )
+
+            for kind in ("export", "diff", "series"):
+                p_info = gen["previews"][kind]
+                p_name = p_info["filename"]
+                p_bytes = p_info["text"].encode("utf-8")
+                p_path = tmp / p_name
+                p_path.write_bytes(p_bytes)
+
+                # 1. Standalone preview
+                _add_case(
+                    label=f"preview-{kind}-standalone",
+                    items=[(p_name, p_bytes)],
+                    js_opts={},
+                    oracle_kwargs={},
+                    cli_args=[str(p_path)],
+                    expected_valid=True,
+                    expected_unsafe_io=False,
+                )
+
+                # 2. Handoff-co-dropped preview
+                hf_rec = {"name": h_name, "bytes": len(h_bytes), "sha256": h_sha}
+                if kind == "export":
+                    js_codrop_opts = {
+                        "handoffsSha256": h_sha,
+                        "handoffsBytes": len(h_bytes),
+                        "handoffFiles": [hf_rec],
+                    }
+                    oracle_codrop_kw = {
+                        "handoffs_sha256": h_sha,
+                        "handoffs_bytes": len(h_bytes),
+                        "handoff_files": [hf_rec],
+                    }
+                else:
+                    js_codrop_opts = {"handoffFiles": [hf_rec]}
+                    oracle_codrop_kw = {"handoff_files": [hf_rec]}
+                _add_case(
+                    label=f"preview-{kind}-codropped-handoffs",
+                    items=[(p_name, p_bytes)],
+                    js_opts=js_codrop_opts,
+                    oracle_kwargs=oracle_codrop_kw,
+                    cli_args=[str(p_path), str(h_path)],
+                    expected_valid=True,
+                    expected_unsafe_io=False,
+                )
+
+                # 3. Tampered conservation preview
+                tamp_cons = copy.deepcopy(p_info["payload"])
+                if kind == "export":
+                    tamp_cons["bundle"]["total_bytes"] += 1
+                elif kind == "diff":
+                    tamp_cons["summary"]["regression_count"] += 1
+                else:
+                    tamp_cons["summary"]["total_step_regressions"] += 1
+                tc_name = f"tampered-cons-{kind}.json"
+                tc_bytes = cli_hygiene.canonical_json_bytes(tamp_cons)
+                tc_path = tmp / tc_name
+                tc_path.write_bytes(tc_bytes)
+                _add_case(
+                    label=f"preview-{kind}-tampered-conservation",
+                    items=[(tc_name, tc_bytes)],
+                    js_opts={},
+                    oracle_kwargs={},
+                    cli_args=[str(tc_path)],
+                    expected_valid=False,
+                    expected_unsafe_io=False,
+                )
+
+                # 4. Tampered hygiene preview (host-path leak in notes)
+                tamp_hyg = copy.deepcopy(p_info["payload"])
+                tamp_hyg["notes"][0] = "leaked /" + "home/alice/secret.json"
+                th_name = f"tampered-hygiene-{kind}.json"
+                th_bytes = cli_hygiene.canonical_json_bytes(tamp_hyg)
+                th_path = tmp / th_name
+                th_path.write_bytes(th_bytes)
+                _add_case(
+                    label=f"preview-{kind}-tampered-hygiene",
+                    items=[(th_name, th_bytes)],
+                    js_opts={},
+                    oracle_kwargs={},
+                    cli_args=[str(th_path)],
+                    expected_valid=False,
+                    expected_unsafe_io=False,
+                )
+
+            # 5. Tampered export lineage with co-dropped handoffs (mismatching SHA-256)
+            bad_lin = copy.deepcopy(gen["previews"]["export"]["payload"])
+            bad_lin["inputs"]["handoffs"]["sha256"] = "0" * 64
+            bad_lin["self_verification"]["lineage"]["primary_handoffs_sha256"] = "0" * 64
+            bad_lin["self_verification"]["lineage"]["expect_handoffs_sha256"] = "0" * 64
+            for mf in bad_lin["bundle"]["files"]:
+                if mf["role"] == "handoffs":
+                    mf["sha256"] = "0" * 64
+            bl_name = "tampered-lineage-export.json"
+            bl_bytes = cli_hygiene.canonical_json_bytes(bad_lin)
+            bl_path = tmp / bl_name
+            bl_path.write_bytes(bl_bytes)
+            _add_case(
+                label="preview-export-tampered-lineage",
+                items=[(bl_name, bl_bytes)],
+                js_opts={
+                    "handoffsSha256": h_sha,
+                    "handoffsBytes": len(h_bytes),
+                    "handoffFiles": [{"name": h_name, "bytes": len(h_bytes), "sha256": h_sha}],
+                },
+                oracle_kwargs={
+                    "handoffs_sha256": h_sha,
+                    "handoffs_bytes": len(h_bytes),
+                    "handoff_files": [{"name": h_name, "bytes": len(h_bytes), "sha256": h_sha}],
+                },
+                cli_args=[str(bl_path), str(h_path)],
+                expected_valid=False,
+                expected_unsafe_io=False,
+            )
+
+            # 6. Strict JSON duplicate-key hazard (unsafe_io=True, strict_json=fail across all 3)
+            dup_name = "dup-key.json"
+            dup_bytes = b'{"a": 1, "a": 2}\n'
+            dup_path = tmp / dup_name
+            dup_path.write_bytes(dup_bytes)
+            _add_case(
+                label="strict-json-duplicate-key",
+                items=[(dup_name, dup_bytes)],
+                js_opts={},
+                oracle_kwargs={},
+                cli_args=[str(dup_path)],
+                expected_valid=False,
+                expected_unsafe_io=True,
+            )
+
+            js_by_label = self._run_js_verify_batch(engine_js, js_batch)
+            for spec in specs:
+                with self.subTest(case=spec["label"]):
+                    oracle_res = ebo.verify_v8_bundle_bytes(spec["items"], **spec["oracle_kwargs"])
+                    cli_rc, cli_res = self._run_cli_verify(spec["cli_args"])
+                    self._assert_3way_equal(
+                        label=spec["label"],
+                        js_res=js_by_label[spec["label"]],
+                        oracle_res=oracle_res,
+                        cli_rc=cli_rc,
+                        cli_res=cli_res,
+                        expected_valid=spec["expected_valid"],
+                        expected_unsafe_io=spec["expected_unsafe_io"],
+                    )
+
+    def test_3way_parity_real_multifile_bundles_and_intentional_deep_delegation_divergence(
+        self,
+    ) -> None:
+        engine_js, _ = self._load_explorer_js_and_fixture()
+
+        with tempfile.TemporaryDirectory() as directory:
+            tmp = Path(directory).resolve()
+            h_base = ROOT / "handoffs.json"
+            h_del = ROOT / "handoffs-with-delayed-evidence.json"
+            h_deps = ROOT / "handoffs-with-dependencies.json"
+
+            dir_a = tmp / "bundle-a"
+            rcpt_a = tmp / "receipt-a.json"
+            receipt_a_obj = _export_fast_bundle(
+                handoffs_path=h_base, out_dir=dir_a, receipt_out=rcpt_a
+            )
+
+            dir_b = tmp / "bundle-b"
+            rcpt_b = tmp / "receipt-b.json"
+            _export_fast_bundle(
+                handoffs_path=h_del,
+                out_dir=dir_b,
+                receipt_out=rcpt_b,
+                as_of=40,
+                compare_from=30,
+                shift_start=40,
+                shift_end=60,
+            )
+
+            dir_full = tmp / "bundle-full"
+            rcpt_full = tmp / "receipt-full.json"
+            _export_fast_bundle(
+                handoffs_path=h_deps,
+                baseline_path=h_base,
+                out_dir=dir_full,
+                receipt_out=rcpt_full,
+                decision_job_id="bw-016-restoration-photos",
+                decision="acknowledged_in_simulation",
+                decision_as_of=55,
+            )
+
+            diff_ab = abd.diff_bundles(
+                before_dir=dir_a,
+                after_dir=dir_b,
+                replay=False,
+                check_generator_sha256=False,
+                repo_root=ROOT,
+            )
+            self.assertIs(diff_ab["valid"], True, diff_ab["errors"])
+            diff_path = _write_json(tmp / "diff-ab.json", diff_ab)
+
+            ser_aba = abs_mod.analyze_series(
+                [("a0", dir_a), ("b1", dir_b), ("a2", dir_a)],
+                replay=False,
+                check_generator_sha256=False,
+                repo_root=ROOT,
+            )
+            self.assertIs(ser_aba["valid"], True, ser_aba["errors"])
+            ser_path = _write_json(tmp / "series-aba.json", ser_aba)
+
+            def _dir_items_and_handoffs(bdir: Path) -> tuple[list[tuple[str, bytes]], list[dict]]:
+                rep_items: list[tuple[str, bytes]] = []
+                hf_list: list[dict] = []
+                for p in sorted(bdir.glob("*.json")):
+                    raw = p.read_bytes()
+                    parsed = json.loads(raw.decode("utf-8"))
+                    if parsed.get("schema") == ebo.SCHEMA_HANDOFFS:
+                        hf_list.append(
+                            {
+                                "name": p.name,
+                                "bytes": len(raw),
+                                "sha256": hashlib.sha256(raw).hexdigest(),
+                            }
+                        )
+                    else:
+                        rep_items.append((p.name, raw))
+                return rep_items, hf_list
+
+            a_items, a_hfs = _dir_items_and_handoffs(dir_a)
+            full_items, full_hfs = _dir_items_and_handoffs(dir_full)
+            a_h = a_hfs[0]
+            h_deps_sha = hashlib.sha256(h_deps.read_bytes()).hexdigest()
+            h_base_sha = hashlib.sha256(h_base.read_bytes()).hexdigest()
+            full_primary = next(h for h in full_hfs if h["sha256"] == h_deps_sha)
+            full_base = next(h for h in full_hfs if h["sha256"] == h_base_sha)
+
+            # Build intentional deep-delegation divergence bundle (inner triage conservation tamper)
+            tamper_dir = tmp / "bundle-tamper"
+            shutil.copytree(dir_a, tamper_dir)
+            triage_p = tamper_dir / "04-review-triage.json"
+            triage_obj = json.loads(triage_p.read_text(encoding="utf-8"))
+            triage_obj["summary"]["untriaged_persistent_count"] += 1
+            triage_bytes = cli_hygiene.canonical_json_bytes(triage_obj)
+            triage_p.write_bytes(triage_bytes)
+
+            tampered_rcpt = copy.deepcopy(receipt_a_obj)
+            for mf in tampered_rcpt["bundle"]["files"]:
+                if mf["name"] == "04-review-triage.json":
+                    mf["bytes"] = len(triage_bytes)
+                    mf["sha256"] = hashlib.sha256(triage_bytes).hexdigest()
+            tampered_rcpt["bundle"]["total_bytes"] = sum(
+                mf["bytes"] for mf in tampered_rcpt["bundle"]["files"]
+            )
+            rcpt_tampered = _write_json(tmp / "receipt-tampered.json", tampered_rcpt)
+            tamper_items, tamper_hfs = _dir_items_and_handoffs(tamper_dir)
+            tamper_h = tamper_hfs[0]
+
+            parity_cases = [
+                {
+                    "label": "real-dir-only",
+                    "items": a_items,
+                    "js_opts": {
+                        "handoffsSha256": a_h["sha256"],
+                        "handoffsBytes": a_h["bytes"],
+                        "handoffFiles": a_hfs,
+                    },
+                    "oracle_kwargs": {
+                        "handoffs_sha256": a_h["sha256"],
+                        "handoffs_bytes": a_h["bytes"],
+                        "handoff_files": a_hfs,
+                    },
+                    "cli_args": [str(dir_a)],
+                    "lineage_extras": False,
+                },
+                {
+                    "label": "real-dir-plus-export-receipt",
+                    "items": a_items + [(rcpt_a.name, rcpt_a.read_bytes())],
+                    "js_opts": {
+                        "handoffsSha256": a_h["sha256"],
+                        "handoffsBytes": a_h["bytes"],
+                        "handoffFiles": a_hfs,
+                    },
+                    "oracle_kwargs": {
+                        "handoffs_sha256": a_h["sha256"],
+                        "handoffs_bytes": a_h["bytes"],
+                        "handoff_files": a_hfs,
+                    },
+                    "cli_args": [str(dir_a), str(rcpt_a)],
+                    "lineage_extras": False,
+                },
+                {
+                    "label": "real-full-6-report-plus-export-receipt",
+                    "items": full_items + [(rcpt_full.name, rcpt_full.read_bytes())],
+                    "js_opts": {
+                        "handoffsSha256": full_primary["sha256"],
+                        "handoffsBytes": full_primary["bytes"],
+                        "baselineSha256": full_base["sha256"],
+                        "baselineBytes": full_base["bytes"],
+                        "candidateSha256": full_primary["sha256"],
+                        "candidateBytes": full_primary["bytes"],
+                        "handoffFiles": full_hfs,
+                    },
+                    "oracle_kwargs": {
+                        "handoffs_sha256": full_primary["sha256"],
+                        "handoffs_bytes": full_primary["bytes"],
+                        "baseline_sha256": full_base["sha256"],
+                        "baseline_bytes": full_base["bytes"],
+                        "candidate_sha256": full_primary["sha256"],
+                        "candidate_bytes": full_primary["bytes"],
+                        "handoff_files": full_hfs,
+                    },
+                    "cli_args": [str(dir_full), str(rcpt_full)],
+                    "lineage_extras": False,
+                },
+                {
+                    "label": "real-bundle-diff-standalone",
+                    "items": [(diff_path.name, diff_path.read_bytes())],
+                    "js_opts": {},
+                    "oracle_kwargs": {},
+                    "cli_args": [str(diff_path)],
+                    "lineage_extras": True,
+                },
+                {
+                    "label": "real-bundle-series-standalone",
+                    "items": [(ser_path.name, ser_path.read_bytes())],
+                    "js_opts": {},
+                    "oracle_kwargs": {},
+                    "cli_args": [str(ser_path)],
+                    "lineage_extras": True,
+                },
+                {
+                    "label": "real-diff-plus-series-codrop",
+                    "items": [
+                        (diff_path.name, diff_path.read_bytes()),
+                        (ser_path.name, ser_path.read_bytes()),
+                    ],
+                    "js_opts": {},
+                    "oracle_kwargs": {},
+                    "cli_args": [str(diff_path), str(ser_path)],
+                    "lineage_extras": True,
+                },
+                {
+                    "label": "real-dir-plus-diff-and-series-codrop",
+                    "items": a_items
+                    + [
+                        (diff_path.name, diff_path.read_bytes()),
+                        (ser_path.name, ser_path.read_bytes()),
+                    ],
+                    "js_opts": {
+                        "handoffsSha256": a_h["sha256"],
+                        "handoffsBytes": a_h["bytes"],
+                        "handoffFiles": a_hfs,
+                    },
+                    "oracle_kwargs": {
+                        "handoffs_sha256": a_h["sha256"],
+                        "handoffs_bytes": a_h["bytes"],
+                        "handoff_files": a_hfs,
+                    },
+                    "cli_args": [str(dir_a), str(diff_path), str(ser_path)],
+                    "lineage_extras": True,
+                },
+            ]
+
+            deep_case = {
+                "label": "intentional-deep-delegation-divergence",
+                "items": tamper_items + [(rcpt_tampered.name, rcpt_tampered.read_bytes())],
+                "js_opts": {
+                    "handoffsSha256": tamper_h["sha256"],
+                    "handoffsBytes": tamper_h["bytes"],
+                    "handoffFiles": tamper_hfs,
+                },
+                "oracle_kwargs": {
+                    "handoffs_sha256": tamper_h["sha256"],
+                    "handoffs_bytes": tamper_h["bytes"],
+                    "handoff_files": tamper_hfs,
+                },
+                "cli_args": [str(tamper_dir), str(rcpt_tampered)],
+            }
+
+            js_batch = [
+                {
+                    "label": c["label"],
+                    "items": [
+                        {"name": n, "b64": base64.b64encode(b).decode("ascii")}
+                        for n, b in c["items"]
+                    ],
+                    "options": c["js_opts"],
+                }
+                for c in [*parity_cases, deep_case]
+            ]
+            js_by_label = self._run_js_verify_batch(engine_js, js_batch)
+
+            for case in parity_cases:
+                with self.subTest(case=case["label"]):
+                    oracle_res = ebo.verify_v8_bundle_bytes(case["items"], **case["oracle_kwargs"])
+                    cli_rc, cli_res = self._run_cli_verify(case["cli_args"])
+                    self._assert_3way_equal(
+                        label=case["label"],
+                        js_res=js_by_label[case["label"]],
+                        oracle_res=oracle_res,
+                        cli_rc=cli_rc,
+                        cli_res=cli_res,
+                        expected_valid=True,
+                        expected_unsafe_io=False,
+                        check_lineage_extras=case["lineage_extras"],
+                    )
+
+            # Intentional deep-delegation boundary: raw shallow Oracle passes inner analytical
+            # conservation tamper, while BOTH in-page JS verifyReportBundle() AND CLI
+            # explorer_report_verify.py catch it with identical check-by-check verdicts!
+            with self.subTest(case=deep_case["label"]):
+                js_deep = js_by_label[deep_case["label"]]
+                oracle_deep = ebo.verify_v8_bundle_bytes(
+                    deep_case["items"], **deep_case["oracle_kwargs"]
+                )
+                cli_rc, cli_deep = self._run_cli_verify(deep_case["cli_args"])
+
+                # 1. Raw shallow Oracle intentionally passes inner analytical conservation tamper.
+                self.assertIs(oracle_deep["valid"], True, oracle_deep["errors"])
+                for ck in self.SHARED_CHECKS:
+                    self.assertEqual(oracle_deep["checks"][ck], "pass")
+
+                # 2. Both in-page JS and CLI catch it with exact check-by-check parity!
+                self.assertEqual(cli_rc, 1)
+                self.assertIs(js_deep["valid"], False)
+                self.assertIs(cli_deep["valid"], False)
+                self.assertIs(js_deep["unsafe_io"], False)
+                self.assertIs(cli_deep["unsafe_io"], False)
+                for ck in self.SHARED_CHECKS:
+                    self.assertEqual(
+                        js_deep["checks"][ck],
+                        cli_deep["checks"][ck],
+                        f"deep tamper check {ck}: js={js_deep['checks'][ck]} cli={cli_deep['checks'][ck]}",
+                    )
+                self.assertEqual(cli_deep["checks"]["strict_json"], erv.CHECK_PASS)
+                self.assertEqual(cli_deep["checks"]["schema_and_fail_closed"], erv.CHECK_PASS)
+                self.assertEqual(cli_deep["checks"]["hygiene_and_privacy"], erv.CHECK_PASS)
+                self.assertEqual(cli_deep["checks"]["internal_conservation"], erv.CHECK_FAIL)
+                self.assertEqual(cli_deep["checks"]["lineage_consistency"], erv.CHECK_PASS)
+                triage_js = next(a for a in js_deep["artifacts"] if a["name"] == "04-review-triage.json")
+                triage_or = next(a for a in oracle_deep["artifacts"] if a["name"] == "04-review-triage.json")
+                triage_cli = next(a for a in cli_deep["artifacts"] if a["name"] == "04-review-triage.json")
+                self.assertIs(triage_or["valid"], True)
+                self.assertIs(triage_js["valid"], False)
+                self.assertIs(triage_cli["valid"], False)
+                self.assertEqual(cli_deep["summary"]["deep_analytical_verified_count"], 3)
 
 
 if __name__ == "__main__":
