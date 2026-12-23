@@ -1257,6 +1257,18 @@ def _collect_scope_decls(stmts: Sequence[ast.stmt]) -> tuple[set[str], set[str]]
     return globals_found, nonlocals_found
 
 
+def _merge_import_maps(
+    *maps: dict[str, frozenset[str]],
+) -> dict[str, frozenset[str]]:
+    """Return the key-wise union of one or more local-module import alias maps."""
+    merged: dict[str, frozenset[str]] = {}
+    for mapping in maps:
+        for name, mods in mapping.items():
+            if mods:
+                merged[name] = merged.get(name, _EMPTY_MODS) | mods
+    return merged
+
+
 class _CrossModulePrivateImportVisitor(ast.NodeVisitor):
     """Scope-aware AST checker detecting cross-module private ``_`` accesses."""
 
@@ -1276,6 +1288,7 @@ class _CrossModulePrivateImportVisitor(ast.NodeVisitor):
         self._scopes: list[_Scope] = [_Scope()]
         self._deferred_module_imports: dict[str, frozenset[str]] = {}
         self._loop_break_stack: list[list[dict[str, frozenset[str]]]] = []
+        self._loop_continue_stack: list[list[dict[str, frozenset[str]]]] = []
         self._loop_pass2_depth = 0
         self._try_finally_depth = 0
         self._seen_violations: set[tuple[int, str, str, str]] = set()
@@ -1336,6 +1349,52 @@ class _CrossModulePrivateImportVisitor(ast.NodeVisitor):
                     for handler in handlers:
                         stack.extend(handler.body)
         return found
+
+    def _extract_top_level_imports_seq(
+        self, stmts: Sequence[ast.stmt]
+    ) -> dict[str, frozenset[str]]:
+        acc: dict[str, frozenset[str]] = {}
+        for stmt in stmts:
+            for name, mods in self._extract_top_level_imports(stmt).items():
+                if mods:
+                    acc[name] = acc.get(name, _EMPTY_MODS) | mods
+        return acc
+
+    def _visit_module_stmt_seq(
+        self,
+        stmts: Sequence[ast.stmt],
+        tail_deferred: dict[str, frozenset[str]],
+        *,
+        track_any: dict[str, frozenset[str]] | None = None,
+    ) -> dict[str, frozenset[str]] | None:
+        """Visit ``stmts`` with strict-suffix deferred imports when at module top-level."""
+        if len(self._scopes) != 1:
+            top = self._scopes[-1]
+            for stmt in stmts:
+                self.visit(stmt)
+                if track_any is not None:
+                    track_any = _merge_bindings(track_any, top.bindings)
+            return track_any
+
+        count = len(stmts)
+        per_stmt = [self._extract_top_level_imports(stmt) for stmt in stmts]
+        after: list[dict[str, frozenset[str]]] = [
+            dict(tail_deferred) for _ in range(count + 1)
+        ]
+        for idx in range(count - 1, -1, -1):
+            after[idx] = _merge_import_maps(per_stmt[idx], after[idx + 1])
+
+        prev_deferred = self._deferred_module_imports
+        top = self._scopes[-1]
+        try:
+            for idx, stmt in enumerate(stmts):
+                self._deferred_module_imports = after[idx + 1]
+                self.visit(stmt)
+                if track_any is not None:
+                    track_any = _merge_bindings(track_any, top.bindings)
+        finally:
+            self._deferred_module_imports = prev_deferred
+        return track_any
 
     def _lookup_module_scope(self, name: str) -> frozenset[str]:
         cur = self._scopes[0].bindings.get(name, _EMPTY_MODS)
@@ -1493,22 +1552,7 @@ class _CrossModulePrivateImportVisitor(ast.NodeVisitor):
         )
 
     def visit_Module(self, node: ast.Module) -> None:
-        count = len(node.body)
-        per_stmt = [self._extract_top_level_imports(stmt) for stmt in node.body]
-        suffix_imports: list[dict[str, frozenset[str]]] = [{} for _ in range(count + 1)]
-        for idx in range(count - 1, -1, -1):
-            cur = dict(suffix_imports[idx + 1])
-            for name, mods in per_stmt[idx].items():
-                cur[name] = cur.get(name, _EMPTY_MODS) | mods
-            suffix_imports[idx] = cur
-
-        prev_deferred = self._deferred_module_imports
-        try:
-            for idx, stmt in enumerate(node.body):
-                self._deferred_module_imports = suffix_imports[idx]
-                self.visit(stmt)
-        finally:
-            self._deferred_module_imports = prev_deferred
+        self._visit_module_stmt_seq(node.body, {})
 
     def visit_Global(self, node: ast.Global) -> None:
         self._scopes[-1].globals.update(node.names)
@@ -1519,6 +1563,10 @@ class _CrossModulePrivateImportVisitor(ast.NodeVisitor):
     def visit_Break(self, node: ast.Break) -> None:
         if self._loop_break_stack:
             self._loop_break_stack[-1].append(dict(self._scopes[-1].bindings))
+
+    def visit_Continue(self, node: ast.Continue) -> None:
+        if self._loop_continue_stack:
+            self._loop_continue_stack[-1].append(dict(self._scopes[-1].bindings))
 
     def visit_Import(self, node: ast.Import) -> None:
         for alias in node.names:
@@ -1657,13 +1705,30 @@ class _CrossModulePrivateImportVisitor(ast.NodeVisitor):
         top = self._scopes[-1]
         saved = dict(top.bindings)
         break_exits: list[dict[str, frozenset[str]]] = []
+        continue_exits: list[dict[str, frozenset[str]]] = []
+        outer_deferred = self._deferred_module_imports
+        is_mod = len(self._scopes) == 1
+        body_deferred = (
+            _merge_import_maps(
+                outer_deferred,
+                self._extract_top_level_imports_seq(node.body),
+                self._extract_top_level_imports_seq(node.orelse),
+            )
+            if is_mod
+            else outer_deferred
+        )
         self._loop_break_stack.append(break_exits)
+        self._loop_continue_stack.append(continue_exits)
         try:
+            if is_mod:
+                self._deferred_module_imports = body_deferred
             self.visit(node.target)
             self._shadow_target(node.target)
             for stmt in node.body:
                 self.visit(stmt)
             after_pass1 = dict(top.bindings)
+            for cont in continue_exits:
+                after_pass1 = _merge_bindings(after_pass1, cont)
             loop_entry2 = _merge_bindings(saved, after_pass1)
             if loop_entry2 != saved and self._loop_pass2_depth < 4:
                 self._loop_pass2_depth += 1
@@ -1674,17 +1739,20 @@ class _CrossModulePrivateImportVisitor(ast.NodeVisitor):
                     for stmt in node.body:
                         self.visit(stmt)
                     after_pass2 = dict(top.bindings)
+                    for cont in continue_exits:
+                        after_pass2 = _merge_bindings(after_pass2, cont)
                     loop_merged = _merge_bindings(loop_entry2, after_pass2)
                 finally:
                     self._loop_pass2_depth -= 1
             else:
                 loop_merged = loop_entry2
         finally:
+            self._loop_continue_stack.pop()
             self._loop_break_stack.pop()
+            self._deferred_module_imports = outer_deferred
 
         top.bindings = dict(loop_merged)
-        for stmt in node.orelse:
-            self.visit(stmt)
+        self._visit_module_stmt_seq(node.orelse, outer_deferred)
         post_loop = dict(top.bindings)
         for brk in break_exits:
             post_loop = _merge_bindings(post_loop, brk)
@@ -1697,11 +1765,28 @@ class _CrossModulePrivateImportVisitor(ast.NodeVisitor):
         top = self._scopes[-1]
         saved = dict(top.bindings)
         break_exits: list[dict[str, frozenset[str]]] = []
+        continue_exits: list[dict[str, frozenset[str]]] = []
+        outer_deferred = self._deferred_module_imports
+        is_mod = len(self._scopes) == 1
+        body_deferred = (
+            _merge_import_maps(
+                outer_deferred,
+                self._extract_top_level_imports_seq(node.body),
+                self._extract_top_level_imports_seq(node.orelse),
+            )
+            if is_mod
+            else outer_deferred
+        )
         self._loop_break_stack.append(break_exits)
+        self._loop_continue_stack.append(continue_exits)
         try:
+            if is_mod:
+                self._deferred_module_imports = body_deferred
             for stmt in node.body:
                 self.visit(stmt)
             after_pass1 = dict(top.bindings)
+            for cont in continue_exits:
+                after_pass1 = _merge_bindings(after_pass1, cont)
             loop_entry2 = _merge_bindings(saved, after_pass1)
             if loop_entry2 != saved and self._loop_pass2_depth < 4:
                 self._loop_pass2_depth += 1
@@ -1711,115 +1796,136 @@ class _CrossModulePrivateImportVisitor(ast.NodeVisitor):
                     for stmt in node.body:
                         self.visit(stmt)
                     after_pass2 = dict(top.bindings)
+                    for cont in continue_exits:
+                        after_pass2 = _merge_bindings(after_pass2, cont)
                     loop_merged = _merge_bindings(loop_entry2, after_pass2)
                 finally:
                     self._loop_pass2_depth -= 1
             else:
                 loop_merged = loop_entry2
         finally:
+            self._loop_continue_stack.pop()
             self._loop_break_stack.pop()
+            self._deferred_module_imports = outer_deferred
 
         top.bindings = dict(loop_merged)
-        for stmt in node.orelse:
-            self.visit(stmt)
+        self._visit_module_stmt_seq(node.orelse, outer_deferred)
         post_loop = dict(top.bindings)
         for brk in break_exits:
             post_loop = _merge_bindings(post_loop, brk)
         top.bindings = post_loop
 
     def visit_With(self, node: ast.With) -> None:
+        outer_deferred = self._deferred_module_imports
         for item in node.items:
             self.visit(item.context_expr)
             if item.optional_vars is not None:
                 self.visit(item.optional_vars)
                 self._shadow_target(item.optional_vars)
-        for stmt in node.body:
-            self.visit(stmt)
+        self._visit_module_stmt_seq(node.body, outer_deferred)
 
     visit_AsyncWith = visit_With
-
-    def _visit_stmt_seq_tracking_any(
-        self,
-        stmts: Sequence[ast.stmt],
-        any_acc: dict[str, frozenset[str]],
-    ) -> dict[str, frozenset[str]]:
-        top = self._scopes[-1]
-        for stmt in stmts:
-            self.visit(stmt)
-            any_acc = _merge_bindings(any_acc, top.bindings)
-        return any_acc
 
     def visit_Try(self, node: ast.Try) -> None:
         top = self._scopes[-1]
         saved = dict(top.bindings)
-        body_any = self._visit_stmt_seq_tracking_any(node.body, dict(saved))
-        body_scope = dict(top.bindings)
-
-        finally_any = dict(body_any)
-        handler_exits: list[dict[str, frozenset[str]]] = []
-        for handler in node.handlers:
-            top.bindings = dict(body_any)
-            if handler.type is not None:
-                self.visit(handler.type)
-            had_prev = False
-            prev_val: frozenset[str] = _EMPTY_MODS
-            if handler.name:
-                had_prev = handler.name in top.bindings
-                prev_val = top.bindings.get(handler.name, _EMPTY_MODS)
-                top.bindings[handler.name] = _EMPTY_MODS
-            try:
-                finally_any = self._visit_stmt_seq_tracking_any(
-                    handler.body, finally_any
-                )
-            finally:
-                if handler.name:
-                    cur_bindings = self._scopes[-1].bindings
-                    if had_prev:
-                        cur_bindings[handler.name] = prev_val
-                    else:
-                        cur_bindings.pop(handler.name, None)
-            handler_exits.append(dict(top.bindings))
-
-        top.bindings = dict(body_scope)
-        finally_any = self._visit_stmt_seq_tracking_any(node.orelse, finally_any)
-        body_or_else = dict(top.bindings)
-
-        merged = body_or_else
-        for h_exit in handler_exits:
-            merged = _merge_bindings(merged, h_exit)
-
-        if node.finalbody:
-            finally_entry_abrupt = _merge_bindings(finally_any, merged)
-            if finally_entry_abrupt != merged and self._try_finally_depth < 4:
-                self._try_finally_depth += 1
-                try:
-                    top.bindings = dict(finally_entry_abrupt)
-                    for stmt in node.finalbody:
-                        self.visit(stmt)
-                    top.bindings = dict(merged)
-                    for stmt in node.finalbody:
-                        self.visit(stmt)
-                finally:
-                    self._try_finally_depth -= 1
-            else:
-                top.bindings = dict(finally_entry_abrupt)
-                for stmt in node.finalbody:
-                    self.visit(stmt)
+        outer_deferred = self._deferred_module_imports
+        is_mod = len(self._scopes) == 1
+        if is_mod:
+            final_imports = self._extract_top_level_imports_seq(node.finalbody)
+            orelse_imports = self._extract_top_level_imports_seq(node.orelse)
+            handlers_imports = _merge_import_maps(
+                *(self._extract_top_level_imports_seq(h.body) for h in node.handlers)
+            )
+            body_tail = _merge_import_maps(
+                outer_deferred, handlers_imports, orelse_imports, final_imports
+            )
+            handler_tail = _merge_import_maps(outer_deferred, final_imports)
+            orelse_tail = _merge_import_maps(outer_deferred, final_imports)
         else:
-            top.bindings = merged
+            body_tail = outer_deferred
+            handler_tail = outer_deferred
+            orelse_tail = outer_deferred
+
+        try:
+            body_any_res = self._visit_module_stmt_seq(
+                node.body, body_tail, track_any=dict(saved)
+            )
+            body_any = body_any_res if body_any_res is not None else dict(saved)
+            body_scope = dict(top.bindings)
+
+            finally_any = dict(body_any)
+            handler_exits: list[dict[str, frozenset[str]]] = []
+            for handler in node.handlers:
+                top.bindings = dict(body_any)
+                if handler.type is not None:
+                    self.visit(handler.type)
+                had_prev = False
+                prev_val: frozenset[str] = _EMPTY_MODS
+                if handler.name:
+                    had_prev = handler.name in top.bindings
+                    prev_val = top.bindings.get(handler.name, _EMPTY_MODS)
+                    top.bindings[handler.name] = _EMPTY_MODS
+                try:
+                    updated_any = self._visit_module_stmt_seq(
+                        handler.body, handler_tail, track_any=finally_any
+                    )
+                    if updated_any is not None:
+                        finally_any = updated_any
+                finally:
+                    if handler.name:
+                        cur_bindings = self._scopes[-1].bindings
+                        if had_prev:
+                            cur_bindings[handler.name] = prev_val
+                        else:
+                            cur_bindings.pop(handler.name, None)
+                handler_exits.append(dict(top.bindings))
+
+            top.bindings = dict(body_scope)
+            updated_orelse_any = self._visit_module_stmt_seq(
+                node.orelse, orelse_tail, track_any=finally_any
+            )
+            if updated_orelse_any is not None:
+                finally_any = updated_orelse_any
+            body_or_else = dict(top.bindings)
+
+            merged = body_or_else
+            for h_exit in handler_exits:
+                merged = _merge_bindings(merged, h_exit)
+
+            if node.finalbody:
+                finally_entry_abrupt = _merge_bindings(finally_any, merged)
+                if finally_entry_abrupt != merged and self._try_finally_depth < 4:
+                    self._try_finally_depth += 1
+                    try:
+                        top.bindings = dict(finally_entry_abrupt)
+                        self._visit_module_stmt_seq(node.finalbody, outer_deferred)
+                        top.bindings = dict(merged)
+                        self._visit_module_stmt_seq(node.finalbody, outer_deferred)
+                    finally:
+                        self._try_finally_depth -= 1
+                else:
+                    top.bindings = dict(finally_entry_abrupt)
+                    self._visit_module_stmt_seq(node.finalbody, outer_deferred)
+            else:
+                top.bindings = merged
+        finally:
+            self._deferred_module_imports = outer_deferred
 
     def visit_If(self, node: ast.If) -> None:
         self.visit(node.test)
         top = self._scopes[-1]
         saved = dict(top.bindings)
-        for stmt in node.body:
-            self.visit(stmt)
-        body_scope = dict(top.bindings)
-        top.bindings = dict(saved)
-        for stmt in node.orelse:
-            self.visit(stmt)
-        else_scope = dict(top.bindings)
-        top.bindings = _merge_bindings(body_scope, else_scope)
+        outer_deferred = self._deferred_module_imports
+        try:
+            self._visit_module_stmt_seq(node.body, outer_deferred)
+            body_scope = dict(top.bindings)
+            top.bindings = dict(saved)
+            self._visit_module_stmt_seq(node.orelse, outer_deferred)
+            else_scope = dict(top.bindings)
+            top.bindings = _merge_bindings(body_scope, else_scope)
+        finally:
+            self._deferred_module_imports = outer_deferred
 
     def _visit_args_enclosing(self, args: ast.arguments) -> None:
         for default in args.defaults:
@@ -1857,7 +1963,9 @@ class _CrossModulePrivateImportVisitor(ast.NodeVisitor):
         fn_scope.globals.update(fn_globals)
         fn_scope.nonlocals.update(fn_nonlocals)
         prev_breaks = self._loop_break_stack
+        prev_continues = self._loop_continue_stack
         self._loop_break_stack = []
+        self._loop_continue_stack = []
         self._scopes.append(fn_scope)
         try:
             self._bind_args_inner(node.args)
@@ -1866,6 +1974,7 @@ class _CrossModulePrivateImportVisitor(ast.NodeVisitor):
         finally:
             self._scopes.pop()
             self._loop_break_stack = prev_breaks
+            self._loop_continue_stack = prev_continues
 
     visit_FunctionDef = _visit_function
     visit_AsyncFunctionDef = _visit_function
@@ -1883,7 +1992,9 @@ class _CrossModulePrivateImportVisitor(ast.NodeVisitor):
         cls_scope.globals.update(cls_globals)
         cls_scope.nonlocals.update(cls_nonlocals)
         prev_breaks = self._loop_break_stack
+        prev_continues = self._loop_continue_stack
         self._loop_break_stack = []
+        self._loop_continue_stack = []
         self._scopes.append(cls_scope)
         try:
             for stmt in node.body:
@@ -1891,11 +2002,14 @@ class _CrossModulePrivateImportVisitor(ast.NodeVisitor):
         finally:
             self._scopes.pop()
             self._loop_break_stack = prev_breaks
+            self._loop_continue_stack = prev_continues
 
     def visit_Lambda(self, node: ast.Lambda) -> None:
         self._visit_args_enclosing(node.args)
         prev_breaks = self._loop_break_stack
+        prev_continues = self._loop_continue_stack
         self._loop_break_stack = []
+        self._loop_continue_stack = []
         self._scopes.append(_Scope(is_deferred=True))
         try:
             self._bind_args_inner(node.args)
@@ -1903,13 +2017,18 @@ class _CrossModulePrivateImportVisitor(ast.NodeVisitor):
         finally:
             self._scopes.pop()
             self._loop_break_stack = prev_breaks
+            self._loop_continue_stack = prev_continues
 
     def _visit_comp(
-        self, generators: list[ast.comprehension], exprs: Sequence[ast.AST]
+        self,
+        generators: list[ast.comprehension],
+        exprs: Sequence[ast.AST],
+        *,
+        is_deferred: bool = False,
     ) -> None:
         if generators:
             self.visit(generators[0].iter)
-        self._scopes.append(_Scope(is_comp=True))
+        self._scopes.append(_Scope(is_comp=True, is_deferred=is_deferred))
         try:
             for idx, gen in enumerate(generators):
                 if idx > 0:
@@ -1930,7 +2049,7 @@ class _CrossModulePrivateImportVisitor(ast.NodeVisitor):
         self._visit_comp(node.generators, (node.elt,))
 
     def visit_GeneratorExp(self, node: ast.GeneratorExp) -> None:
-        self._visit_comp(node.generators, (node.elt,))
+        self._visit_comp(node.generators, (node.elt,), is_deferred=True)
 
     def visit_DictComp(self, node: ast.DictComp) -> None:
         self._visit_comp(node.generators, (node.key, node.value))

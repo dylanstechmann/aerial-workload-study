@@ -419,6 +419,53 @@ class RepoIntegrityStaticTests(unittest.TestCase):
                 "from . import _own_helper\n",
                 "pkg/__init__.py",
             ),
+            # Round 3 I-1 negative: strict-suffix deferred imports in mutually exclusive branches & after shadow.
+            (
+                "try-except-fallback-def-not-poisoned",
+                "try:\n"
+                "    import cli_hygiene as ch\n"
+                "except ImportError:\n"
+                "    ch = Fallback()\n"
+                "    def h():\n"
+                "        return ch._ok\n",
+                "consumer.py",
+            ),
+            (
+                "if-else-mutually-exclusive-stub-not-poisoned",
+                "if USE_STUB:\n"
+                "    ch = Stub()\n"
+                "    def h():\n"
+                "        return ch._ok\n"
+                "else:\n"
+                "    import cli_hygiene as ch\n",
+                "consumer.py",
+            ),
+            (
+                "if-main-import-then-shadow-then-def-not-poisoned",
+                "if __name__ == '__main__':\n"
+                "    import cli_hygiene as ch\n"
+                "    ch = object()\n"
+                "    def main():\n"
+                "        return ch._ok\n",
+                "consumer.py",
+            ),
+            (
+                "with-import-then-shadow-then-def-not-poisoned",
+                "with ctx():\n"
+                "    import cli_hygiene as ch\n"
+                "    ch = object()\n"
+                "    def main():\n"
+                "        return ch._ok\n",
+                "consumer.py",
+            ),
+            # Round 3 M-2 negative: eager list comprehension before deferred import -> allowed.
+            (
+                "eager-listcomp-before-deferred-import",
+                "ch = object()\n"
+                "LST = [ch._ok for _ in range(1)]\n"
+                "import cli_hygiene as ch\n",
+                "consumer.py",
+            ),
         ]
         for label, src, rel in allowed_cases:
             with self.subTest(allowed=label):
@@ -847,6 +894,64 @@ class RepoIntegrityStaticTests(unittest.TestCase):
                 "        break\n"
                 "    m = None\n"
                 "X = m._HOST_USER_TOKEN\n",
+                "consumer.py",
+                ("attribute", "cli_hygiene", "_HOST_USER_TOKEN"),
+            ),
+            # Round 3 I-1 positive: later import in same if-branch or try->except handler reaches earlier def.
+            (
+                "if-same-branch-deferred-import-caught",
+                "if cond:\n"
+                "    ch = None\n"
+                "    def f():\n"
+                "        return ch._HOST_USER_TOKEN\n"
+                "    import cli_hygiene as ch\n",
+                "consumer.py",
+                ("attribute", "cli_hygiene", "_HOST_USER_TOKEN"),
+            ),
+            (
+                "try-def-reaches-except-deferred-import",
+                "try:\n"
+                "    ch = None\n"
+                "    def f():\n"
+                "        return ch._HOST_USER_TOKEN\n"
+                "except ImportError:\n"
+                "    import cli_hygiene as ch\n",
+                "consumer.py",
+                ("attribute", "cli_hygiene", "_HOST_USER_TOKEN"),
+            ),
+            # Round 3 M-1: continue carries binding to post-loop and 2nd iteration.
+            (
+                "for-loop-continue-post-loop",
+                "import cli_hygiene\n"
+                "for x in items:\n"
+                "    m = cli_hygiene\n"
+                "    if x:\n"
+                "        continue\n"
+                "    m = None\n"
+                "X = m._HOST_USER_TOKEN\n",
+                "consumer.py",
+                ("attribute", "cli_hygiene", "_HOST_USER_TOKEN"),
+            ),
+            (
+                "for-loop-continue-second-iteration",
+                "import cli_hygiene\n"
+                "m = None\n"
+                "for x in items:\n"
+                "    if m is not None:\n"
+                "        Y = m._HOST_USER_TOKEN\n"
+                "    m = cli_hygiene\n"
+                "    if x:\n"
+                "        continue\n"
+                "    m = None\n",
+                "consumer.py",
+                ("attribute", "cli_hygiene", "_HOST_USER_TOKEN"),
+            ),
+            # Round 3 M-2: lazy generator expression sees deferred top-level import.
+            (
+                "lazy-genexp-sees-deferred-import",
+                "ch = None\n"
+                "GEN = (ch._HOST_USER_TOKEN for _ in range(1))\n"
+                "import cli_hygiene as ch\n",
                 "consumer.py",
                 ("attribute", "cli_hygiene", "_HOST_USER_TOKEN"),
             ),
