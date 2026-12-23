@@ -5,10 +5,10 @@ Pure Python standard library (Python 3.9-3.13 compatible) plus frozen
 :mod:`strict_inputs` and :mod:`cli_hygiene` only (acyclic dependency graph,
 zero circular imports). Consolidates dual-chain raw+normalized ancestor
 ``os.lstat`` checks, display-name sanitization, regular-file/directory path
-inspection, and POSIX ``O_RDONLY | O_DIRECTORY | O_NOFOLLOW`` + ``fstat``/
-``samestat`` + ``os.scandir(fd)`` scanning across ``artifact_bundle_verify.py``,
-``artifact_bundle_diff.py``, ``artifact_bundle_series.py``, and
-``explorer_report_verify.py``.
+inspection, and POSIX ``O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_NONBLOCK`` +
+``fstat``/``samestat`` + ``os.scandir(fd)`` scanning across
+``artifact_bundle_verify.py``, ``artifact_bundle_diff.py``,
+``artifact_bundle_series.py``, and ``explorer_report_verify.py``.
 
 AI-assisted personal hobby and learning prototype (agent-run; owner review
 pending). Strictly synthetic offline bookkeeping — never authorizes flight,
@@ -31,6 +31,7 @@ import strict_inputs
 _SCANDIR_SUPPORTS_FD = os.scandir in getattr(os, "supports_fd", ())
 _WIN_DRIVE_ROOT_RE = re.compile(r"^[A-Za-z]:/+$")
 _WIN_BARE_DRIVE_RE = re.compile(r"^[A-Za-z]:$")
+_WIN_DRIVE_DOT_RE = re.compile(r"^[A-Za-z]:\.\.?$")
 
 
 class StrictDirInputError(ValueError):
@@ -157,7 +158,13 @@ def validate_regular_file_path(
         or stripped in ("", ".", "..")
         or stripped.endswith("/.")
         or stripped.endswith("/..")
-        or (os.sep == "\\" and bool(_WIN_BARE_DRIVE_RE.fullmatch(stripped)))
+        or (
+            os.sep == "\\"
+            and (
+                bool(_WIN_BARE_DRIVE_RE.fullmatch(stripped))
+                or bool(_WIN_DRIVE_DOT_RE.fullmatch(stripped))
+            )
+        )
     ):
         raise StrictDirInputError(f"{label} must be a regular non-symlink file", strict_inputs.KIND_PATH)
 
@@ -185,7 +192,13 @@ def _inspect_strict_path_with_stat(
     else:
         had_trailing_slash = norm.endswith("/") and norm != "/"
         stripped = norm.rstrip("/") or "/"
-    has_dot_tail = stripped in (".", "..") or stripped.endswith("/.") or stripped.endswith("/..")
+    is_win_drive_dot = os.sep == "\\" and bool(_WIN_DRIVE_DOT_RE.fullmatch(stripped))
+    has_dot_tail = (
+        stripped in (".", "..")
+        or stripped.endswith("/.")
+        or stripped.endswith("/..")
+        or is_win_drive_dot
+    )
     is_bare_win_drive = os.sep == "\\" and bool(_WIN_BARE_DRIVE_RE.fullmatch(stripped))
     if not allow_dir and (had_trailing_slash or has_dot_tail or is_bare_win_drive):
         raise StrictDirInputError(f"{label} must be a regular non-symlink file", strict_inputs.KIND_PATH)
@@ -422,6 +435,40 @@ def open_and_scan_regular_json_dir(
     return abs_dir, names
 
 
+def inspect_or_scan_regular_json_dir(
+    raw_path: Any,
+    *,
+    label: str = "input",
+    dir_label: str | None = None,
+    allow_dir: bool = True,
+    allow_file: bool = True,
+    max_entries: int = 64,
+    max_json_files: int = 32,
+    allow_empty: bool = False,
+    strict_json_only: bool = True,
+) -> tuple[Path, bool, list[str] | None]:
+    """Inspect ``raw_path`` once; if it is a directory, open and scan it bound via ``samestat``."""
+    effective_dir_label = dir_label if dir_label is not None else label
+    _validate_scan_bounds(
+        effective_dir_label, max_entries, max_json_files, allow_empty, strict_json_only
+    )
+    abs_path, is_dir, lstat_res = _inspect_strict_path_with_stat(
+        raw_path, label=label, allow_dir=allow_dir, allow_file=allow_file
+    )
+    if not is_dir:
+        return abs_path, False, None
+    names = _scan_verified_dir(
+        abs_path,
+        lstat_res,
+        label=effective_dir_label,
+        max_entries=max_entries,
+        max_json_files=max_json_files,
+        allow_empty=allow_empty,
+        strict_json_only=strict_json_only,
+    )
+    return abs_path, True, names
+
+
 def scan_regular_json_dir(
     dir_path: Any,
     *,
@@ -432,33 +479,28 @@ def scan_regular_json_dir(
     strict_json_only: bool = True,
     expected_stat: os.stat_result | None = None,
 ) -> list[str]:
-    """Open ``dir_path`` via ``O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_NONBLOCK`` + ``samestat`` and list regular ``.json`` names.
-
-    When ``expected_stat`` is supplied (from :func:`inspect_strict_path_stat`),
-    skips redundant ancestor re-walking and binds ``expected_stat`` directly to
-    the opened directory descriptor via ``os.path.samestat()``.
-    """
+    """Inspect ``dir_path`` via dual ancestor ``os.lstat``, open via ``O_NOFOLLOW|O_NONBLOCK`` + ``samestat``, and list regular ``.json`` names."""
     _validate_scan_bounds(label, max_entries, max_json_files, allow_empty, strict_json_only)
     if expected_stat is not None:
-        if not isinstance(expected_stat, os.stat_result):
-            raise StrictDirInputError(f"{label}: expected_stat must be an os.stat_result", strict_inputs.KIND_LIMIT)
-        raw = _coerce_raw_path_text(dir_path, label=label)
-        abs_dir = _resolve_lexical_abs(raw, label=label)
-        return _scan_verified_dir(
-            abs_dir,
-            expected_stat,
-            label=label,
-            max_entries=max_entries,
-            max_json_files=max_json_files,
-            allow_empty=allow_empty,
-            strict_json_only=strict_json_only,
+        if not isinstance(expected_stat, os.stat_result) or not stat.S_ISDIR(expected_stat.st_mode):
+            raise StrictDirInputError(
+                f"{label}: expected_stat must be a directory os.stat_result",
+                strict_inputs.KIND_LIMIT,
+            )
+    abs_dir, _, lstat_res = _inspect_strict_path_with_stat(
+        dir_path, label=label, allow_dir=True, allow_file=False
+    )
+    if expected_stat is not None and not os.path.samestat(lstat_res, expected_stat):
+        raise StrictDirInputError(
+            f"{label} changed concurrently during inspection",
+            strict_inputs.KIND_READ_ERROR,
         )
-    _, names = open_and_scan_regular_json_dir(
-        dir_path,
+    return _scan_verified_dir(
+        abs_dir,
+        lstat_res,
         label=label,
         max_entries=max_entries,
         max_json_files=max_json_files,
         allow_empty=allow_empty,
         strict_json_only=strict_json_only,
     )
-    return names

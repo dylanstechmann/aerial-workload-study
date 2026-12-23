@@ -855,7 +855,7 @@ class SurrogateSafetyAndFinalizeErrorsTests(unittest.TestCase):
         )
         self.assertEqual(fin_custom, ["<host>/secret.json"])
 
-        # Custom redactor that raises UnicodeEncodeError falls back to sanitized text cleanly.
+        # Custom redactor that raises UnicodeEncodeError falls back safely WITHOUT leaking host paths (I-R2-1).
         def strict_utf8_redactor(text: str) -> str:
             text.encode("utf-8")
             return cli_hygiene.redact_host_paths(text)
@@ -865,6 +865,36 @@ class SurrogateSafetyAndFinalizeErrorsTests(unittest.TestCase):
             redactor=strict_utf8_redactor,
         )
         self.assertEqual(fin_fallback, ["err bad\\udcff.json at <host>/x"])
+
+        for lbl, sample, secret in (
+            ("utf8-home-prefix", "/" + "home/\udcffalice/secret.json", "alice"),
+            ("utf8-users-prefix", "/" + "Users/\udcffbob/secret.json", "bob"),
+            ("utf8-home-mid", "/" + "home/al\udcffice/secret.json", "ice"),
+            ("utf8-win-mid", "C:\\" + "Users\\al\udcffice\\secret.json", "ice"),
+            ("utf8-surrogate-root", f"{surrogate_root}/sub/report.json", "opt/dir"),
+        ):
+            with self.subTest(strict_utf8_case=lbl):
+                fin_u, _ = cli_hygiene.finalize_redacted_errors(
+                    [sample],
+                    extra_roots=(surrogate_root,),
+                    redactor=strict_utf8_redactor,
+                )
+                self.assertEqual(len(fin_u), 1)
+                self.assertFalse(cli_hygiene.has_surrogates(fin_u[0]))
+                self.assertIsNone(cli_hygiene.find_host_path_leak(fin_u[0]), fin_u[0])
+                self.assertNotIn(secret, fin_u[0], fin_u[0])
+
+        # Stubborn / identity redactor with roots=() emitting a surrogate-bearing host path fails closed to "<redacted>".
+        for lbl, bad_redactor in (
+            ("identity", lambda s: s),
+            ("stubborn", lambda _s: "/" + "home/\udcffalice/stubborn"),
+        ):
+            with self.subTest(stubborn_surrogate_redactor=lbl):
+                fin_st, _ = cli_hygiene.finalize_redacted_errors(
+                    ["/" + "home/\udcffalice/stubborn"],
+                    redactor=bad_redactor,
+                )
+                self.assertEqual(fin_st, ["<redacted>"])
 
         # M-2: Invalid bounds fail BEFORE iterating errors or invoking redactor.
         called = {"n": 0}
@@ -888,8 +918,8 @@ class SurrogateSafetyAndFinalizeErrorsTests(unittest.TestCase):
                     )
         self.assertEqual(called["n"], 0)
 
-        # M-2: bytes / bytearray extra_roots rejected with TypeError instead of iterating ints.
-        for bad_roots in (b"/tmp", bytearray(b"/tmp")):
+        # M-2 & M-R2-2: bytes / bytearray / memoryview extra_roots rejected with TypeError instead of iterating ints.
+        for bad_roots in (b"/tmp", bytearray(b"/tmp"), memoryview(b"/tmp")):
             with self.subTest(bad_roots=type(bad_roots).__name__):
                 with self.assertRaises(TypeError):
                     cli_hygiene.finalize_redacted_errors(

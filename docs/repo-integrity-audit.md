@@ -107,8 +107,10 @@ fail-closed path and directory-input primitives across
 `artifact_bundle_series.py`, and `explorer_report_verify.py`:
 `StrictDirInputError` (carrying `strict_inputs.KIND_*`), surrogate- and
 control-char-safe `safe_display_name(..., prefer_repo_relative=...)`,
-dual-chain raw+normalized ancestor `os.lstat` `validate_regular_file_path()`
-and `inspect_strict_path()`, and POSIX `O_RDONLY | O_DIRECTORY | O_NOFOLLOW` +
+dual-chain raw+normalized ancestor `os.lstat` `validate_regular_file_path()`,
+`inspect_strict_path()`, `inspect_strict_path_stat()`, single-walk
+`open_and_scan_regular_json_dir()` and `inspect_or_scan_regular_json_dir()`,
+and POSIX `O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_NONBLOCK` +
 `fstat`/`samestat` + `os.scandir(fd)` `scan_regular_json_dir()` (rejecting
 symlinks, symlinked parents, FIFOs/devices, subdirectories, non-UTF-8
 `surrogateescape` filenames, stray non-`.json` files, duplicate names, and

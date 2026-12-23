@@ -360,24 +360,37 @@ def finalize_redacted_errors(
     roots: tuple[Path | str | None, ...]
     if extra_roots is None:
         roots = ()
-    elif isinstance(extra_roots, (bytes, bytearray)):
-        raise TypeError("extra_roots must not be bytes or bytearray")
+    elif isinstance(extra_roots, (bytes, bytearray, memoryview)):
+        raise TypeError("extra_roots must not be bytes, bytearray, or memoryview")
     elif isinstance(extra_roots, (str, os.PathLike)):
         roots = (extra_roots,)
     else:
         roots = tuple(extra_roots)
+
+    fallback = "<redacted>" if max_chars >= len("<redacted>") else "<redacted>"[:max_chars]
 
     def _apply_redact(text: str) -> str:
         if redactor is not None:
             try:
                 raw_out = redactor(text)
             except UnicodeEncodeError:
-                raw_out = redactor(sanitize_surrogates(text))
+                raw_out = redactor(sanitize_surrogates(redact_host_paths(text, *roots)))
             if roots:
                 raw_out = redact_host_paths(raw_out, *roots)
+            raw_leaked = find_host_path_leak(raw_out) is not None
             safe_out = sanitize_surrogates(raw_out)
-            if safe_out != raw_out and roots:
-                safe_out = redact_host_paths(safe_out, *roots)
+            if safe_out != raw_out:
+                try:
+                    re_out = redactor(safe_out)
+                except UnicodeEncodeError:
+                    re_out = safe_out
+                if roots:
+                    re_out = redact_host_paths(re_out, *roots)
+                if find_host_path_leak(re_out) is not None:
+                    raw_leaked = True
+                safe_out = sanitize_surrogates(re_out)
+            if raw_leaked and find_host_path_leak(safe_out) is None:
+                return fallback
             return safe_out
         redacted_raw = redact_host_paths(text, *roots)
         safe = sanitize_surrogates(redacted_raw)
@@ -390,7 +403,6 @@ def finalize_redacted_errors(
         max_chars=max_chars,
         max_text_bytes=max_text_bytes,
     )
-    fallback = "<redacted>" if max_chars >= len("<redacted>") else "<redacted>"[:max_chars]
     finalized: list[str] = []
     seen_final: set[str] = set()
     total_bytes = 0

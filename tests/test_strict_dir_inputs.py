@@ -504,16 +504,31 @@ class Round1HardeningTests(unittest.TestCase):
             self.assertEqual(lstat_calls.count(bundle), 1)
             self.assertEqual(lstat_calls.count(tmp), 1)
 
-            # 2. inspect_strict_path_stat + scan_regular_json_dir(expected_stat=...) binds initial stat to dir_fd
-            #    in a single ancestor walk and detects concurrent directory swap via samestat!
+            # 2. inspect_or_scan_regular_json_dir performs a single ancestor walk for BOTH dirs and files!
             lstat_calls.clear()
             with mock.patch("strict_dir_inputs.os.lstat", side_effect=spy_lstat):
-                abs_p, is_dir, initial_st = sdi.inspect_strict_path_stat(bundle)
-                scanned = sdi.scan_regular_json_dir(abs_p, expected_stat=initial_st)
+                abs_p, is_dir, scanned = sdi.inspect_or_scan_regular_json_dir(bundle)
             self.assertEqual(abs_p, bundle)
             self.assertIs(is_dir, True)
             self.assertEqual(scanned, ["01-a.json"])
+            self.assertEqual(lstat_calls.count(bundle), 1)
             self.assertEqual(lstat_calls.count(tmp), 1)
+
+            reg_file = bundle / "01-a.json"
+            abs_f, is_f_dir, f_scanned = sdi.inspect_or_scan_regular_json_dir(reg_file)
+            self.assertEqual(abs_f, reg_file)
+            self.assertIs(is_f_dir, False)
+            self.assertIsNone(f_scanned)
+
+            # 2b. inspect_strict_path_stat + scan_regular_json_dir(expected_stat=...) binds initial stat
+            #     and detects concurrent directory swap via samestat!
+            abs_s, is_s_dir, initial_st = sdi.inspect_strict_path_stat(bundle)
+            self.assertEqual(abs_s, bundle)
+            self.assertIs(is_s_dir, True)
+            self.assertEqual(
+                sdi.scan_regular_json_dir(abs_s, expected_stat=initial_st),
+                ["01-a.json"],
+            )
 
             other_dir = tmp / "other"
             other_dir.mkdir()
@@ -548,13 +563,19 @@ class Round1HardeningTests(unittest.TestCase):
                 self.assertTrue(bool(seen_flags[0] & os.O_NONBLOCK))
 
     def test_m3_windows_drive_root_and_bare_drive_handling(self) -> None:
-        # Bare 'C:' rejected in validate_regular_file_path under os.sep == '\\'.
+        # Bare 'C:', 'C:.', 'C:..', 'C:\', 'C:/' rejected under os.sep == '\\'.
         with mock.patch("strict_dir_inputs.os.sep", "\\"):
-            for bad_win in ("C:", "d:", "C:\\", "C:/"):
+            for bad_win in ("C:", "d:", "C:.", "C:..", "d:.", "d:..", "C:\\", "C:/"):
                 with self.subTest(bad_win=bad_win):
                     with self.assertRaises(sdi.StrictDirInputError) as ctx:
                         sdi.validate_regular_file_path(bad_win, label="win-input")
                     self.assertEqual(ctx.exception.kind, strict_inputs.KIND_PATH)
+
+            for bad_fonly in ("C:", "C:.", "C:.."):
+                with self.subTest(file_only_win=bad_fonly):
+                    with self.assertRaises(sdi.StrictDirInputError) as f_ctx:
+                        sdi.inspect_strict_path(bad_fonly, allow_dir=False, allow_file=True)
+                    self.assertEqual(f_ctx.exception.kind, strict_inputs.KIND_PATH)
 
             # Under os.sep == '\\', drive root 'C:\\' / 'C://' is preserved as 'C:/' (not 'C:')
             # and does NOT trip had_trailing_slash when allow_dir=True.
@@ -576,6 +597,91 @@ class Round1HardeningTests(unittest.TestCase):
             self.assertIs(res_is_dir, True)
             self.assertEqual(seen_abspath_args, ["C:/"])
             self.assertEqual(res_p, Path("C:/"))
+
+    def test_r2_expected_stat_never_bypasses_ancestors_and_fallback_errors(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            tmp = Path(directory).resolve()
+            real_parent = tmp / "real-parent"
+            real_parent.mkdir()
+            inner = real_parent / "inner"
+            inner.mkdir()
+            reg = inner / "01-a.json"
+            reg.write_text("{}\n", encoding="utf-8")
+            sym_parent = tmp / "sym-parent"
+            os.symlink(real_parent, sym_parent)
+
+            # I-R2-2: Passing expected_stat must NEVER bypass symlinked parents or sym/.. checks!
+            inner_st = os.lstat(inner)
+            for bad_dir in (sym_parent / "inner", sym_parent / ".." / "real-parent" / "inner"):
+                with self.subTest(bad_dir=str(bad_dir)):
+                    with self.assertRaises(sdi.StrictDirInputError) as sp_ctx:
+                        sdi.scan_regular_json_dir(bad_dir, expected_stat=inner_st)
+                    self.assertEqual(sp_ctx.exception.kind, strict_inputs.KIND_SYMLINK_PARENT)
+
+            # I-R2-2 & M-R2-3: Non-directory os.stat_result AND non-stat_result expected_stat fail with KIND_LIMIT.
+            for bad_st in (os.lstat(reg), "not-a-stat", 123):
+                with self.subTest(bad_expected_stat=type(bad_st).__name__):
+                    with self.assertRaises(sdi.StrictDirInputError) as lim_ctx:
+                        sdi.scan_regular_json_dir(inner, expected_stat=bad_st)  # type: ignore[arg-type]
+                    self.assertEqual(lim_ctx.exception.kind, strict_inputs.KIND_LIMIT)
+
+            # M-R2-3: missing/.. -> KIND_PARENT_MISSING; file.json/.. -> KIND_PARENT_NOT_DIR
+            with self.assertRaises(sdi.StrictDirInputError) as mp_ctx:
+                sdi.inspect_strict_path(tmp / "missing" / "..", allow_dir=True, allow_file=False)
+            self.assertEqual(mp_ctx.exception.kind, strict_inputs.KIND_PARENT_MISSING)
+
+            with self.assertRaises(sdi.StrictDirInputError) as fp_ctx:
+                sdi.inspect_strict_path(reg / "..", allow_dir=True, allow_file=False)
+            self.assertEqual(fp_ctx.exception.kind, strict_inputs.KIND_PARENT_NOT_DIR)
+
+            # M-R2-3: Non-fd fallback error branches (_SCANDIR_SUPPORTS_FD = False)
+            class _FakeSymSt:
+                st_mode = stat.S_IFLNK | 0o777
+
+            class _FakeRegSt:
+                st_mode = stat.S_IFREG | 0o644
+
+            real_lstat = os.lstat
+
+            def _make_race_lstat(on_target_second_call):
+                seen_target = {"n": 0}
+
+                def _raced(p, *args, **kwargs):
+                    if Path(p) == inner:
+                        seen_target["n"] += 1
+                        if seen_target["n"] == 2:
+                            return on_target_second_call()
+                    return real_lstat(p, *args, **kwargs)
+
+                return _raced
+
+            with mock.patch.object(sdi, "_SCANDIR_SUPPORTS_FD", False):
+                # 1. FileNotFoundError -> KIND_MISSING
+                def _raise_enoent():
+                    raise FileNotFoundError(errno.ENOENT, "gone")
+
+                with mock.patch("strict_dir_inputs.os.lstat", side_effect=_make_race_lstat(_raise_enoent)):
+                    with self.assertRaises(sdi.StrictDirInputError) as m_ctx:
+                        sdi.scan_regular_json_dir(inner)
+                    self.assertEqual(m_ctx.exception.kind, strict_inputs.KIND_MISSING)
+
+                # 2. S_ISLNK -> KIND_SYMLINK
+                with mock.patch("strict_dir_inputs.os.lstat", side_effect=_make_race_lstat(_FakeSymSt)):
+                    with self.assertRaises(sdi.StrictDirInputError) as s_ctx:
+                        sdi.scan_regular_json_dir(inner)
+                    self.assertEqual(s_ctx.exception.kind, strict_inputs.KIND_SYMLINK)
+
+                # 3. not S_ISDIR -> KIND_NOT_REGULAR
+                with mock.patch("strict_dir_inputs.os.lstat", side_effect=_make_race_lstat(_FakeRegSt)):
+                    with self.assertRaises(sdi.StrictDirInputError) as nr_ctx:
+                        sdi.scan_regular_json_dir(inner)
+                    self.assertEqual(nr_ctx.exception.kind, strict_inputs.KIND_NOT_REGULAR)
+
+                # 4. samestat=False -> KIND_READ_ERROR
+                with mock.patch("strict_dir_inputs.os.path.samestat", return_value=False):
+                    with self.assertRaises(sdi.StrictDirInputError) as ss_ctx:
+                        sdi.scan_regular_json_dir(inner)
+                    self.assertEqual(ss_ctx.exception.kind, strict_inputs.KIND_READ_ERROR)
 
 
 if __name__ == "__main__":

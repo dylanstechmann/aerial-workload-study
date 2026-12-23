@@ -34,10 +34,11 @@ depth**:
      `8 MiB`; `check --out` uses `preflight_atomic_target(create_parents=True)`
      and `write_atomic_bytes()`).
    - Scans directories fail-closed via shared
-     [strict_dir_inputs.py](../strict_dir_inputs.py) (`inspect_strict_path()`,
-     `validate_regular_file_path()`, `scan_regular_json_dir()`,
-     `safe_display_name()`), enforcing POSIX
-     `O_RDONLY | O_DIRECTORY | O_NOFOLLOW`, `os.fstat`/`os.path.samestat`,
+     [strict_dir_inputs.py](../strict_dir_inputs.py) (`inspect_or_scan_regular_json_dir()`,
+     `validate_regular_file_path()`, `inspect_strict_path()`,
+     `inspect_strict_path_stat()`, `open_and_scan_regular_json_dir()`,
+     `scan_regular_json_dir()`, `safe_display_name()`), enforcing POSIX
+     `O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_NONBLOCK`, `os.fstat`/`os.path.samestat`,
      `os.scandir(fd)`, and dual ancestor `os.lstat` checks, rejecting symlinks,
      symlinked parents, subdirectories, FIFOs/devices, non-UTF-8
      `surrogateescape` filenames, stray non-`.json` files, duplicate basenames,

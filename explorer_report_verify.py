@@ -864,8 +864,16 @@ def verify_report_paths(
         disp = strict_dir_inputs.safe_display_name(raw_p, repo_root=resolved_root)
         p_label = f"input[{idx}] ({disp})"
         try:
-            abs_target, is_dir, target_stat = strict_dir_inputs.inspect_strict_path_stat(
-                raw_p, label=p_label, allow_dir=True, allow_file=True
+            abs_target, is_dir, names = strict_dir_inputs.inspect_or_scan_regular_json_dir(
+                raw_p,
+                label=p_label,
+                dir_label=f"{p_label} directory",
+                allow_dir=True,
+                allow_file=True,
+                max_entries=MAX_DIR_ENTRIES,
+                max_json_files=MAX_DIR_ENTRIES,
+                allow_empty=False,
+                strict_json_only=True,
             )
         except strict_dir_inputs.StrictDirInputError as exc:
             if exc.kind == strict_inputs.KIND_SYMLINK_PARENT:
@@ -878,25 +886,7 @@ def verify_report_paths(
             continue
 
         if is_dir:
-            try:
-                names = strict_dir_inputs.scan_regular_json_dir(
-                    abs_target,
-                    label=f"{p_label} directory",
-                    max_entries=MAX_DIR_ENTRIES,
-                    max_json_files=MAX_DIR_ENTRIES,
-                    allow_empty=False,
-                    strict_json_only=True,
-                    expected_stat=target_stat,
-                )
-            except strict_dir_inputs.StrictDirInputError as exc:
-                if exc.kind == strict_inputs.KIND_SYMLINK_PARENT:
-                    io_state["saw_symlink_parent"] = True
-                if exc.kind in UNSAFE_FILE_KINDS:
-                    io_state["saw_unsafe_file_io"] = True
-                else:
-                    io_state["saw_unsafe_discovery"] = True
-                pre_errors.append(_redact_host_paths(str(exc), resolved_root))
-                continue
+            assert names is not None
             for fname in names:
                 if fname in seen_basenames:
                     io_state["saw_unsafe_discovery"] = True
