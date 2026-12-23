@@ -65,26 +65,33 @@ structured `SafeOutputError.kind` taxonomy:
   both descriptor and parent directory, and unlinks the newly created file if
   writing fails mid-stream so no partial file is left behind.
 
-All three remaining unpinned settlement contribution CLIs
-(`settlement_operations_contribution.py`, `settlement_006_contribution.py`, and
-`settlement_007_contribution.py`) now route every input read through
+- `format_safe_output_error(exc, *, out_path=None, extra_roots=())` and
+  `write_json_out(path, payload, *, max_bytes, create_parents=False, serializer=cli_hygiene.canonical_json_bytes, label="JSON output", fsync=True, error_cls=SafeOutputError, extra_roots=())`:
+  format host-path-redacted, terminal-sanitized CLI output diagnostics
+  (preserving explicit `symlink` and `non-regular` FIFO diagnostics) and wrap
+  `write_atomic_bytes()` with serialization and error mapping for shared use
+  across the unpinned settlement emitters and dispatch audits.
+
+All five unpinned settlement CLIs
+(`settlement_operations_contribution.py`, `settlement_006_contribution.py`,
+`settlement_007_contribution.py`, `settlement_006_dispatch_audit.py`, and
+`settlement_007_dispatch_audit.py`) route every input read through
 `strict_inputs.py` (with zero double-read TOCTOU in `load_pinned_scenario` for
-003, 006, and 007) and every `--out` write through `safe_outputs.py`.
+003, 006, and 007) and every `--out` preflight/write through `safe_outputs.py`
+(`format_safe_output_error`, `write_json_out`) and `cli_hygiene.redact_cli_text`.
 
 `cli_hygiene.py` centralizes `FAIL_CLOSED_FLAGS`, `FORBIDDEN_PRIVACY_KEYS` and
 iterative `find_forbidden_privacy_keys` (re-exported by
 `repo_integrity_audit.py` and shared with `artifact_bundle_verify.py`),
 `HOST_PATH_PATTERNS` / `find_host_path_leak` / sibling-safe `redact_host_paths`,
-parent-`lstat` `resolve_repo_root` (catching `TypeError` on broken `os.PathLike`
-objects and auditing ancestor parents even when `--repo-root` is omitted),
-`validate_input_name` (rejecting ASCII control characters, `\`, `..`, absolute
-paths, and embedded host-path markers), `dedupe_and_bound_errors`,
-`canonical_json_bytes`, `check_output_byte_limit`, and strict
-`generator_sha256_with_kind` across `queue_lifecycle.py`, `review_triage.py`,
-`staffing_envelope.py`, `artifact_bundle_verify.py`,
-`artifact_bundle_export.py`, `artifact_bundle_diff.py`,
-`artifact_bundle_series.py`, `repo_integrity_audit.py`, `build_explorer.py`,
-`sensitivity_sweep.py`, and `domain_rollup_v2.py`.
+`sanitize_terminal_text` / `redact_cli_text`, subparser-propagating
+`RedactingArgumentParser`, `contains_float`, parent-`lstat` `resolve_repo_root`
+(catching `TypeError` on broken `os.PathLike` objects and auditing ancestor
+parents even when `--repo-root` is omitted), `validate_input_name` (rejecting
+ASCII control characters, `\`, `..`, absolute paths, and embedded host-path
+markers), `dedupe_and_bound_errors`, `canonical_json_bytes`,
+`check_output_byte_limit`, and strict `generator_sha256_with_kind` across all
+18 unpinned CLIs plus `explorer_bundle_oracle.py`.
 
 ## Unified repository integrity auditor (`repo_integrity_audit.py`)
 
@@ -98,7 +105,7 @@ execution of all 18 deterministic CLI check gates:
 | `immutable_pins` | static & full | Exact byte count and SHA-256 digest across all **82 immutable files** plus `strict_inputs.py` (**83 frozen files** across 10 categories) |
 | `json_inventory_complete` | static & full | Non-symlink repository walk (skipping only a real top-level `.git` entry and regular `.pyc` files inside real `__pycache__` dirs) discovers the exact set of **65/65 registered immutable regular `.json` files** case-insensitively (zero missing fixtures, zero uncatalogued/case-variant/non-regular/directory JSON entries) |
 | `python39_ast_portability` | static & full | Every `.py` file parses with `ast.parse(..., feature_version=(3, 9))` and passes a 2-pass AST audit catching Python 3.10+ runtime hazards (PEP 604 `\|` unions in `isinstance`/`issubclass`, un-future-annotated annotations, or runtime type expressions, `zip(..., strict=...)`, `bisect*(..., key=...)`, `dataclass(..., slots=/kw_only=/match_args=)`, `datetime.UTC`, `tomllib`, `itertools.pairwise`/`batched`, `contextlib.chdir`/`aclosing`, `inspect.get_annotations`, 3.10+ `typing`/`sys`/`os` symbols, `ExceptionGroup`/`aiter`/`anext`, `.bit_count()`/`.is_junction()`) |
-| `hygiene_and_privacy` | static & full | Zero host workspace or user-home path leaks across JSON, Markdown, HTML, YAML, and unpinned runtime Python files; HTML-parsed `docs/index.html` verification enforcing a real `<meta>` `default-src 'none'` CSP without permissive sources, zero external URLs/protocol-relative links/embed tags/network primitives, and all 8 fail-closed boundary badges; zero forbidden coordinate/GPS/PII keys across all 65/65 JSON files |
+| `hygiene_and_privacy` | static & full | Zero host workspace or user-home path leaks across JSON, Markdown, HTML, YAML, and unpinned runtime Python files; HTML-parsed `docs/index.html` verification enforcing a real `<meta>` `default-src 'none'` CSP without permissive sources, zero external URLs/protocol-relative links/embed tags/network primitives, and all 8 fail-closed boundary badges; zero forbidden coordinate/GPS/PII keys across all 65/65 JSON files; and a permanent static AST ratchet (`audit_cross_module_private_imports()`, `summary.cross_module_private_import_count == 0`, surfaced as `private_imports=0` in `static-check` summary output) forbidding `from <local_mod> import _name`, private dotted module segments (`import pkg._private`, `from pkg._private import ...`), `<mod_alias>._name`, and `getattr`/`setattr`/`hasattr`/`delattr(<mod_alias>, "_name")` across all unpinned non-test Python files (tracking `frozenset` branch/try/mid-block/loop-carried/`break` unions, tuple/list/starred unpacking, `IfExp`/`BoolOp`/comprehension walrus bindings, suffix deferred top-level imports, and `global`/`nonlocal` while allowing strict `__dunder__` identifiers, `self._x`, local shadowing, frozen-to-frozen references, and `tests/`) |
 | `cli_gates` | full only | Runs all 18 deterministic repository CLI gates (`settlement_preflight.py check`, `settlement_preflight_coverage.py check`, `evidence_preflight.py check`, `settlement_operations_contribution.py check`, `settlement_004..007_contribution.py check`, `settlement_006..007_dispatch_audit.py check`, `build_explorer.py --check`, `queue_lifecycle.py check`, `review_triage.py check`, `staffing_envelope.py check`, `artifact_bundle_verify.py check`, `artifact_bundle_export.py check`, `artifact_bundle_diff.py check`, `artifact_bundle_series.py check`) |
 
 ## CLI usage & exit codes

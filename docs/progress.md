@@ -1,5 +1,23 @@
 # Progress log
 
+## 2026-12-23 — zero cross-module private accesses (`35 -> 0`), permanent AST ratchet & `explorer_bundle_oracle.py` split (`agy/public-contracts-ast-ratchet-001`, Wave 17 Part B)
+
+### Plan
+
+1. Create Wave 17 Part B branch `agy/public-contracts-ast-ratchet-001` stacked on `agy/explorer-v8-series-inspector-001` (`79717ba`), keeping `origin/main` untouched and preserving all 83 frozen files (82 immutable + `strict_inputs.py`), all 65/65 canonical JSON files, and `docs/index.html` (`568,892` B) 100% byte-identically.
+2. Eliminate all 35 cross-module private `_` accesses across the 21 unpinned non-test Python modules by adding `cli_hygiene.redact_cli_text()` and `safe_outputs.{format_safe_output_error, write_json_out}()`, promoting all 6 non-settlement privately-accessed symbols (with `_`-prefixed backward-compatibility aliases), and consolidating duplicated settlement CLI redaction and atomic JSON write helpers across the 5 unpinned settlement CLIs.
+3. Add a permanent scope-aware static AST ratchet (`audit_cross_module_private_imports()`) in `repo_integrity_audit.py` integrated into `hygiene_and_privacy` (preserving `STATIC_CHECK_KEYS` / `FULL_CHECK_KEYS`), exposing `summary["cross_module_private_import_count"] == 0` and surfacing `private_imports=0` in `static-check` summary output.
+4. Extract the pure-stdlib Python v8 reference oracle (`verify_v8_bundle_bytes()`, aliased as `verify_v7_bundle_bytes` and `verify_v6_bundle_bytes`) from `explorer_report_inspector.py` into `explorer_bundle_oracle.py` (stdlib + `cli_hygiene` + `strict_inputs` only, zero circular imports), close the Wave 16 R3 minor assertion in `test_explorer.py`, sync docs, and verify across Python `3.9`, `3.11`, `3.12`, and `3.13` plus Node `v24.18.1`.
+
+### Result
+
+- Eliminated all **35** cross-module private `_` accesses (`35 -> 0`): added `cli_hygiene.redact_cli_text()` (`tests/test_cli_hygiene.py` `15/15`) and `safe_outputs.{format_safe_output_error, write_json_out}()` preserving explicit `symlink` and `non-regular` FIFO diagnostics (`tests/test_safe_outputs.py` `27/27`), promoted `artifact_bundle_verify.COMPARE_DOC_INT_KEYS`, `queue_lifecycle.apply_receipt_latency()`, `review_triage.{ScenarioCausalModel, build_triage_timeline, run_single_policy_simulation}`, `settlement_007_dispatch_audit.build_72h_multiday_handoffs_document()`, and settlement `006`/`007` `load_strict_json_file()` / `write_json_out()` (retaining `_` backward-compat aliases), and migrated all consumers onto public contracts.
+- Added scope-aware `audit_cross_module_private_imports()` and `audit_cross_module_private_imports_source()` in `repo_integrity_audit.py` integrated into `hygiene_and_privacy` (`STATIC_CHECK_KEYS` / `FULL_CHECK_KEYS` preserved), exposing `summary["cross_module_private_import_count"]` (`0` live) and `private_imports=0` in `static-check` summary output, with positive/negative AST ratchet coverage in `tests/test_repo_integrity_audit.py` (`11/11`).
+- Extracted the pure-stdlib Python v8 reference oracle into `explorer_bundle_oracle.py` (`3,526` lines; imports only stdlib + `cli_hygiene` + `strict_inputs`, zero circular imports), reducing `explorer_report_inspector.py` from `6,398` lines to `2,969` lines with clean public re-exports (`0` AST ratchet violations) while keeping `docs/index.html` 100% byte-identical (`568,892` bytes, `sha256=3377be57f06a1e49e8290374f342bb59443d8ea00d813b3fca92da0375a281aa`), and closed the Wave 16 R3 minor `series_matched_bundles == ["c1"]` assertion in `test_explorer.py` (`33/33`).
+- Synced `README.md`, `AGENTS.md`, `docs/repo-integrity-audit.md`, `docs/FRONTIER_VS_ESTABLISHED.md`, and `docs/progress.md`.
+- Verified `py_compile`, `build_explorer.py --check`, `artifact_bundle_verify.py check`, `artifact_bundle_export.py check`, `artifact_bundle_diff.py check`, `artifact_bundle_series.py check`, and `repo_integrity_audit.py static-check` (`immutable=82/82 | frozen=83/83 | jsons=65/65 | py39_ast=74 files (0 violations) | private_imports=0 | hygiene=0 violations`) across Python `3.9.18`, `3.11.18`, `3.12.16`, and `3.13.18`, plus `repo_integrity_audit.py check` (`cli_gates=18/18`), the targeted verbose suite (`124/124`: `test_explorer` `33`, `test_artifact_bundle_export` `15`, `test_artifact_bundle_diff` `10`, `test_artifact_bundle_series` `13`, `test_cli_hygiene` `15`, `test_safe_outputs` `27`, `test_repo_integrity_audit` `11`), and **619/619 unit tests** (`unittest discover -q` on Python `3.12.16`).
+- Agent-run; owner review pending. No authorization is claimed.
+
 ## 2026-12-22 — Offline Audit Explorer v8 (`bundle-series/1` inspector + SVG trajectories) & Wave 15 R2 polish (`agy/explorer-v8-series-inspector-001`, Wave 16 Part B)
 
 ### Plan

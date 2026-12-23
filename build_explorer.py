@@ -853,7 +853,7 @@ def _build_review_triage_section(
     deps_doc, deps_raw, deps_sha = loaded_fixtures["handoffs-with-dependencies.json"]
     delayed_doc, delayed_raw, delayed_sha = loaded_fixtures["handoffs-with-delayed-evidence.json"]
     ret_doc, ret_raw, ret_sha = loaded_fixtures["examples/multi-job-retrieval-handoffs.json"]
-    doc_72h, _ = s007_audit._build_72h_multiday_handoffs_document(base_doc)
+    doc_72h, _ = s007_audit.build_72h_multiday_handoffs_document(base_doc)
 
     case_specs: tuple[
         tuple[

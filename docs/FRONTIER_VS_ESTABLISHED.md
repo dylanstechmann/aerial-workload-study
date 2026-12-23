@@ -1286,6 +1286,93 @@ conservation, telescoping, and SHA-256 lineage inspection only; no flight,
 hardware, survey control, site approval, staffing authorization, or closure of
 any `BG-001..015` gate is claimed, and owner review remains pending.
 
+## Update 2026-12-23 (Wave 17 Part B): zero cross-module private accesses (`35 -> 0`), permanent AST ratchet & `explorer_bundle_oracle.py` extraction
+
+On wave branch `agy/public-contracts-ast-ratchet-001` (stacked on
+`agy/explorer-v8-series-inspector-001` `79717ba`; `origin/main` untouched),
+agent-run offline checks established only that eliminating all 35 cross-module
+private `_` accesses across unpinned runtime modules, enforcing a permanent
+static AST ratchet in `repo_integrity_audit.py`, and extracting the pure-Python
+v8 reference oracle into `explorer_bundle_oracle.py` reproduce deterministically
+across Python `3.9.18`, `3.11.18`, `3.12.16`, and `3.13.18` plus Node
+`v24.18.1` while preserving all **83 frozen files** (82 immutable files +
+`strict_inputs.py`), all **65/65 canonical JSON files**, and **`docs/index.html`**
+(`568,892` bytes, `sha256=3377be57f06a1e49e8290374f342bb59443d8ea00d813b3fca92da0375a281aa`)
+100% byte-identically:
+
+- **Public contract promotions & settlement CLI helper consolidation (`35 -> 0` cross-module private accesses):**
+  - Added public `cli_hygiene.redact_cli_text()` (`tests/test_cli_hygiene.py` `15/15`)
+    and `safe_outputs.format_safe_output_error()` / `safe_outputs.write_json_out()`
+    (preserving explicit `symlink` and `non-regular` FIFO diagnostics;
+    `tests/test_safe_outputs.py` `27/27`).
+  - Promoted all 6 non-settlement privately-accessed symbols with `_`-prefixed
+    backward-compatibility aliases retained on the owning modules:
+    `artifact_bundle_verify.COMPARE_DOC_INT_KEYS`,
+    `queue_lifecycle.apply_receipt_latency()`,
+    `review_triage.{ScenarioCausalModel, build_triage_timeline, run_single_policy_simulation}`,
+    and `settlement_007_dispatch_audit.build_72h_multiday_handoffs_document()`,
+    updating consumers in `artifact_bundle_diff.py`, `staffing_envelope.py`,
+    `build_explorer.py`, `review_triage.py`, `tests/test_staffing_envelope.py`,
+    and `tests/test_review_triage.py`.
+  - Consolidated duplicated settlement CLI redaction and atomic JSON write
+    helpers across `settlement_operations_contribution.py`,
+    `settlement_006_dispatch_audit.py`, `settlement_006_contribution.py`,
+    `settlement_007_dispatch_audit.py`, and `settlement_007_contribution.py`,
+    promoting public `load_strict_json_file()` and `write_json_out()` (retaining
+    `_` aliases) and migrating `settlement_006_contribution.py` and
+    `settlement_007_contribution.py` off all 24 cross-module private calls onto
+    public contracts.
+- **Permanent static AST ratchet (`repo_integrity_audit.py`):**
+  - Added scope-aware `audit_cross_module_private_imports(repo_root)` and
+    `audit_cross_module_private_imports_source()` scanning all unpinned non-test
+    `.py` files for `from <local_mod> import _name`, private dotted module
+    segments (`import pkg._private`), `<mod_alias>._name` (using `frozenset`
+    possible-module sets merged across `if`/`else`, `try`/`except`/`finally`,
+    `for`/`while` loops, tuple/list unpacking, comprehension walrus bindings,
+    deferred top-level imports, `global`/`nonlocal`, reassigned aliases, store
+    mutations, dotted submodules, and relative package imports while respecting
+    parameter/local-variable shadowing, bare `AnnAssign`, and class-body lexical
+    scope), and `getattr`/`setattr`/`hasattr`/`delattr(<mod_alias>, "_name")`
+    while allowing strict `__dunder__` identifiers (`len >= 5`, no triple-underscore
+    edges), `self._x`, frozen-to-frozen references, and `tests/`.
+  - Integrated into `hygiene_and_privacy` (preserving exact `STATIC_CHECK_KEYS`
+    and `FULL_CHECK_KEYS`), added `summary["cross_module_private_import_count"]`
+    (verified `0` live), surfaced `private_imports=0` in `static-check` summary
+    output, and added positive/negative AST ratchet coverage in
+    `tests/test_repo_integrity_audit.py` (`11/11`).
+- **Modular `explorer_bundle_oracle.py` extraction & Wave 16 R3 minor:**
+  - Extracted the pure-stdlib Python v8 reference oracle (`verify_v8_bundle_bytes()`,
+    aliased as `verify_v7_bundle_bytes` and `verify_v6_bundle_bytes`, schema
+    constants, and all 35 `_py_*` helpers; `3,526` lines; importing only stdlib
+    + `cli_hygiene` + `strict_inputs` with zero circular imports) into
+    `explorer_bundle_oracle.py`.
+  - Trimmed `explorer_report_inspector.py` from `6,398` lines to `2,969` lines
+    (JS compactor, `REPORT_VERIFY_JS`, Section 10 CSS/HTML/UI JS, and clean
+    public re-exports from `explorer_bundle_oracle` passing the AST ratchet at
+    `0` violations) while keeping `docs/index.html` 100% byte-identical.
+  - Closed the Wave 16 R3 minor assertion in `test_explorer.py` (`33/33`),
+    explicitly asserting `series_matched_bundles == ["c1"]` on
+    `r1_m1_codrop_ineligible_slot_expected_sha` and
+    `r1_m1_codrop_handoffs_only_ineligible_slot_expected_sha` alongside an AST
+    import-isolation check on `explorer_bundle_oracle.py`.
+- **Verified offline checks:** `py_compile`, `build_explorer.py --check`,
+  `artifact_bundle_verify.py check`, `artifact_bundle_export.py check`,
+  `artifact_bundle_diff.py check`, `artifact_bundle_series.py check`, and
+  `repo_integrity_audit.py static-check` (`immutable=82/82 | frozen=83/83 | jsons=65/65 | py39_ast=74 files (0 violations) | private_imports=0 | hygiene=0 violations`)
+  across Python `3.9.18`, `3.11.18`, `3.12.16`, and `3.13.18`, plus
+  `repo_integrity_audit.py check` (`cli_gates=18/18`), the targeted Node-enabled
+  parity & hygiene suite (`test_explorer` `33/33`, `test_artifact_bundle_export`
+  `15/15`, `test_artifact_bundle_diff` `10/10`, `test_artifact_bundle_series`
+  `13/13`, `test_cli_hygiene` `15/15`, `test_safe_outputs` `27/27`,
+  `test_repo_integrity_audit` `11/11`), and **619/619 unit tests** (`unittest
+  discover -q` on Python `3.12.16`).
+
+This remains synthetic offline bookkeeping. The frontier below is unchanged:
+public contract refactoring, static AST ratchets, and oracle modularization
+improve offline maintainability only; no flight, hardware, survey control, site
+approval, staffing authorization, or closure of any `BG-001..015` gate is
+claimed, and owner review remains pending.
+
 ## Frontier / not established
 
 - **Flight, hardware, and physical operations:** No aircraft, drone, free-flyer, battery pack, ground control station, or robot is controlled, built, flown, or physically validated (`controls_flight: false`, `controls_robot: false`, `physical_flight_ready: false`, `physical_operation_authorized: false`).

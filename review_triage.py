@@ -399,7 +399,7 @@ def _read_handoffs_strict(
         raise ValidationError(str(exc)) from exc
 
 
-class _ScenarioCausalModel:
+class ScenarioCausalModel:
     """Causal exact evaluator of unmodified ``audit.py`` state at any minute ``t``."""
 
     def __init__(self, scenario: dict[str, Any]) -> None:
@@ -504,6 +504,9 @@ class _ScenarioCausalModel:
         }
 
 
+_ScenarioCausalModel = ScenarioCausalModel
+
+
 _EV_QUEUE_ENTER = 0
 _EV_QUEUE_EXIT = 1
 _EV_STATUS_RANK = 2
@@ -519,10 +522,10 @@ def _base_status_rank(status: str) -> int:
     return 3
 
 
-def _build_triage_timeline(
+def build_triage_timeline(
     *,
     queued_items: list[dict[str, Any]],
-    causal_models: dict[str, _ScenarioCausalModel],
+    causal_models: dict[str, ScenarioCausalModel],
     horizon: int,
 ) -> dict[str, Any]:
     """Precompute O(N + E) exact causal timeline events across ``[0, horizon]``."""
@@ -631,10 +634,13 @@ def _build_triage_timeline(
     }
 
 
-def _run_single_policy_simulation(
+_build_triage_timeline = build_triage_timeline
+
+
+def run_single_policy_simulation(
     *,
     all_jobs: list[dict[str, Any]],
-    causal_models: dict[str, _ScenarioCausalModel],
+    causal_models: dict[str, ScenarioCausalModel],
     timeline: dict[str, Any],
     shifts: list[dict[str, Any]],
     review_minutes_per_item: int,
@@ -1051,6 +1057,9 @@ def _run_single_policy_simulation(
     }
 
 
+_run_single_policy_simulation = run_single_policy_simulation
+
+
 def simulate_review_triage(
     doc: dict[str, Any],
     *,
@@ -1110,11 +1119,11 @@ def simulate_review_triage(
         str(rep["scenario"]): set(rep["review_queue"]) for rep in horizon_audit_reports
     }
 
-    causal_models: dict[str, _ScenarioCausalModel] = {}
+    causal_models: dict[str, ScenarioCausalModel] = {}
     all_jobs: list[dict[str, Any]] = []
     for scenario in doc["scenarios"]:
         sc_id = str(scenario["id"])
-        causal_models[sc_id] = _ScenarioCausalModel(scenario)
+        causal_models[sc_id] = ScenarioCausalModel(scenario)
         sc_life = queue_lifecycle.analyze_scenario(
             scenario,
             horizon=resolved_horizon,
@@ -1150,13 +1159,13 @@ def simulate_review_triage(
             )
 
     queued_items = [item for item in all_jobs if item["ever_queued"]]
-    timeline = _build_triage_timeline(
+    timeline = build_triage_timeline(
         queued_items=queued_items,
         causal_models=causal_models,
         horizon=resolved_horizon,
     )
 
-    primary = _run_single_policy_simulation(
+    primary = run_single_policy_simulation(
         all_jobs=all_jobs,
         causal_models=causal_models,
         timeline=timeline,
@@ -1186,7 +1195,7 @@ def simulate_review_triage(
             res = (
                 primary
                 if pol == clean_policy
-                else _run_single_policy_simulation(
+                else run_single_policy_simulation(
                     all_jobs=all_jobs,
                     causal_models=causal_models,
                     timeline=timeline,
@@ -1902,7 +1911,7 @@ def evaluate_check(repo_root: Path | str | None = None) -> dict[str, Any]:
 
             # 2. Verify exact settlement-007 3-day carryover parity.
             try:
-                doc_72h, _ = s007_audit._build_72h_multiday_handoffs_document(
+                doc_72h, _ = s007_audit.build_72h_multiday_handoffs_document(
                     parsed_docs["handoffs.json"]
                 )
                 s007_expected = parsed_docs[

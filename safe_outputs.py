@@ -38,7 +38,9 @@ from pathlib import Path
 import re
 import stat
 import tempfile
-from typing import Any, Iterable
+from typing import Any, Callable, Iterable, Sequence
+
+import cli_hygiene
 
 KIND_INVALID_PATH = "invalid_path"
 KIND_SYMLINK = "symlink"
@@ -799,6 +801,74 @@ def write_exclusive_new_bytes(
     if fsync:
         fsync_directory(coerced.parent)
     return data
+
+
+def format_safe_output_error(
+    exc: SafeOutputError,
+    *,
+    out_path: Path | str | None = None,
+    extra_roots: Sequence[Path | str | None] | None = (),
+) -> str:
+    """Format and redact a :class:`SafeOutputError` for CLI stderr diagnostics.
+
+    Preserves explicit ``symlink`` and ``non-regular`` diagnostics expected by
+    strict CLI contracts while redacting host paths and escaping terminal
+    control characters.
+    """
+    display_path: Path | str = exc.path if out_path is None else out_path
+    if exc.kind in (KIND_SYMLINK, KIND_SYMLINK_PARENT):
+        msg = f"refusing to write through symlink path: {display_path}"
+    elif exc.kind in (KIND_NOT_REGULAR, KIND_INVALID_PATH):
+        msg = f"refusing to write to non-regular file path: {display_path}"
+    else:
+        msg = str(exc)
+    return cli_hygiene.redact_cli_text(msg, extra_roots=extra_roots)
+
+
+def write_json_out(
+    path: Path | str,
+    payload: Any,
+    *,
+    max_bytes: int,
+    create_parents: bool = False,
+    serializer: Callable[[Any], bytes] = cli_hygiene.canonical_json_bytes,
+    label: str = "JSON output",
+    fsync: bool = True,
+    error_cls: type[Exception] = SafeOutputError,
+    extra_roots: Sequence[Path | str | None] | None = (),
+) -> int:
+    """Serialize ``payload`` and atomically write it via :func:`write_atomic_bytes`.
+
+    Returns the exact byte count written. Maps :class:`SafeOutputError`,
+    serialization errors, and :class:`OSError` onto ``error_cls`` with
+    host-path-redacted, terminal-sanitized messages.
+    """
+    try:
+        coerced = _coerce_path(path, label=label)
+        limit = _check_max_bytes(coerced, max_bytes, label=label)
+        preflight_atomic_target(coerced, label=label, create_parents=create_parents)
+        data = serializer(payload)
+        written = write_atomic_bytes(
+            coerced,
+            data,
+            max_bytes=limit,
+            label=label,
+            create_parents=create_parents,
+            fsync=fsync,
+        )
+    except SafeOutputError as exc:
+        formatted = format_safe_output_error(
+            exc, out_path=path, extra_roots=extra_roots
+        )
+        if issubclass(error_cls, SafeOutputError):
+            raise error_cls(exc.path, formatted, exc.kind) from exc
+        raise error_cls(formatted) from exc
+    except (OSError, TypeError, ValueError, OverflowError, error_cls) as exc:
+        redacted = cli_hygiene.redact_cli_text(str(exc), extra_roots=extra_roots)
+        if issubclass(error_cls, SafeOutputError):
+            raise error_cls(path, redacted, KIND_WRITE_ERROR) from exc
+        raise error_cls(redacted) from exc
+    return len(written)
 
 
 _WIN_DRIVE_ROOT_RE = re.compile(r"^[A-Za-z]:[/\\]+$")

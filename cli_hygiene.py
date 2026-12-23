@@ -10,7 +10,7 @@ unpinned CLI hygiene logic across all 18 unpinned CLIs (``queue_lifecycle.py``,
 ``oce_evidence.py``, ``survey_evidence.py``,
 ``settlement_operations_contribution.py``, ``settlement_006_contribution.py``,
 ``settlement_007_contribution.py``, ``settlement_006_dispatch_audit.py``, and
-``settlement_007_dispatch_audit.py``) plus ``explorer_report_inspector.py``,
+``settlement_007_dispatch_audit.py``) plus ``explorer_bundle_oracle.py``,
 while leaving all 83 frozen files (82 immutable files + ``strict_inputs.py``) and
 the 65/65 JSON inventory byte-identical.
 
@@ -372,6 +372,22 @@ def sanitize_terminal_text(text: str) -> str:
         else:
             out.append(ch)
     return "".join(out)
+
+
+def redact_cli_text(
+    text: Any,
+    extra_roots: Sequence[Path | str | None] | None = (),
+) -> str:
+    """Redact host paths (including ``extra_roots``) and escape terminal control chars."""
+    raw_text = text if isinstance(text, str) else str(text)
+    roots: tuple[Path | str | None, ...]
+    if extra_roots is None:
+        roots = ()
+    elif isinstance(extra_roots, (str, os.PathLike)):
+        roots = (extra_roots,)
+    else:
+        roots = tuple(extra_roots)
+    return sanitize_terminal_text(redact_host_paths(raw_text, *roots))
 
 
 def contains_float(obj: Any) -> bool:

@@ -71,7 +71,9 @@ class RepoIntegrityStaticTests(unittest.TestCase):
         self.assertEqual(summary["discovered_json_count"], 65)
         self.assertEqual(summary["privacy_scanned_json_count"], 65)
         self.assertEqual(summary["python39_ast_violation_count"], 0)
+        self.assertEqual(summary["cross_module_private_import_count"], 0)
         self.assertEqual(summary["hygiene_violation_count"], 0)
+        self.assertEqual(ria.audit_cross_module_private_imports(ROOT), [])
         self.assertIs(summary["offline_explorer_verified"], True)
 
         serialized = ria.canonical_json_bytes(first).decode("utf-8")
@@ -102,7 +104,18 @@ class RepoIntegrityStaticTests(unittest.TestCase):
             self.assertEqual(out.read_text(encoding="utf-8"), proc.stdout)
             parsed = json.loads(proc.stdout)
             self.assertIs(parsed["valid"], True)
+            self.assertEqual(parsed["summary"]["cross_module_private_import_count"], 0)
             self.assertEqual(list(out.parent.glob("*.tmp")), [])
+
+            proc_text = subprocess.run(
+                [sys.executable, "-B", "repo_integrity_audit.py", "static-check"],
+                cwd=ROOT,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc_text.returncode, 0, proc_text.stderr)
+            self.assertIn("private_imports=0", proc_text.stdout)
 
             # Symlink --out rejected with exit 2 and REPORT_WRITE_FAILED
             sym_out = tmp / "link.json"
@@ -308,6 +321,822 @@ class RepoIntegrityStaticTests(unittest.TestCase):
                     f"expected {expected!r} in {findings!r}",
                 )
 
+    def test_cross_module_private_import_ast_ratchet_catches_and_allows_expected_cases(self):
+        local_mods = frozenset(
+            {
+                "cli_hygiene",
+                "safe_outputs",
+                "consumer",
+                "pkg",
+                "pkg.sub",
+                "pkg._private",
+                "_internal",
+            }
+        )
+
+        # Allowed cases (must produce zero violations).
+        allowed_cases = [
+            (
+                "public-and-dunder",
+                "from cli_hygiene import redact_cli_text, __doc__\n"
+                "import safe_outputs as so\n"
+                "A = so.__file__\n"
+                "B = getattr(so, '__name__')\n"
+                "C = so.__a__\n"
+                "D = so.format_safe_output_error\n",
+                "consumer.py",
+            ),
+            (
+                "self-and-object-private-attrs",
+                "import cli_hygiene\n"
+                "class Demo:\n"
+                "    def run(self, obj):\n"
+                "        self._state = obj._internal\n"
+                "        return getattr(self, '_state')\n",
+                "consumer.py",
+            ),
+            (
+                "param-and-local-var-shadowing",
+                "import cli_hygiene\n"
+                "import safe_outputs as so\n"
+                "def f(cli_hygiene):\n"
+                "    return cli_hygiene._not_the_module\n"
+                "def g():\n"
+                "    so = object()\n"
+                "    return getattr(so, '_not_the_module', None)\n",
+                "consumer.py",
+            ),
+            (
+                "self-module-reference",
+                "import cli_hygiene\n"
+                "X = cli_hygiene._escape_json_pointer_token('a')\n",
+                "cli_hygiene.py",
+            ),
+            (
+                "stdlib-non-local-module",
+                "import os\n"
+                "X = getattr(os, '_exit')\n",
+                "consumer.py",
+            ),
+            # Round 2 I-2 negative: reassigned before def with no later import -> allowed.
+            (
+                "reassigned-before-def-no-later-import",
+                "import cli_hygiene as ch\n"
+                "ch = object()\n"
+                "def f():\n"
+                "    return ch._ok\n",
+                "consumer.py",
+            ),
+            # Round 2 I-2 negative: eager top-level access before deferred import -> allowed.
+            (
+                "eager-top-level-before-later-import",
+                "ch = object()\n"
+                "X = ch._ok\n"
+                "import cli_hygiene as ch\n",
+                "consumer.py",
+            ),
+            # Round 2 M-2 part 2: post-try-finally normal exit preserves shadow -> allowed.
+            (
+                "post-try-finally-normal-exit-shadow",
+                "import cli_hygiene\n"
+                "try:\n"
+                "    cli_hygiene = object()\n"
+                "finally:\n"
+                "    cleanup()\n"
+                "X = cli_hygiene._ok\n",
+                "consumer.py",
+            ),
+            # Round 2 I-5 negative: BoolOp And yields RHS non-module -> allowed.
+            (
+                "boolop-and-rhs-non-module",
+                "import cli_hygiene\n"
+                "X = (cli_hygiene and object())._ok\n",
+                "consumer.py",
+            ),
+            # Round 2 I-1 negative: pkg/__init__.py importing own private symbol (not submodule) -> allowed.
+            (
+                "pkg-init-self-private-symbol",
+                "from . import _own_helper\n",
+                "pkg/__init__.py",
+            ),
+            # Round 3 I-1 negative: strict-suffix deferred imports in mutually exclusive branches & after shadow.
+            (
+                "try-except-fallback-def-not-poisoned",
+                "try:\n"
+                "    import cli_hygiene as ch\n"
+                "except ImportError:\n"
+                "    ch = Fallback()\n"
+                "    def h():\n"
+                "        return ch._ok\n",
+                "consumer.py",
+            ),
+            (
+                "if-else-mutually-exclusive-stub-not-poisoned",
+                "if USE_STUB:\n"
+                "    ch = Stub()\n"
+                "    def h():\n"
+                "        return ch._ok\n"
+                "else:\n"
+                "    import cli_hygiene as ch\n",
+                "consumer.py",
+            ),
+            (
+                "if-main-import-then-shadow-then-def-not-poisoned",
+                "if __name__ == '__main__':\n"
+                "    import cli_hygiene as ch\n"
+                "    ch = object()\n"
+                "    def main():\n"
+                "        return ch._ok\n",
+                "consumer.py",
+            ),
+            (
+                "with-import-then-shadow-then-def-not-poisoned",
+                "with ctx():\n"
+                "    import cli_hygiene as ch\n"
+                "    ch = object()\n"
+                "    def main():\n"
+                "        return ch._ok\n",
+                "consumer.py",
+            ),
+            # Round 3 M-2 negative: eager list comprehension before deferred import -> allowed.
+            (
+                "eager-listcomp-before-deferred-import",
+                "ch = object()\n"
+                "LST = [ch._ok for _ in range(1)]\n"
+                "import cli_hygiene as ch\n",
+                "consumer.py",
+            ),
+            # Round 4 I-1 & M-1 negative: eager headers and eager GeneratorExp outermost iter -> allowed.
+            (
+                "eager-if-header-before-body-import",
+                "ch = object()\n"
+                "if ch._ok:\n"
+                "    import cli_hygiene as ch\n",
+                "consumer.py",
+            ),
+            (
+                "eager-with-header-before-body-import",
+                "ch = object()\n"
+                "with ch._ok():\n"
+                "    import cli_hygiene as ch\n",
+                "consumer.py",
+            ),
+            (
+                "eager-genexp-outermost-iter-before-deferred-import",
+                "ch = object()\n"
+                "GEN = (x for x in ch._ok)\n"
+                "import cli_hygiene as ch\n",
+                "consumer.py",
+            ),
+        ]
+        for label, src, rel in allowed_cases:
+            with self.subTest(allowed=label):
+                self.assertEqual(
+                    ria.audit_cross_module_private_imports_source(src, rel, local_mods),
+                    [],
+                )
+
+        # Violation cases (each must be caught with exact kind, target_module, symbol).
+        violation_cases = [
+            (
+                "from-import-private",
+                "from cli_hygiene import _escape_json_pointer_token\n",
+                "consumer.py",
+                ("from_import", "cli_hygiene", "_escape_json_pointer_token"),
+            ),
+            (
+                "direct-mod-attr",
+                "import cli_hygiene\nX = cli_hygiene._escape_json_pointer_token('a')\n",
+                "consumer.py",
+                ("attribute", "cli_hygiene", "_escape_json_pointer_token"),
+            ),
+            (
+                "aliased-mod-attr",
+                "import cli_hygiene as ch\nX = ch._HOST_USER_TOKEN\n",
+                "consumer.py",
+                ("attribute", "cli_hygiene", "_HOST_USER_TOKEN"),
+            ),
+            (
+                "reassigned-alias-attr",
+                "import cli_hygiene as ch\nref = ch\nX = ref._HOST_USER_TOKEN\n",
+                "consumer.py",
+                ("attribute", "cli_hygiene", "_HOST_USER_TOKEN"),
+            ),
+            (
+                "store-attr-mutation",
+                "import safe_outputs as so\nso._x = 1\n",
+                "consumer.py",
+                ("attribute", "safe_outputs", "_x"),
+            ),
+            (
+                "getattr-private",
+                "import cli_hygiene\nX = getattr(cli_hygiene, '_HOST_USER_TOKEN', None)\n",
+                "consumer.py",
+                ("getattr", "cli_hygiene", "_HOST_USER_TOKEN"),
+            ),
+            (
+                "setattr-private",
+                "import safe_outputs as so\nsetattr(so, '_coerce_path', None)\n",
+                "consumer.py",
+                ("setattr", "safe_outputs", "_coerce_path"),
+            ),
+            (
+                "hasattr-private",
+                "import safe_outputs\nX = hasattr(safe_outputs, '_coerce_path')\n",
+                "consumer.py",
+                ("hasattr", "safe_outputs", "_coerce_path"),
+            ),
+            (
+                "function-local-import",
+                "def f():\n    import safe_outputs as so\n    return so._coerce_path\n",
+                "consumer.py",
+                ("attribute", "safe_outputs", "_coerce_path"),
+            ),
+            (
+                "class-body-does-not-shadow-method-scope",
+                "import cli_hygiene\n"
+                "class C:\n"
+                "    cli_hygiene = 123\n"
+                "    def m(self):\n"
+                "        return cli_hygiene._HOST_USER_TOKEN\n",
+                "consumer.py",
+                ("attribute", "cli_hygiene", "_HOST_USER_TOKEN"),
+            ),
+            (
+                "relative-from-import-private",
+                "from .sub import _helper\n",
+                "pkg/caller.py",
+                ("from_import", "pkg.sub", "_helper"),
+            ),
+            (
+                "relative-import-submodule-attr",
+                "from . import sub\nX = sub._helper()\n",
+                "pkg/caller.py",
+                ("attribute", "pkg.sub", "_helper"),
+            ),
+            (
+                "dotted-module-attr",
+                "import pkg.sub\nX = pkg.sub._helper()\n",
+                "consumer.py",
+                ("attribute", "pkg.sub", "_helper"),
+            ),
+            # Round 1 I-1: try/except, for, while control-flow merges & M-1 frozenset branch union.
+            (
+                "try-except-import-error",
+                "try:\n"
+                "    import cli_hygiene as ch\n"
+                "except ImportError:\n"
+                "    ch = None\n"
+                "X = ch._HOST_USER_TOKEN\n",
+                "consumer.py",
+                ("attribute", "cli_hygiene", "_HOST_USER_TOKEN"),
+            ),
+            (
+                "try-shadow-does-not-leak-into-except",
+                "import cli_hygiene as ch\n"
+                "try:\n"
+                "    may_fail()\n"
+                "    ch = None\n"
+                "except Exception:\n"
+                "    X = ch._HOST_USER_TOKEN\n",
+                "consumer.py",
+                ("attribute", "cli_hygiene", "_HOST_USER_TOKEN"),
+            ),
+            (
+                "try-shadow-does-not-leak-into-finally",
+                "import cli_hygiene as ch\n"
+                "try:\n"
+                "    may_fail()\n"
+                "    ch = None\n"
+                "finally:\n"
+                "    X = ch._HOST_USER_TOKEN\n",
+                "consumer.py",
+                ("attribute", "cli_hygiene", "_HOST_USER_TOKEN"),
+            ),
+            (
+                "for-zero-iter-shadow-preserved",
+                "import cli_hygiene as ch\n"
+                "for _ in ():\n"
+                "    ch = None\n"
+                "X = ch._HOST_USER_TOKEN\n",
+                "consumer.py",
+                ("attribute", "cli_hygiene", "_HOST_USER_TOKEN"),
+            ),
+            (
+                "while-false-shadow-preserved",
+                "import cli_hygiene as ch\n"
+                "while False:\n"
+                "    ch = None\n"
+                "X = ch._HOST_USER_TOKEN\n",
+                "consumer.py",
+                ("attribute", "cli_hygiene", "_HOST_USER_TOKEN"),
+            ),
+            (
+                "branch-union-self-mod-does-not-mask-other-mod",
+                "import consumer\n"
+                "import cli_hygiene\n"
+                "if cond:\n"
+                "    x = consumer\n"
+                "else:\n"
+                "    x = cli_hygiene\n"
+                "Y = x._HOST_USER_TOKEN\n",
+                "consumer.py",
+                ("attribute", "cli_hygiene", "_HOST_USER_TOKEN"),
+            ),
+            # Round 1 I-2: delattr.
+            (
+                "delattr-private",
+                "import safe_outputs as so\n"
+                "delattr(so, '_coerce_path')\n",
+                "consumer.py",
+                ("delattr", "safe_outputs", "_coerce_path"),
+            ),
+            # Round 1 I-3: tuple/list unpacking, bare AnnAssign, comprehension walrus,
+            # deferred top-level import, global & nonlocal.
+            (
+                "tuple-unpack-tracks-alias",
+                "import cli_hygiene\n"
+                "m, _ = cli_hygiene, 1\n"
+                "X = m._HOST_USER_TOKEN\n",
+                "consumer.py",
+                ("attribute", "cli_hygiene", "_HOST_USER_TOKEN"),
+            ),
+            (
+                "tuple-unpack-self-rebind-does-not-untrack",
+                "import cli_hygiene\n"
+                "cli_hygiene, _ = cli_hygiene, 1\n"
+                "X = cli_hygiene._HOST_USER_TOKEN\n",
+                "consumer.py",
+                ("attribute", "cli_hygiene", "_HOST_USER_TOKEN"),
+            ),
+            (
+                "tuple-swap-preserves-binding",
+                "import cli_hygiene\n"
+                "a, b = cli_hygiene, None\n"
+                "a, b = b, a\n"
+                "X = b._HOST_USER_TOKEN\n",
+                "consumer.py",
+                ("attribute", "cli_hygiene", "_HOST_USER_TOKEN"),
+            ),
+            (
+                "bare-annassign-does-not-shadow",
+                "import cli_hygiene\n"
+                "cli_hygiene: object\n"
+                "X = cli_hygiene._HOST_USER_TOKEN\n",
+                "consumer.py",
+                ("attribute", "cli_hygiene", "_HOST_USER_TOKEN"),
+            ),
+            (
+                "comprehension-walrus-binds-enclosing-scope",
+                "import cli_hygiene\n"
+                "_ = [m := cli_hygiene for _ in (1,)]\n"
+                "X = m._HOST_USER_TOKEN\n",
+                "consumer.py",
+                ("attribute", "cli_hygiene", "_HOST_USER_TOKEN"),
+            ),
+            (
+                "deferred-top-level-import-seen-by-earlier-def",
+                "def f():\n"
+                "    return cli_hygiene._HOST_USER_TOKEN\n"
+                "import cli_hygiene\n",
+                "consumer.py",
+                ("attribute", "cli_hygiene", "_HOST_USER_TOKEN"),
+            ),
+            (
+                "global-declaration-tracks-module-alias",
+                "import cli_hygiene\n"
+                "m = None\n"
+                "def bind_it():\n"
+                "    global m\n"
+                "    m = cli_hygiene\n"
+                "def use_it():\n"
+                "    return m._HOST_USER_TOKEN\n",
+                "consumer.py",
+                ("attribute", "cli_hygiene", "_HOST_USER_TOKEN"),
+            ),
+            (
+                "global-lookup-bypasses-enclosing-local-shadow",
+                "import cli_hygiene as ch\n"
+                "def outer():\n"
+                "    ch = None\n"
+                "    def inner():\n"
+                "        global ch\n"
+                "        return ch._HOST_USER_TOKEN\n",
+                "consumer.py",
+                ("attribute", "cli_hygiene", "_HOST_USER_TOKEN"),
+            ),
+            (
+                "nonlocal-declaration-tracks-enclosing-alias",
+                "import cli_hygiene\n"
+                "def outer():\n"
+                "    m = None\n"
+                "    def inner():\n"
+                "        nonlocal m\n"
+                "        m = cli_hygiene\n"
+                "    inner()\n"
+                "    return m._HOST_USER_TOKEN\n",
+                "consumer.py",
+                ("attribute", "cli_hygiene", "_HOST_USER_TOKEN"),
+            ),
+            # Round 1 M-1: private segment in `import pkg._private as p`.
+            (
+                "import-private-submodule-segment",
+                "import pkg._private as p\n",
+                "consumer.py",
+                ("import", "pkg", "_private"),
+            ),
+            # Round 2 I-1: private module segments in ImportFrom & pkg/__init__.py.
+            (
+                "from-import-private-module-segment",
+                "from pkg._private import helper\n",
+                "consumer.py",
+                ("from_import", "pkg", "_private"),
+            ),
+            (
+                "from-import-star-private-module-segment",
+                "from pkg._private import *\n",
+                "consumer.py",
+                ("from_import", "pkg", "_private"),
+            ),
+            (
+                "relative-from-import-private-module-segment",
+                "from ._private import helper\n",
+                "pkg/caller.py",
+                ("from_import", "pkg", "_private"),
+            ),
+            (
+                "pkg-init-relative-import-private-submodule",
+                "from . import _private\n",
+                "pkg/__init__.py",
+                ("from_import", "pkg", "_private"),
+            ),
+            # Round 2 I-2: deferred top-level import after earlier placeholder assignment.
+            (
+                "placeholder-then-def-then-deferred-import",
+                "ch = None\n"
+                "def f():\n"
+                "    return ch._HOST_USER_TOKEN\n"
+                "import cli_hygiene as ch\n",
+                "consumer.py",
+                ("attribute", "cli_hygiene", "_HOST_USER_TOKEN"),
+            ),
+            (
+                "placeholder-then-def-global-then-deferred-import",
+                "ch = None\n"
+                "def f():\n"
+                "    global ch\n"
+                "    return ch._HOST_USER_TOKEN\n"
+                "import cli_hygiene as ch\n",
+                "consumer.py",
+                ("attribute", "cli_hygiene", "_HOST_USER_TOKEN"),
+            ),
+            # Round 2 I-3: mid-block exception points inside try -> except and try -> finally.
+            (
+                "try-mid-block-binding-reaches-except",
+                "import cli_hygiene\n"
+                "try:\n"
+                "    m = cli_hygiene\n"
+                "    may_fail()\n"
+                "    m = None\n"
+                "except Exception:\n"
+                "    X = m._HOST_USER_TOKEN\n",
+                "consumer.py",
+                ("attribute", "cli_hygiene", "_HOST_USER_TOKEN"),
+            ),
+            (
+                "try-mid-block-binding-reaches-finally",
+                "import cli_hygiene\n"
+                "try:\n"
+                "    m = cli_hygiene\n"
+                "    may_fail()\n"
+                "    m = None\n"
+                "finally:\n"
+                "    X = m._HOST_USER_TOKEN\n",
+                "consumer.py",
+                ("attribute", "cli_hygiene", "_HOST_USER_TOKEN"),
+            ),
+            # Round 2 I-4: ast.Starred unpacking prefix/suffix/self-rebind.
+            (
+                "starred-unpack-prefix",
+                "import cli_hygiene\n"
+                "m, *rest = cli_hygiene, 1, 2\n"
+                "X = m._HOST_USER_TOKEN\n",
+                "consumer.py",
+                ("attribute", "cli_hygiene", "_HOST_USER_TOKEN"),
+            ),
+            (
+                "starred-unpack-suffix",
+                "import cli_hygiene\n"
+                "*head, m = 1, 2, cli_hygiene\n"
+                "X = m._HOST_USER_TOKEN\n",
+                "consumer.py",
+                ("attribute", "cli_hygiene", "_HOST_USER_TOKEN"),
+            ),
+            (
+                "starred-unpack-self-rebind",
+                "import cli_hygiene\n"
+                "cli_hygiene, *rest = cli_hygiene, 1, 2\n"
+                "X = cli_hygiene._HOST_USER_TOKEN\n",
+                "consumer.py",
+                ("attribute", "cli_hygiene", "_HOST_USER_TOKEN"),
+            ),
+            # Round 2 I-5: NamedExpr, IfExp, BoolOp, and inline getattr.
+            (
+                "inline-namedexpr-attribute",
+                "import cli_hygiene\n"
+                "X = (m := cli_hygiene)._HOST_USER_TOKEN\n",
+                "consumer.py",
+                ("attribute", "cli_hygiene", "_HOST_USER_TOKEN"),
+            ),
+            (
+                "inline-namedexpr-getattr",
+                "import cli_hygiene\n"
+                "X = getattr((m := cli_hygiene), '_HOST_USER_TOKEN')\n",
+                "consumer.py",
+                ("getattr", "cli_hygiene", "_HOST_USER_TOKEN"),
+            ),
+            (
+                "inline-ifexp-attribute",
+                "import cli_hygiene\n"
+                "X = (cli_hygiene if cond else None)._HOST_USER_TOKEN\n",
+                "consumer.py",
+                ("attribute", "cli_hygiene", "_HOST_USER_TOKEN"),
+            ),
+            (
+                "inline-boolop-or-attribute",
+                "import cli_hygiene\n"
+                "X = (None or cli_hygiene)._HOST_USER_TOKEN\n",
+                "consumer.py",
+                ("attribute", "cli_hygiene", "_HOST_USER_TOKEN"),
+            ),
+            (
+                "inline-boolop-and-attribute",
+                "import cli_hygiene\n"
+                "X = (cond and cli_hygiene)._HOST_USER_TOKEN\n",
+                "consumer.py",
+                ("attribute", "cli_hygiene", "_HOST_USER_TOKEN"),
+            ),
+            (
+                "boolop-short-circuit-walrus",
+                "import cli_hygiene\n"
+                "_ = cond and (m := cli_hygiene)\n"
+                "X = m._HOST_USER_TOKEN\n",
+                "consumer.py",
+                ("attribute", "cli_hygiene", "_HOST_USER_TOKEN"),
+            ),
+            # Round 2 M-1: loop-carried 2nd iteration & mid-loop break exits.
+            (
+                "for-loop-carried-second-iteration",
+                "import cli_hygiene\n"
+                "m = None\n"
+                "for _ in range(2):\n"
+                "    if m is not None:\n"
+                "        X = m._HOST_USER_TOKEN\n"
+                "    m = cli_hygiene\n",
+                "consumer.py",
+                ("attribute", "cli_hygiene", "_HOST_USER_TOKEN"),
+            ),
+            (
+                "while-loop-carried-second-iteration",
+                "import cli_hygiene\n"
+                "m = None\n"
+                "while cond:\n"
+                "    if m is not None:\n"
+                "        X = m._HOST_USER_TOKEN\n"
+                "    m = cli_hygiene\n",
+                "consumer.py",
+                ("attribute", "cli_hygiene", "_HOST_USER_TOKEN"),
+            ),
+            (
+                "for-loop-mid-break-exit",
+                "import cli_hygiene\n"
+                "for x in items:\n"
+                "    m = cli_hygiene\n"
+                "    if x:\n"
+                "        break\n"
+                "    m = None\n"
+                "X = m._HOST_USER_TOKEN\n",
+                "consumer.py",
+                ("attribute", "cli_hygiene", "_HOST_USER_TOKEN"),
+            ),
+            # Round 3 I-1 positive: later import in same if-branch or try->except handler reaches earlier def.
+            (
+                "if-same-branch-deferred-import-caught",
+                "if cond:\n"
+                "    ch = None\n"
+                "    def f():\n"
+                "        return ch._HOST_USER_TOKEN\n"
+                "    import cli_hygiene as ch\n",
+                "consumer.py",
+                ("attribute", "cli_hygiene", "_HOST_USER_TOKEN"),
+            ),
+            (
+                "try-def-reaches-except-deferred-import",
+                "try:\n"
+                "    ch = None\n"
+                "    def f():\n"
+                "        return ch._HOST_USER_TOKEN\n"
+                "except ImportError:\n"
+                "    import cli_hygiene as ch\n",
+                "consumer.py",
+                ("attribute", "cli_hygiene", "_HOST_USER_TOKEN"),
+            ),
+            # Round 3 M-1: continue carries binding to post-loop and 2nd iteration.
+            (
+                "for-loop-continue-post-loop",
+                "import cli_hygiene\n"
+                "for x in items:\n"
+                "    m = cli_hygiene\n"
+                "    if x:\n"
+                "        continue\n"
+                "    m = None\n"
+                "X = m._HOST_USER_TOKEN\n",
+                "consumer.py",
+                ("attribute", "cli_hygiene", "_HOST_USER_TOKEN"),
+            ),
+            (
+                "for-loop-continue-second-iteration",
+                "import cli_hygiene\n"
+                "m = None\n"
+                "for x in items:\n"
+                "    if m is not None:\n"
+                "        Y = m._HOST_USER_TOKEN\n"
+                "    m = cli_hygiene\n"
+                "    if x:\n"
+                "        continue\n"
+                "    m = None\n",
+                "consumer.py",
+                ("attribute", "cli_hygiene", "_HOST_USER_TOKEN"),
+            ),
+            # Round 3 M-2: lazy generator expression sees deferred top-level import.
+            (
+                "lazy-genexp-sees-deferred-import",
+                "ch = None\n"
+                "GEN = (ch._HOST_USER_TOKEN for _ in range(1))\n"
+                "import cli_hygiene as ch\n",
+                "consumer.py",
+                ("attribute", "cli_hygiene", "_HOST_USER_TOKEN"),
+            ),
+            # Round 4 I-1: compound-statement header deferred callables see body/handler imports.
+            (
+                "for-header-genexp-sees-body-import",
+                "ch = None\n"
+                "for val in (ch._HOST_USER_TOKEN if ch else None for _ in range(2)):\n"
+                "    import cli_hygiene as ch\n",
+                "consumer.py",
+                ("attribute", "cli_hygiene", "_HOST_USER_TOKEN"),
+            ),
+            (
+                "for-header-lambda-sees-body-import",
+                "ch = None\n"
+                "for val in make_iter(lambda: ch._HOST_USER_TOKEN):\n"
+                "    import cli_hygiene as ch\n",
+                "consumer.py",
+                ("attribute", "cli_hygiene", "_HOST_USER_TOKEN"),
+            ),
+            (
+                "with-header-lambda-sees-body-import",
+                "ch = None\n"
+                "with on_exit(lambda: ch._HOST_USER_TOKEN):\n"
+                "    import cli_hygiene as ch\n",
+                "consumer.py",
+                ("attribute", "cli_hygiene", "_HOST_USER_TOKEN"),
+            ),
+            (
+                "if-header-walrus-lambda-sees-body-import",
+                "ch = None\n"
+                "if (cb := (lambda: ch._HOST_USER_TOKEN)):\n"
+                "    import cli_hygiene as ch\n",
+                "consumer.py",
+                ("attribute", "cli_hygiene", "_HOST_USER_TOKEN"),
+            ),
+            (
+                "while-header-lambda-sees-body-import-with-cleanup",
+                "ch = None\n"
+                "while register(lambda: ch._HOST_USER_TOKEN):\n"
+                "    import cli_hygiene as ch\n"
+                "    invoke()\n"
+                "    ch = None\n",
+                "consumer.py",
+                ("attribute", "cli_hygiene", "_HOST_USER_TOKEN"),
+            ),
+            (
+                "except-handler-type-lambda-sees-handler-import",
+                "ch = None\n"
+                "try:\n"
+                "    risky()\n"
+                "except get_exc(lambda: ch._HOST_USER_TOKEN):\n"
+                "    import cli_hygiene as ch\n",
+                "consumer.py",
+                ("attribute", "cli_hygiene", "_HOST_USER_TOKEN"),
+            ),
+            # Round 4 M-1: lazy GeneratorExp inner filter, while-continue, and for-continue-else.
+            (
+                "lazy-genexp-inner-filter-sees-deferred-import",
+                "ch = None\n"
+                "GEN = (x for x in range(1) if ch._HOST_USER_TOKEN)\n"
+                "import cli_hygiene as ch\n",
+                "consumer.py",
+                ("attribute", "cli_hygiene", "_HOST_USER_TOKEN"),
+            ),
+            (
+                "while-loop-continue-post-loop",
+                "import cli_hygiene\n"
+                "while cond:\n"
+                "    m = cli_hygiene\n"
+                "    if flag:\n"
+                "        continue\n"
+                "    m = None\n"
+                "X = m._HOST_USER_TOKEN\n",
+                "consumer.py",
+                ("attribute", "cli_hygiene", "_HOST_USER_TOKEN"),
+            ),
+            (
+                "for-loop-continue-reaches-orelse",
+                "import cli_hygiene\n"
+                "for x in items:\n"
+                "    m = cli_hygiene\n"
+                "    if x:\n"
+                "        continue\n"
+                "    m = None\n"
+                "else:\n"
+                "    X = m._HOST_USER_TOKEN\n",
+                "consumer.py",
+                ("attribute", "cli_hygiene", "_HOST_USER_TOKEN"),
+            ),
+        ]
+        for label, src, rel, expected in violation_cases:
+            with self.subTest(violation=label):
+                hits = ria.audit_cross_module_private_imports_source(src, rel, local_mods)
+                self.assertEqual(len(hits), 1, f"{label}: {hits!r}")
+                hit = hits[0]
+                self.assertEqual(
+                    (hit["kind"], hit["target_module"], hit["symbol"]),
+                    expected,
+                )
+                self.assertEqual(hit["file"], rel)
+                self.assertGreaterEqual(hit["line"], 1)
+
+        # Round 2 M-2 part 1: top-level private module formatting omits duplicated `_internal._internal`.
+        for label, src, exp_kind in (
+            ("top-level-import-private-mod", "import _internal\n", "import"),
+            ("top-level-from-import-private-mod", "from _internal import helper\n", "from_import"),
+        ):
+            with self.subTest(top_level_private_mod=label):
+                hits = ria.audit_cross_module_private_imports_source(src, "consumer.py", local_mods)
+                self.assertEqual(len(hits), 1, f"{label}: {hits!r}")
+                self.assertEqual(hits[0]["kind"], exp_kind)
+                self.assertEqual(hits[0]["symbol"], "_internal")
+                self.assertNotIn("_internal._internal", hits[0]["message"])
+                self.assertTrue(hits[0]["message"].endswith(" _internal"), hits[0]["message"])
+
+        # Round 1 I-4: strict dunder boundary identifiers.
+        for bad_sym in ("_", "__", "___", "____", "_____", "___secret__", "__secret___", "__private"):
+            with self.subTest(dunder_boundary_private=bad_sym):
+                hits = ria.audit_cross_module_private_imports_source(
+                    f"import cli_hygiene\nX = getattr(cli_hygiene, {bad_sym!r})\n",
+                    "consumer.py",
+                    local_mods,
+                )
+                self.assertEqual(len(hits), 1, f"expected violation for {bad_sym!r}: {hits!r}")
+                self.assertEqual(hits[0]["symbol"], bad_sym)
+        for ok_dunder in ("__a__", "__name__", "__file__", "__doc__"):
+            with self.subTest(dunder_boundary_allowed=ok_dunder):
+                hits = ria.audit_cross_module_private_imports_source(
+                    f"import cli_hygiene\nX = getattr(cli_hygiene, {ok_dunder!r})\n",
+                    "consumer.py",
+                    local_mods,
+                )
+                self.assertEqual(hits, [], f"expected dunder {ok_dunder!r} allowed")
+
+        # Frozen files and tests/ files are exempt when scanning a repo_root directly.
+        with tempfile.TemporaryDirectory() as directory:
+            mini = Path(directory)
+            (mini / "strict_inputs.py").write_text(
+                "import audit\nX = audit._internal_frozen_ref\n",
+                encoding="utf-8",
+            )
+            (mini / "audit.py").write_text(
+                "_internal_frozen_ref = 1\n",
+                encoding="utf-8",
+            )
+            (mini / "tests").mkdir()
+            (mini / "tests" / "test_sample.py").write_text(
+                "import audit\nX = audit._internal_frozen_ref\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(ria.audit_cross_module_private_imports(mini), [])
+            # Unpinned non-test module accessing frozen private attr IS caught.
+            (mini / "unpinned_mod.py").write_text(
+                "import audit\nX = audit._internal_frozen_ref\n",
+                encoding="utf-8",
+            )
+            mini_hits = ria.audit_cross_module_private_imports(mini)
+            self.assertEqual(len(mini_hits), 1)
+            self.assertEqual(mini_hits[0]["file"], "unpinned_mod.py")
+            self.assertEqual(mini_hits[0]["target_module"], "audit")
+            self.assertEqual(mini_hits[0]["symbol"], "_internal_frozen_ref")
+
     def test_offline_html_auditor_and_host_path_scanner_reject_evasions(self):
         real_html = (ROOT / "docs" / "index.html").read_text(encoding="utf-8")
         self.assertEqual(ria._audit_offline_html(real_html, "docs/index.html"), [])
@@ -509,6 +1338,34 @@ class RepoIntegrityAdversarialTests(unittest.TestCase):
             self.assertEqual(rep_leak["checks"]["hygiene_and_privacy"], ria.CHECK_FAIL)
             self.assertTrue(any("host workspace path leaked" in e for e in rep_leak["errors"]))
             leak_md.unlink()
+
+            # 5b. Cross-module private access in unpinned non-test module fails hygiene_and_privacy,
+            # while the exact same pattern in tests/ is allowed.
+            priv_py = repo / "unpinned_private_caller.py"
+            priv_py.write_text(
+                "from __future__ import annotations\n"
+                "import cli_hygiene as ch\n"
+                "VAL = ch._escape_json_pointer_token('a')\n",
+                encoding="utf-8",
+            )
+            rep_priv = ria.evaluate(repo, run_cli_gates=False)
+            self.assertIs(rep_priv["valid"], False)
+            self.assertEqual(rep_priv["checks"]["hygiene_and_privacy"], ria.CHECK_FAIL)
+            self.assertEqual(rep_priv["summary"]["cross_module_private_import_count"], 1)
+            self.assertTrue(any("cross-module private access" in e for e in rep_priv["errors"]))
+            priv_py.unlink()
+
+            test_priv_py = repo / "tests" / "test_temp_private_access_allowed.py"
+            test_priv_py.write_text(
+                "from __future__ import annotations\n"
+                "import cli_hygiene as ch\n"
+                "VAL = ch._escape_json_pointer_token('a')\n",
+                encoding="utf-8",
+            )
+            rep_test_priv = ria.evaluate(repo, run_cli_gates=False)
+            self.assertIs(rep_test_priv["valid"], True, rep_test_priv["errors"])
+            self.assertEqual(rep_test_priv["summary"]["cross_module_private_import_count"], 0)
+            test_priv_py.unlink()
 
             # 6. External URL injected into docs/index.html fails hygiene_and_privacy
             html_path = repo / "docs" / "index.html"

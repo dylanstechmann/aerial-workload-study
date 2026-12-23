@@ -278,7 +278,7 @@ _VALID_TRIAGE_OUTCOMES = frozenset(
         review_triage.OUTCOME_NEVER_QUEUED,
     }
 )
-_COMPARE_DOC_INT_KEYS: tuple[str, ...] = (
+COMPARE_DOC_INT_KEYS: tuple[str, ...] = (
     "irreversible_order_violation_job_count",
     "job_count",
     "max_scenario_peak_queue_depth",
@@ -289,6 +289,7 @@ _COMPARE_DOC_INT_KEYS: tuple[str, ...] = (
     "total_own_cause_queue_minutes",
     "total_queue_job_minutes",
 )
+_COMPARE_DOC_INT_KEYS = COMPARE_DOC_INT_KEYS
 _COMPARE_SC_INT_KEYS: tuple[str, ...] = (
     "irreversible_order_violation_job_count",
     "job_count",
@@ -1686,7 +1687,7 @@ def _validate_lifecycle_comparison(art: dict[str, Any], label: str) -> dict[str,
         if not (isinstance(bt, dict) and isinstance(ct, dict) and isinstance(dl, dict)):
             schema_errs.append(f"{label}: document_deltas must contain baseline_totals, candidate_totals, deltas")
         else:
-            for k in _COMPARE_DOC_INT_KEYS:
+            for k in COMPARE_DOC_INT_KEYS:
                 bv = bt.get(k)
                 cv = ct.get(k)
                 dv = dl.get(k)

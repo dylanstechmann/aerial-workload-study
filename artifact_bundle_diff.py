@@ -1556,7 +1556,7 @@ def _diff_lifecycle_comparison(
 
     doc_shifts = {
         k: _int_delta(_require_int(b_dd.get(k), k), _require_int(a_dd.get(k), k))
-        for k in artifact_bundle_verify._COMPARE_DOC_INT_KEYS
+        for k in artifact_bundle_verify.COMPARE_DOC_INT_KEYS
     }
     dwell_shifts = {
         r: _int_delta(_require_int(b_dbr.get(r), r), _require_int(a_dbr.get(r), r))
