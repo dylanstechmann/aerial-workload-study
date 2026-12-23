@@ -1,5 +1,23 @@
 # Progress log
 
+## 2026-12-23 — Explorer CSS/HTML compaction, 1-click Section 10 synthetic sample previews & Wave 17 R5 M-1 AST ratchet coverage (`agy/explorer-compaction-sample-previews-001`, Wave 18 Part B)
+
+### Plan
+
+1. Create Wave 18 Part B branch `agy/explorer-compaction-sample-previews-001` stacked on `agy/public-contracts-ast-ratchet-001` (`174a029`), keeping `origin/main` untouched and preserving all 83 frozen files (82 immutable + `strict_inputs.py`), all 65/65 canonical JSON files, `repo_integrity_audit.py`, and `.github/workflows/tests.yml` 100% byte-identically.
+2. Implement and export pure-stdlib `compact_css()` and `compact_html()` in `explorer_report_inspector.py` (public contracts, `private_imports=0`), wire them (plus pre-engine `compact_js()`) into `build_explorer.py`, add positive/negative compaction unit tests, and update the 5 raw CSS/HTML formatting assertions in `test_explorer.py`.
+3. Add 1-click client-side JS-synthesized Section 10 sample previews (`#inspectorPreviewExportBtn`, `#inspectorPreviewDiffBtn`, `#inspectorPreviewSeriesBtn`) and high-contrast `#inspectorPreviewBanner` (`SYNTHETIC IN-BROWSER PREVIEW`) using pure-JS `sha256Hex()` + embedded `DATA.fixtures`, verify all 3 payloads against both JS `verifyReportBundle()` and Python `explorer_bundle_oracle.verify_v8_bundle_bytes()` via `tests/_node_harness.py`, and regenerate deterministic `docs/index.html` strictly smaller than Wave 17's `568,892` B baseline (and comfortably under `575,000` B).
+4. Close Wave 17 R5 Minor M-1 in `tests/test_repo_integrity_audit.py` (4 AST ratchet test cases, zero edits to `repo_integrity_audit.py`), sync docs, and verify across Python `3.9`, `3.11`, `3.12`, and `3.13`, Node `v24.18.1`, and headless Chromium.
+
+### Result
+
+- Added and exported `compact_css()` and `compact_html()` in `explorer_report_inspector.py` and wired them into `build_explorer.py` (`build_html()`), reclaiming `10,929` raw bytes (`<style>` `15,720 -> 13,145 B`, HTML `-8,354 B`; `568,892 -> 557,963 B` prior to adding previews) with `0` private-import violations and `0` offline-HTML audit violations.
+- Added Section 10 1-click synthetic sample previews (`Preview Export Receipt`, `Preview 2-Bundle Diff`, `Preview 3-Bundle Series`) via deterministic `buildSyntheticSamplePreview()` inside `BEGIN_AUDIT_ENGINE`, routed through `inspectSingleBytes()` with `readSeq += 1` cancellation, `activeBundleState.isSyntheticPreview` cross-link isolation, and `#inspectorPreviewBanner` (`role="status"`, `hidden` by default, auto-cleared on real file drop/select, Validate click, handoff template load, and `Clear Local Data -> IDLE`).
+- Regenerated deterministic `docs/index.html` (`567,576` bytes, net `-1,316` B smaller than Wave 17 `568,892` B and `-7,424` B below the `575,000` B cap; `sha256=0efe02a23deee9fdb08f6150549918f8ac1120717483c8525bbc46bbd1a9556f`).
+- Added compaction unit tests and Node-vs-Python parity coverage in `test_explorer.py` (`35/35`, `0` `node -e` calls repo-wide), closed Wave 17 R5 M-1 in `tests/test_repo_integrity_audit.py` (`11/11`, zero changes to `repo_integrity_audit.py`), verified offline headless Chromium E2E across `1280x900` desktop and `390x844` mobile in light and dark themes (`0 px` overflow, `0` console/page/network errors), and synced `README.md`, `AGENTS.md`, `docs/FRONTIER_VS_ESTABLISHED.md`, and `docs/progress.md`.
+- Verified `py_compile`, `build_explorer.py --check`, `artifact_bundle_verify.py check`, `artifact_bundle_export.py check`, `artifact_bundle_diff.py check`, `artifact_bundle_series.py check`, and `repo_integrity_audit.py static-check` (`immutable=82/82 | frozen=83/83 | jsons=65/65 | py39_ast=74 files (0 violations) | private_imports=0 | hygiene=0 violations`) across Python `3.9.18`, `3.11.18`, `3.12.16`, and `3.13.18`, plus `repo_integrity_audit.py check` (`cli_gates=18/18`), verbose `test_explorer` (`35/35`) + `tests/test_repo_integrity_audit.py` (`11/11`), and **621/621 unit tests** (`unittest discover -q` on Python `3.12.16`).
+- Agent-run; owner review pending. No authorization is claimed.
+
 ## 2026-12-23 — zero cross-module private accesses (`35 -> 0`), permanent AST ratchet & `explorer_bundle_oracle.py` split (`agy/public-contracts-ast-ratchet-001`, Wave 17 Part B)
 
 ### Plan
