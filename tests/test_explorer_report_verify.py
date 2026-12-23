@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import sys
@@ -188,16 +189,41 @@ class ExplorerReportVerifyCoreTests(unittest.TestCase):
             # 3. Standalone diff report
             r_diff = erv.verify_report_paths([diff_path], repo_root=ROOT)
             self.assertIs(r_diff["valid"], True, r_diff["errors"])
-            self.assertTrue(
-                any("artifact_bundle_diff.py" in c and "--replay" in c for c in r_diff["replay_hint"]["commands"])
-            )
+            diff_cmds = [
+                c
+                for c in r_diff["replay_hint"]["commands"]
+                if "artifact_bundle_diff.py" in c
+            ]
+            self.assertEqual(len(diff_cmds), 1, r_diff["replay_hint"]["commands"])
+            diff_cmd = diff_cmds[0]
+            self.assertIn("--before-dir", diff_cmd)
+            self.assertIn("--after-dir", diff_cmd)
+            self.assertIn("--replay", diff_cmd)
+            diff_tokens = shlex.split(diff_cmd)
+            self.assertEqual(diff_tokens[:3], ["python3", "-B", "artifact_bundle_diff.py"])
+            parsed_diff_args = abd.build_parser().parse_args(diff_tokens[3:])
+            self.assertEqual(parsed_diff_args.command, "diff")
+            self.assertEqual(parsed_diff_args.before_dir, "<before-dir>")
+            self.assertEqual(parsed_diff_args.after_dir, "<after-dir>")
+            self.assertTrue(parsed_diff_args.check_generator_sha256)
+            self.assertTrue(parsed_diff_args.replay)
 
             # 4. Standalone series report
             r_ser = erv.verify_report_paths([ser_path], repo_root=ROOT)
             self.assertIs(r_ser["valid"], True, r_ser["errors"])
-            self.assertTrue(
-                any("artifact_bundle_series.py" in c and "--replay" in c for c in r_ser["replay_hint"]["commands"])
-            )
+            ser_cmds = [
+                c
+                for c in r_ser["replay_hint"]["commands"]
+                if "artifact_bundle_series.py" in c
+            ]
+            self.assertEqual(len(ser_cmds), 1, r_ser["replay_hint"]["commands"])
+            self.assertIn("--replay", ser_cmds[0])
+            ser_tokens = shlex.split(ser_cmds[0])
+            self.assertEqual(ser_tokens[:3], ["python3", "-B", "artifact_bundle_series.py"])
+            parsed_ser_args = abs_mod.build_parser().parse_args(ser_tokens[3:])
+            self.assertEqual(parsed_ser_args.command, "analyze")
+            self.assertTrue(parsed_ser_args.check_generator_sha256)
+            self.assertTrue(parsed_ser_args.replay)
 
             # 5. Directory + export receipt co-drop (4 reports + 1 handoff + receipt)
             r_codrop = erv.verify_report_paths([dir_a, rcpt_a], repo_root=ROOT)

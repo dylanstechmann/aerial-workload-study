@@ -111,7 +111,7 @@ and [docs/artifact-bundle-series.md](artifact-bundle-series.md)) covering:
     ancestor chains via `os.lstat` so `..` traversal across a symlinked ancestor
     fails closed with `UnsafeIOError(KIND_SYMLINK_PARENT / KIND_SYMLINK)`.
   - Opens each bundle directory via POSIX `os.open(..., O_RDONLY | O_DIRECTORY |
-    O_NOFOLLOW)` + `os.fstat(fd)` + `os.path.samestat()` + `os.scandir(fd)`
+    O_NOFOLLOW | O_NONBLOCK)` + `os.fstat(fd)` + `os.path.samestat()` + `os.scandir(fd)`
     (closing `fd` in `finally` and distinguishing Linux `ENOTDIR`-on-symlink via
     `os.lstat`).
   - Rejects subdirectories, symlinks, FIFOs/devices (without opening them),

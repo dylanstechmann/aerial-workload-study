@@ -515,10 +515,39 @@ class Round1HardeningTests(unittest.TestCase):
             self.assertEqual(lstat_calls.count(tmp), 1)
 
             reg_file = bundle / "01-a.json"
-            abs_f, is_f_dir, f_scanned = sdi.inspect_or_scan_regular_json_dir(reg_file)
+            lstat_calls.clear()
+            with mock.patch("strict_dir_inputs.os.lstat", side_effect=spy_lstat):
+                abs_f, is_f_dir, f_scanned = sdi.inspect_or_scan_regular_json_dir(reg_file)
             self.assertEqual(abs_f, reg_file)
             self.assertIs(is_f_dir, False)
             self.assertIsNone(f_scanned)
+            self.assertEqual(lstat_calls.count(reg_file), 1)
+            self.assertEqual(lstat_calls.count(bundle), 1)
+            self.assertEqual(lstat_calls.count(tmp), 1)
+
+            # 2a. inspect_or_scan_regular_json_dir honors custom dir_label on empty dir and allow_dir=False on dir.
+            empty_dir = tmp / "empty-bundle"
+            empty_dir.mkdir()
+            with self.assertRaises(sdi.StrictDirInputError) as empty_ctx:
+                sdi.inspect_or_scan_regular_json_dir(
+                    empty_dir,
+                    label="input item",
+                    dir_label="custom bundle dir",
+                    allow_empty=False,
+                )
+            self.assertEqual(empty_ctx.exception.kind, strict_inputs.KIND_OTHER)
+            self.assertIn("custom bundle dir", str(empty_ctx.exception))
+            self.assertNotIn("input item", str(empty_ctx.exception))
+
+            with self.assertRaises(sdi.StrictDirInputError) as no_dir_ctx:
+                sdi.inspect_or_scan_regular_json_dir(
+                    bundle,
+                    label="single file input",
+                    allow_dir=False,
+                    allow_file=True,
+                )
+            self.assertEqual(no_dir_ctx.exception.kind, strict_inputs.KIND_NOT_REGULAR)
+            self.assertIn("single file input", str(no_dir_ctx.exception))
 
             # 2b. inspect_strict_path_stat + scan_regular_json_dir(expected_stat=...) binds initial stat
             #     and detects concurrent directory swap via samestat!

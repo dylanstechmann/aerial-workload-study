@@ -855,10 +855,12 @@ class SurrogateSafetyAndFinalizeErrorsTests(unittest.TestCase):
         )
         self.assertEqual(fin_custom, ["<host>/secret.json"])
 
-        # Custom redactor that raises UnicodeEncodeError falls back safely WITHOUT leaking host paths (I-R2-1).
+        # Custom redactor that raises UnicodeEncodeError falls back safely WITHOUT leaking host paths (I-R2-1, M-R3-2).
         def strict_utf8_redactor(text: str) -> str:
             text.encode("utf-8")
             return cli_hygiene.redact_host_paths(text)
+
+        non_redacting_utf8 = lambda s: (s.encode("utf-8"), s)[1]
 
         fin_fallback, _ = cli_hygiene.finalize_redacted_errors(
             ["err bad\udcff.json at /" + "workspace/x"],
@@ -866,35 +868,59 @@ class SurrogateSafetyAndFinalizeErrorsTests(unittest.TestCase):
         )
         self.assertEqual(fin_fallback, ["err bad\\udcff.json at <host>/x"])
 
-        for lbl, sample, secret in (
-            ("utf8-home-prefix", "/" + "home/\udcffalice/secret.json", "alice"),
-            ("utf8-users-prefix", "/" + "Users/\udcffbob/secret.json", "bob"),
-            ("utf8-home-mid", "/" + "home/al\udcffice/secret.json", "ice"),
-            ("utf8-win-mid", "C:\\" + "Users\\al\udcffice\\secret.json", "ice"),
-            ("utf8-surrogate-root", f"{surrogate_root}/sub/report.json", "opt/dir"),
+        for redactor_name, redactor_fn in (
+            ("strict_utf8_redactor", strict_utf8_redactor),
+            ("non_redacting_utf8", non_redacting_utf8),
         ):
-            with self.subTest(strict_utf8_case=lbl):
-                fin_u, _ = cli_hygiene.finalize_redacted_errors(
-                    [sample],
+            for lbl, sample, expected_exact in (
+                ("utf8-home-prefix", "/" + "home/\udcffalice/secret.json", ["<host>/secret.json"]),
+                ("utf8-users-prefix", "/" + "Users/\udcffbob/secret.json", ["<host>/secret.json"]),
+                ("utf8-home-mid", "/" + "home/al\udcffice/secret.json", ["<host>/secret.json"]),
+                ("utf8-win-mid", "C:\\" + "Users\\al\udcffice\\secret.json", ["<host>\\secret.json"]),
+            ):
+                # Test with extra_roots=() as well as non-empty extra_roots.
+                for roots_label, roots_arg in (
+                    ("empty_roots", ()),
+                    ("with_surrogate_root", (surrogate_root,)),
+                ):
+                    with self.subTest(redactor=redactor_name, case=lbl, roots=roots_label):
+                        fin_u, _ = cli_hygiene.finalize_redacted_errors(
+                            [sample],
+                            extra_roots=roots_arg,
+                            redactor=redactor_fn,
+                        )
+                        self.assertEqual(fin_u, expected_exact)
+                        self.assertFalse(cli_hygiene.has_surrogates(fin_u[0]))
+                        self.assertIsNone(cli_hygiene.find_host_path_leak(fin_u[0]), fin_u[0])
+
+            with self.subTest(redactor=redactor_name, case="utf8-surrogate-root"):
+                fin_r, _ = cli_hygiene.finalize_redacted_errors(
+                    [f"{surrogate_root}/sub/report.json"],
                     extra_roots=(surrogate_root,),
-                    redactor=strict_utf8_redactor,
+                    redactor=redactor_fn,
                 )
-                self.assertEqual(len(fin_u), 1)
-                self.assertFalse(cli_hygiene.has_surrogates(fin_u[0]))
-                self.assertIsNone(cli_hygiene.find_host_path_leak(fin_u[0]), fin_u[0])
-                self.assertNotIn(secret, fin_u[0], fin_u[0])
+                self.assertEqual(fin_r, ["sub/report.json"])
+                self.assertFalse(cli_hygiene.has_surrogates(fin_r[0]))
+                self.assertIsNone(cli_hygiene.find_host_path_leak(fin_r[0]), fin_r[0])
 
         # Stubborn / identity redactor with roots=() emitting a surrogate-bearing host path fails closed to "<redacted>".
-        for lbl, bad_redactor in (
-            ("identity", lambda s: s),
-            ("stubborn", lambda _s: "/" + "home/\udcffalice/stubborn"),
+        for lbl, sample, bad_redactor in (
+            ("identity-prefix", "/" + "home/\udcffalice/stubborn", lambda s: s),
+            ("stubborn-prefix", "/" + "home/\udcffalice/stubborn", lambda _s: "/" + "home/\udcffalice/stubborn"),
+            ("stubborn-mid", "/" + "home/al\udcffice/stubborn", lambda _s: "/" + "home/al\udcffice/stubborn"),
         ):
             with self.subTest(stubborn_surrogate_redactor=lbl):
                 fin_st, _ = cli_hygiene.finalize_redacted_errors(
-                    ["/" + "home/\udcffalice/stubborn"],
+                    [sample],
                     redactor=bad_redactor,
                 )
                 self.assertEqual(fin_st, ["<redacted>"])
+                fin_trunc, _ = cli_hygiene.finalize_redacted_errors(
+                    [sample],
+                    redactor=bad_redactor,
+                    max_chars=5,
+                )
+                self.assertEqual(fin_trunc, ["<reda"])
 
         # M-2: Invalid bounds fail BEFORE iterating errors or invoking redactor.
         called = {"n": 0}

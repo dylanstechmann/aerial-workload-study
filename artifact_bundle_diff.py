@@ -113,7 +113,7 @@ _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 NOTES: tuple[str, ...] = (
     "additive offline self-verified multi-artifact bundle diff and regression auditor built on unmodified artifact_bundle_verify.py",
     "pre-verifies both before and after bundles via unmodified artifact_bundle_verify.verify_bundle() before emitting any metric deltas",
-    "strictly inspects bundle directories via POSIX O_RDONLY|O_DIRECTORY|O_NOFOLLOW + os.scandir(fd) and dual ancestor os.lstat checks",
+    "strictly inspects bundle directories via POSIX O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_NONBLOCK + os.scandir(fd) and dual ancestor os.lstat checks",
     "guarantees exact identity diff(A, A) == 0 and exact antisymmetry diff(A, B) == -diff(B, A) across provenance and all 7 schemas",
     "outputs are 100% float-free deterministic JSON; leaves all 83 frozen files, 65/65 JSON fixtures, and docs/index.html byte-identical",
     "synthetic offline bookkeeping only; BG-001..015 remain UNRESOLVED and human review remains required",
