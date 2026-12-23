@@ -35,6 +35,8 @@ robotics, construction, site approval, staffing decisions, or closure of any
 
 from __future__ import annotations
 
+import re
+
 from explorer_bundle_oracle import (
     ANALYTICAL_SCHEMAS,
     MAX_ARTIFACTS,
@@ -90,6 +92,7 @@ __all__ = [
     "MIN_SERIES_BUNDLES",
     "REPORT_INSPECTOR_CSS",
     "REPORT_INSPECTOR_HTML",
+    "REPORT_INSPECTOR_PREVIEW_HTML",
     "REPORT_INSPECTOR_UI_JS",
     "REPORT_VERIFY_JS",
     "SCHEMA_BUNDLE_DIFF",
@@ -105,6 +108,8 @@ __all__ = [
     "SCHEMA_STRICT_AUDIT",
     "SUPPORTED_REPORT_SCHEMAS",
     "compact_base_engine_js",
+    "compact_css",
+    "compact_html",
     "compact_js",
     "verify_v6_bundle_bytes",
     "verify_v7_bundle_bytes",
@@ -265,6 +270,705 @@ def compact_js(source: str) -> str:
 
 
 _compact_js = compact_js
+
+
+_CSS_MATH_FUNCS = frozenset(
+    {
+        "calc",
+        "min",
+        "max",
+        "clamp",
+        "abs",
+        "sign",
+        "round",
+        "mod",
+        "rem",
+        "sin",
+        "cos",
+        "tan",
+        "asin",
+        "acos",
+        "atan",
+        "atan2",
+        "pow",
+        "sqrt",
+        "hypot",
+        "log",
+        "exp",
+        "calc-size",
+    }
+)
+_CSS_WS_CHARS = " \t\r\n\f"
+_CSS_HEX_DIGITS = "0123456789abcdefABCDEF"
+
+
+def _is_css_ident_char(ch: str) -> bool:
+    return ch.isalnum() or ch in "-_" or ord(ch) >= 0x80
+
+
+def _scan_css_escape(css: str, start: int) -> int:
+    """Return end index of a CSS backslash escape beginning at ``start``."""
+    n = len(css)
+    if start + 1 >= n:
+        return start + 1
+    nxt = css[start + 1]
+    if nxt in _CSS_HEX_DIGITS:
+        j = start + 1
+        limit = min(n, start + 7)
+        while j < limit and css[j] in _CSS_HEX_DIGITS:
+            j += 1
+        if j < n and css[j] in _CSS_WS_CHARS:
+            if css[j] == "\r" and j + 1 < n and css[j + 1] == "\n":
+                j += 2
+            else:
+                j += 1
+        return j
+    if nxt == "\r" and start + 2 < n and css[start + 2] == "\n":
+        return start + 3
+    return start + 2
+
+
+def _scan_css_unquoted_url(css: str, start: int) -> tuple[str, int] | None:
+    """If ``css[start:]`` begins an unquoted ``url(...)``, return ``(token, end)``."""
+    n = len(css)
+    if css[start : start + 4].lower() != "url(":
+        return None
+    j = start + 4
+    while j < n and css[j] in _CSS_WS_CHARS:
+        j += 1
+    if j < n and css[j] in ('"', "'"):
+        return None
+    body_parts: list[str] = []
+    while j < n:
+        c2 = css[j]
+        if c2 == ")":
+            return css[start : start + 4] + "".join(body_parts) + ")", j + 1
+        if c2 in ('"', "'", "("):
+            raise ValueError("invalid character in unquoted url() in compact_css")
+        if c2 in _CSS_WS_CHARS:
+            while j < n and css[j] in _CSS_WS_CHARS:
+                j += 1
+            if j < n and css[j] == ")":
+                return css[start : start + 4] + "".join(body_parts) + ")", j + 1
+            raise ValueError("invalid unquoted url() in compact_css")
+        if c2 == "\\":
+            if j + 1 >= n or css[j + 1] in "\r\n\f":
+                raise ValueError("unterminated escape in unquoted url() in compact_css")
+            esc_end = _scan_css_escape(css, j)
+            body_parts.append(css[j:esc_end])
+            j = esc_end
+            continue
+        body_parts.append(c2)
+        j += 1
+    raise ValueError("unterminated url() in compact_css")
+
+
+def _css_comment_needs_space(
+    prev: tuple[str, str],
+    nxt: tuple[str, str],
+    nxt2: tuple[str, str] | None = None,
+) -> bool:
+    """Return True if dropping a CSS comment between ``prev`` and ``nxt`` would fuse tokens."""
+    pk, pv = prev
+    nk, nv = nxt
+    prev_word = pk in ("ESC", "URL") or (pk == "CH" and (_is_css_ident_char(pv) or pv == "%"))
+    nxt_word = nk in ("ESC", "URL") or (nk == "CH" and (_is_css_ident_char(nv) or nv == "%"))
+    if prev_word and nxt_word:
+        return True
+    if (pk == "ESC" or (pk == "CH" and _is_css_ident_char(pv))) and nk == "CH" and nv == "(":
+        return True
+    if pk == "CH" and pv in "#@" and (nk == "ESC" or (nk == "CH" and _is_css_ident_char(nv))):
+        return True
+    if pk == "CH" and nk == "CH":
+        nxt_dot_digit = (
+            nv == "." and nxt2 is not None and nxt2[0] == "CH" and nxt2[1].isdigit()
+        )
+        if pv.isdigit() and nxt_dot_digit:
+            return True
+        if pv == "." and nv.isdigit():
+            return True
+        if pv == "/" and nv == "*":
+            return True
+        if pv == "<" and nv == "!":
+            return True
+        if pv == "-" and (nv == ">" or nxt_dot_digit):
+            return True
+        if pv == "+" and (nv.isdigit() or nv == "+" or nxt_dot_digit):
+            return True
+        if pv in "eE" and nv == "+":
+            return True
+        if pv in "~^$*|" and nv == "=":
+            return True
+        if pv == "|" and nv == "|":
+            return True
+    return False
+
+
+def _inspect_css_stmt(toks: list[tuple[str, str]], start: int) -> tuple[bool, bool]:
+    """Return ``(is_declaration, is_custom_property)`` for a statement inside ``{ ... }``."""
+    n = len(toks)
+    k = start
+    while k < n and toks[k][0] in ("WS", "CMT"):
+        k += 1
+    is_custom = k + 1 < n and toks[k] == ("CH", "-") and toks[k + 1] == ("CH", "-")
+    p_d = 0
+    b_d = 0
+    saw_colon = False
+    while k < n:
+        tk, tv = toks[k]
+        if tk == "CH":
+            if tv == "(":
+                p_d += 1
+            elif tv == ")" and p_d > 0:
+                p_d -= 1
+            elif tv == "[":
+                b_d += 1
+            elif tv == "]" and b_d > 0:
+                b_d -= 1
+            elif p_d == 0 and b_d == 0:
+                if tv == "{":
+                    return False, False
+                if tv in (";", "}"):
+                    return saw_colon, (saw_colon and is_custom)
+                if tv == ":":
+                    saw_colon = True
+        k += 1
+    return saw_colon, (saw_colon and is_custom)
+
+
+def compact_css(css: str) -> str:
+    """Deterministically strip CSS comments and redundant whitespace safely.
+
+    Preserves quoted strings, unquoted ``url(...)`` tokens, hex/character
+    escapes, CSS Values 4 math-function and declaration-value ``+`` spacing,
+    custom-property whitespace toggles (``--flag: ;``), ``@media`` /
+    ``@supports`` keyword spacing before ``(``, negative-sign spacing, and
+    descendant pseudo-class spacing before ``:``, while dropping comments
+    without fabricating descendant combinators. Raises :class:`ValueError` on
+    unterminated strings, comments, or malformed unquoted ``url(...)`` tokens.
+    """
+    if not isinstance(css, str):
+        raise TypeError("compact_css expects a str")
+    toks: list[tuple[str, str]] = []
+    i = 0
+    n = len(css)
+    while i < n:
+        ch = css[i]
+        if ch in ('"', "'"):
+            quote = ch
+            j = i + 1
+            closed = False
+            while j < n:
+                c2 = css[j]
+                if c2 in "\r\n\f":
+                    raise ValueError("unterminated string literal in compact_css")
+                if c2 == "\\":
+                    if j + 1 >= n:
+                        raise ValueError("unterminated string literal in compact_css")
+                    if css[j + 1] == "\r" and j + 2 < n and css[j + 2] == "\n":
+                        j += 3
+                    else:
+                        j += 2
+                    continue
+                if c2 == quote:
+                    j += 1
+                    closed = True
+                    break
+                j += 1
+            if not closed:
+                raise ValueError("unterminated string literal in compact_css")
+            toks.append(("STR", css[i:j]))
+            i = j
+            continue
+        if ch == "/" and i + 1 < n and css[i + 1] == "*":
+            end = css.find("*/", i + 2)
+            if end == -1:
+                raise ValueError("unterminated comment in compact_css")
+            if toks and toks[-1][0] not in ("WS", "CMT"):
+                toks.append(("CMT", ""))
+            i = end + 2
+            continue
+        if ch in _CSS_WS_CHARS:
+            while i < n and css[i] in _CSS_WS_CHARS:
+                i += 1
+            if toks and toks[-1][0] == "CMT":
+                toks.pop()
+            if not toks or toks[-1][0] != "WS":
+                toks.append(("WS", " "))
+            continue
+        if ch == "\\":
+            end = _scan_css_escape(css, i)
+            toks.append(("ESC", css[i:end]))
+            i = end
+            continue
+        if ch in ("u", "U"):
+            prev_tok = toks[-1] if toks else None
+            can_start_url = prev_tok is None or (
+                prev_tok[0] != "ESC"
+                and not (
+                    prev_tok[0] == "CH"
+                    and (_is_css_ident_char(prev_tok[1]) or prev_tok[1] in ".#@")
+                )
+            )
+            if can_start_url:
+                url_res = _scan_css_unquoted_url(css, i)
+                if url_res is not None:
+                    toks.append(("URL", url_res[0]))
+                    i = url_res[1]
+                    continue
+        toks.append(("CH", ch))
+        i += 1
+
+    while toks and toks[0][0] in ("WS", "CMT"):
+        toks.pop(0)
+    while toks and toks[-1][0] in ("WS", "CMT"):
+        toks.pop()
+
+    # Drop redundant trailing semicolons immediately before '}' outside parens.
+    filtered: list[tuple[str, str]] = []
+    p_depth = 0
+    t_len = len(toks)
+    idx = 0
+    while idx < t_len:
+        tok = toks[idx]
+        if tok == ("CH", "("):
+            p_depth += 1
+        elif tok == ("CH", ")") and p_depth > 0:
+            p_depth -= 1
+        elif tok == ("CH", ";") and p_depth == 0:
+            k = idx + 1
+            while k < t_len and (toks[k][0] in ("WS", "CMT") or toks[k] == ("CH", ";")):
+                k += 1
+            if k < t_len and toks[k] == ("CH", "}"):
+                idx = k
+                continue
+        if tok[0] == "WS":
+            if filtered and filtered[-1][0] == "CMT":
+                filtered.pop()
+            if filtered and filtered[-1][0] == "WS":
+                idx += 1
+                continue
+        elif tok[0] == "CMT":
+            if not filtered or filtered[-1][0] in ("WS", "CMT"):
+                idx += 1
+                continue
+        filtered.append(tok)
+        idx += 1
+
+    out: list[tuple[str, str]] = []
+    paren_stack: list[bool] = []
+    bracket_depth = 0
+    brace_depth = 0
+    stmt_is_decl = False
+    stmt_is_custom_prop = False
+    in_decl_value = False
+    f_len = len(filtered)
+    for idx, tok in enumerate(filtered):
+        kind, val = tok
+        if kind == "CMT":
+            prev = out[-1] if out else None
+            nxt = filtered[idx + 1] if idx + 1 < f_len else None
+            nxt2 = filtered[idx + 2] if idx + 2 < f_len else None
+            if prev is not None and nxt is not None and _css_comment_needs_space(prev, nxt, nxt2):
+                if (
+                    prev[0] == "ESC"
+                    and len(prev[1]) >= 2
+                    and prev[1][1] in _CSS_HEX_DIGITS
+                    and prev[1][-1] not in _CSS_WS_CHARS
+                ):
+                    out.append(("WS", "  "))
+                else:
+                    out.append(("WS", " "))
+            continue
+        if kind == "WS":
+            prev = out[-1] if out else None
+            nxt = filtered[idx + 1] if idx + 1 < f_len else None
+            if prev is None or nxt is None:
+                continue
+            pk, pv = prev
+            nk, nv = nxt
+            if stmt_is_custom_prop and pk == "CH" and pv == ":" and nk == "CH" and nv in ";}":
+                out.append(tok)
+                continue
+            preserve_plus = bool(paren_stack and paren_stack[-1]) or in_decl_value
+            if pk == "CH" and (pv in "{};,:>~(" or (pv == "+" and not preserve_plus)):
+                continue
+            if nk == "CH" and (nv in "{};,>~)" or (nv == "+" and not preserve_plus)):
+                continue
+            out.append(tok)
+            continue
+        if kind == "CH":
+            if val == "(":
+                if paren_stack and paren_stack[-1]:
+                    paren_stack.append(True)
+                else:
+                    chars: list[str] = []
+                    k = len(out) - 1
+                    while k >= 0 and out[k][0] == "CH" and (out[k][1].isalnum() or out[k][1] in "-_"):
+                        chars.append(out[k][1])
+                        k -= 1
+                    ident = "".join(reversed(chars)).lower()
+                    paren_stack.append(ident in _CSS_MATH_FUNCS or ident.endswith("-calc"))
+            elif val == ")" and paren_stack:
+                paren_stack.pop()
+            elif val == "[":
+                bracket_depth += 1
+            elif val == "]" and bracket_depth > 0:
+                bracket_depth -= 1
+            elif not paren_stack and bracket_depth == 0:
+                if val == "{":
+                    brace_depth += 1
+                    in_decl_value = False
+                    stmt_is_decl, stmt_is_custom_prop = _inspect_css_stmt(filtered, idx + 1)
+                elif val == "}":
+                    if brace_depth > 0:
+                        brace_depth -= 1
+                    in_decl_value = False
+                    if brace_depth > 0:
+                        stmt_is_decl, stmt_is_custom_prop = _inspect_css_stmt(filtered, idx + 1)
+                    else:
+                        stmt_is_decl, stmt_is_custom_prop = False, False
+                elif val == ";":
+                    in_decl_value = False
+                    if brace_depth > 0:
+                        stmt_is_decl, stmt_is_custom_prop = _inspect_css_stmt(filtered, idx + 1)
+                    else:
+                        stmt_is_decl, stmt_is_custom_prop = False, False
+                elif val == ":" and stmt_is_decl and not in_decl_value:
+                    in_decl_value = True
+        out.append(tok)
+    return "".join(v for _, v in out)
+
+
+_HTML_RAW_TAGS = frozenset({"script", "style", "textarea"})
+_HTML_METADATA_PHRASING_TAGS = frozenset({"script", "style"})
+_HTML_BLOCK_TAGS = frozenset(
+    {
+        "html",
+        "head",
+        "body",
+        "meta",
+        "title",
+        "link",
+        "base",
+        "header",
+        "nav",
+        "main",
+        "footer",
+        "section",
+        "article",
+        "aside",
+        "div",
+        "p",
+        "h1",
+        "h2",
+        "h3",
+        "h4",
+        "h5",
+        "h6",
+        "pre",
+        "ul",
+        "ol",
+        "li",
+        "dl",
+        "dt",
+        "dd",
+        "table",
+        "caption",
+        "thead",
+        "tbody",
+        "tfoot",
+        "tr",
+        "th",
+        "td",
+        "colgroup",
+        "col",
+        "form",
+        "fieldset",
+        "legend",
+        "hr",
+        "br",
+        "blockquote",
+        "figure",
+        "figcaption",
+        "details",
+        "summary",
+    }
+)
+_HTML_RAW_END_RES: dict[str, re.Pattern[str]] = {
+    tag: re.compile(r"</" + tag + r"[ \t\r\n\f]*>", re.IGNORECASE)
+    for tag in _HTML_RAW_TAGS
+}
+_HTML_WS_RE = re.compile(r"[ \t\r\n\f]+")
+_HTML_WS_CHARS = " \t\r\n\f"
+
+
+def _scan_html_comment_end(html: str, start: int) -> int:
+    """Return end index of an HTML5 comment starting at ``start`` (``<!--``)."""
+    n = len(html)
+    body = start + 4
+    if body < n and html[body] == ">":
+        return body + 1
+    if body + 1 < n and html[body : body + 2] == "->":
+        return body + 2
+    end_std = html.find("-->", body)
+    end_bang = html.find("--!>", body)
+    if end_std == -1 and end_bang == -1:
+        raise ValueError("unterminated HTML comment in compact_html")
+    if end_std != -1 and (end_bang == -1 or end_std < end_bang):
+        return end_std + 3
+    return end_bang + 4
+
+
+def _scan_html_tag_end(html: str, start: int) -> int:
+    """Return index immediately past ``>`` closing a tag starting at ``start``."""
+    n = len(html)
+    j = start + 1
+    quote: str | None = None
+    while j < n:
+        ch = html[j]
+        if quote is not None:
+            if ch == quote:
+                quote = None
+        elif ch in ('"', "'"):
+            quote = ch
+        elif ch == ">":
+            return j + 1
+        j += 1
+    raise ValueError("unterminated HTML tag in compact_html")
+
+
+def _parse_html_tag_head(raw_tag: str) -> tuple[bool, str]:
+    """Return ``(is_close, lower_tag_name)`` for a ``<...>`` tag."""
+    inner = raw_tag[1:-1]
+    is_close = inner.startswith("/")
+    k = 1 if is_close else 0
+    start = k
+    while k < len(inner) and (inner[k].isalnum() or inner[k] in "-:"):
+        k += 1
+    tag_name = inner[start:k].lower()
+    return is_close, tag_name
+
+
+def _compact_html_tag(raw_tag: str) -> str:
+    """Collapse redundant whitespace inside an HTML tag outside quoted attribute values."""
+    out: list[str] = []
+    i = 0
+    n = len(raw_tag)
+    quote: str | None = None
+    # 0 = tag/attr name or after quoted value, 1 = saw '=', 2 = inside unquoted value.
+    attr_state = 0
+    while i < n:
+        ch = raw_tag[i]
+        if quote is not None:
+            out.append(ch)
+            if ch == quote:
+                quote = None
+            i += 1
+            continue
+        if ch in ('"', "'"):
+            quote = ch
+            attr_state = 0
+            out.append(ch)
+            i += 1
+            continue
+        if ch in _HTML_WS_CHARS:
+            while i < n and raw_tag[i] in _HTML_WS_CHARS:
+                i += 1
+            if i >= n:
+                break
+            nxt = raw_tag[i]
+            if nxt == ">":
+                attr_state = 0
+                continue
+            if nxt == "/" and i + 1 < n and raw_tag[i + 1] == ">":
+                if attr_state == 0:
+                    continue
+                attr_state = 0
+                out.append(" ")
+                continue
+            if attr_state == 2:
+                attr_state = 0
+            if out and out[-1] != "<" and not (len(out) == 2 and out[0] == "<" and out[1] == "/"):
+                out.append(" ")
+            continue
+        if ch == "=":
+            attr_state = 1
+        elif attr_state == 1:
+            attr_state = 2
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _is_html_markup_start(html: str, pos: int) -> bool:
+    """Return True if ``html[pos] == '<'`` begins an HTML tag, comment, or declaration."""
+    n = len(html)
+    if pos + 1 >= n:
+        return False
+    c1 = html[pos + 1]
+    if c1.isalpha() or c1 == "!":
+        return True
+    if c1 == "/" and pos + 2 < n and html[pos + 2].isalpha():
+        return True
+    return False
+
+
+def compact_html(html: str) -> str:
+    """Deterministically compact HTML whitespace while preserving raw/inline semantics.
+
+    Leaves ``<pre>``, ``<textarea>``, ``<code>``, ``<script>``, and ``<style>``
+    inner content 100% verbatim (handling mixed-case tags, attributes with
+    quoted ``>`` or unquoted trailing ``/``, and nested ``<pre>``/``<code>``
+    safely), preserves quoted attribute values verbatim, strips non-conditional
+    HTML5 comments, collapses inter-block-tag whitespace, and preserves a
+    single space between adjacent inline/phrasing nodes so inline text never
+    visually concatenates. Raises :class:`ValueError` on unterminated tags,
+    comments, raw elements, ``<pre>``, or ``<code>``.
+    """
+    if not isinstance(html, str):
+        raise TypeError("compact_html expects a str")
+    toks: list[tuple[str, str, str, bool]] = []
+    raw_tag: str | None = None
+    pre_depth = 0
+    code_depth = 0
+    i = 0
+    n = len(html)
+
+    def emit_ws() -> None:
+        if not toks or toks[-1][0] != "WS":
+            toks.append(("WS", "", " ", False))
+
+    while i < n:
+        if raw_tag is not None:
+            end_m = _HTML_RAW_END_RES[raw_tag].search(html, i)
+            if end_m is None:
+                raise ValueError(f"unterminated <{raw_tag}> in compact_html")
+            if end_m.start() > i:
+                toks.append(("RAW", "", html[i : end_m.start()], False))
+            toks.append(("TAG", raw_tag, _compact_html_tag(end_m.group(0)), True))
+            i = end_m.end()
+            raw_tag = None
+            continue
+
+        if pre_depth > 0 or code_depth > 0:
+            lt = html.find("<", i)
+            if lt == -1:
+                toks.append(("RAW", "", html[i:], False))
+                break
+            if lt > i:
+                toks.append(("RAW", "", html[i:lt], False))
+                i = lt
+                continue
+            if html.startswith("<!--", i):
+                end = _scan_html_comment_end(html, i)
+                toks.append(("RAW", "", html[i:end], False))
+                i = end
+                continue
+            if _is_html_markup_start(html, i) and not html.startswith("<!", i):
+                end = _scan_html_tag_end(html, i)
+                chunk = html[i:end]
+                is_close, tname = _parse_html_tag_head(chunk)
+                if not is_close:
+                    if tname == "pre":
+                        pre_depth += 1
+                    elif tname == "code":
+                        code_depth += 1
+                    toks.append(("RAW", "", chunk, False))
+                elif is_close and tname == "pre" and pre_depth > 0:
+                    pre_depth -= 1
+                    if pre_depth == 0 and code_depth == 0:
+                        toks.append(("TAG", "pre", _compact_html_tag(chunk), True))
+                    else:
+                        toks.append(("RAW", "", chunk, False))
+                elif is_close and tname == "code" and code_depth > 0:
+                    code_depth -= 1
+                    if pre_depth == 0 and code_depth == 0:
+                        toks.append(("TAG", "code", _compact_html_tag(chunk), True))
+                    else:
+                        toks.append(("RAW", "", chunk, False))
+                else:
+                    toks.append(("RAW", "", chunk, False))
+                i = end
+                continue
+            toks.append(("RAW", "", "<", False))
+            i += 1
+            continue
+
+        if html[i] == "<":
+            if html.startswith("<!--", i):
+                end = _scan_html_comment_end(html, i)
+                comment = html[i:end]
+                if comment[:7].lower() == "<!--[if":
+                    toks.append(("RAW", "", comment, False))
+                i = end
+                continue
+            if html.startswith("<!", i):
+                end = _scan_html_tag_end(html, i)
+                toks.append(("DECL", "", _compact_html_tag(html[i:end]), False))
+                i = end
+                continue
+            if _is_html_markup_start(html, i):
+                end = _scan_html_tag_end(html, i)
+                chunk = html[i:end]
+                compact_chunk = _compact_html_tag(chunk)
+                is_close, tname = _parse_html_tag_head(chunk)
+                toks.append(("TAG", tname, compact_chunk, is_close))
+                if not is_close:
+                    if tname in _HTML_RAW_TAGS:
+                        raw_tag = tname
+                    elif tname == "pre":
+                        pre_depth = 1
+                    elif tname == "code":
+                        code_depth = 1
+                i = end
+                continue
+
+        # Collect plain text until the next markup start.
+        start = i
+        i += 1
+        while i < n:
+            if html[i] == "<" and _is_html_markup_start(html, i):
+                break
+            i += 1
+        text = html[start:i]
+        stripped = text.strip(_HTML_WS_CHARS)
+        if not stripped:
+            emit_ws()
+        else:
+            if text[0] in _HTML_WS_CHARS:
+                emit_ws()
+            toks.append(("TEXT", "", _HTML_WS_RE.sub(" ", stripped), False))
+            if text[-1] in _HTML_WS_CHARS:
+                emit_ws()
+
+    if raw_tag is not None:
+        raise ValueError(f"unterminated <{raw_tag}> in compact_html")
+    if pre_depth > 0:
+        raise ValueError("unterminated <pre> in compact_html")
+    if code_depth > 0:
+        raise ValueError("unterminated <code> in compact_html")
+
+    out: list[str] = []
+    t_len = len(toks)
+    for idx, tok in enumerate(toks):
+        if tok[0] != "WS":
+            out.append(tok[2])
+            continue
+        if idx == 0 or idx + 1 >= t_len:
+            continue
+        prev = toks[idx - 1]
+        nxt = toks[idx + 1]
+        prev_block = prev[0] == "DECL" or (prev[0] == "TAG" and prev[1] in _HTML_BLOCK_TAGS)
+        nxt_block = nxt[0] == "DECL" or (nxt[0] == "TAG" and nxt[1] in _HTML_BLOCK_TAGS)
+        if prev_block or nxt_block:
+            continue
+        prev_meta = prev[0] == "TAG" and prev[1] in _HTML_METADATA_PHRASING_TAGS
+        nxt_meta = nxt[0] == "TAG" and nxt[1] in _HTML_METADATA_PHRASING_TAGS
+        if prev_meta and nxt_meta:
+            continue
+        out.append(" ")
+    return "".join(out)
 
 
 _REPORT_VERIFY_JS_SRC: str = r"""
@@ -1828,6 +2532,88 @@ function verifyReportArtifactBytes(inputBytes, sourceName) {
   const a = res.artifacts[0] || null;
   return { valid: res.valid, unsafe_io: res.unsafe_io, schema: a ? a.schema : null, sha256: a ? a.sha256 : null, bytes: a ? a.bytes : null, checks: res.checks, errors: res.errors, summary: a ? a.summary : null, lineage: res.lineage, parsed: a ? a.parsed : null };
 }
+
+function buildSyntheticSamplePreview(kind, fixture) {
+  if (kind !== "export" && kind !== "diff" && kind !== "series") throw new Error("bad preview kind");
+  const f = _o(fixture) && _ar(fixture.scenarios) && fixture.scenarios.length ? fixture : { path: "handoffs.json", scenarios: [] };
+  const E = new TextEncoder(), hN = _rSafeDisplayName(f.path || "handoffs.json");
+  const hR = E.encode(JSON.stringify({ schema: AUDIT_SCHEMA_ID, scenarios: f.scenarios }, null, 2) + "\n");
+  const hB = hR.byteLength, hS = sha256Hex(hR), H = t => sha256Hex(E.encode("synthetic-preview:" + t));
+  const F = (ks, v, x) => { const o = {}; for (const k of ks) o[k] = v; return Object.assign(o, x); };
+  const gen = (k, s) => ({ name: "artifact_bundle_" + k + ".py", version: "1", sha256: H("g:" + (s || k)) });
+  const T = (sc, k, x) => ({ ...Object.fromEntries(_R_FC9), schema: sc, bg_gates_status: "BG-001..015 UNRESOLVED", authorizes: [], generator: gen(k), repo_root: { anchored: false, marker: "artifact_bundle_" + k + ".py" }, notes: ["SYNTHETIC IN-BROWSER PREVIEW generated client-side from embedded study fixtures (not an uploaded local file)."], ...x });
+  const vC = F(_R_VCHK_KEYS, "pass", { explorer_html: "not_evaluated" });
+  const vL = (n, e) => F(_R_VLIN_KEYS, null, { primary_handoffs_sha256: hS, primary_handoffs_bytes: hB, expect_handoffs_sha256: e ? hS : null, single_source_artifact_count: n, compare_artifact_count: 0 });
+  const out = (label, payload) => ({ filename: "synthetic-preview-" + kind + ".json", label, payload });
+  if (kind === "export") {
+    const fs = _R_EXP_REQ_FILES.map((n, i) => ({ name: n, role: "report", schema: _R_EXP_RMAP[n], bytes: (i + 2) * 1024, sha256: H("e" + i) }));
+    fs.push({ name: hN, role: "handoffs", schema: AUDIT_SCHEMA_ID, bytes: hB, sha256: hS });
+    return out("Export Receipt (bundle-export/1)", T(REPORT_SCHEMA_BUNDLE_EXPORT, "export", {
+      inputs: { handoffs: { name: hN, sha256: hS, bytes: hB, copied_as: hN }, baseline: null },
+      options: F(_R_EXP_OKEYS, null, { as_of_minute: 55, compare_from_minute: 46, doc_steady_state_minute: 60, include_handoffs: true, queue_lifecycle_latency_deltas: [0, 15], triage_policy: "audit_queue_order", triage_review_minutes: 10, triage_shifts: [], envelope_policies: ["audit_queue_order"], envelope_receipt_deltas: [0], envelope_receipt_scope: "all_recorded", envelope_review_minutes: [10], envelope_shift_starts: [40], envelope_shift_durations: [20], envelope_sla_max_wait: 35 }),
+      bundle: { files: fs, report_file_count: 4, handoff_file_count: 1, total_file_count: 5, total_bytes: fs.reduce((a, x) => a + x.bytes, 0), include_handoffs: true, receipt_excluded_from_out_dir: true },
+      self_verification: { valid: true, unsafe_io: false, error_count: 0, artifact_count: 4, verified_artifact_count: 4, replayed_artifact_count: 4, checks: vC, lineage: vL(4, true), verifier_generator: gen("verify", "v") }
+    }));
+  }
+  const [, QL, , RT, , , LI] = REPORT_ANALYTICAL_SCHEMAS;
+  const D = (b, a) => ({ before: b, after: a, delta: a - b }), V = (b, a) => ({ before: b, after: a, changed: b !== a });
+  const zH = F(_R_DIFF_HKEYS, null, { changed: false });
+  const hld = { primary: { before_sha256: hS, after_sha256: hS, before_bytes: hB, after_bytes: hB, bytes_delta: 0, changed: false }, baseline: zH, candidate: zH };
+  const I = (bM, aM) => {
+    const inv = {}; let cmp = 0, idC = 0, chgC = 0;
+    for (const s of REPORT_ANALYTICAL_SCHEMAS) {
+      const bf = bM[s], af = aM[s];
+      if (!bf && !af) inv[s] = F(_R_DIFF_IKEYS, null, { status: "absent" });
+      else {
+        const [bn, bb, bs] = bf, [an, ab, as] = af, eq = bs === as && bb === ab;
+        inv[s] = { status: eq ? "identical" : "changed", before_name: bn, before_bytes: bb, before_sha256: bs, after_name: an, after_bytes: ab, after_sha256: as, bytes_delta: ab - bb };
+        cmp++; if (eq) idC++; else chgC++;
+      }
+    }
+    return { inv, cmp, idC, chgC };
+  };
+  const S = (c, i, ch, r, im, id) => F(_R_DIFF_SCKS, 0, { compared_schema_count: c, identical_schema_count: i, changed_schema_count: ch, regression_count: r, improvement_count: im, identical: id });
+  const L = (schema, metric, b, a) => ({ schema, scope: "document", metric, before: b, after: a, delta: a - b, direction: a > b ? "regressed" : "improved" });
+  const M = (scs, x) => ({ artifact_count: scs.length, handoff_file_count: 1, unsafe_io: false, verified: true, schemas: scs, checks: vC, lineage: vL(scs.length, false), ...x });
+  const Z = (inv, regs, imps) => ({ schema_inventory: inv, handoffs_lineage_diff: hld, generator_drift: [], regressions: regs, improvements: imps });
+  const ok = { valid: true, unsafe_io: false, error_count: 0, errors: [], errors_truncated: false }, G0 = { check_generator_sha256: true, replay: true };
+  if (kind === "diff") {
+    const liN = "07-local-receipt.json", scs = [LI], { inv } = I({ [LI]: [liN, 1024, H("li0")] }, { [LI]: [liN, 1056, H("li1")] }), scD = {}, d0 = v => D(v, v);
+    for (const s of REPORT_ANALYTICAL_SCHEMAS) scD[s] = { status: "absent" };
+    scD[LI] = { status: "changed", as_of_minute: d0(55), compare_from_minute: d0(46), dependency_issue_count: d0(2), max_queue_depth: D(2, 3), steady_state_minute: d0(60), total_queue_job_minutes: D(45, 38), scenario: V("s0", "s0"), source_name: V(hN, hN), review_queue_diff: { count_delta: 0, entered: [], exited: [] } };
+    return out("2-Bundle Diff (bundle-diff/1)", T(REPORT_SCHEMA_BUNDLE_DIFF, "diff", {
+      ...ok, options: G0, checks: F(_R_DCHK_KEYS, "pass"), bundles: { before: M(scs), after: M(scs) }, summary: S(1, 0, 1, 1, 1, false),
+      diff: { identical: false, ...Z(inv, [L(LI, "max_queue_depth", 2, 3)], [L(LI, "total_queue_job_minutes", 45, 38)]), schemas: scD }
+    }));
+  }
+  const scs = [QL, RT], B = ["s0-base", "s1-spike", "s2-recover"], qN = "02-queue-lifecycle.json", rN = "04-review-triage.json", rt0 = [rN, 3072, H("rt0")];
+  const G = [{ [QL]: [qN, 4096, H("ql0")], [RT]: rt0 }, { [QL]: [qN, 4210, H("ql1")], [RT]: [rN, 3184, H("rt1")] }, { [QL]: [qN, 4052, H("ql2")], [RT]: rt0 }];
+  const mD = [[QL, "total_queue_job_minutes", [42, 78, 30]], [RT, "triaged_transient_churn_count", [1, 3, 1]], [RT, "untriaged_persistent_count", [1, 4, 1]]];
+  const P = (i0, i1, si) => {
+    const { inv, cmp, idC, chgC } = I(G[i0], G[i1]), regs = [], imps = [];
+    for (const [s, m, vs] of mD) { const b = vs[i0], a = vs[i1]; if (a > b) regs.push(L(s, m, b, a)); else if (a < b) imps.push(L(s, m, b, a)); }
+    const id = !chgC && !regs.length && !imps.length, o = { from_index: i0, to_index: i1, from_label: B[i0], to_label: B[i1], identical: id, ...Z(inv, regs, imps), summary: S(cmp, idC, chgC, regs.length, imps.length, id) };
+    if (si !== null) o.step_index = si;
+    return o;
+  };
+  const mS = mD.map(([schema, metric, values]) => {
+    const sd = [values[1] - values[0], values[2] - values[1]];
+    return { schema, scope: "document", metric, direction: "lower_is_better", kind: "integer", present: [true, true, true], values, step_deltas: sd, net_delta: values[2] - values[0], step_delta_sum: sd[0] + sd[1], telescoping_exact: true, trajectory: "non_monotonic", improving_steps: 1, regressing_steps: 1, unchanged_steps: 0, null_transition_steps: 0, feasibility_transitions: [] };
+  });
+  const nmK = (_R_SER_NMC + ",net_delta,step_deltas").split(",");
+  const nm = mS.map(m => { const o = { round_trip_zero_net: m.values[0] === m.values[2] }; for (const k of nmK) o[k] = m[k]; return o; });
+  return out("3-Bundle Series (bundle-series/1)", T(REPORT_SCHEMA_BUNDLE_SERIES, "series", {
+    ...ok, options: { ...G0, handoffs_source_count: 1 }, checks: F(_R_SCHK_KEYS, "pass"),
+    bundles: B.map((label, index) => M(scs, { index, label })),
+    summary: F(_R_SER_SCKS, 0, { bundle_count: 3, step_count: 2, all_identical: false, telescoping_exact: true, tracked_metric_count: 3, non_monotonic_metric_count: 3, total_step_regressions: 3, total_step_improvements: 3, steps_with_regressions: 1, net_improvement_count: 1 }),
+    series: {
+      steps: [P(0, 1, 0), P(1, 2, 1)], net: P(0, 2, null), metric_series: mS, non_monotonic_metrics: nm,
+      telescoping_audit: { all_exact: true, checked_metric_count: 3, checked_subspan_count: 3, mismatch_count: 0 },
+      boolean_cell_summary: F(_R_SER_BCSCKS, 0, { non_monotonic_boolean_metrics: [] }),
+      campaign_drift: { all_bundles_identical: false, generator_drift_steps: [], lineage_change_steps: [], schema_churn_steps: [] }
+    }
+  }));
+}
 """
 
 REPORT_VERIFY_JS: str = "\n" + compact_js(_REPORT_VERIFY_JS_SRC) + "\n"
@@ -1856,10 +2642,25 @@ REPORT_INSPECTOR_CSS: str = r"""    .bundle-panel { margin-top: 14px; padding-to
     .series-controls { display: flex; flex-wrap: wrap; gap: 10px; align-items: end; margin-bottom: 10px; }
     .series-controls .control { flex: 1 1 210px; min-width: 0; }
     .series-controls select { width: 100%; max-width: 100%; }
+    .preview-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 10px; padding-top: 10px; border-top: 1px dashed var(--border); }
+    .preview-bar-label { font-size: 0.82rem; font-weight: 600; color: var(--muted); }
+    .preview-banner { padding: 10px 12px; border-radius: 8px; border: 1px solid var(--warn); background: var(--warn-soft); color: var(--text); font-size: 0.84rem; margin-bottom: 12px; overflow-wrap: anywhere; }
+    .preview-banner strong { color: var(--warn); font-family: var(--mono); letter-spacing: 0.02em; }
 """
 
 
-REPORT_INSPECTOR_HTML: str = r"""        <div id="inspectorBundlePanel" class="bundle-panel hidden">
+REPORT_INSPECTOR_PREVIEW_HTML: str = r"""          <div class="preview-bar" role="group" aria-label="Try built-in synthetic previews">
+            <span class="preview-bar-label">Try built-in synthetic previews:</span>
+            <button id="inspectorPreviewExportBtn" class="preset-btn" type="button" aria-pressed="false">Preview Export Receipt</button>
+            <button id="inspectorPreviewDiffBtn" class="preset-btn" type="button" aria-pressed="false">Preview 2-Bundle Diff</button>
+            <button id="inspectorPreviewSeriesBtn" class="preset-btn" type="button" aria-pressed="false">Preview 3-Bundle Series</button>
+          </div>"""
+
+
+REPORT_INSPECTOR_HTML: str = r"""        <div id="inspectorPreviewBanner" class="preview-banner hidden" role="status" aria-live="polite" hidden>
+          <strong>SYNTHETIC IN-BROWSER PREVIEW</strong> &mdash; generated client-side from embedded study fixtures for offline exploration (not an uploaded local file). <span id="inspectorPreviewMeta" class="mono"></span>
+        </div>
+        <div id="inspectorBundlePanel" class="bundle-panel hidden">
           <h3 class="sub-heading" style="margin-top:0;">Offline Analytical Report &amp; Multi-File Bundle Verification (5 Read-Only Checks)</h3>
           <div id="inspectorChecksGrid" class="checks-grid"></div>
           <div id="inspectorLineageBanner" class="lineage-banner" aria-live="polite"></div>
@@ -1881,8 +2682,17 @@ REPORT_INSPECTOR_UI_JS: str = r"""// Section 10: Offline Local Handoff & Multi-K
   const qCur = $("inspectorQueueCurrent"), qEnt = $("inspectorQueueEntered"), qClr = $("inspectorQueueCleared"), qStl = $("inspectorQueueStill");
   const depthFrame = $("inspectorDepthSvgFrame"), dwellBody = $("inspectorDwellBody"), issuesBody = $("inspectorIssuesBody"), receiptPre = $("inspectorReceiptPre"), copyBtn = $("inspectorCopyBtn");
   const bundlePanel = $("inspectorBundlePanel"), checksGrid = $("inspectorChecksGrid"), lineageBanner = $("inspectorLineageBanner"), bundleTray = $("inspectorBundleTray"), reportDetail = $("inspectorReportDetail"), replayHint = $("inspectorReplayHint");
+  const previewBtns = [["export", $("inspectorPreviewExportBtn")], ["diff", $("inspectorPreviewDiffBtn")], ["series", $("inspectorPreviewSeriesBtn")]];
+  const previewBanner = $("inspectorPreviewBanner"), previewMeta = $("inspectorPreviewMeta");
 
   let activeState = null, activeBundleState = null, selectedArtifactIdx = 0, readSeq = 0, copyResetTimer = null;
+
+  function setPreviewBanner(info) {
+    const show = Boolean(info);
+    if (previewBanner) { previewBanner.hidden = !show; previewBanner.classList.toggle("hidden", !show); }
+    if (previewMeta) previewMeta.textContent = show ? ("[" + info.label + " | " + info.filename + "]") : "";
+    for (const [k, btn] of previewBtns) if (btn) btn.setAttribute("aria-pressed", String(show && k === info.kind));
+  }
 
   templateSelect.appendChild(el("option", { value: "" }, "-- Load a canonical fixture template --"));
   for (const fx of DATA.fixtures) templateSelect.appendChild(el("option", { value: fx.id }, fx.title + " (" + fx.path + ")"));
@@ -1903,7 +2713,7 @@ REPORT_INSPECTOR_UI_JS: str = r"""// Section 10: Offline Local Handoff & Multi-K
     lineageBanner.className = "lineage-banner";
     bundlePanel.classList.add("hidden");
   }
-  function resetInspectorResults() { resetHandoffResults(); resetBundleResults(); }
+  function resetInspectorResults() { setPreviewBanner(null); resetHandoffResults(); resetBundleResults(); }
 
   function setDiagnostic(statusText, badgeCls, byteLen, byteCap, shaHex, schemaText, errMsg, fileCount) {
     statusBadge.className = "badge " + badgeCls;
@@ -2540,8 +3350,8 @@ REPORT_INSPECTOR_UI_JS: str = r"""// Section 10: Offline Local Handoff & Multi-K
     }
   }
 
-  function renderBundleView(bundleRes, loadedHandoffs, reportItems, handoffRoles) {
-    activeBundleState = { res: bundleRes, handoffs: loadedHandoffs || [], reportItems: reportItems || [] };
+  function renderBundleView(bundleRes, loadedHandoffs, reportItems, handoffRoles, isSyntheticPreview) {
+    activeBundleState = { res: bundleRes, handoffs: loadedHandoffs || [], reportItems: reportItems || [], isSyntheticPreview: Boolean(isSyntheticPreview) };
     bundlePanel.classList.remove("hidden");
     checksGrid.textContent = "";
     for (const key of ["strict_json", "schema_and_fail_closed", "hygiene_and_privacy", "internal_conservation", "lineage_consistency"]) {
@@ -2658,6 +3468,8 @@ REPORT_INSPECTOR_UI_JS: str = r"""// Section 10: Offline Local Handoff & Multi-K
 
   function inspectSingleBytes(bytes, sourceName, singleOpts) {
     const isTpl = Boolean(singleOpts && singleOpts.isTemplateClone);
+    const isPrev = Boolean(singleOpts && singleOpts.isSyntheticPreview);
+    if (!isPrev) setPreviewBanner(null);
     const byteLen = bytes.byteLength;
     if (byteLen > REPORT_MAX_ARTIFACT_BYTES) {
       resetInspectorResults();
@@ -2681,7 +3493,7 @@ REPORT_INSPECTOR_UI_JS: str = r"""// Section 10: Offline Local Handoff & Multi-K
       }
       try {
         validateDocument(val, parsed.floatMarkers);
-        const prior = (!isTpl && activeBundleState && Array.isArray(activeBundleState.reportItems) && activeBundleState.reportItems.length) ? activeBundleState.reportItems : null;
+        const prior = (!isTpl && activeBundleState && !activeBundleState.isSyntheticPreview && Array.isArray(activeBundleState.reportItems) && activeBundleState.reportItems.length) ? activeBundleState.reportItems : null;
         const priorOnlyDiffOrSer = Boolean(prior && activeBundleState && activeBundleState.res && activeBundleState.res.artifacts.length && activeBundleState.res.artifacts.every(function (a) { return a.schema === REPORT_SCHEMA_BUNDLE_DIFF || a.schema === REPORT_SCHEMA_BUNDLE_SERIES; }));
         activateHandoffDoc(val, parsed.floatMarkers, bytes, sourceName, digest, isTpl);
         if (prior) {
@@ -2736,7 +3548,8 @@ REPORT_INSPECTOR_UI_JS: str = r"""// Section 10: Offline Local Handoff & Multi-K
       }
       selectedArtifactIdx = 0;
       setDiagnostic(res.valid ? "VALID" : "REJECTED", res.valid ? "ok" : "danger", byteLen, REPORT_MAX_ARTIFACT_BYTES, digest, "schema: " + schema, res.valid ? null : res.errors.join("\n"));
-      renderBundleView(res, linkedH, singleItems, roles);
+      renderBundleView(res, linkedH, singleItems, roles, isPrev);
+      if (isPrev) setPreviewBanner({ kind: singleOpts.previewKind, filename: sourceName, label: singleOpts.previewLabel || singleOpts.previewKind });
       return;
     }
     resetInspectorResults();
@@ -2746,6 +3559,7 @@ REPORT_INSPECTOR_UI_JS: str = r"""// Section 10: Offline Local Handoff & Multi-K
   }
 
   function inspectMultipleEntries(entries) {
+    setPreviewBanner(null);
     if (entries.length === 1) { inspectSingleBytes(entries[0].bytes, entries[0].name); return; }
     resetInspectorResults();
     let totalBytes = 0;
@@ -2903,8 +3717,18 @@ REPORT_INSPECTOR_UI_JS: str = r"""// Section 10: Offline Local Handoff & Multi-K
     });
   }
 
+  function loadSyntheticPreview(kind) {
+    readSeq += 1; fileInput.value = ""; templateSelect.value = ""; resetInspectorResults();
+    const fx = DATA.fixtures.find(f => f.id === "handoffs-deps") || DATA.fixtures[0];
+    const s = buildSyntheticSamplePreview(kind, fx), text = JSON.stringify(s.payload, null, 2) + "\n";
+    jsonArea.value = text;
+    inspectSingleBytes(new TextEncoder().encode(text), s.filename, { isSyntheticPreview: true, previewKind: kind, previewLabel: s.label });
+  }
+  for (const [k, btn] of previewBtns) if (btn) btn.addEventListener("click", () => loadSyntheticPreview(k));
+
   templateSelect.addEventListener("change", function () {
     readSeq += 1;
+    setPreviewBanner(null);
     if (!templateSelect.value) return;
     fileInput.value = "";
     const fx = DATA.fixtures.find(function (f) { return f.id === templateSelect.value; });
@@ -2914,7 +3738,7 @@ REPORT_INSPECTOR_UI_JS: str = r"""// Section 10: Offline Local Handoff & Multi-K
     resetInspectorResults();
     inspectSingleBytes(new TextEncoder().encode(text), fx.path, { isTemplateClone: true });
   });
-  validateBtn.addEventListener("click", function () { readSeq += 1; inspectSingleBytes(new TextEncoder().encode(jsonArea.value), "local-editor.json"); });
+  validateBtn.addEventListener("click", function () { readSeq += 1; setPreviewBanner(null); inspectSingleBytes(new TextEncoder().encode(jsonArea.value), "local-editor.json"); });
   clearBtn.addEventListener("click", function () {
     readSeq += 1; fileInput.value = ""; templateSelect.value = ""; jsonArea.value = "";
     resetInspectorResults(); setDiagnostic("IDLE", "info", null, AUDIT_MAX_LOG_BYTES, null, "schema: \u2014", null);

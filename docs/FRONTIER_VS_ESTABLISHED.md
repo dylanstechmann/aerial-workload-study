@@ -1373,6 +1373,89 @@ improve offline maintainability only; no flight, hardware, survey control, site
 approval, staffing authorization, or closure of any `BG-001..015` gate is
 claimed, and owner review remains pending.
 
+## Update 2026-12-23 (Wave 18 Part B): Explorer CSS/HTML compaction, 1-click Section 10 synthetic sample previews & Wave 17 R5 M-1 AST ratchet coverage
+
+On wave branch `agy/explorer-compaction-sample-previews-001` (stacked on
+`agy/public-contracts-ast-ratchet-001` `174a029`; `origin/main` untouched),
+agent-run offline checks established only that adding pure-stdlib CSS and HTML
+compaction, 1-click client-side Section 10 synthetic sample previews, and the
+four Wave 17 R5 M-1 AST ratchet unit-test cases reproduces deterministically
+across Python `3.9.18`, `3.11.18`, `3.12.16`, and `3.13.18` plus Node
+`v24.18.1` and headless Chromium while preserving all **83 frozen files** (82
+immutable files + `strict_inputs.py`), all **65/65 canonical JSON files**,
+`repo_integrity_audit.py`, and `.github/workflows/tests.yml` 100%
+byte-identically:
+
+- **Safe public CSS & HTML compaction (`explorer_report_inspector.py` + `build_explorer.py`):**
+  - Exported pure-stdlib `compact_css(css)` (string/comment lexing, `ValueError`
+    on unterminated string/comment, `calc(...)` operator spacing, `@media ...
+    and (` / `not (` / `only (` / `or (` spacing, descendant pseudo-class space
+    preservation, redundant punctuation whitespace removal, and trailing `;`
+    before `}` trimming) and `compact_html(html)` (state-machine HTML compactor
+    keeping `<pre>`, `<textarea>`, `<code>`, `<script>`, and `<style>` inner
+    content 100% verbatim including nested `<code>`, preserving attribute values
+    verbatim, collapsing inter-block whitespace, and preserving a single space
+    between adjacent inline tags).
+  - Wired `compact_css()`, `compact_html()`, and pre-engine `compact_js()` into
+    `build_explorer.py` (`render_explorer_html()`), reclaiming `10,929` raw bytes from the
+    Wave 17 baseline (`<style>` `15,720 -> 13,145 B`, HTML markup `-8,354 B`;
+    `568,892 -> 557,963 B` prior to adding preview UI/builder) with `0`
+    cross-module private accesses and `0` offline-HTML audit violations.
+- **1-click Section 10 client-side synthetic sample previews (`docs/index.html`):**
+  - Added `#inspectorPreviewExportBtn` (`Preview Export Receipt`),
+    `#inspectorPreviewDiffBtn` (`Preview 2-Bundle Diff`),
+    `#inspectorPreviewSeriesBtn` (`Preview 3-Bundle Series`), and high-contrast
+    `#inspectorPreviewBanner` (`role="status"`, `hidden` by default, labeling
+    previews as `SYNTHETIC IN-BROWSER PREVIEW` generated client-side from
+    embedded study fixtures and not an uploaded local file).
+  - Implemented deterministic pure-JS `buildSyntheticSamplePreview(kind, fixture)`
+    inside `BEGIN_AUDIT_ENGINE` using only synchronous pure-JS `sha256Hex()` and
+    embedded `DATA.fixtures` (zero network requests, works offline on `file://`),
+    producing schema-valid `bundle-export/1`, `bundle-diff/1` (1 regression + 1
+    improvement), and 3-bundle `bundle-series/1` (`s0-base -> s1-spike ->
+    s2-recover` non-monotonic round-trip oscillation with exact telescoping and
+    immediate exact-`BigInt` SVG trajectory plot).
+  - Routed clicks through `inspectSingleBytes()` with `readSeq += 1` stale-read
+    cancellation, guarded `activeBundleState.isSyntheticPreview` so subsequent
+    local handoff drops never cross-link against stale preview state, and
+    auto-cleared `#inspectorPreviewBanner` on real file drop/select, Validate
+    click, handoff template load, and `Clear Local Data -> IDLE`.
+  - Regenerated deterministic `docs/index.html` at **`567,553` bytes** (net
+    `-1,339` bytes smaller than Wave 17 `568,892` B and `-7,447` bytes under the
+    `575,000` B cap;
+    `sha256=eea3548be9aa2b99fe1cba5435bf46ce6e3e91959f6c08681e2932f722b37773`).
+- **Tests & Wave 17 R5 M-1 AST ratchet coverage:**
+  - Added positive/negative unit tests for `compact_css()` / `compact_html()`,
+    updated the 5 raw CSS/HTML formatting assertions to dual source+compacted
+    checks, and added Node-vs-Python parity coverage (`tests/_node_harness.py`,
+    `0` `node -e` calls repo-wide) proving all 3 synthesized previews pass
+    BOTH JS `verifyReportBundle()` (standalone and handoff co-drop) AND Python
+    `explorer_bundle_oracle.verify_v8_bundle_bytes()` (`valid=True`, `errors=[]`)
+    in `test_explorer.py` (`35/35`).
+  - Closed Wave 17 R5 Minor M-1 in `tests/test_repo_integrity_audit.py` (`11/11`,
+    zero edits to `repo_integrity_audit.py`) by adding the 4 AST ratchet cases
+    (`eager for header`, `eager except header`, multi-handler `except`
+    strict-suffix negative and positive).
+  - Verified offline headless Chromium E2E across `1280x900` desktop and
+    `390x844` mobile in light and dark themes (`export`/`diff`/`series` preview
+    buttons, `SYNTHETIC IN-BROWSER PREVIEW` banner visibility, SVG trajectory
+    plot rendering, Validate/Template/Clear auto-hide, `0 px` horizontal
+    overflow, `0` console/page errors, `0` network requests).
+- **Verified offline checks:** `py_compile`, `build_explorer.py --check`,
+  `artifact_bundle_verify.py check`, `artifact_bundle_export.py check`,
+  `artifact_bundle_diff.py check`, `artifact_bundle_series.py check`, and
+  `repo_integrity_audit.py static-check` (`immutable=82/82 | frozen=83/83 | jsons=65/65 | py39_ast=74 files (0 violations) | private_imports=0 | hygiene=0 violations`)
+  across Python `3.9.18`, `3.11.18`, `3.12.16`, and `3.13.18`, plus
+  `repo_integrity_audit.py check` (`cli_gates=18/18`), verbose `test_explorer`
+  (`35/35`) + `tests/test_repo_integrity_audit.py` (`11/11`), and **621/621
+  unit tests** (`unittest discover -q` on Python `3.12.16`).
+
+This remains synthetic offline bookkeeping. The frontier below is unchanged:
+built-in Section 10 synthetic sample previews are generated client-side from
+embedded study fixtures for offline UI exploration only; no flight, hardware,
+survey control, site approval, staffing authorization, or closure of any
+`BG-001..015` gate is claimed, and owner review remains pending.
+
 ## Frontier / not established
 
 - **Flight, hardware, and physical operations:** No aircraft, drone, free-flyer, battery pack, ground control station, or robot is controlled, built, flown, or physically validated (`controls_flight: false`, `controls_robot: false`, `physical_flight_ready: false`, `physical_operation_authorized: false`).

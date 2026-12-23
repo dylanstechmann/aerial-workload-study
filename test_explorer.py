@@ -1455,11 +1455,17 @@ class ExplorerTests(unittest.TestCase):
             'id="staffingS007Baseline" role="group"',
             'id="staffingS007Body"',
             "function staffingSlaSatisfied(untriaged, maxWait, slaMaxWait)",
-            ".svg-frame:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }",
-            ".preset-btn:disabled:hover { border-color: var(--border); background: var(--surface-alt); color: var(--text); }",
+            ".svg-frame:focus-visible{outline:2px solid var(--accent);outline-offset:2px}",
+            ".preset-btn:disabled:hover{border-color:var(--border);background:var(--surface-alt);color:var(--text)}",
         ):
             with self.subTest(marker=marker):
                 self.assertIn(marker, html)
+        for css_src_marker in (
+            ".svg-frame:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }",
+            ".preset-btn:disabled:hover { border-color: var(--border); background: var(--surface-alt); color: var(--text); }",
+        ):
+            with self.subTest(staffing_css_src_marker=css_src_marker):
+                self.assertIn(css_src_marker, be._STAFFING_CSS)
 
         # Section ordering: Section 11 follows Section 10 and stays inside <main>.
         self.assertLess(html.index('<section id="inspector"'), html.index('<section id="staffing"'))
@@ -2039,8 +2045,8 @@ class ExplorerTests(unittest.TestCase):
             'id="inspectorBundleTray"',
             'id="inspectorReportDetail" class="report-detail" role="tabpanel"',
             'id="inspectorReplayHint"',
-            'minmax(min(100%, 175px), 1fr)',
-            'minmax(min(100%, 220px), 1fr)',
+            'minmax(min(100%,175px),1fr)',
+            'minmax(min(100%,220px),1fr)',
             '"aria-controls":"inspectorReportDetail"',
             'ev.key==="ArrowRight"',
             'ev.key==="ArrowLeft"',
@@ -2069,6 +2075,12 @@ class ExplorerTests(unittest.TestCase):
         ):
             with self.subTest(inspector_src_marker=src_marker):
                 self.assertIn(src_marker, eri.REPORT_INSPECTOR_UI_JS)
+        for css_src_marker in (
+            "minmax(min(100%, 175px), 1fr)",
+            "minmax(min(100%, 220px), 1fr)",
+        ):
+            with self.subTest(inspector_css_src_marker=css_src_marker):
+                self.assertIn(css_src_marker, eri.REPORT_INSPECTOR_CSS)
         engine_js = _extract_audit_engine_js(html)
         for symbol in (
             "REPORT_MAX_ARTIFACT_BYTES",
@@ -4132,6 +4144,237 @@ class ExplorerTests(unittest.TestCase):
                             f"{lbl} check {ck}: js={js_res['checks'][ck]} py={py_res['checks'][ck]} js_errs={js_res['errors']} py_errs={py_res['errors']}",
                         )
 
+    def test_compact_css_and_compact_html(self):
+        import repo_integrity_audit as ria
+
+        self.assertIn("compact_css", eri.__all__)
+        self.assertIn("compact_html", eri.__all__)
+
+        # compact_css positive & preservation cases
+        css_cases = [
+            (
+                "basic-rule-trailing-semicolon",
+                "  body {\n  color: var(--text);\n  margin: 0 -2px;\n}\n",
+                "body{color:var(--text);margin:0 -2px}",
+            ),
+            (
+                "combinators-and-comments",
+                "/* header */\ndiv > p + span ~ a { border: 1px/*c*/solid red; ; }\n",
+                "div>p+span~a{border:1px solid red}",
+            ),
+            (
+                "quoted-strings-and-escapes",
+                r""".a::before { content: "  /* keep */ ; { } \"q\" \\"; font-family: 'My  Font'; }""",
+                r""".a::before{content:"  /* keep */ ; { } \"q\" \\";font-family:'My  Font'}""",
+            ),
+            (
+                "calc-and-math-spacing",
+                ".box { width: calc( 100% - ( 10px + 2px ) ); max-width: min(100% - 20px, 220px); font-size: clamp(1rem, 2vw + 1rem, 3rem); }",
+                ".box{width:calc(100% - (10px + 2px));max-width:min(100% - 20px,220px);font-size:clamp(1rem,2vw + 1rem,3rem)}",
+            ),
+            (
+                "calc-with-var",
+                ".v { gap: calc( var(--a) + var(--b) ); }",
+                ".v{gap:calc(var(--a) + var(--b))}",
+            ),
+            (
+                "media-supports-keywords",
+                "@media only screen and (max-width: 720px) and (min-width: 300px) { @supports not (display: grid) or (color: red) { .a { color: red; } } }",
+                "@media only screen and (max-width:720px) and (min-width:300px){@supports not (display:grid) or (color:red){.a{color:red}}}",
+            ),
+            (
+                "descendant-pseudo-class-space-before-colon",
+                ".parent :hover, div :not(.x), ul ::before { color: blue; }",
+                ".parent :hover,div :not(.x),ul ::before{color:blue}",
+            ),
+            (
+                "grid-minmax-nesting",
+                ".g { grid-template-columns: repeat(auto-fit, minmax(min(100%, 175px), 1fr)); }",
+                ".g{grid-template-columns:repeat(auto-fit,minmax(min(100%,175px),1fr))}",
+            ),
+            # Round 1 I-1: CSS comments must not fabricate descendant combinators, yet still prevent token fusion.
+            (
+                "comment-no-descendant-fabrication",
+                'div/*c*/.cls, a/*c*/:hover, input/*c*/[type="text"], button/*c*/#ok, .a/*c*/.b { border: 1px/*c*/solid red; }',
+                'div.cls,a:hover,input[type="text"],button#ok,.a.b{border:1px solid red}',
+            ),
+            (
+                "comment-token-fusion-guards",
+                "@media screen and/*c*/(min-width: 0) { .x { margin: 1/*c*/.5; content: 10%/*c*/20%; z: a-/*c*/b; } }",
+                "@media screen and (min-width:0){.x{margin:1 .5;content:10% 20%;z:a- b}}",
+            ),
+            (
+                "comment-slash-star-guard",
+                ".x { font: 12px//*c*/*1.5 sans-serif; }",
+                ".x{font:12px/ *1.5 sans-serif}",
+            ),
+            # Round 1 M-2a: CSS hex escape consumes 1..6 hex digits + optional single trailing whitespace.
+            (
+                "hex-escape-preserves-descendant-space",
+                r".\31  .b { color: red; }",
+                r".\31  .b{color:red}",
+            ),
+            # Round 1 M-2b: custom-property whitespace toggle preserved between ':' and ';'/'}'.
+            (
+                "custom-property-space-toggle-trailing",
+                ":root { --flag: ; }",
+                ":root{--flag: }",
+            ),
+            (
+                "custom-property-space-toggle-mid-block",
+                ":root { --flag:   ; color: red; }",
+                ":root{--flag: ;color:red}",
+            ),
+            # Round 1 I-2: unquoted url(...) containing comment-like sequences and escapes.
+            (
+                "unquoted-url-with-comment-markers",
+                ".u1 { background: url(data:text/plain;utf8,/*unclosed); } .u2 { background: url(data:text/plain;utf8,/*keep*/); } .u3 { background: url(a\\)b.png); }",
+                ".u1{background:url(data:text/plain;utf8,/*unclosed)}.u2{background:url(data:text/plain;utf8,/*keep*/)}.u3{background:url(a\\)b.png)}",
+            ),
+            (
+                "quoted-url-with-leading-newline",
+                '.q { background: url(\n  "data:text/plain;utf8,/*keep*/"\n); }',
+                '.q{background:url("data:text/plain;utf8,/*keep*/")}',
+            ),
+            # Round 1 I-2: '+' whitespace preserved in declaration values & CSS Values 4 math functions, compacted in selectors.
+            (
+                "decl-value-and-values4-math-plus-spacing",
+                ".a + .b { --w: 100% + 20px; width: abs(10px + 2px); height: -webkit-calc(50% + 4px); } @media (min-width: 1px) { div + span { --w: 100% + 20px; color: red; } }",
+                ".a+.b{--w:100% + 20px;width:abs(10px + 2px);height:-webkit-calc(50% + 4px)}@media (min-width:1px){div+span{--w:100% + 20px;color:red}}",
+            ),
+            # Round 2 I-1: digit/hyphen before comment before class dot (not decimal digit) must not fabricate space.
+            (
+                "comment-before-class-dot-vs-decimal-dot",
+                "h1/*c*/.title, .col-12/*c*/.active, .btn-/*c*/.active { margin: 1/*c*/.5 -/*c*/.5 +/*c*/.5; }",
+                "h1.title,.col-12.active,.btn-.active{margin:1 .5 - .5 + .5}",
+            ),
+            # Round 2 I-2: trailing ';' before '}' drops post-';' whitespace so empty custom props stay empty.
+            (
+                "empty-custom-property-no-fabricated-space",
+                ":root { --empty:; } :root {\n  --empty:;\n} :root { --empty:/*c*/; }",
+                ":root{--empty:}:root{--empty:}:root{--empty:}",
+            ),
+            # Round 2 I-3: valid multiline unquoted url(...) compacts cleanly while mid-URL newline fails closed.
+            (
+                "multiline-unquoted-url-valid",
+                ".m1 { background: url(\n  foo.png\n); } .m2 { background: url(foo.png \n); }",
+                ".m1{background:url(foo.png)}.m2{background:url(foo.png)}",
+            ),
+            # Round 2 M-1: comment after hex escape without trailing WS emits two spaces when fusion would occur.
+            (
+                "comment-after-hex-escape-double-space",
+                r"@media an\64/*c*/(min-width: 0) { .a { counter-reset: \31/*c*/2; } }",
+                r"@media an\64  (min-width:0){.a{counter-reset:\31  2}}",
+            ),
+            # Round 2 M-2: @url(...) is an at-keyword, not a <url-token>.
+            (
+                "at-url-not-lexed-as-url-token",
+                "@url(foo bar) { .a { color: red; } }",
+                "@url(foo bar){.a{color:red}}",
+            ),
+        ]
+        for label, raw_css, expected_css in css_cases:
+            with self.subTest(compact_css=label):
+                self.assertEqual(eri.compact_css(raw_css), expected_css)
+
+        # compact_css negative fail-closed cases
+        for bad_css in (
+            "body { /* unterminated comment",
+            'body { content: "unterminated double; }',
+            "body { content: 'unterminated single; }",
+            'body { content: "line1\nline2"; }',
+            'body { content: "trailing-backslash\\',
+            ".u { background: url(unterminated; }",
+            '.u { background: url(a"b.png); }',
+            ".u { background: url(a'b.png); }",
+            ".u { background: url(a(b.png); }",
+            ".u { background: url(a\nb.png); }",
+        ):
+            with self.subTest(bad_css=bad_css):
+                with self.assertRaises(ValueError):
+                    eri.compact_css(bad_css)
+
+        # compact_html positive & preservation cases
+        html_cases = [
+            (
+                "block-collapse-and-text-normalize",
+                "<!DOCTYPE html>\n<html>\n  <body>\n    <div>\n      <p>  Hello   world \n </p>\n    </div>\n  </body>\n</html>\n",
+                "<!DOCTYPE html><html><body><div><p>Hello world</p></div></body></html>",
+            ),
+            (
+                "inline-tag-spacing-preserved",
+                "<div>\n  <span>A</span>\n  <span>B</span>\n  <a href=\"#1\">One</a>\n  <a href=\"#2\">Two</a>\n  <strong>Bold</strong>\n  <span>Text</span>\n  <code>x</code>\n  <span>y</span>\n  <button type=\"button\">1</button>\n  <button type=\"button\">2</button>\n</div>",
+                "<div><span>A</span> <span>B</span> <a href=\"#1\">One</a> <a href=\"#2\">Two</a> <strong>Bold</strong> <span>Text</span> <code>x</code> <span>y</span> <button type=\"button\">1</button> <button type=\"button\">2</button></div>",
+            ),
+            (
+                "verbatim-pre-textarea-code-script-style-mixed-case-and-attrs",
+                '<div>\n  <PRE data-gt="a > b"   class="x">  line1\n    line2  </PRE>\n  <TEXTAREA id="t" placeholder="keep   attr">  val\n  2  </TEXTAREA>\n  <p>Run <CODE class="c">a   <CODE>b  c</CODE>   d</CODE> now</p>\n  <Style type="text/css">\n  .a { color: red; }\n  </Style>\n  <Script>\n  // BEGIN_AUDIT_ENGINE\n  const x = "  a   b  ";\n  // END_AUDIT_ENGINE\n  </Script>\n</div>',
+                '<div><PRE data-gt="a > b" class="x">  line1\n    line2  </PRE><TEXTAREA id="t" placeholder="keep   attr">  val\n  2  </TEXTAREA><p>Run <CODE class="c">a   <CODE>b  c</CODE>   d</CODE> now</p><Style type="text/css">\n  .a { color: red; }\n  </Style><Script>\n  // BEGIN_AUDIT_ENGINE\n  const x = "  a   b  ";\n  // END_AUDIT_ENGINE\n  </Script></div>',
+            ),
+            (
+                "pre-with-nested-code-and-lt",
+                "<div>\n  <pre><code>  if (x < 5) {\n    return  1;\n  }</code></pre>\n</div>",
+                "<div><pre><code>  if (x < 5) {\n    return  1;\n  }</code></pre></div>",
+            ),
+            (
+                "strip-non-conditional-comment",
+                "<div><!-- remove me --><p>Hi <!-- mid --> there</p></div>",
+                "<div><p>Hi there</p></div>",
+            ),
+            # Round 1 I-4: unquoted trailing '/' attributes and non-void raw/verbatim start tags.
+            (
+                "unquoted-slash-attr-and-self-close-spacing",
+                '<a href=/ class="home">Home</a> <input type=text /> <input type = text /> <input type="text" /> <input disabled /> <br />',
+                '<a href=/ class="home">Home</a> <input type=text /> <input type = text /> <input type="text"/> <input disabled/><br/>',
+            ),
+            (
+                "non-void-raw-and-pre-code-with-trailing-slash-attr",
+                '<pre data-dir=/tmp/>  line1\n  line2  </pre><script data-x=/>// c\nconst x = 1;\n</script><code data-x=/>  a   b  </code>',
+                '<pre data-dir=/tmp/>  line1\n  line2  </pre><script data-x=/>// c\nconst x = 1;\n</script><code data-x=/>  a   b  </code>',
+            ),
+            # Round 1 M-1: phrasing script/style whitespace and HTML5 comment closers.
+            (
+                "phrasing-script-style-inline-spacing-vs-block-collapse",
+                "<head>\n  <title>T</title>\n  <style>.a{}</style>\n</head>\n<body>\n  <p>Hello <script>x=1;</script> world</p>\n  <p>A <style>.b{}</style> B</p>\n  <script>a=1;</script>\n  <script>b=2;</script>\n</body>",
+                "<head><title>T</title><style>.a{}</style></head><body><p>Hello <script>x=1;</script> world</p><p>A <style>.b{}</style> B</p><script>a=1;</script><script>b=2;</script></body>",
+            ),
+            (
+                "html5-comment-closers",
+                "<div><!-->A<!---><p>Hi <!-- bang --!> there</p></div>",
+                "<div>A<p>Hi there</p></div>",
+            ),
+        ]
+        for label, raw_html, expected_html in html_cases:
+            with self.subTest(compact_html=label):
+                self.assertEqual(eri.compact_html(raw_html), expected_html)
+
+        # compact_html negative fail-closed cases (including Round 1 I-3 EOF checks)
+        for bad_html in (
+            "<div><!-- unterminated comment",
+            "<script>",
+            "<style>",
+            "<textarea>",
+            "<div><script>",
+            "<pre>  abc",
+            "<code>  abc",
+            "<script>const x = 1;",
+            "<style>body{color:red}",
+            "<textarea>unterminated",
+            "<div class=\"unterminated",
+        ):
+            with self.subTest(bad_html=bad_html):
+                with self.assertRaises(ValueError):
+                    eri.compact_html(bad_html)
+
+        # Built docs/index.html passes both offline HTML auditors and has compacted <style>
+        built_html = INDEX_HTML.read_text(encoding="utf-8")
+        self.assertEqual(ria._audit_offline_html(built_html, "docs/index.html"), [])
+        self.assertEqual(abv._audit_offline_html(built_html, "docs/index.html"), [])
+        style_m = re.search(r"<style>(.*?)</style>", built_html, re.DOTALL)
+        self.assertIsNotNone(style_m)
+        self.assertLess(len(style_m.group(1).encode("utf-8")), 14_500)
+        self.assertEqual(style_m.group(1), eri.compact_css(style_m.group(1)))
+
     @unittest.skipUnless(shutil.which("node"), "node not available for full-script syntax check")
     def test_explorer_after_engine_js_compaction_and_full_script_syntax(self):
         self.assertTrue(hasattr(eri, "compact_js"))
@@ -4148,7 +4391,7 @@ class ExplorerTests(unittest.TestCase):
         self.assertLess(len(html_bytes), 575_000)
         self.assertLess(len(html_bytes), be.MAX_HTML_BYTES)
 
-        script_match = re.search(r"<script>\n(.*?)\n  </script>", html, re.DOTALL)
+        script_match = re.search(r"<script>\s*(.*?)\s*</script>", html, re.DOTALL)
         self.assertIsNotNone(script_match, "could not locate inline <script> body in docs/index.html")
         node_chk = subprocess.run(
             ["node", "--check"],
@@ -4833,6 +5076,177 @@ class ExplorerTests(unittest.TestCase):
                             py_res["checks"][ck],
                             f"{lbl} check {ck}: js={js_res['checks'][ck]} py={py_res['checks'][ck]} js_errs={js_res['errors']} py_errs={py_res['errors']}",
                         )
+
+    @unittest.skipUnless(shutil.which("node"), "node not available for Section 10 sample previews parity")
+    def test_explorer_v8_sample_previews_markers_and_oracle_parity(self):
+        import explorer_bundle_oracle as ebo
+
+        self.assertIn("REPORT_INSPECTOR_PREVIEW_HTML", eri.__all__)
+        html = INDEX_HTML.read_text(encoding="utf-8")
+        html_bytes = html.encode("utf-8")
+        # Net size strictly smaller than Wave 17 baseline (568,892 B) and comfortably under 575,000 B cap.
+        self.assertLess(len(html_bytes), 568_892)
+        self.assertLess(len(html_bytes), 575_000)
+
+        for marker in (
+            "Try built-in synthetic previews:",
+            'id="inspectorPreviewExportBtn"',
+            "Preview Export Receipt",
+            'id="inspectorPreviewDiffBtn"',
+            "Preview 2-Bundle Diff",
+            'id="inspectorPreviewSeriesBtn"',
+            "Preview 3-Bundle Series",
+            'id="inspectorPreviewBanner"',
+            'role="status"',
+            "SYNTHETIC IN-BROWSER PREVIEW",
+            "generated client-side from embedded study fixtures",
+            "not an uploaded local file",
+            "function buildSyntheticSamplePreview(",
+        ):
+            with self.subTest(preview_marker=marker):
+                self.assertIn(marker, html)
+
+        # Verify UI wiring invariants in readable source: banner clears on real file/validate/template/clear,
+        # and preview clicks increment readSeq and route through inspectSingleBytes().
+        ui_src = eri.REPORT_INSPECTOR_UI_JS
+        for wiring in (
+            "inspectorPreviewExportBtn",
+            "inspectorPreviewDiffBtn",
+            "inspectorPreviewSeriesBtn",
+            "inspectorPreviewBanner",
+            "setPreviewBanner",
+            "setPreviewBanner(null)",
+            "function loadSyntheticPreview(kind)",
+            "isSyntheticPreview: true",
+            "!activeBundleState.isSyntheticPreview",
+            "buildSyntheticSamplePreview(",
+        ):
+            with self.subTest(ui_wiring=wiring):
+                self.assertIn(wiring, ui_src)
+        prev_fn = ui_src[ui_src.index("function loadSyntheticPreview(kind)"):]
+        prev_fn = prev_fn[: prev_fn.index("\n  for (const [k, btn] of previewBtns)")]
+        self.assertIn("readSeq += 1", prev_fn)
+        self.assertIn("resetInspectorResults()", prev_fn)
+        self.assertIn("inspectSingleBytes(", prev_fn)
+        # Round 1 M-3: readLocalFiles must not clear preview banner before async read settles.
+        rlf_fn = ui_src[ui_src.index("function readLocalFiles(fileList)"):]
+        rlf_fn = rlf_fn[: rlf_fn.index("\n  function loadSyntheticPreview(kind)")]
+        self.assertNotIn("setPreviewBanner(null)", rlf_fn)
+
+        engine_js = _extract_audit_engine_js(html)
+        self.assertIn("synthetic-preview-", engine_js)
+        data = _extract_embedded_json(html)
+        fixtures = data["fixtures"]
+        fx = next((f for f in fixtures if f["id"] == "handoffs-deps"), fixtures[0])
+
+        js_harness = (
+            engine_js
+            + "\nconst fx = JSON.parse(require('fs').readFileSync(0, 'utf8'));\n"
+            + "const enc = new TextEncoder();\n"
+            + "const kinds = ['export', 'diff', 'series'];\n"
+            + "const out = {};\n"
+            + "for (const k of kinds) {\n"
+            + "  const p1 = buildSyntheticSamplePreview(k, fx);\n"
+            + "  const p2 = buildSyntheticSamplePreview(k, fx);\n"
+            + "  const s1 = JSON.stringify(p1.payload, null, 2) + '\\n';\n"
+            + "  const s2 = JSON.stringify(p2.payload, null, 2) + '\\n';\n"
+            + "  const bytes = enc.encode(s1);\n"
+            + "  const res = verifyReportBundle([{ name: p1.filename, bytes }], {});\n"
+            + "  const hText = JSON.stringify({ schema: AUDIT_SCHEMA_ID, scenarios: fx.scenarios }, null, 2) + '\\n';\n"
+            + "  const hBytes = enc.encode(hText);\n"
+            + "  const hSha = sha256Hex(hBytes);\n"
+            + "  const codropOpts = k === 'export'\n"
+            + "    ? { handoffsSha256: hSha, handoffsBytes: hBytes.byteLength, handoffFiles: [{ name: p1.payload.inputs.handoffs.copied_as, bytes: hBytes.byteLength, sha256: hSha }] }\n"
+            + "    : { handoffFiles: [{ name: 'handoffs.json', bytes: hBytes.byteLength, sha256: hSha }] };\n"
+            + "  const codropRes = verifyReportBundle([{ name: p1.filename, bytes }], codropOpts);\n"
+            + "  out[k] = {\n"
+            + "    filename: p1.filename,\n"
+            + "    deterministic: s1 === s2 && p1.filename === p2.filename,\n"
+            + "    jsonText: s1,\n"
+            + "    handoffsSha: hSha,\n"
+            + "    handoffsBytes: hBytes.byteLength,\n"
+            + "    jsValid: res.valid,\n"
+            + "    jsUnsafeIo: res.unsafe_io,\n"
+            + "    jsChecks: res.checks,\n"
+            + "    jsErrors: res.errors,\n"
+            + "    jsCodropValid: codropRes.valid,\n"
+            + "    jsCodropErrors: codropRes.errors,\n"
+            + "  };\n"
+            + "}\n"
+            + "let badThrew = false;\n"
+            + "try { buildSyntheticSamplePreview('unknown-kind', fx); } catch (_e) { badThrew = true; }\n"
+            + "out._badThrew = badThrew;\n"
+            + "process.stdout.write(JSON.stringify(out));\n"
+        )
+        proc = _node_harness.run_node_script(js_harness, stdin_text=json.dumps(fx))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        res_map = json.loads(proc.stdout)
+        self.assertTrue(res_map["_badThrew"], "buildSyntheticSamplePreview must fail closed on unknown kind")
+
+        expected_schemas = {
+            "export": ebo.SCHEMA_BUNDLE_EXPORT,
+            "diff": ebo.SCHEMA_BUNDLE_DIFF,
+            "series": ebo.SCHEMA_BUNDLE_SERIES,
+        }
+        expected_checks = {
+            "strict_json": "pass",
+            "schema_and_fail_closed": "pass",
+            "hygiene_and_privacy": "pass",
+            "internal_conservation": "pass",
+            "lineage_consistency": "pass",
+        }
+        for kind, exp_schema in expected_schemas.items():
+            with self.subTest(preview_kind=kind):
+                item = res_map[kind]
+                self.assertTrue(item["deterministic"])
+                self.assertEqual(item["filename"], f"synthetic-preview-{kind}.json")
+                self.assertTrue(item["jsValid"], item["jsErrors"])
+                self.assertFalse(item["jsUnsafeIo"])
+                self.assertEqual(item["jsErrors"], [])
+                self.assertEqual(item["jsChecks"], expected_checks)
+                self.assertTrue(item["jsCodropValid"], item["jsCodropErrors"])
+
+                raw_bytes = item["jsonText"].encode("utf-8")
+                py_res = ebo.verify_v8_bundle_bytes([(item["filename"], raw_bytes)])
+                self.assertTrue(py_res["valid"], py_res["errors"])
+                self.assertFalse(py_res["unsafe_io"])
+                self.assertEqual(py_res["errors"], [])
+                self.assertEqual(py_res["checks"], expected_checks)
+                self.assertEqual(py_res["artifacts"][0]["schema"], exp_schema)
+
+                parsed = strict_inputs.parse_strict_json(raw_bytes, item["filename"])
+                self.assertFalse(cli_hygiene.contains_float(parsed))
+                self.assertEqual(cli_hygiene.find_forbidden_privacy_keys(parsed), [])
+                self.assertIsNone(cli_hygiene.find_host_path_leak(item["jsonText"]))
+                for flag, expected_val in cli_hygiene.FAIL_CLOSED_FLAGS.items():
+                    self.assertIs(parsed[flag], expected_val, f"{kind} flag {flag}")
+                self.assertEqual(parsed["authorizes"], [])
+                self.assertEqual(parsed["bg_gates_status"], "BG-001..015 UNRESOLVED")
+
+                if kind == "export":
+                    self.assertEqual(parsed["inputs"]["handoffs"]["sha256"], item["handoffsSha"])
+                    self.assertEqual(parsed["inputs"]["handoffs"]["bytes"], item["handoffsBytes"])
+                    self.assertEqual(parsed["bundle"]["report_file_count"], 4)
+                    self.assertEqual(parsed["bundle"]["handoff_file_count"], 1)
+                    self.assertIs(parsed["self_verification"]["valid"], True)
+                elif kind == "diff":
+                    self.assertIs(parsed["diff"]["identical"], False)
+                    self.assertEqual(parsed["summary"]["regression_count"], 1)
+                    self.assertEqual(parsed["summary"]["improvement_count"], 1)
+                    self.assertEqual(len(parsed["diff"]["regressions"]), 1)
+                    self.assertEqual(len(parsed["diff"]["improvements"]), 1)
+                elif kind == "series":
+                    self.assertEqual(
+                        [b["label"] for b in parsed["bundles"]],
+                        ["s0-base", "s1-spike", "s2-recover"],
+                    )
+                    self.assertIs(parsed["summary"]["telescoping_exact"], True)
+                    self.assertIs(parsed["series"]["telescoping_audit"]["all_exact"], True)
+                    self.assertEqual(parsed["series"]["telescoping_audit"]["mismatch_count"], 0)
+                    nm = parsed["series"]["non_monotonic_metrics"]
+                    self.assertGreaterEqual(len(nm), 2)
+                    self.assertTrue(any(m["round_trip_zero_net"] is True for m in nm))
+                    self.assertTrue(any(m["round_trip_zero_net"] is False for m in nm))
 
 
 if __name__ == "__main__":

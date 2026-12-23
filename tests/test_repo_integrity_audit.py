@@ -488,6 +488,34 @@ class RepoIntegrityStaticTests(unittest.TestCase):
                 "import cli_hygiene as ch\n",
                 "consumer.py",
             ),
+            # Wave 17 R5 M-1: eager for/except headers and multi-handler except strict-suffix negative.
+            (
+                "eager-for-header-before-body-import",
+                "ch = object()\n"
+                "for _ in ch._ok:\n"
+                "    import cli_hygiene as ch\n",
+                "consumer.py",
+            ),
+            (
+                "eager-except-header-before-handler-import",
+                "ch = object()\n"
+                "try:\n"
+                "    risky()\n"
+                "except ch._ok:\n"
+                "    import cli_hygiene as ch\n",
+                "consumer.py",
+            ),
+            (
+                "multi-handler-except-strict-suffix-h1-lambda-ignores-h0-import",
+                "ch = object()\n"
+                "try:\n"
+                "    risky()\n"
+                "except FirstError:\n"
+                "    import cli_hygiene as ch\n"
+                "except get_exc(lambda: ch._ok):\n"
+                "    pass\n",
+                "consumer.py",
+            ),
         ]
         for label, src, rel in allowed_cases:
             with self.subTest(allowed=label):
@@ -1061,6 +1089,19 @@ class RepoIntegrityStaticTests(unittest.TestCase):
                 "    m = None\n"
                 "else:\n"
                 "    X = m._HOST_USER_TOKEN\n",
+                "consumer.py",
+                ("attribute", "cli_hygiene", "_HOST_USER_TOKEN"),
+            ),
+            # Wave 17 R5 M-1: multi-handler except strict-suffix positive (H0 lambda sees H1 import).
+            (
+                "multi-handler-except-strict-suffix-h0-lambda-sees-h1-import",
+                "ch = None\n"
+                "try:\n"
+                "    risky()\n"
+                "except get_exc(lambda: ch._HOST_USER_TOKEN):\n"
+                "    pass\n"
+                "except SecondError:\n"
+                "    import cli_hygiene as ch\n",
                 "consumer.py",
                 ("attribute", "cli_hygiene", "_HOST_USER_TOKEN"),
             ),
