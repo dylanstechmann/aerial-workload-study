@@ -4242,6 +4242,36 @@ class ExplorerTests(unittest.TestCase):
                 ".a + .b { --w: 100% + 20px; width: abs(10px + 2px); height: -webkit-calc(50% + 4px); } @media (min-width: 1px) { div + span { --w: 100% + 20px; color: red; } }",
                 ".a+.b{--w:100% + 20px;width:abs(10px + 2px);height:-webkit-calc(50% + 4px)}@media (min-width:1px){div+span{--w:100% + 20px;color:red}}",
             ),
+            # Round 2 I-1: digit/hyphen before comment before class dot (not decimal digit) must not fabricate space.
+            (
+                "comment-before-class-dot-vs-decimal-dot",
+                "h1/*c*/.title, .col-12/*c*/.active, .btn-/*c*/.active { margin: 1/*c*/.5 -/*c*/.5 +/*c*/.5; }",
+                "h1.title,.col-12.active,.btn-.active{margin:1 .5 - .5 + .5}",
+            ),
+            # Round 2 I-2: trailing ';' before '}' drops post-';' whitespace so empty custom props stay empty.
+            (
+                "empty-custom-property-no-fabricated-space",
+                ":root { --empty:; } :root {\n  --empty:;\n} :root { --empty:/*c*/; }",
+                ":root{--empty:}:root{--empty:}:root{--empty:}",
+            ),
+            # Round 2 I-3: valid multiline unquoted url(...) compacts cleanly while mid-URL newline fails closed.
+            (
+                "multiline-unquoted-url-valid",
+                ".m1 { background: url(\n  foo.png\n); } .m2 { background: url(foo.png \n); }",
+                ".m1{background:url(foo.png)}.m2{background:url(foo.png)}",
+            ),
+            # Round 2 M-1: comment after hex escape without trailing WS emits two spaces when fusion would occur.
+            (
+                "comment-after-hex-escape-double-space",
+                r"@media an\64/*c*/(min-width: 0) { .a { counter-reset: \31/*c*/2; } }",
+                r"@media an\64  (min-width:0){.a{counter-reset:\31  2}}",
+            ),
+            # Round 2 M-2: @url(...) is an at-keyword, not a <url-token>.
+            (
+                "at-url-not-lexed-as-url-token",
+                "@url(foo bar) { .a { color: red; } }",
+                "@url(foo bar){.a{color:red}}",
+            ),
         ]
         for label, raw_css, expected_css in css_cases:
             with self.subTest(compact_css=label):

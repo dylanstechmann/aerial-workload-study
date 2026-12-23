@@ -343,14 +343,10 @@ def _scan_css_unquoted_url(css: str, start: int) -> tuple[str, int] | None:
         c2 = css[j]
         if c2 == ")":
             return css[start : start + 4] + "".join(body_parts) + ")", j + 1
-        if c2 in "\r\n\f":
-            raise ValueError("unescaped newline in unquoted url() in compact_css")
         if c2 in ('"', "'", "("):
             raise ValueError("invalid character in unquoted url() in compact_css")
         if c2 in _CSS_WS_CHARS:
             while j < n and css[j] in _CSS_WS_CHARS:
-                if css[j] in "\r\n\f":
-                    raise ValueError("unescaped newline in unquoted url() in compact_css")
                 j += 1
             if j < n and css[j] == ")":
                 return css[start : start + 4] + "".join(body_parts) + ")", j + 1
@@ -367,7 +363,11 @@ def _scan_css_unquoted_url(css: str, start: int) -> tuple[str, int] | None:
     raise ValueError("unterminated url() in compact_css")
 
 
-def _css_comment_needs_space(prev: tuple[str, str], nxt: tuple[str, str]) -> bool:
+def _css_comment_needs_space(
+    prev: tuple[str, str],
+    nxt: tuple[str, str],
+    nxt2: tuple[str, str] | None = None,
+) -> bool:
     """Return True if dropping a CSS comment between ``prev`` and ``nxt`` would fuse tokens."""
     pk, pv = prev
     nk, nv = nxt
@@ -380,7 +380,10 @@ def _css_comment_needs_space(prev: tuple[str, str], nxt: tuple[str, str]) -> boo
     if pk == "CH" and pv in "#@" and (nk == "ESC" or (nk == "CH" and _is_css_ident_char(nv))):
         return True
     if pk == "CH" and nk == "CH":
-        if pv.isdigit() and nv == ".":
+        nxt_dot_digit = (
+            nv == "." and nxt2 is not None and nxt2[0] == "CH" and nxt2[1].isdigit()
+        )
+        if pv.isdigit() and nxt_dot_digit:
             return True
         if pv == "." and nv.isdigit():
             return True
@@ -388,9 +391,9 @@ def _css_comment_needs_space(prev: tuple[str, str], nxt: tuple[str, str]) -> boo
             return True
         if pv == "<" and nv == "!":
             return True
-        if pv == "-" and nv in ".>":
+        if pv == "-" and (nv == ">" or nxt_dot_digit):
             return True
-        if pv == "+" and (nv.isdigit() or nv in ".+"):
+        if pv == "+" and (nv.isdigit() or nv == "+" or nxt_dot_digit):
             return True
         if pv in "eE" and nv == "+":
             return True
@@ -504,7 +507,7 @@ def compact_css(css: str) -> str:
                 prev_tok[0] != "ESC"
                 and not (
                     prev_tok[0] == "CH"
-                    and (_is_css_ident_char(prev_tok[1]) or prev_tok[1] in ".#")
+                    and (_is_css_ident_char(prev_tok[1]) or prev_tok[1] in ".#@")
                 )
             )
             if can_start_url:
@@ -525,7 +528,9 @@ def compact_css(css: str) -> str:
     filtered: list[tuple[str, str]] = []
     p_depth = 0
     t_len = len(toks)
-    for idx, tok in enumerate(toks):
+    idx = 0
+    while idx < t_len:
+        tok = toks[idx]
         if tok == ("CH", "("):
             p_depth += 1
         elif tok == ("CH", ")") and p_depth > 0:
@@ -535,16 +540,20 @@ def compact_css(css: str) -> str:
             while k < t_len and (toks[k][0] in ("WS", "CMT") or toks[k] == ("CH", ";")):
                 k += 1
             if k < t_len and toks[k] == ("CH", "}"):
+                idx = k
                 continue
         if tok[0] == "WS":
             if filtered and filtered[-1][0] == "CMT":
                 filtered.pop()
             if filtered and filtered[-1][0] == "WS":
+                idx += 1
                 continue
         elif tok[0] == "CMT":
             if not filtered or filtered[-1][0] in ("WS", "CMT"):
+                idx += 1
                 continue
         filtered.append(tok)
+        idx += 1
 
     out: list[tuple[str, str]] = []
     paren_stack: list[bool] = []
@@ -559,8 +568,17 @@ def compact_css(css: str) -> str:
         if kind == "CMT":
             prev = out[-1] if out else None
             nxt = filtered[idx + 1] if idx + 1 < f_len else None
-            if prev is not None and nxt is not None and _css_comment_needs_space(prev, nxt):
-                out.append(("WS", " "))
+            nxt2 = filtered[idx + 2] if idx + 2 < f_len else None
+            if prev is not None and nxt is not None and _css_comment_needs_space(prev, nxt, nxt2):
+                if (
+                    prev[0] == "ESC"
+                    and len(prev[1]) >= 2
+                    and prev[1][1] in _CSS_HEX_DIGITS
+                    and prev[1][-1] not in _CSS_WS_CHARS
+                ):
+                    out.append(("WS", "  "))
+                else:
+                    out.append(("WS", " "))
             continue
         if kind == "WS":
             prev = out[-1] if out else None
