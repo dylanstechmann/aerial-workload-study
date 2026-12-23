@@ -4825,8 +4825,8 @@ def render_explorer_html(payload: dict[str, Any] | None = None) -> str:
     <header class="hero">
       <div class="hero-top">
         <div>
-          <h1>Civilian Aerial Workload Study — Offline Audit Explorer (v7)</h1>
-          <p>AI-assisted personal hobby and learning prototype (agent-run; owner review pending). Self-contained static view of deterministic <code>audit.py</code> snapshots, <code>settlement-007</code> 72-hour post-storm carryover &amp; 16-orbit LEO schedules, <code>sensitivity_sweep.py</code> matrices, <code>domain_rollup_v2.py</code> &amp; gap-distribution boundaries, 16 canonical strict preflight receipts &amp; <code>PROVENANCE.md</code> inventory, the <code>settlement-001..007</code> cross-generation ledger, <code>queue_lifecycle.py</code> cascade &amp; receipt-latency analytics, <code>review_triage.py</code> bounded S3 crew-review triage &amp; differential log comparisons, Section 10's 100%-offline multi-kind local handoff, analytical report, export-receipt &amp; bundle-diff inspector across all 10 synthetic schemas (with 9-flag receipts and cross-file SHA-256 lineage), and Section 11's precomputed <code>staffing_envelope.py</code> inverse-capacity heat-maps, zero-churn frontiers &amp; policy anomalies. Zero external network requests.</p>
+          <h1>Civilian Aerial Workload Study — Offline Audit Explorer (v8)</h1>
+          <p>AI-assisted personal hobby and learning prototype (agent-run; owner review pending). Self-contained static view of deterministic <code>audit.py</code> snapshots, <code>settlement-007</code> 72-hour post-storm carryover &amp; 16-orbit LEO schedules, <code>sensitivity_sweep.py</code> matrices, <code>domain_rollup_v2.py</code> &amp; gap-distribution boundaries, 16 canonical strict preflight receipts &amp; <code>PROVENANCE.md</code> inventory, the <code>settlement-001..007</code> cross-generation ledger, <code>queue_lifecycle.py</code> cascade &amp; receipt-latency analytics, <code>review_triage.py</code> bounded S3 crew-review triage &amp; differential log comparisons, Section 10's 100%-offline multi-kind local handoff, analytical report, export-receipt, bundle-diff &amp; series inspector across all 11 synthetic schemas (with 9-flag receipts, telescoping conservation, SVG trajectory plots, and cross-file SHA-256 lineage), and Section 11's precomputed <code>staffing_envelope.py</code> inverse-capacity heat-maps, zero-churn frontiers &amp; policy anomalies. Zero external network requests.</p>
         </div>
         <button id="themeToggle" class="theme-btn" type="button" aria-label="Toggle color theme">Theme: Auto</button>
       </div>
@@ -5314,7 +5314,7 @@ def render_explorer_html(payload: dict[str, Any] | None = None) -> str:
       <section id="inspector" class="card" aria-labelledby="h-inspector">
         <h2 id="h-inspector">10. Offline Local Handoff &amp; Analytical Report Bundle Inspector (Local Browser Only)</h2>
         <div class="local-notice" role="region" aria-label="Local browser privacy and non-authorization boundary">
-          <strong>Local-only offline sandbox:</strong> Runs 100% in local browser memory — zero uploads, zero network requests. Inspects single or multi-file bundles (<code>&lt;= 32</code> files) across all 10 synthetic schemas: <code>synthetic-aerial-handoffs/1</code> (<code>&lt;= 1,000,000</code> UTF-8 bytes) plus all 7 read-only analytical report schemas, <code>synthetic-aerial-artifact-bundle-export/1</code> receipts, and <code>synthetic-aerial-artifact-bundle-diff/1</code> reports (<code>&lt;= 4,194,304</code> UTF-8 bytes each). Mirrors <code>artifact_bundle_verify.py</code> non-replay checks (strict RFC 8259 JSON, fail-closed flags, privacy/host-path hygiene, internal conservation, and cross-file SHA-256 lineage); cryptographic <code>--replay</code> runs in Python CLI. Synthetic offline bookkeeping only; does not auto-clear jobs or resolve <code>BG-001..015</code>.
+          <strong>Local-only offline sandbox:</strong> Runs 100% in local browser memory — zero uploads, zero network requests. Inspects single or multi-file bundles (<code>&lt;= 32</code> files) across all 11 synthetic schemas: <code>synthetic-aerial-handoffs/1</code> (<code>&lt;= 1,000,000</code> UTF-8 bytes) plus all 7 read-only analytical report schemas, <code>synthetic-aerial-artifact-bundle-export/1</code> receipts, <code>synthetic-aerial-artifact-bundle-diff/1</code> reports, and <code>synthetic-aerial-artifact-bundle-series/1</code> multi-step campaign series (<code>&lt;= 4,194,304</code> UTF-8 bytes each). Mirrors <code>artifact_bundle_verify.py</code> non-replay checks (strict RFC 8259 JSON, fail-closed flags, privacy/host-path hygiene, internal conservation, telescoping audit, and cross-file SHA-256 lineage); cryptographic <code>--replay</code> runs in Python CLI. Synthetic offline bookkeeping only; does not auto-clear jobs or resolve <code>BG-001..015</code>.
         </div>
 
         <div id="inspectorDropzone" class="dropzone">
@@ -5331,7 +5331,7 @@ def render_explorer_html(payload: dict[str, Any] | None = None) -> str:
         </div>
 
         <div class="control" style="margin-bottom:8px;">
-          <label for="inspector-json">Local JSON Editor (UTF-8, strict RFC 8259 — handoffs, 7 analytical reports, bundle-export/1, or bundle-diff/1)</label>
+          <label for="inspector-json">Local JSON Editor (UTF-8, strict RFC 8259 — handoffs, 7 analytical reports, bundle-export/1, bundle-diff/1, or bundle-series/1)</label>
           <textarea id="inspector-json" class="inspector-textarea" spellcheck="false" placeholder="Drop local handoffs/report JSON file(s) above, select a canonical fixture template, or paste any supported synthetic-aerial-* JSON here..."></textarea>
         </div>
 
@@ -5553,7 +5553,7 @@ def render_explorer_html(payload: dict[str, Any] | None = None) -> str:
     </main>
 
     <footer>
-      Explorer v7 — Generated deterministically by <code>build_explorer.py</code> from local synthetic repository fixtures. No telemetry, cookies, external scripts, uploads, or network requests.
+      Explorer v8 — Generated deterministically by <code>build_explorer.py</code> from local synthetic repository fixtures. No telemetry, cookies, external scripts, uploads, or network requests.
     </footer>
   </div>
 

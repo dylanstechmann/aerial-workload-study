@@ -31,11 +31,11 @@ across ordered multi-step progressions `B_0, B_1, ..., B_{N-1}` (`2 <= N <= 16`)
 float-free, canonical, host-path-redacted
 `synthetic-aerial-artifact-bundle-series/1` JSON report covering:
 
-- **Once-per-bundle discovery & verification (`O(N)`):** Reuses unmodified
-  `artifact_bundle_diff._discover_bundle_dir()`,
+- **Once-per-bundle discovery & verification (`O(N)`):** Reuses public
+  `artifact_bundle_diff.discover_bundle_dir()`,
   `artifact_bundle_verify.verify_bundle()`,
-  `artifact_bundle_diff._check_verify_toctou()`, and
-  `artifact_bundle_diff._summarize_bundle_meta()`, forwarding `--replay`,
+  `artifact_bundle_diff.check_verify_toctou()`, and
+  `artifact_bundle_diff.summarize_bundle_meta()`, forwarding `--replay`,
   `--check-generator-sha256`, and `--repo-root`. For cryptographic `--replay`,
   accepts either bundles exported with `artifact_bundle_export.py --include-handoffs`
   or default bundles exported without co-located handoffs paired with repeatable
@@ -48,11 +48,12 @@ float-free, canonical, host-path-redacted
   `series.steps[i]` (`B_i -> B_{i+1}`) and the net transition `series.net`
   (`B_0 -> B_{N-1}`) match unmodified `artifact_bundle_diff.diff_bundles()`
   verbatim on `summary`, `identical`, `regressions`, `improvements`,
-  `handoffs_lineage_diff`, `schema_inventory`, and `generator_drift`. Note that
-  `synthetic-aerial-artifact-bundle-series/1` is CLI-only (not loaded by
-  Offline Audit Explorer v7 Section 10) and intentionally omits per-schema
-  `diff.schemas` cell/job detail (which remains available via
-  `artifact_bundle_diff.py diff`).
+  `handoffs_lineage_diff`, `schema_inventory`, and `generator_drift`. Any
+  `synthetic-aerial-artifact-bundle-series/1` report drops directly into
+  Offline Audit Explorer v8 Section 10 (`docs/index.html`) for read-only
+  verification, telescoping audit, and interactive SVG trajectory plotting
+  (while intentionally omitting per-schema `diff.schemas` cell/job detail,
+  which remains available via `artifact_bundle_diff.py diff`).
 - **Boolean SLA cell reconciliation (`series.boolean_cell_summary`):** Tracks
   every `06-staffing-envelope.json` cell `sla_satisfied` boolean flip
   (`True -> False` regressing, `False -> True` improving) across the series,
@@ -145,16 +146,16 @@ step's and net's `regressions` and `improvements` ledgers.
 - **Early `--out` preflight (`safe_outputs.py`):** Before reading any input
   bundle, `analyze --out` calls `safe_outputs.preflight_exclusive_target()` and
   verifies `--out` lies strictly outside ALL `N` input bundle directories AND
-  all `--handoffs-source` files (via `artifact_bundle_diff`'s lexical,
-  resolved, POSIX symlink-first, case-insensitive, `os.path.samestat`, and
+  all `--handoffs-source` files (via `safe_outputs.preflight_target_outside_dirs()`
+  lexical, resolved, POSIX symlink-first, case-insensitive, `os.path.samestat`, and
   Python 3.9–3.12 cyclic-symlink `Path.resolve()` `RuntimeError`-safe check);
   `check --out` calls `safe_outputs.preflight_atomic_target()`.
 - **Float-free, redacted, non-authorizing outputs:** Every emitted report
-  passes a runtime `_contains_float()` guard, carries all 9
+  passes a runtime `cli_hygiene.contains_float()` guard, carries all 9
   `cli_hygiene.FAIL_CLOSED_FLAGS`, `authorizes: []`, and
   `bg_gates_status: "BG-001..015 UNRESOLVED"`, contains zero
   `cli_hygiene.FORBIDDEN_PRIVACY_KEYS`, and redacts host paths across stdout,
-  stderr, argparse usage errors (`_RedactingArgumentParser`), and JSON.
+  stderr, argparse usage errors (`cli_hygiene.RedactingArgumentParser`), and JSON.
 
 ## Self-verification gate (`check` — 7 checks, 18th CLI gate)
 

@@ -14,6 +14,7 @@ from unittest import mock
 
 import artifact_bundle_diff as abd
 import artifact_bundle_export as abe
+import artifact_bundle_series as abs_mod
 import artifact_bundle_verify as abv
 import audit
 import build_explorer as be
@@ -1424,14 +1425,16 @@ class ExplorerTests(unittest.TestCase):
 
     def test_explorer_v5_section_11_markers_and_version(self):
         html = INDEX_HTML.read_text(encoding="utf-8")
-        self.assertIn("Offline Audit Explorer (v7)", html)
-        self.assertIn("Explorer v7 \u2014 Generated deterministically", html)
+        self.assertIn("Offline Audit Explorer (v8)", html)
+        self.assertIn("Explorer v8 \u2014 Generated deterministically", html)
         self.assertNotIn("Explorer (v4)", html)
         self.assertNotIn("Explorer v4 \u2014", html)
         self.assertNotIn("Explorer (v5)", html)
         self.assertNotIn("Explorer v5 \u2014", html)
         self.assertNotIn("Explorer (v6)", html)
         self.assertNotIn("Explorer v6 \u2014", html)
+        self.assertNotIn("Explorer (v7)", html)
+        self.assertNotIn("Explorer v7 \u2014", html)
         self.assertIn('<a href="#staffing">11. Staffing Envelope', html)
         for marker in (
             '<section id="staffing" class="card" aria-labelledby="h-staffing">',
@@ -2006,12 +2009,14 @@ class ExplorerTests(unittest.TestCase):
         html_bytes = html.encode("utf-8")
         self.assertLess(len(html_bytes), be.MAX_HTML_BYTES)
         self.assertLess(len(html_bytes), 600_000)
-        self.assertIn("Offline Audit Explorer (v7)", html)
-        self.assertIn("Explorer v7 \u2014 Generated deterministically", html)
+        self.assertIn("Offline Audit Explorer (v8)", html)
+        self.assertIn("Explorer v8 \u2014 Generated deterministically", html)
         self.assertNotIn("Explorer (v5)", html)
         self.assertNotIn("Explorer v5 \u2014", html)
         self.assertNotIn("Explorer (v6)", html)
         self.assertNotIn("Explorer v6 \u2014", html)
+        self.assertNotIn("Explorer (v7)", html)
+        self.assertNotIn("Explorer v7 \u2014", html)
         self.assertIsNone(cli_hygiene.find_host_path_leak(html))
         for bad_dom in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write"):
             self.assertNotIn(bad_dom, html)
@@ -2093,7 +2098,7 @@ class ExplorerTests(unittest.TestCase):
             + "    unsafe_io: res.unsafe_io,\n"
             + "    usage_error: Boolean(res.usage_error),\n"
             + "    checks: res.checks,\n"
-            + "    artifacts: res.artifacts.map(a => ({ index: a.index, name: a.name, bytes: a.bytes, sha256: a.sha256, schema: a.schema, valid: a.valid, codrop_matches: a.summary && a.summary.codrop_matches ? a.summary.codrop_matches : null, diff_matched_side: a.summary && a.summary.diff_matched_side !== undefined ? a.summary.diff_matched_side : null })),\n"
+            + "    artifacts: res.artifacts.map(a => ({ index: a.index, name: a.name, bytes: a.bytes, sha256: a.sha256, schema: a.schema, valid: a.valid, codrop_matches: a.summary && a.summary.codrop_matches ? a.summary.codrop_matches : null, diff_matched_side: a.summary && a.summary.diff_matched_side !== undefined ? a.summary.diff_matched_side : null, series_matched_bundles: a.summary && a.summary.series_matched_bundles !== undefined ? a.summary.series_matched_bundles : null, series_matched_transition: a.summary && a.summary.series_matched_transition !== undefined ? a.summary.series_matched_transition : null })),\n"
             + "    lineage: {\n"
             + "      primary_handoffs_sha256: res.lineage.primary_handoffs_sha256,\n"
             + "      primary_handoffs_bytes: typeof res.lineage.primary_handoffs_bytes === 'bigint' ? res.lineage.primary_handoffs_bytes.toString() : res.lineage.primary_handoffs_bytes,\n"
@@ -2103,7 +2108,11 @@ class ExplorerTests(unittest.TestCase):
             + "      compare_artifact_count: res.lineage.compare_artifact_count,\n"
             + "      comparison_links_len: res.lineage.comparison_links.length,\n"
             + "      has_diff_matched_side: Object.prototype.hasOwnProperty.call(res.lineage, 'diff_matched_side'),\n"
-            + "      diff_matched_side: res.lineage.diff_matched_side !== undefined ? res.lineage.diff_matched_side : null\n"
+            + "      diff_matched_side: res.lineage.diff_matched_side !== undefined ? res.lineage.diff_matched_side : null,\n"
+            + "      has_series_matched_bundles: Object.prototype.hasOwnProperty.call(res.lineage, 'series_matched_bundles'),\n"
+            + "      series_matched_bundles: res.lineage.series_matched_bundles !== undefined ? res.lineage.series_matched_bundles : null,\n"
+            + "      has_series_matched_transition: Object.prototype.hasOwnProperty.call(res.lineage, 'series_matched_transition'),\n"
+            + "      series_matched_transition: res.lineage.series_matched_transition !== undefined ? res.lineage.series_matched_transition : null\n"
             + "    },\n"
             + "    single_valid: single ? single.valid : null,\n"
             + "    single_unsafe_io: single ? single.unsafe_io : null,\n"
@@ -3481,6 +3490,13 @@ class ExplorerTests(unittest.TestCase):
             "const r = /unterminated",
             "const r = /unterminated\\",
             "const r = /raw\nnewline/;",
+            "const r = /unterminated\\\nconst y = 1 / 2;",
+            "const r = /bad\\\n/;",
+            "const r = /bad\\\r/;",
+            "const r = /bad\u2028/;",
+            "const r = /bad\\\u2028/;",
+            "const r = /bad\u2029/;",
+            "const r = /bad\\\u2029/;",
         ):
             with self.subTest(bad_compact_js=bad_js):
                 with self.assertRaises(ValueError):
@@ -4129,7 +4145,7 @@ class ExplorerTests(unittest.TestCase):
 
         html = INDEX_HTML.read_text(encoding="utf-8")
         html_bytes = html.encode("utf-8")
-        self.assertLess(len(html_bytes), 535_000)
+        self.assertLess(len(html_bytes), 575_000)
         self.assertLess(len(html_bytes), be.MAX_HTML_BYTES)
 
         script_match = re.search(r"<script>\n(.*?)\n  </script>", html, re.DOTALL)
@@ -4143,6 +4159,661 @@ class ExplorerTests(unittest.TestCase):
             check=False,
         )
         self.assertEqual(node_chk.returncode, 0, node_chk.stderr)
+
+    def test_explorer_v8_registry_and_alias_invariants(self):
+        self.assertEqual(eri.SCHEMA_BUNDLE_SERIES, "synthetic-aerial-artifact-bundle-series/1")
+        self.assertEqual(len(eri.ANALYTICAL_SCHEMAS), 7)
+        self.assertEqual(len(eri.SUPPORTED_REPORT_SCHEMAS), 10)
+        self.assertIn(eri.SCHEMA_BUNDLE_SERIES, eri.SUPPORTED_REPORT_SCHEMAS)
+        self.assertNotIn(eri.SCHEMA_BUNDLE_SERIES, eri.ANALYTICAL_SCHEMAS)
+        self.assertTrue(hasattr(eri, "verify_v8_bundle_bytes"))
+        self.assertIs(eri.verify_v7_bundle_bytes, eri.verify_v8_bundle_bytes)
+
+        # Zero circular imports in explorer_report_inspector.py (stdlib + cli_hygiene + strict_inputs only).
+        import ast
+
+        tree = ast.parse((ROOT / "explorer_report_inspector.py").read_text(encoding="utf-8"))
+        imported: set[str] = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    imported.add(alias.name.split(".")[0])
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                imported.add(node.module.split(".")[0])
+        for forbidden in (
+            "artifact_bundle_verify",
+            "artifact_bundle_export",
+            "artifact_bundle_diff",
+            "artifact_bundle_series",
+            "build_explorer",
+        ):
+            self.assertNotIn(forbidden, imported)
+
+        # Verify Section 10 Explorer v8 Series Inspector UI & SVG trajectory plot markers in docs/index.html.
+        html = INDEX_HTML.read_text(encoding="utf-8")
+        for marker in (
+            "Explorer v8",
+            "all 11 synthetic schemas",
+            "synthetic-aerial-artifact-bundle-series/1",
+            "seriesTrajFilter",
+            "seriesMetricSelect",
+            "seriesSvgFrame",
+            "Multi-Step Metric Trajectory Plot",
+            "Steps & Net Transitions",
+            "Non-Monotonic / Graham Oscillations",
+            "Boolean SLA Cell Summary",
+            "artifact_bundle_series.py analyze",
+            "For cryptographic deterministic --replay verification, bundle diffing, or series analysis against unmodified Python engines, run locally:",
+            "10000n",
+            "fmtVals",
+        ):
+            with self.subTest(v8_marker=marker):
+                self.assertIn(marker, html)
+        self.assertNotIn("Math.min(...pts)", html)
+
+    @unittest.skipUnless(shutil.which("node"), "node not available for Explorer v8 bundle-series parity")
+    def test_explorer_v8_bundle_series_valid_and_codrop_parity(self):
+        import base64
+
+        html = INDEX_HTML.read_text(encoding="utf-8")
+        engine_js = _extract_audit_engine_js(html)
+        h_main = ROOT / "handoffs.json"
+        h_deps = ROOT / "handoffs-with-dependencies.json"
+        h_del = ROOT / "handoffs-with-delayed-evidence.json"
+        raw_main = h_main.read_bytes()
+        raw_deps = h_deps.read_bytes()
+        raw_del = h_del.read_bytes()
+        sha_main = hashlib.sha256(raw_main).hexdigest()
+        sha_deps = hashlib.sha256(raw_deps).hexdigest()
+        sha_del = hashlib.sha256(raw_del).hexdigest()
+
+        check_keys = (
+            "strict_json",
+            "schema_and_fail_closed",
+            "hygiene_and_privacy",
+            "internal_conservation",
+            "lineage_consistency",
+        )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir).resolve()
+            dir_a = tmp / "ser_a"
+            dir_b = tmp / "ser_b"
+            dir_c = tmp / "ser_c"
+            dir_good = tmp / "ser_good"
+            dir_worse = tmp / "ser_worse"
+
+            rcpt_a = abe.export_bundle(handoffs_path=h_main, out_dir=dir_a, include_handoffs=True)
+            rcpt_b = abe.export_bundle(
+                handoffs_path=h_deps,
+                baseline_path=h_main,
+                out_dir=dir_b,
+                as_of=55,
+                compare_from=46,
+                decision_job_id="parcel-02",
+                decision="deferred",
+                decision_as_of=55,
+                include_handoffs=True,
+            )
+            rcpt_c = abe.export_bundle(handoffs_path=h_del, out_dir=dir_c, include_handoffs=True)
+            rcpt_good = abe.export_bundle(
+                handoffs_path=h_deps,
+                out_dir=dir_good,
+                as_of=55,
+                compare_from=46,
+                shifts=[("shift-01", 55, 85)],
+                envelope_shift_starts=[55],
+                envelope_shift_durations=[20, 30],
+                envelope_review_minutes=[10],
+                envelope_sla_max_wait=20,
+                include_handoffs=True,
+            )
+            rcpt_worse = abe.export_bundle(
+                handoffs_path=h_deps,
+                out_dir=dir_worse,
+                as_of=55,
+                compare_from=46,
+                shifts=[("shift-01", 55, 75)],
+                envelope_shift_starts=[55],
+                envelope_shift_durations=[10, 20],
+                envelope_review_minutes=[10],
+                envelope_sla_max_wait=20,
+                include_handoffs=True,
+            )
+
+            ser_id = abs_mod.analyze_series([dir_a, dir_a, dir_a], replay=True, check_generator_sha256=True, repo_root=ROOT)
+            ser_osc = abs_mod.analyze_series(
+                [("s0", dir_good), ("s1", dir_worse), ("s2", dir_good)],
+                replay=True,
+                check_generator_sha256=True,
+                repo_root=ROOT,
+            )
+            ser_cross = abs_mod.analyze_series(
+                [("c0", dir_a), ("c1", dir_b), ("c2", dir_c)],
+                replay=True,
+                check_generator_sha256=True,
+                repo_root=ROOT,
+            )
+            ser_proto = abs_mod.analyze_series(
+                [("__proto__", dir_good), ("constructor", dir_worse), ("toString", dir_good)],
+                replay=True,
+                check_generator_sha256=True,
+                repo_root=ROOT,
+            )
+            for nm, sr in (("id", ser_id), ("osc", ser_osc), ("cross", ser_cross), ("proto", ser_proto)):
+                self.assertTrue(sr["valid"], f"{nm}: {sr['errors']}")
+            self.assertTrue(ser_id["summary"]["all_identical"])
+            self.assertGreater(ser_osc["summary"]["non_monotonic_metric_count"], 0)
+            self.assertTrue(any(m["round_trip_zero_net"] for m in ser_osc["series"]["non_monotonic_metrics"]))
+
+            diff_s0_s1 = abd.diff_bundles(before_dir=dir_good, after_dir=dir_worse, replay=True, check_generator_sha256=True, repo_root=ROOT)
+            diff_s0_s2 = abd.diff_bundles(before_dir=dir_good, after_dir=dir_good, replay=True, check_generator_sha256=True, repo_root=ROOT)
+            diff_ab = abd.diff_bundles(before_dir=dir_a, after_dir=dir_b, replay=True, check_generator_sha256=True, repo_root=ROOT)
+            diff_ac = abd.diff_bundles(before_dir=dir_a, after_dir=dir_c, replay=True, check_generator_sha256=True, repo_root=ROOT)
+
+            to_b = cli_hygiene.canonical_json_bytes
+            a_rep0 = ("01-strict-audit.json", (dir_a / "01-strict-audit.json").read_bytes())
+            b_reports = [(f["name"], (dir_b / f["name"]).read_bytes()) for f in rcpt_b["bundle"]["files"] if f["role"] == "report"]
+            h_b = [
+                {"name": h_deps.name, "bytes": len(raw_deps), "sha256": sha_deps},
+                {"name": h_main.name, "bytes": len(raw_main), "sha256": sha_main},
+            ]
+
+            cases = [
+                ("series_id_standalone", [("ser_id.json", to_b(ser_id))], {}, None, None),
+                ("series_osc_standalone", [("ser_osc.json", to_b(ser_osc))], {}, None, None),
+                ("series_osc_expected_sha_match", [("ser_osc.json", to_b(ser_osc))], {"expectedHandoffsSha256": sha_deps}, None, None),
+                ("series_cross_standalone", [("ser_cross.json", to_b(ser_cross))], {}, None, None),
+                ("series_proto_labels_standalone", [("ser_proto.json", to_b(ser_proto))], {}, None, None),
+                ("series_id_codrop_rep", [("ser_id.json", to_b(ser_id)), a_rep0], {}, ["b00", "b01", "b02"], None),
+                ("series_osc_codrop_rcpt_worse", [("ser_osc.json", to_b(ser_osc)), ("rcpt_w.json", to_b(rcpt_worse))], {}, ["s1"], None),
+                ("series_osc_codrop_rcpt_good", [("ser_osc.json", to_b(ser_osc)), ("rcpt_g.json", to_b(rcpt_good))], {}, ["s0", "s2"], None),
+                ("series_osc_codrop_diff_step0", [("ser_osc.json", to_b(ser_osc)), ("diff01.json", to_b(diff_s0_s1))], {}, None, "step:0 (s0->s1)"),
+                ("series_osc_codrop_diff_net", [("ser_osc.json", to_b(ser_osc)), ("diff02.json", to_b(diff_s0_s2))], {}, None, "net (s0->s2)"),
+                (
+                    "series_cross_codrop_diff_export_reports_handoffs",
+                    [("ser_cross.json", to_b(ser_cross)), ("diff_ab.json", to_b(diff_ab)), ("rcpt_b.json", to_b(rcpt_b))] + b_reports,
+                    {"handoffFiles": h_b, "handoffsSha256": sha_deps, "handoffsBytes": len(raw_deps), "baselineSha256": sha_main, "baselineBytes": len(raw_main), "candidateSha256": sha_deps, "candidateBytes": len(raw_deps)},
+                    ["c1"],
+                    "step:0 (c0->c1)",
+                ),
+                ("series_cross_codrop_diff_net", [("ser_cross.json", to_b(ser_cross)), ("diff_ac.json", to_b(diff_ac))], {}, None, "net (c0->c2)"),
+                ("series_cross_codrop_handoff_del", [("ser_cross.json", to_b(ser_cross))], {"handoffFiles": [{"name": h_del.name, "bytes": len(raw_del), "sha256": sha_del}]}, ["c2"], None),
+                # Ensure v7 bundle without series does NOT attach series_matched_* lineage keys.
+                ("v7_diff_no_series_keys", [("diff_ab.json", to_b(diff_ab))], {}, None, None),
+            ]
+
+            batch = []
+            py_by_label = {}
+            exp_by_label = {}
+            for lbl, items, opts, exp_slots, exp_tr in cases:
+                py_res = eri.verify_v8_bundle_bytes(
+                    items,
+                    expected_handoffs_sha256=opts.get("expectedHandoffsSha256"),
+                    handoff_files=opts.get("handoffFiles"),
+                    handoffs_sha256=opts.get("handoffsSha256"),
+                    handoffs_bytes=opts.get("handoffsBytes"),
+                    baseline_sha256=opts.get("baselineSha256"),
+                    baseline_bytes=opts.get("baselineBytes"),
+                    candidate_sha256=opts.get("candidateSha256"),
+                    candidate_bytes=opts.get("candidateBytes"),
+                )
+                self.assertTrue(py_res["valid"], f"{lbl}: {py_res['errors']}")
+                if lbl == "v7_diff_no_series_keys":
+                    self.assertNotIn("series_matched_bundles", py_res["lineage"])
+                    self.assertNotIn("series_matched_transition", py_res["lineage"])
+                else:
+                    self.assertEqual(py_res["lineage"]["series_matched_bundles"], exp_slots, lbl)
+                    self.assertEqual(py_res["lineage"]["series_matched_transition"], exp_tr, lbl)
+                py_by_label[lbl] = py_res
+                exp_by_label[lbl] = (exp_slots, exp_tr)
+                batch.append({
+                    "label": lbl,
+                    "items": [{"name": n, "b64": base64.b64encode(b).decode("ascii")} for n, b in items],
+                    "options": opts,
+                })
+
+            js_results = self._run_node_verify_bundles(engine_js, batch)
+            for js_res in js_results:
+                lbl = js_res["label"]
+                py_res = py_by_label[lbl]
+                exp_slots, exp_tr = exp_by_label[lbl]
+                with self.subTest(case=lbl):
+                    self.assertTrue(js_res["valid"], f"{lbl}: {js_res['errors']}")
+                    self.assertEqual(js_res["valid"], py_res["valid"])
+                    self.assertEqual(js_res["unsafe_io"], py_res["unsafe_io"])
+                    if lbl == "v7_diff_no_series_keys":
+                        self.assertFalse(js_res["lineage"]["has_series_matched_bundles"])
+                        self.assertFalse(js_res["lineage"]["has_series_matched_transition"])
+                    else:
+                        self.assertTrue(js_res["lineage"]["has_series_matched_bundles"])
+                        self.assertTrue(js_res["lineage"]["has_series_matched_transition"])
+                        self.assertEqual(js_res["lineage"]["series_matched_bundles"], exp_slots)
+                        self.assertEqual(js_res["lineage"]["series_matched_transition"], exp_tr)
+                    for ck in check_keys:
+                        self.assertEqual(js_res["checks"][ck], py_res["checks"][ck], f"{lbl}/{ck}")
+
+    @unittest.skipUnless(shutil.which("node"), "node not available for Explorer v8 adversarial parity")
+    def test_explorer_v8_bundle_series_adversarial_parity(self):
+        import base64
+        import copy
+
+        html = INDEX_HTML.read_text(encoding="utf-8")
+        engine_js = _extract_audit_engine_js(html)
+        h_main = ROOT / "handoffs.json"
+        h_deps = ROOT / "handoffs-with-dependencies.json"
+        h_del = ROOT / "handoffs-with-delayed-evidence.json"
+        to_b = lambda obj: (json.dumps(obj, indent=2, sort_keys=True) + "\n").encode("utf-8")
+        check_keys = (
+            "strict_json",
+            "schema_and_fail_closed",
+            "hygiene_and_privacy",
+            "internal_conservation",
+            "lineage_consistency",
+        )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir).resolve()
+            dir_good = tmp / "adv_good"
+            dir_worse = tmp / "adv_worse"
+            dir_other = tmp / "adv_other"
+            dir_sla_fail = tmp / "adv_sla_fail"
+            dir_with_rd = tmp / "adv_with_rd"
+            dir_no_env = tmp / "adv_no_env"
+            rcpt_good = abe.export_bundle(
+                handoffs_path=h_deps,
+                out_dir=dir_good,
+                as_of=55,
+                compare_from=46,
+                shifts=[("shift-01", 55, 85)],
+                envelope_shift_starts=[55],
+                envelope_shift_durations=[20, 30],
+                envelope_review_minutes=[10],
+                envelope_sla_max_wait=20,
+                include_handoffs=True,
+            )
+            rcpt_worse = abe.export_bundle(
+                handoffs_path=h_deps,
+                out_dir=dir_worse,
+                as_of=55,
+                compare_from=46,
+                shifts=[("shift-01", 55, 75)],
+                envelope_shift_starts=[55],
+                envelope_shift_durations=[10, 20],
+                envelope_review_minutes=[10],
+                envelope_sla_max_wait=20,
+                include_handoffs=True,
+            )
+            rcpt_sla_fail = abe.export_bundle(
+                handoffs_path=h_deps,
+                out_dir=dir_sla_fail,
+                as_of=55,
+                compare_from=46,
+                shifts=[("shift-01", 55, 75)],
+                envelope_shift_starts=[55],
+                envelope_shift_durations=[20, 30],
+                envelope_review_minutes=[10],
+                envelope_sla_max_wait=5,
+                include_handoffs=True,
+            )
+            rcpt_with_rd = abe.export_bundle(
+                handoffs_path=h_deps,
+                out_dir=dir_with_rd,
+                as_of=55,
+                compare_from=46,
+                shifts=[("shift-01", 55, 85)],
+                envelope_shift_starts=[55],
+                envelope_shift_durations=[20, 30],
+                envelope_review_minutes=[10],
+                envelope_sla_max_wait=20,
+                decision_job_id="parcel-02",
+                decision="deferred",
+                decision_as_of=55,
+                include_handoffs=True,
+            )
+            for shared_name in (
+                "01-strict-audit.json",
+                "02-queue-lifecycle.json",
+                "04-review-triage.json",
+                "06-staffing-envelope.json",
+            ):
+                self.assertEqual(
+                    hashlib.sha256((dir_good / shared_name).read_bytes()).hexdigest(),
+                    hashlib.sha256((dir_with_rd / shared_name).read_bytes()).hexdigest(),
+                    f"dir_good and dir_with_rd must match byte-identically on {shared_name}",
+                )
+            shutil.copytree(dir_good, dir_no_env)
+            (dir_no_env / "06-staffing-envelope.json").unlink()
+            rcpt_other = abe.export_bundle(handoffs_path=h_del, out_dir=dir_other, include_handoffs=True)
+
+            ser_osc = abs_mod.analyze_series(
+                [("s0", dir_good), ("s1", dir_worse), ("s2", dir_good)],
+                replay=True,
+                check_generator_sha256=True,
+                repo_root=ROOT,
+            )
+            self.assertTrue(ser_osc["valid"], ser_osc["errors"])
+            ser_sla_osc = abs_mod.analyze_series(
+                [("s0", dir_good), ("s1", dir_sla_fail), ("s2", dir_good)],
+                replay=True,
+                check_generator_sha256=True,
+                repo_root=ROOT,
+            )
+            self.assertTrue(ser_sla_osc["valid"], ser_sla_osc["errors"])
+            self.assertGreater(ser_sla_osc["summary"]["non_monotonic_boolean_metric_count"], 0)
+            ser_sla_noenv = abs_mod.analyze_series(
+                [("s0", dir_good), ("s1", dir_sla_fail), ("s2", dir_good), ("s3", dir_no_env)],
+                replay=True,
+                check_generator_sha256=True,
+                repo_root=ROOT,
+            )
+            self.assertTrue(ser_sla_noenv["valid"], ser_sla_noenv["errors"])
+            ser_sla_4 = abs_mod.analyze_series(
+                [("s0", dir_good), ("s1", dir_sla_fail), ("s2", dir_good), ("s3", dir_sla_fail)],
+                replay=True,
+                check_generator_sha256=True,
+                repo_root=ROOT,
+            )
+            self.assertTrue(ser_sla_4["valid"], ser_sla_4["errors"])
+            ser_rd = abs_mod.analyze_series(
+                [("r0", dir_good), ("r1", dir_with_rd), ("r2", dir_good)],
+                replay=True,
+                check_generator_sha256=True,
+                repo_root=ROOT,
+            )
+            self.assertTrue(ser_rd["valid"], ser_rd["errors"])
+            ser_cross = abs_mod.analyze_series(
+                [("c0", dir_other), ("c1", dir_good)],
+                replay=True,
+                check_generator_sha256=True,
+                repo_root=ROOT,
+            )
+            self.assertTrue(ser_cross["valid"], ser_cross["errors"])
+
+            sym_dir = tmp / "sym_bundle"
+            os.symlink(dir_good, sym_dir, target_is_directory=True)
+            ser_failed_unsafe = abs_mod.analyze_series([dir_good, sym_dir], repo_root=ROOT)
+            self.assertFalse(ser_failed_unsafe["valid"])
+            self.assertTrue(ser_failed_unsafe["unsafe_io"])
+
+            diff_s0_s1 = abd.diff_bundles(before_dir=dir_good, after_dir=dir_worse, replay=True, check_generator_sha256=True, repo_root=ROOT)
+            diff_other = abd.diff_bundles(before_dir=dir_good, after_dir=dir_other, replay=True, check_generator_sha256=True, repo_root=ROOT)
+            rep_good_0 = ("04-review-triage.json", (dir_good / "04-review-triage.json").read_bytes())
+            rep_worse_0 = ("04-review-triage.json", (dir_worse / "04-review-triage.json").read_bytes())
+
+            cases: list[tuple[str, list[tuple[str, bytes]], dict]] = []
+
+            # 1. Failed unsafe_io report (with valid null generator sha256) fails closed cleanly.
+            c_fail_null_sha = copy.deepcopy(ser_failed_unsafe)
+            c_fail_null_sha["generator"]["sha256"] = None
+            cases.append(("failed_unsafe_io_null_gen_sha", [("ser.json", to_b(c_fail_null_sha))], {}))
+
+            # 2. Failed report with non-zero summary count
+            c_fail_bad_sum = copy.deepcopy(ser_failed_unsafe)
+            c_fail_bad_sum["summary"]["total_step_regressions"] = 1
+            cases.append(("failed_nonzero_summary", [("ser.json", to_b(c_fail_bad_sum))], {}))
+
+            # 3. Valid report with null generator.sha256
+            c = copy.deepcopy(ser_osc)
+            c["generator"]["sha256"] = None
+            cases.append(("valid_null_gen_sha", [("ser.json", to_b(c))], {}))
+
+            # 4. Wrong generator version
+            c = copy.deepcopy(ser_osc)
+            c["generator"]["version"] = "2"
+            cases.append(("wrong_gen_version", [("ser.json", to_b(c))], {}))
+
+            # 5. options.handoffs_source_count > 32
+            c = copy.deepcopy(ser_osc)
+            c["options"]["handoffs_source_count"] = 33
+            cases.append(("handoffs_source_count_over_cap", [("ser.json", to_b(c))], {}))
+
+            # 6. Duplicate bundle label
+            c = copy.deepcopy(ser_osc)
+            c["bundles"][2]["label"] = "s0"
+            cases.append(("dup_bundle_label", [("ser.json", to_b(c))], {}))
+
+            # 7. Invalid bundle label
+            for bad_lbl in (".", "..", "../escape", "bad/slash"):
+                c = copy.deepcopy(ser_osc)
+                c["bundles"][0]["label"] = bad_lbl
+                cases.append((f"bad_label_{bad_lbl}", [("ser.json", to_b(c))], {}))
+
+            # 8. Broken boundary continuity: steps[0].after_sha256 != steps[1].before_sha256
+            c = copy.deepcopy(ser_osc)
+            c["series"]["steps"][1]["schema_inventory"][eri.SCHEMA_STRICT_AUDIT]["before_sha256"] = "0" * 64
+            cases.append(("broken_step_inv_continuity", [("ser.json", to_b(c))], {}))
+
+            # 9. Broken net boundary continuity: net.after_sha256 != steps[-1].after_sha256
+            c = copy.deepcopy(ser_osc)
+            c["series"]["net"]["handoffs_lineage_diff"]["primary"]["after_sha256"] = "1" * 64
+            cases.append(("broken_net_hld_continuity", [("ser.json", to_b(c))], {}))
+
+            # 10. Tampered telescoping_exact / telescoping_audit
+            c = copy.deepcopy(ser_osc)
+            c["series"]["telescoping_audit"]["all_exact"] = False
+            c["summary"]["telescoping_exact"] = False
+            cases.append(("tampered_telescoping_audit_false", [("ser.json", to_b(c))], {}))
+
+            c = copy.deepcopy(ser_osc)
+            c["series"]["telescoping_audit"]["checked_subspan_count"] += 1
+            cases.append(("tampered_subspan_count", [("ser.json", to_b(c))], {}))
+
+            # 11. > 2^53 BigInt precision tamper (10**20 + 1 lost by IEEE 754 float64)
+            big = 10**20
+            c = copy.deepcopy(ser_osc)
+            m0 = c["series"]["metric_series"][0]
+            m0["values"] = [big, big + 7, big + 11]
+            m0["step_deltas"] = [7, 3]
+            m0["step_delta_sum"] = 10
+            m0["net_delta"] = 10
+            cases.append(("bigint_1e20_plus_1_telescoping_tamper", [("ser.json", to_b(c))], {}))
+
+            # 12. Tampered trajectory classification
+            c = copy.deepcopy(ser_osc)
+            nm_row = next(m for m in c["series"]["metric_series"] if m["trajectory"] == "non_monotonic")
+            nm_row["trajectory"] = "constant"
+            cases.append(("tampered_trajectory", [("ser.json", to_b(c))], {}))
+
+            # 13. Float spoofing & non-int types across BigInt call sites (zero _bi() crash!)
+            for tag, bad_v in (("int_float", 1.0), ("frac_float", 0.5), ("str_digits", "5"), ("dict_val", {}), ("bool_true", True)):
+                c = copy.deepcopy(ser_osc)
+                c["series"]["metric_series"][0]["values"][0] = bad_v
+                cases.append((f"ms_value_bad_{tag}", [("ser.json", to_b(c))], {}))
+
+                c = copy.deepcopy(ser_osc)
+                c["series"]["metric_series"][0]["step_deltas"][0] = bad_v
+                cases.append((f"ms_delta_bad_{tag}", [("ser.json", to_b(c))], {}))
+
+                c = copy.deepcopy(ser_osc)
+                c["summary"]["total_step_regressions"] = bad_v
+                cases.append((f"summary_count_bad_{tag}", [("ser.json", to_b(c))], {}))
+
+            # 14. Tampered non_monotonic_metrics projection
+            c = copy.deepcopy(ser_osc)
+            c["series"]["non_monotonic_metrics"][0]["round_trip_zero_net"] = not c["series"]["non_monotonic_metrics"][0]["round_trip_zero_net"]
+            cases.append(("tampered_round_trip_zero_net", [("ser.json", to_b(c))], {}))
+
+            # 15. Tampered boolean_cell_summary
+            c = copy.deepcopy(ser_osc)
+            c["series"]["boolean_cell_summary"]["step_regression_count"] += 1
+            c["summary"]["boolean_step_regression_count"] += 1
+            cases.append(("tampered_boolean_cell_summary", [("ser.json", to_b(c))], {}))
+
+            # 16. Tampered campaign_drift
+            c = copy.deepcopy(ser_osc)
+            c["series"]["campaign_drift"]["lineage_change_steps"] = [0]
+            cases.append(("tampered_campaign_drift", [("ser.json", to_b(c))], {}))
+
+            # 17. Duplicate bundle-series/1 co-drop
+            cases.append(("duplicate_bundle_series", [("ser1.json", to_b(ser_osc)), ("ser2.json", to_b(ser_osc))], {}))
+
+            # 18. Mismatched co-drop bundle-diff/1 (unrelated diff + subtle 1-field tamper)
+            cases.append(("codrop_diff_unrelated", [("ser.json", to_b(ser_osc)), ("diff.json", to_b(diff_other))], {}))
+
+            c_diff_tamp = copy.deepcopy(diff_s0_s1)
+            c_diff_tamp["summary"]["regression_count"] += 1
+            cases.append(("codrop_diff_tampered_summary", [("ser.json", to_b(ser_osc)), ("diff.json", to_b(c_diff_tamp))], {}))
+
+            c_diff_float = copy.deepcopy(diff_s0_s1)
+            c_diff_float["summary"]["compared_schema_count"] = float(c_diff_float["summary"]["compared_schema_count"])
+            cases.append(("codrop_diff_float_spoof", [("ser.json", to_b(ser_osc)), ("diff.json", to_b(c_diff_float))], {}))
+
+            c_diff_missing_reg = copy.deepcopy(diff_s0_s1)
+            del c_diff_missing_reg["diff"]["regressions"]
+            cases.append(("codrop_diff_missing_regressions_key", [("ser.json", to_b(ser_osc)), ("diff.json", to_b(c_diff_missing_reg))], {}))
+
+            # 19. Mismatched co-drop bundle-export/1 (other bundle)
+            cases.append(("codrop_export_unrelated", [("ser.json", to_b(ser_osc)), ("rcpt.json", to_b(rcpt_other))], {}))
+
+            # 20. Mixed co-drop of same-handoffs reports from two different slots (s0 triage + s1 envelope -> empty slot intersection!)
+            env_worse_0 = ("06-staffing-envelope.json", (dir_worse / "06-staffing-envelope.json").read_bytes())
+            self.assertNotEqual(rep_good_0[1], rep_worse_0[1])
+            self.assertNotEqual((dir_good / "06-staffing-envelope.json").read_bytes(), env_worse_0[1])
+            cases.append(("codrop_mixed_slots_empty_intersection", [("ser.json", to_b(ser_osc)), rep_good_0, env_worse_0], {}))
+
+            # 21. Unmatched handoffs co-drop
+            cases.append(("codrop_unmatched_handoffs", [("ser.json", to_b(ser_osc))], {"handoffFiles": [{"name": h_main.name, "bytes": len(h_main.read_bytes()), "sha256": hashlib.sha256(h_main.read_bytes()).hexdigest()}]}))
+
+            # 22. R1 C-1: Float-spoofing & bad byte types on unvalidated absent/removed schema_inventory entries during analytical & export co-drops
+            rd_raw = (dir_with_rd / "03-review-decision.json").read_bytes()
+            rd_rep = ("03-review-decision.json", rd_raw)
+            mf_rd = next(f for f in rcpt_with_rd["bundle"]["files"] if f["schema"] == eri.SCHEMA_REVIEW_DECISION)
+            actual_rd = mf_rd["bytes"]
+            for tag, bad_bytes in (
+                ("int_float", float(actual_rd)),
+                ("frac_float", 1.5),
+                ("str_digits", str(actual_rd)),
+                ("none", None),
+                ("neg_int", -1),
+                ("bigint_1e20", 10**20),
+                ("dict", {}),
+            ):
+                c_an = copy.deepcopy(ser_rd)
+                ie0 = c_an["series"]["steps"][0]["schema_inventory"][eri.SCHEMA_REVIEW_DECISION]
+                self.assertEqual(ie0["status"], "added")
+                ie0["before_sha256"] = mf_rd["sha256"]
+                ie0["before_name"] = mf_rd["name"]
+                ie0["before_bytes"] = bad_bytes
+                cases.append((f"r1_c1_analytical_spoof_{tag}", [("ser.json", to_b(c_an)), rd_rep], {}))
+
+                c_ex = copy.deepcopy(ser_rd)
+                ie1 = c_ex["series"]["steps"][1]["schema_inventory"][eri.SCHEMA_REVIEW_DECISION]
+                self.assertEqual(ie1["status"], "removed")
+                ie1["after_sha256"] = mf_rd["sha256"]
+                ie1["after_name"] = mf_rd["name"]
+                ie1["after_bytes"] = bad_bytes
+                cases.append((f"r1_c1_export_spoof_{tag}", [("ser.json", to_b(c_ex)), ("exp.json", to_b(rcpt_with_rd))], {}))
+
+            # 23. R1 I-2: Complete bidirectional reconciliation of boolean_cell_summary.non_monotonic_boolean_metrics
+            c_del_nmb = copy.deepcopy(ser_sla_osc)
+            c_del_nmb["series"]["boolean_cell_summary"]["non_monotonic_boolean_metrics"] = []
+            c_del_nmb["series"]["boolean_cell_summary"]["non_monotonic_boolean_metric_count"] = 0
+            c_del_nmb["summary"]["non_monotonic_boolean_metric_count"] = 0
+            cases.append(("r1_i2_delete_oscillating_boolean_sla_cell", [("ser.json", to_b(c_del_nmb))], {}))
+
+            c_forged_sc = copy.deepcopy(ser_sla_noenv)
+            nmb0 = c_forged_sc["series"]["boolean_cell_summary"]["non_monotonic_boolean_metrics"][0]
+            self.assertEqual(nmb0["present"], [True, True, True, False])
+            nmb0["present"][3] = True
+            nmb0["values"][3] = True
+            nmb0["null_transition_steps"] = 0
+            nmb0["unchanged_steps"] = 1
+            nmb0["round_trip_zero_net"] = True
+            cases.append(("r1_i2_forged_nmb_present_without_envelope", [("ser.json", to_b(c_forged_sc))], {}))
+
+            c_net_drop = copy.deepcopy(ser_sla_4)
+            osc_sc = c_net_drop["series"]["boolean_cell_summary"]["non_monotonic_boolean_metrics"][0]["scope"]
+            net_regs = c_net_drop["series"]["net"]["regressions"]
+            c_net_drop["series"]["net"]["regressions"] = [
+                le for le in net_regs if not (le["schema"] == eri.SCHEMA_STAFFING_ENVELOPE and le["metric"] == "sla_satisfied" and le["scope"] == osc_sc)
+            ]
+            self.assertEqual(len(c_net_drop["series"]["net"]["regressions"]), len(net_regs) - 1)
+            c_net_drop["series"]["net"]["summary"]["regression_count"] -= 1
+            c_net_drop["series"]["boolean_cell_summary"]["net_regression_count"] -= 1
+            c_net_drop["summary"]["net_regression_count"] -= 1
+            c_net_drop["summary"]["boolean_net_regression_count"] -= 1
+            cases.append(("r1_i2_nmb_net_endpoint_mismatch", [("ser.json", to_b(c_net_drop))], {}))
+
+            c_sla_nonbool = copy.deepcopy(ser_sla_osc)
+            for le in c_sla_nonbool["series"]["steps"][0]["regressions"]:
+                if le["schema"] == eri.SCHEMA_STAFFING_ENVELOPE and le["metric"] == "sla_satisfied":
+                    le["before"] = 0
+                    le["after"] = 1
+                    le["delta"] = 1
+                    break
+            cases.append(("r1_i2_sla_ledger_non_bool", [("ser.json", to_b(c_sla_nonbool))], {}))
+
+            # 24. R1 M-1: expected_handoffs_sha256 checked on standalone and ineligible co-drop series slots
+            raw_deps = h_deps.read_bytes()
+            sha_deps = hashlib.sha256(raw_deps).hexdigest()
+            sha_del = hashlib.sha256(h_del.read_bytes()).hexdigest()
+            cases.append(("r1_m1_standalone_mismatched_expected_sha", [("ser.json", to_b(ser_osc))], {"expectedHandoffsSha256": "0" * 64}))
+            cases.append(("r1_m1_codrop_ineligible_slot_expected_sha", [("ser.json", to_b(ser_cross)), rep_good_0], {"expectedHandoffsSha256": sha_del}))
+            cases.append((
+                "r1_m1_codrop_handoffs_only_ineligible_slot_expected_sha",
+                [("ser.json", to_b(ser_cross))],
+                {
+                    "handoffFiles": [{"name": h_deps.name, "bytes": len(raw_deps), "sha256": sha_deps}],
+                    "expectedHandoffsSha256": sha_del,
+                },
+            ))
+
+            batch = []
+            py_by_label = {}
+            for lbl, items, opts in cases:
+                py_res = eri.verify_v8_bundle_bytes(
+                    items,
+                    expected_handoffs_sha256=opts.get("expectedHandoffsSha256"),
+                    handoff_files=opts.get("handoffFiles"),
+                    handoffs_sha256=opts.get("handoffsSha256"),
+                    handoffs_bytes=opts.get("handoffsBytes"),
+                )
+                self.assertFalse(py_res["valid"], f"Python unexpectedly accepted {lbl}")
+                if lbl.startswith("r1_c1_"):
+                    self.assertEqual(py_res["lineage"].get("series_matched_bundles"), ["r1"], lbl)
+                if lbl in (
+                    "r1_m1_codrop_ineligible_slot_expected_sha",
+                    "r1_m1_codrop_handoffs_only_ineligible_slot_expected_sha",
+                ):
+                    self.assertEqual(py_res["checks"]["lineage_consistency"], "fail", lbl)
+                    self.assertFalse(py_res["artifacts"][0]["valid"], lbl)
+                py_by_label[lbl] = py_res
+                batch.append({
+                    "label": lbl,
+                    "items": [{"name": n, "b64": base64.b64encode(b).decode("ascii")} for n, b in items],
+                    "options": opts,
+                })
+
+            js_results = self._run_node_verify_bundles(engine_js, batch)
+            for js_res in js_results:
+                lbl = js_res["label"]
+                py_res = py_by_label[lbl]
+                with self.subTest(adv=lbl):
+                    self.assertFalse(js_res["valid"], f"JS unexpectedly accepted {lbl}")
+                    self.assertEqual(js_res["valid"], py_res["valid"], lbl)
+                    self.assertEqual(js_res["unsafe_io"], py_res["unsafe_io"], lbl)
+                    self.assertEqual(
+                        [a["valid"] for a in js_res["artifacts"]],
+                        [a["valid"] for a in py_res["artifacts"]],
+                        lbl,
+                    )
+                    if lbl.startswith("r1_c1_"):
+                        self.assertEqual(js_res["lineage"]["series_matched_bundles"], ["r1"], lbl)
+                    self.assertEqual(
+                        js_res["lineage"]["series_matched_bundles"],
+                        py_res["lineage"].get("series_matched_bundles"),
+                        lbl,
+                    )
+                    self.assertEqual(
+                        js_res["lineage"]["series_matched_transition"],
+                        py_res["lineage"].get("series_matched_transition"),
+                        lbl,
+                    )
+                    for ck in check_keys:
+                        self.assertEqual(
+                            js_res["checks"][ck],
+                            py_res["checks"][ck],
+                            f"{lbl} check {ck}: js={js_res['checks'][ck]} py={py_res['checks'][ck]} js_errs={js_res['errors']} py_errs={py_res['errors']}",
+                        )
 
 
 if __name__ == "__main__":

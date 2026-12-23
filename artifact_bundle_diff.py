@@ -664,7 +664,7 @@ def discover_bundle_dir(
             strict_inputs.KIND_OTHER,
         )
 
-    # Auto-bind co-located raw handoffs by SHA-256 (matching Explorer v6 Section 10 & export_bundle).
+    # Auto-bind co-located raw handoffs by SHA-256 (matching Explorer v8 Section 10 & export_bundle).
     by_sha: dict[str, dict[str, Any]] = {}
     for h_rec in colocated_handoffs:
         if h_rec["sha256"] in by_sha:

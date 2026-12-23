@@ -94,7 +94,6 @@ MAX_CHECK_OUTPUT_BYTES = 262_144
 
 LABEL_RE = re.compile(r"^[A-Za-z0-9._-]{1,48}$")
 _CANONICAL_MINUTE_KEY_RE = re.compile(r"0|[1-9][0-9]*")
-_WIN_DRIVE_ROOT_RE = safe_outputs._WIN_DRIVE_ROOT_RE
 
 CHECK_PASS = "pass"
 CHECK_FAIL = "fail"

@@ -464,7 +464,7 @@ class TerminalSanitizeContainsFloatAndParserTests(unittest.TestCase):
         self.assertNotIn("bob", err_raw.getvalue())
 
         # I-2 & M-3: \r, \x0c, \x85 in prog are escaped (not split into raw newlines),
-        # genuine LF stays intact, and _print_message is used.
+        # \u2028 is not split into a newline, genuine LF stays intact, and _print_message is used.
         captured_messages: list[str] = []
 
         class _SpyParser(cli_hygiene.RedactingArgumentParser):
@@ -474,7 +474,7 @@ class TerminalSanitizeContainsFloatAndParserTests(unittest.TestCase):
                 super()._print_message(message, file=file)
 
         spy_p = _SpyParser(
-            prog="cli\r\x0c\x85name",
+            prog="cli\r\x0c\x85\u2028name",
             redact_roots=(fake_root,),
         )
         err_ctrl = io.StringIO()
@@ -483,11 +483,17 @@ class TerminalSanitizeContainsFloatAndParserTests(unittest.TestCase):
                 spy_p.parse_args(["--bad-/" + "home/alice/x"])
         self.assertEqual(exit_ctrl.exception.code, 2)
         ctrl_out = err_ctrl.getvalue()
+        usage_msgs = [m for m in captured_messages if m.startswith("usage: ")]
+        self.assertEqual(len(usage_msgs), 1, captured_messages)
+        usage_msg = usage_msgs[0]
         for bad_ch, esc in (("\r", "\\x0d"), ("\x0c", "\\x0c"), ("\x85", "\\x85")):
             self.assertNotIn(bad_ch, ctrl_out, ctrl_out)
             self.assertIn(esc, ctrl_out, ctrl_out)
-        self.assertIn("\n", ctrl_out)
-        self.assertTrue(any(m.startswith("usage: ") for m in captured_messages))
+            self.assertNotIn(bad_ch, usage_msg, usage_msg)
+            self.assertIn(esc, usage_msg, usage_msg)
+        self.assertIn("\u2028", usage_msg)
+        self.assertTrue(usage_msg.endswith("\n"), repr(usage_msg))
+        self.assertEqual(usage_msg.count("\n"), 1, repr(usage_msg))
 
         # I-3: parser_class=None and nested subparsers preserve subclass & redaction settings.
         p_none = _SpyParser(prog="nested-cli", redact_roots=(fake_root,))

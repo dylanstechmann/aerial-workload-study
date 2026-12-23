@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import base64
 import contextlib
+import copy
+import hashlib
 import io
 import json
 import os
@@ -17,7 +20,10 @@ import artifact_bundle_export as abe
 import artifact_bundle_series as abs_mod
 import artifact_bundle_verify as abv
 import cli_hygiene
+import explorer_report_inspector as eri
 import review_triage
+import safe_outputs
+from tests import _node_harness
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -1702,11 +1708,11 @@ class ArtifactBundleSeriesTests(unittest.TestCase):
             self.assertIn("\\x9b", eb_c1.getvalue())
 
             # Windows drive-root regex requires trailing slash(es) so relative 'C:' is excluded
-            self.assertIsNotNone(abs_mod._WIN_DRIVE_ROOT_RE.fullmatch("C:/"))
-            self.assertIsNotNone(abs_mod._WIN_DRIVE_ROOT_RE.fullmatch("C:\\"))
-            self.assertIsNotNone(abs_mod._WIN_DRIVE_ROOT_RE.fullmatch("C:\\\\"))
-            self.assertIsNone(abs_mod._WIN_DRIVE_ROOT_RE.fullmatch("C:"))
-            self.assertIsNone(abs_mod._WIN_DRIVE_ROOT_RE.fullmatch("C:/sub"))
+            self.assertIsNotNone(safe_outputs._WIN_DRIVE_ROOT_RE.fullmatch("C:/"))
+            self.assertIsNotNone(safe_outputs._WIN_DRIVE_ROOT_RE.fullmatch("C:\\"))
+            self.assertIsNotNone(safe_outputs._WIN_DRIVE_ROOT_RE.fullmatch("C:\\\\"))
+            self.assertIsNone(safe_outputs._WIN_DRIVE_ROOT_RE.fullmatch("C:"))
+            self.assertIsNone(safe_outputs._WIN_DRIVE_ROOT_RE.fullmatch("C:/sub"))
 
             # 6. Output byte cap enforced before writing --out or stdout
             out_cap = tmp / "capped.json"
@@ -1970,6 +1976,286 @@ class ArtifactBundleSeriesTests(unittest.TestCase):
         self.assertIs(c_uns["valid"], False)
         self.assertIs(c_uns["unsafe_io"], True)
         self.assertEqual(c_uns["checks"]["no_symlink_parent"], abs_mod.CHECK_FAIL)
+
+    @unittest.skipUnless(
+        shutil.which("node"),
+        "node not available for Explorer v8 bundle-series drop-in compatibility test",
+    )
+    def test_explorer_v8_nodejs_bundle_series_drop_in_compatibility(self) -> None:
+        html = (ROOT / "docs" / "index.html").read_text(encoding="utf-8")
+        engine_js = _node_harness.extract_audit_engine_js(html)
+
+        # Verify temp-file runner avoids the 131 KiB Linux MAX_ARG_STRLEN (E2BIG) cliff.
+        oversized_probe = _node_harness.run_node_script(
+            ("// " + ("x" * 145_000) + "\n")
+            + "process.stdout.write(JSON.stringify({ ok: true }));\n"
+        )
+        self.assertEqual(oversized_probe.returncode, 0, oversized_probe.stderr)
+        self.assertEqual(json.loads(oversized_probe.stdout), {"ok": True})
+
+        check_keys = (
+            "strict_json",
+            "schema_and_fail_closed",
+            "hygiene_and_privacy",
+            "internal_conservation",
+            "lineage_consistency",
+        )
+        raw_dep = DEP_PATH.read_bytes()
+        sha_dep = hashlib.sha256(raw_dep).hexdigest()
+
+        with tempfile.TemporaryDirectory() as directory:
+            tmp = Path(directory).resolve()
+            dir_good = tmp / "bundle-good"
+            dir_worse = tmp / "bundle-worse"
+            dir_other = tmp / "bundle-other"
+
+            rcpt_good = _export_bundle(
+                dir_good,
+                handoffs_path=DEP_PATH,
+                shifts=[("shift-01", 55, 85)],
+                envelope_shift_starts=[55],
+                envelope_shift_durations=[20, 30],
+                envelope_review_minutes=[10],
+                envelope_sla_max_wait=20,
+                include_handoffs=True,
+            )
+            rcpt_worse = _export_bundle(
+                dir_worse,
+                handoffs_path=DEP_PATH,
+                shifts=[("shift-01", 55, 75)],
+                envelope_shift_starts=[55],
+                envelope_shift_durations=[10, 20],
+                envelope_review_minutes=[10],
+                envelope_sla_max_wait=20,
+                include_handoffs=True,
+            )
+            rcpt_other = _export_bundle(
+                dir_other,
+                handoffs_path=DELAYED_PATH,
+                include_handoffs=True,
+            )
+
+            ser_id = abs_mod.analyze_series(
+                [dir_good, dir_good, dir_good],
+                replay=True,
+                check_generator_sha256=True,
+                repo_root=ROOT,
+            )
+            self.assertIs(ser_id["valid"], True, ser_id["errors"])
+            self.assertIs(ser_id["summary"]["all_identical"], True)
+
+            cli_ser_out = tmp / "cli-series-out.json"
+            cli_proc = subprocess.run(
+                [
+                    sys.executable,
+                    "-B",
+                    "artifact_bundle_series.py",
+                    "analyze",
+                    "--bundle",
+                    f"s0={dir_good}",
+                    "--bundle",
+                    f"s1={dir_worse}",
+                    "--bundle",
+                    f"s2={dir_good}",
+                    "--replay",
+                    "--check-generator-sha256",
+                    "--out",
+                    str(cli_ser_out),
+                ],
+                cwd=ROOT,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(cli_proc.returncode, 0, cli_proc.stderr)
+            cli_ser_bytes = cli_ser_out.read_bytes()
+            cli_ser_obj = json.loads(cli_ser_bytes.decode("utf-8"))
+            self.assertIs(cli_ser_obj["valid"], True, cli_ser_obj["errors"])
+            self.assertGreater(cli_ser_obj["summary"]["non_monotonic_metric_count"], 0)
+            self.assertEqual(cli_ser_obj["summary"]["net_regression_count"], 0)
+
+            diff_step0 = abd.diff_bundles(
+                before_dir=dir_good,
+                after_dir=dir_worse,
+                replay=True,
+                check_generator_sha256=True,
+                repo_root=ROOT,
+            )
+            diff_net = abd.diff_bundles(
+                before_dir=dir_good,
+                after_dir=dir_good,
+                replay=True,
+                check_generator_sha256=True,
+                repo_root=ROOT,
+            )
+            diff_other = abd.diff_bundles(
+                before_dir=dir_other,
+                after_dir=dir_other,
+                replay=True,
+                check_generator_sha256=True,
+                repo_root=ROOT,
+            )
+            for d_obj in (diff_step0, diff_net, diff_other):
+                self.assertIs(d_obj["valid"], True, d_obj["errors"])
+
+            id_bytes = cli_hygiene.canonical_json_bytes(ser_id)
+            diff_step0_bytes = cli_hygiene.canonical_json_bytes(diff_step0)
+            diff_net_bytes = cli_hygiene.canonical_json_bytes(diff_net)
+            diff_other_bytes = cli_hygiene.canonical_json_bytes(diff_other)
+            rcpt_good_bytes = cli_hygiene.canonical_json_bytes(rcpt_good)
+
+            tamper_flag_obj = copy.deepcopy(cli_ser_obj)
+            tamper_flag_obj["controls_flight"] = True
+            tamper_flag_bytes = cli_hygiene.canonical_json_bytes(tamper_flag_obj)
+
+            tamper_tel_obj = copy.deepcopy(cli_ser_obj)
+            tamper_tel_obj["series"]["metric_series"][0]["step_deltas"][0] += 1
+            tamper_tel_bytes = cli_hygiene.canonical_json_bytes(tamper_tel_obj)
+
+            worse_reports = [
+                (f["name"], (dir_worse / f["name"]).read_bytes())
+                for f in rcpt_worse["bundle"]["files"]
+                if f["role"] == "report"
+            ]
+            other_reports = [
+                (f["name"], (dir_other / f["name"]).read_bytes())
+                for f in rcpt_other["bundle"]["files"]
+                if f["role"] == "report"
+            ]
+            h_dep = [{"name": DEP_PATH.name, "bytes": len(raw_dep), "sha256": sha_dep}]
+
+            # (label, items, opts, expected_valid, expected_bundles, expected_transition)
+            cases: list[
+                tuple[str, list[tuple[str, bytes]], dict, bool, list[str] | None, str | None]
+            ] = [
+                ("standalone-cli-out", [("cli-series-out.json", cli_ser_bytes)], {}, True, None, None),
+                ("standalone-identity", [("series-id.json", id_bytes)], {}, True, None, None),
+                (
+                    "codrop-cli-with-s0-export-and-handoffs",
+                    [("cli-series-out.json", cli_ser_bytes), ("bundle-export-receipt.json", rcpt_good_bytes)],
+                    {
+                        "handoffFiles": h_dep,
+                        "handoffsSha256": sha_dep,
+                        "handoffsBytes": len(raw_dep),
+                    },
+                    True,
+                    ["s0", "s2"],
+                    None,
+                ),
+                (
+                    "codrop-cli-with-s1-reports-and-step0-diff",
+                    [("cli-series-out.json", cli_ser_bytes), ("diff-step0.json", diff_step0_bytes)] + worse_reports,
+                    {
+                        "handoffFiles": h_dep,
+                        "handoffsSha256": sha_dep,
+                        "handoffsBytes": len(raw_dep),
+                    },
+                    True,
+                    ["s1"],
+                    "step:0 (s0->s1)",
+                ),
+                (
+                    "codrop-cli-with-net-diff",
+                    [("cli-series-out.json", cli_ser_bytes), ("diff-net.json", diff_net_bytes)],
+                    {},
+                    True,
+                    None,
+                    "net (s0->s2)",
+                ),
+                ("tamper-fail-closed-flag", [("tamper-flag.json", tamper_flag_bytes)], {}, False, None, None),
+                ("tamper-telescoping-conservation", [("tamper-tel.json", tamper_tel_bytes)], {}, False, None, None),
+                (
+                    "tamper-unrelated-codrop-bundle",
+                    [("cli-series-out.json", cli_ser_bytes)] + other_reports,
+                    {},
+                    False,
+                    None,
+                    None,
+                ),
+                (
+                    "tamper-unrelated-codrop-diff",
+                    [("cli-series-out.json", cli_ser_bytes), ("diff-other.json", diff_other_bytes)],
+                    {},
+                    False,
+                    None,
+                    None,
+                ),
+            ]
+
+            batch = []
+            py_by_label = {}
+            expected_by_label = {}
+            for lbl, items, opts, exp_valid, exp_buns, exp_trans in cases:
+                py_res = eri.verify_v8_bundle_bytes(
+                    items,
+                    handoff_files=opts.get("handoffFiles"),
+                    handoffs_sha256=opts.get("handoffsSha256"),
+                    handoffs_bytes=opts.get("handoffsBytes"),
+                )
+                self.assertIs(py_res["valid"], exp_valid, f"{lbl}: {py_res['errors']}")
+                if exp_valid:
+                    self.assertEqual(py_res["lineage"].get("series_matched_bundles"), exp_buns, lbl)
+                    self.assertEqual(py_res["lineage"].get("series_matched_transition"), exp_trans, lbl)
+                py_by_label[lbl] = py_res
+                expected_by_label[lbl] = (exp_valid, exp_buns, exp_trans)
+                batch.append(
+                    {
+                        "label": lbl,
+                        "items": [
+                            {"name": name, "b64": base64.b64encode(raw).decode("ascii")}
+                            for name, raw in items
+                        ],
+                        "options": opts,
+                    }
+                )
+
+            js_harness = (
+                engine_js
+                + "\nconst batch = JSON.parse(require('fs').readFileSync(0, 'utf8'));\n"
+                + "const out = batch.map(c => {\n"
+                + "  const items = c.items.map(it => ({ name: it.name, bytes: Uint8Array.from(Buffer.from(it.b64, 'base64')) }));\n"
+                + "  const res = verifyReportBundle(items, c.options || {});\n"
+                + "  return {\n"
+                + "    label: c.label,\n"
+                + "    valid: res.valid,\n"
+                + "    unsafe_io: res.unsafe_io,\n"
+                + "    checks: res.checks,\n"
+                + "    series_matched_bundles: res.lineage && res.lineage.series_matched_bundles !== undefined ? res.lineage.series_matched_bundles : null,\n"
+                + "    series_matched_transition: res.lineage && res.lineage.series_matched_transition !== undefined ? res.lineage.series_matched_transition : null,\n"
+                + "    errors: res.errors,\n"
+                + "  };\n"
+                + "});\n"
+                + "process.stdout.write(JSON.stringify(out));\n"
+            )
+            proc = _node_harness.run_node_script(js_harness, stdin_text=json.dumps(batch))
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            js_results = json.loads(proc.stdout)
+            self.assertEqual(len(js_results), len(cases))
+
+            for js_res in js_results:
+                lbl = js_res["label"]
+                py_res = py_by_label[lbl]
+                exp_valid, exp_buns, exp_trans = expected_by_label[lbl]
+                with self.subTest(case=lbl):
+                    self.assertIs(js_res["valid"], exp_valid, js_res["errors"])
+                    self.assertEqual(js_res["valid"], py_res["valid"])
+                    self.assertEqual(js_res["unsafe_io"], py_res["unsafe_io"])
+                    self.assertEqual(js_res["series_matched_bundles"], exp_buns)
+                    self.assertEqual(js_res["series_matched_transition"], exp_trans)
+                    self.assertEqual(
+                        js_res["series_matched_bundles"],
+                        py_res["lineage"].get("series_matched_bundles"),
+                    )
+                    self.assertEqual(
+                        js_res["series_matched_transition"],
+                        py_res["lineage"].get("series_matched_transition"),
+                    )
+                    for ck in check_keys:
+                        self.assertEqual(
+                            js_res["checks"][ck],
+                            py_res["checks"][ck],
+                            f"{lbl} check {ck}: js={js_res['checks'][ck]} py={py_res['checks'][ck]}",
+                        )
 
 
 if __name__ == "__main__":

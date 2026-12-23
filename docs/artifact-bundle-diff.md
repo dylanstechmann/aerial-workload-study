@@ -106,7 +106,7 @@ and [docs/artifact-bundle-series.md](artifact-bundle-series.md)) covering:
   calls `safe_outputs.preflight_atomic_target()`, rejecting existing files (for
   `diff`), symlinks, symlinked parents, trailing slashes, and non-regular
   targets with exit `2` (`REPORT_WRITE_FAILED`).
-- **Strict read-only directory discovery (`_discover_bundle_dir`):**
+- **Strict read-only directory discovery (`discover_bundle_dir`):**
   - Validates BOTH unnormalized raw ancestor chains and lexically normalized
     ancestor chains via `os.lstat` so `..` traversal across a symlinked ancestor
     fails closed with `UnsafeIOError(KIND_SYMLINK_PARENT / KIND_SYMLINK)`.
@@ -121,7 +121,7 @@ and [docs/artifact-bundle-series.md](artifact-bundle-series.md)) covering:
     duplicate analytical schema kinds inside one directory.
   - Reads every `.json` strictly via frozen `strict_inputs.load_strict_json()`
     and auto-binds co-located raw `synthetic-aerial-handoffs/1` files by SHA-256
-    to `primary`, `baseline`, and `candidate` roles (matching Explorer v7
+    to `primary`, `baseline`, and `candidate` roles (matching Explorer v8
     Section 10 and `artifact_bundle_export.py`, including identical
     baseline==candidate deduplication; failing closed on duplicate or ambiguous
     raw handoffs), while supporting explicit `--before-handoffs` /
@@ -134,9 +134,9 @@ and [docs/artifact-bundle-series.md](artifact-bundle-series.md)) covering:
   `unsafe_io: true` -> exits `2` (`diff: null`); if either reports
   `valid: false` -> exits `1` (`checks.both_bundles_verified: "fail"`,
   `diff: null`, zero misleading deltas emitted).
-- **Offline Explorer v7 Section 10 inspection (`docs/index.html`):** Any
+- **Offline Explorer v8 Section 10 inspection (`docs/index.html`):** Any
   `synthetic-aerial-artifact-bundle-diff/1` report produced by `--out` drops
-  directly into Offline Audit Explorer v7 Section 10 (`#inspector`) — standalone
+  directly into Offline Audit Explorer v8 Section 10 (`#inspector`) — standalone
   or co-dropped with one verified bundle side (`before` or `after`, validated via
   strict side-intersection so unmatched or mixed `before`+`after` drops fail
   closed) — verifying 100% float-free structure, fail-closed flags, internal
@@ -152,7 +152,7 @@ and [docs/artifact-bundle-series.md](artifact-bundle-series.md)) covering:
   `synthetic-aerial-artifact-bundle-diff-check/1`
   (`MAX_CHECK_OUTPUT_BYTES = 262,144` bytes) are 100% float-free canonical JSON
   carrying all 9 `cli_hygiene.FAIL_CLOSED_FLAGS`, `authorizes: []`, and
-  `bg_gates_status: "BG-001..015 UNRESOLVED"`, with `_RedactingArgumentParser`
+  `bg_gates_status: "BG-001..015 UNRESOLVED"`, with `cli_hygiene.RedactingArgumentParser`
   and `cli_hygiene.redact_host_paths()` redacting host paths across stdout,
   stderr, and JSON.
 

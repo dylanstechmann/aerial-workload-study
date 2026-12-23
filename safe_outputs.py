@@ -862,11 +862,23 @@ def same_existing_dir(left: Path, right: Path) -> bool:
     stat_left = left_res if left_res is not None else left
     stat_right = right_res if right_res is not None else right
     try:
-        return os.path.samestat(os.stat(stat_left), os.stat(stat_right))
+        st_l = os.stat(stat_left)
+        st_r = os.stat(stat_right)
+        return (
+            stat.S_ISDIR(st_l.st_mode)
+            and stat.S_ISDIR(st_r.st_mode)
+            and os.path.samestat(st_l, st_r)
+        )
     except (OSError, ValueError):
         pass
     try:
-        return os.path.samestat(os.lstat(left), os.lstat(right))
+        st_l = os.lstat(left)
+        st_r = os.lstat(right)
+        return (
+            stat.S_ISDIR(st_l.st_mode)
+            and stat.S_ISDIR(st_r.st_mode)
+            and os.path.samestat(st_l, st_r)
+        )
     except (OSError, ValueError):
         return False
 

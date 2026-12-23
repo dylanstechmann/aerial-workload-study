@@ -1122,6 +1122,16 @@ class SafeOutputsOverlapGuardTests(unittest.TestCase):
                 with mock.patch("safe_outputs.os.stat", side_effect=_bind_stat):
                     self.assertTrue(safe_outputs.same_existing_dir(sym_to_alias, real_a))
 
+            # Wave 15 R2: two hard-linked regular files must NOT match as same_existing_dir.
+            if hasattr(os, "link"):
+                reg_a = root / "reg-a.txt"
+                reg_b = root / "reg-b.txt"
+                reg_a.write_text("x", encoding="utf-8")
+                os.link(reg_a, reg_b)
+                self.assertFalse(safe_outputs.same_existing_dir(reg_a, reg_b))
+                with mock.patch("safe_outputs.os.stat", side_effect=OSError("no stat")):
+                    self.assertFalse(safe_outputs.same_existing_dir(reg_a, reg_b))
+
 
 if __name__ == "__main__":
     unittest.main()

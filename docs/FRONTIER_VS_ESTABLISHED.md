@@ -1202,6 +1202,90 @@ and CLI hygiene only; no flight, hardware, survey control, site approval, staffi
 authorization, or closure of any `BG-001..015` gate is claimed, and owner review
 remains pending.
 
+## Update 2026-12-22 (Wave 16 Part B): Offline Audit Explorer v8 (`bundle-series/1` inspector + SVG trajectories) & Wave 15 R2 polish
+
+On wave branch `agy/explorer-v8-series-inspector-001` (stacked on
+`agy/infra-byte-budget-contracts-001` `ba8a6d8`; `origin/main` untouched),
+agent-run offline checks established only that the Wave 15 R2 polish and Offline
+Audit Explorer v8 (`synthetic-aerial-artifact-bundle-series/1`, 11th supported
+schema) reproduce deterministically across Python `3.9.18`, `3.11.18`, `3.12.16`,
+and `3.13.18` plus Node `v24.18.1` while preserving all **83 frozen files**
+(82 immutable files + `strict_inputs.py`) and all **65/65 canonical JSON files**
+byte-identically:
+
+- **Wave 15 R2 polish (`explorer_report_inspector.py`, `safe_outputs.py`, `artifact_bundle_series.py`, tests & docs):**
+  - Hardened `explorer_report_inspector.compact_js()` to reject escaped line
+    terminators (`\\\r`, `\\\n`) inside JS regex literals (with unit regressions
+    in `test_explorer.py`).
+  - Hardened `safe_outputs.same_existing_dir()` to require `stat.S_ISDIR` in both
+    the `os.stat` and `os.lstat` `os.path.samestat` branches so hard-linked regular
+    files return `False` (with regression coverage in `tests/test_safe_outputs.py`
+    `25/25`).
+  - Tightened `tests/test_cli_hygiene.py` (`13/13`) to isolate `usage:` messages
+    explicitly when asserting control-character escaping (`\r`/`\x0c`/`\x85`),
+    non-split `\u2028`, and single trailing `\n`.
+  - Removed the unused `_WIN_DRIVE_ROOT_RE` alias from `artifact_bundle_series.py`
+    and synced stale private-helper / Explorer-v6 prose in `artifact_bundle_export.py`,
+    `artifact_bundle_diff.py`, and `docs/artifact-bundle-{export,diff,series}.md`.
+- **Offline Audit Explorer v8 (`explorer_report_inspector.py` + `build_explorer.py` -> `docs/index.html`):**
+  - Added `SCHEMA_BUNDLE_SERIES = "synthetic-aerial-artifact-bundle-series/1"` as
+    the **11th** supported offline schema in `explorer_report_inspector.py`
+    (keeping `ANALYTICAL_SCHEMAS` strictly at 7 and zero circular imports),
+    exposing `verify_v8_bundle_bytes()` with `verify_v7_bundle_bytes` kept as alias.
+  - Factored shared `_rValBundleMeta()`, `_rValDiffSum()`, and `_rValPairBlock()`
+    helpers across `bundle-diff/1` and `bundle-series/1` in both JS and Python,
+    implementing full fail-closed validation (all 25 top-level keys, `2..16`
+    ordered bundles with unique validated labels, failed-report null shape,
+    cross-step and `net` boundary continuity, `BigInt`-pre-validated telescoping
+    and maximal contiguous sub-span conservation, 7-way trajectory classification,
+    `non_monotonic_metrics` projection + `round_trip_zero_net`, `boolean_cell_summary`
+    reconciliation, `campaign_drift`, and co-drop N-bundle slot intersection plus
+    verbatim `bundle-diff/1` step/`net` transition matching).
+  - Added strictly DOM-only Section 10 Series Inspector UI (zero `innerHTML` /
+    `outerHTML` / `insertAdjacentHTML` / `document.write`, `Object.create(null)` /
+    `Map` prototype safety, capped `<= 128` rows, `SERIES FAILED`/`ALL IDENTICAL`/
+    `REGRESSION DETECTED`/`PROGRESSION` status, 5 check badges, ordered campaign
+    bundles table with co-drop badges, Campaign Drift & Telescoping Audit card,
+    interactive SVG multi-step metric trajectory plot with hollow infeasible/absent
+    markers and accessible mirror table, Steps & Net Transitions table highlighting
+    co-dropped `bundle-diff/1`, Non-Monotonic / Graham Oscillations table, Boolean
+    SLA Cell Summary, diagnostic errors table on failed reports, and
+    `artifact_bundle_series.py analyze ... --replay` CLI hint).
+  - Hardened Explorer v8 through Round 1 adversarial review: RFC 6901 `bytesOk`
+    float-spoofing parity on `bundle-series/1` analytical & export co-drop slot
+    matching, exact `BigInt` Y-axis scaling (`10000n` ratio + deduped ticks +
+    safe truncation) in the SVG trajectory plot, complete bidirectional
+    reconciliation of `boolean_cell_summary.non_monotonic_boolean_metrics`
+    (step/net/scope-set parity, boolean ledger types, and `staffing-envelope/1`
+    bundle presence), `expected_handoffs_sha256` eligible-slot enforcement,
+    capped UI tables & `fmtVals` formatting, and `\u2028`/`\u2029` regex
+    line-terminator rejection in `compact_js()`.
+  - Regenerated deterministic `docs/index.html` (`568,892` bytes `< 575,000` B,
+    `sha256=3377be57f06a1e49e8290374f342bb59443d8ea00d813b3fca92da0375a281aa`),
+    strict `default-src 'none'` CSP, zero external URLs/host-path leaks, and
+    `node --check` exit `0` on the full `<script>` body.
+  - Added Python-vs-Node v8 valid, co-drop, and adversarial parity tests in
+    `test_explorer.py` (`33/33`), added `test_explorer_v8_nodejs_bundle_series_drop_in_compatibility`
+    in `tests/test_artifact_bundle_series.py` (`13/13`, using `tests/_node_harness.py`
+    with zero `node -e` invocations repo-wide), and appended
+    `tests/test_artifact_bundle_series.py` to CI's `explorer-parity` job.
+- **Verified offline checks:** `py_compile`, `build_explorer.py --check`,
+  `artifact_bundle_verify.py check`, `artifact_bundle_export.py check`,
+  `artifact_bundle_diff.py check`, `artifact_bundle_series.py check`, and
+  `repo_integrity_audit.py static-check` (`immutable=82/82 | frozen=83/83 | jsons=65/65 | py39_ast=73 files (0 violations) | hygiene=0 violations`)
+  across Python `3.9.18`, `3.11.18`, `3.12.16`, and `3.13.18`, plus
+  `repo_integrity_audit.py check` (`cli_gates=18/18`), Node-enabled parity suite
+  (`test_explorer` `33/33`, `tests/test_artifact_bundle_export.py` `15/15`,
+  `tests/test_artifact_bundle_diff.py` `10/10`, `tests/test_artifact_bundle_series.py`
+  `13/13`, `tests/test_cli_hygiene.py` `13/13`, `tests/test_safe_outputs.py` `25/25`),
+  and **614/614 unit tests** (`unittest discover -q` on Python `3.12.16`).
+
+This remains synthetic offline bookkeeping. The frontier below is unchanged:
+Explorer v8 Section 10 performs strictly read-only offline structural, hygiene,
+conservation, telescoping, and SHA-256 lineage inspection only; no flight,
+hardware, survey control, site approval, staffing authorization, or closure of
+any `BG-001..015` gate is claimed, and owner review remains pending.
+
 ## Frontier / not established
 
 - **Flight, hardware, and physical operations:** No aircraft, drone, free-flyer, battery pack, ground control station, or robot is controlled, built, flown, or physically validated (`controls_flight: false`, `controls_robot: false`, `physical_flight_ready: false`, `physical_operation_authorized: false`).
