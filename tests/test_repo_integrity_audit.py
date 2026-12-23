@@ -71,7 +71,9 @@ class RepoIntegrityStaticTests(unittest.TestCase):
         self.assertEqual(summary["discovered_json_count"], 65)
         self.assertEqual(summary["privacy_scanned_json_count"], 65)
         self.assertEqual(summary["python39_ast_violation_count"], 0)
+        self.assertEqual(summary["cross_module_private_import_count"], 0)
         self.assertEqual(summary["hygiene_violation_count"], 0)
+        self.assertEqual(ria.audit_cross_module_private_imports(ROOT), [])
         self.assertIs(summary["offline_explorer_verified"], True)
 
         serialized = ria.canonical_json_bytes(first).decode("utf-8")
@@ -102,7 +104,18 @@ class RepoIntegrityStaticTests(unittest.TestCase):
             self.assertEqual(out.read_text(encoding="utf-8"), proc.stdout)
             parsed = json.loads(proc.stdout)
             self.assertIs(parsed["valid"], True)
+            self.assertEqual(parsed["summary"]["cross_module_private_import_count"], 0)
             self.assertEqual(list(out.parent.glob("*.tmp")), [])
+
+            proc_text = subprocess.run(
+                [sys.executable, "-B", "repo_integrity_audit.py", "static-check"],
+                cwd=ROOT,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc_text.returncode, 0, proc_text.stderr)
+            self.assertIn("private_imports=0", proc_text.stdout)
 
             # Symlink --out rejected with exit 2 and REPORT_WRITE_FAILED
             sym_out = tmp / "link.json"
@@ -308,6 +321,185 @@ class RepoIntegrityStaticTests(unittest.TestCase):
                     f"expected {expected!r} in {findings!r}",
                 )
 
+    def test_cross_module_private_import_ast_ratchet_catches_and_allows_expected_cases(self):
+        local_mods = frozenset({"cli_hygiene", "safe_outputs", "pkg", "pkg.sub"})
+
+        # Allowed cases (must produce zero violations).
+        allowed_cases = [
+            (
+                "public-and-dunder",
+                "from cli_hygiene import redact_cli_text, __doc__\n"
+                "import safe_outputs as so\n"
+                "A = so.__file__\n"
+                "B = getattr(so, '__name__')\n"
+                "C = so.format_safe_output_error\n",
+                "consumer.py",
+            ),
+            (
+                "self-and-object-private-attrs",
+                "import cli_hygiene\n"
+                "class Demo:\n"
+                "    def run(self, obj):\n"
+                "        self._state = obj._internal\n"
+                "        return getattr(self, '_state')\n",
+                "consumer.py",
+            ),
+            (
+                "param-and-local-var-shadowing",
+                "import cli_hygiene\n"
+                "import safe_outputs as so\n"
+                "def f(cli_hygiene):\n"
+                "    return cli_hygiene._not_the_module\n"
+                "def g():\n"
+                "    so = object()\n"
+                "    return getattr(so, '_not_the_module', None)\n",
+                "consumer.py",
+            ),
+            (
+                "self-module-reference",
+                "import cli_hygiene\n"
+                "X = cli_hygiene._escape_json_pointer_token('a')\n",
+                "cli_hygiene.py",
+            ),
+            (
+                "stdlib-non-local-module",
+                "import os\n"
+                "X = getattr(os, '_exit')\n",
+                "consumer.py",
+            ),
+        ]
+        for label, src, rel in allowed_cases:
+            with self.subTest(allowed=label):
+                self.assertEqual(
+                    ria.audit_cross_module_private_imports_source(src, rel, local_mods),
+                    [],
+                )
+
+        # Violation cases (each must be caught with exact kind, target_module, symbol).
+        violation_cases = [
+            (
+                "from-import-private",
+                "from cli_hygiene import _escape_json_pointer_token\n",
+                "consumer.py",
+                ("from_import", "cli_hygiene", "_escape_json_pointer_token"),
+            ),
+            (
+                "direct-mod-attr",
+                "import cli_hygiene\nX = cli_hygiene._escape_json_pointer_token('a')\n",
+                "consumer.py",
+                ("attribute", "cli_hygiene", "_escape_json_pointer_token"),
+            ),
+            (
+                "aliased-mod-attr",
+                "import cli_hygiene as ch\nX = ch._HOST_USER_TOKEN\n",
+                "consumer.py",
+                ("attribute", "cli_hygiene", "_HOST_USER_TOKEN"),
+            ),
+            (
+                "reassigned-alias-attr",
+                "import cli_hygiene as ch\nref = ch\nX = ref._HOST_USER_TOKEN\n",
+                "consumer.py",
+                ("attribute", "cli_hygiene", "_HOST_USER_TOKEN"),
+            ),
+            (
+                "store-attr-mutation",
+                "import safe_outputs as so\nso._x = 1\n",
+                "consumer.py",
+                ("attribute", "safe_outputs", "_x"),
+            ),
+            (
+                "getattr-private",
+                "import cli_hygiene\nX = getattr(cli_hygiene, '_HOST_USER_TOKEN', None)\n",
+                "consumer.py",
+                ("getattr", "cli_hygiene", "_HOST_USER_TOKEN"),
+            ),
+            (
+                "setattr-private",
+                "import safe_outputs as so\nsetattr(so, '_coerce_path', None)\n",
+                "consumer.py",
+                ("setattr", "safe_outputs", "_coerce_path"),
+            ),
+            (
+                "hasattr-private",
+                "import safe_outputs\nX = hasattr(safe_outputs, '_coerce_path')\n",
+                "consumer.py",
+                ("hasattr", "safe_outputs", "_coerce_path"),
+            ),
+            (
+                "function-local-import",
+                "def f():\n    import safe_outputs as so\n    return so._coerce_path\n",
+                "consumer.py",
+                ("attribute", "safe_outputs", "_coerce_path"),
+            ),
+            (
+                "class-body-does-not-shadow-method-scope",
+                "import cli_hygiene\n"
+                "class C:\n"
+                "    cli_hygiene = 123\n"
+                "    def m(self):\n"
+                "        return cli_hygiene._HOST_USER_TOKEN\n",
+                "consumer.py",
+                ("attribute", "cli_hygiene", "_HOST_USER_TOKEN"),
+            ),
+            (
+                "relative-from-import-private",
+                "from .sub import _helper\n",
+                "pkg/caller.py",
+                ("from_import", "pkg.sub", "_helper"),
+            ),
+            (
+                "relative-import-submodule-attr",
+                "from . import sub\nX = sub._helper()\n",
+                "pkg/caller.py",
+                ("attribute", "pkg.sub", "_helper"),
+            ),
+            (
+                "dotted-module-attr",
+                "import pkg.sub\nX = pkg.sub._helper()\n",
+                "consumer.py",
+                ("attribute", "pkg.sub", "_helper"),
+            ),
+        ]
+        for label, src, rel, expected in violation_cases:
+            with self.subTest(violation=label):
+                hits = ria.audit_cross_module_private_imports_source(src, rel, local_mods)
+                self.assertEqual(len(hits), 1, f"{label}: {hits!r}")
+                hit = hits[0]
+                self.assertEqual(
+                    (hit["kind"], hit["target_module"], hit["symbol"]),
+                    expected,
+                )
+                self.assertEqual(hit["file"], rel)
+                self.assertGreaterEqual(hit["line"], 1)
+
+        # Frozen files and tests/ files are exempt when scanning a repo_root directly.
+        with tempfile.TemporaryDirectory() as directory:
+            mini = Path(directory)
+            (mini / "strict_inputs.py").write_text(
+                "import audit\nX = audit._internal_frozen_ref\n",
+                encoding="utf-8",
+            )
+            (mini / "audit.py").write_text(
+                "_internal_frozen_ref = 1\n",
+                encoding="utf-8",
+            )
+            (mini / "tests").mkdir()
+            (mini / "tests" / "test_sample.py").write_text(
+                "import audit\nX = audit._internal_frozen_ref\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(ria.audit_cross_module_private_imports(mini), [])
+            # Unpinned non-test module accessing frozen private attr IS caught.
+            (mini / "unpinned_mod.py").write_text(
+                "import audit\nX = audit._internal_frozen_ref\n",
+                encoding="utf-8",
+            )
+            mini_hits = ria.audit_cross_module_private_imports(mini)
+            self.assertEqual(len(mini_hits), 1)
+            self.assertEqual(mini_hits[0]["file"], "unpinned_mod.py")
+            self.assertEqual(mini_hits[0]["target_module"], "audit")
+            self.assertEqual(mini_hits[0]["symbol"], "_internal_frozen_ref")
+
     def test_offline_html_auditor_and_host_path_scanner_reject_evasions(self):
         real_html = (ROOT / "docs" / "index.html").read_text(encoding="utf-8")
         self.assertEqual(ria._audit_offline_html(real_html, "docs/index.html"), [])
@@ -509,6 +701,34 @@ class RepoIntegrityAdversarialTests(unittest.TestCase):
             self.assertEqual(rep_leak["checks"]["hygiene_and_privacy"], ria.CHECK_FAIL)
             self.assertTrue(any("host workspace path leaked" in e for e in rep_leak["errors"]))
             leak_md.unlink()
+
+            # 5b. Cross-module private access in unpinned non-test module fails hygiene_and_privacy,
+            # while the exact same pattern in tests/ is allowed.
+            priv_py = repo / "unpinned_private_caller.py"
+            priv_py.write_text(
+                "from __future__ import annotations\n"
+                "import cli_hygiene as ch\n"
+                "VAL = ch._escape_json_pointer_token('a')\n",
+                encoding="utf-8",
+            )
+            rep_priv = ria.evaluate(repo, run_cli_gates=False)
+            self.assertIs(rep_priv["valid"], False)
+            self.assertEqual(rep_priv["checks"]["hygiene_and_privacy"], ria.CHECK_FAIL)
+            self.assertEqual(rep_priv["summary"]["cross_module_private_import_count"], 1)
+            self.assertTrue(any("cross-module private access" in e for e in rep_priv["errors"]))
+            priv_py.unlink()
+
+            test_priv_py = repo / "tests" / "test_temp_private_access_allowed.py"
+            test_priv_py.write_text(
+                "from __future__ import annotations\n"
+                "import cli_hygiene as ch\n"
+                "VAL = ch._escape_json_pointer_token('a')\n",
+                encoding="utf-8",
+            )
+            rep_test_priv = ria.evaluate(repo, run_cli_gates=False)
+            self.assertIs(rep_test_priv["valid"], True, rep_test_priv["errors"])
+            self.assertEqual(rep_test_priv["summary"]["cross_module_private_import_count"], 0)
+            test_priv_py.unlink()
 
             # 6. External URL injected into docs/index.html fails hygiene_and_privacy
             html_path = repo / "docs" / "index.html"

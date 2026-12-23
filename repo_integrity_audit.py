@@ -25,8 +25,10 @@ repository offline without mutating any file or reading sibling repositories:
    Verifies zero host workspace path leaks across JSON, Markdown, HTML, YAML,
    and unpinned runtime Python files; verifies ``docs/index.html`` offline CSP,
    zero external URLs/network primitives, and all 8 fail-closed boundary badges;
-   and verifies zero forbidden coordinate/GPS/PII keys across all 64 non-schema
-   JSON fixtures.
+   verifies zero forbidden coordinate/GPS/PII keys across all 64 non-schema
+   JSON fixtures; and enforces a permanent static AST ratchet guaranteeing
+   zero cross-module private ``_`` accesses across all unpinned non-test Python
+   files.
 5. **Unified CLI gate execution (``check`` subcommand):**
    Executes all 18 deterministic repository check gates (3 preflights, 5
    settlement contribution checks, 2 dispatch-audit checks,
@@ -1134,6 +1136,457 @@ def audit_python39_ast_source(source: str, rel_path: str) -> list[str]:
     return findings
 
 
+def _is_private_symbol(name: Any) -> bool:
+    """Return True for leading-underscore names that are not ``__dunder__`` identifiers."""
+    return (
+        isinstance(name, str)
+        and name.startswith("_")
+        and not (len(name) >= 4 and name.startswith("__") and name.endswith("__"))
+    )
+
+
+def _module_name_for_rel_path(rel_path: str) -> str:
+    stripped = rel_path[:-3] if rel_path.lower().endswith(".py") else rel_path
+    parts = stripped.split("/")
+    if parts and parts[-1] == "__init__":
+        parts = parts[:-1]
+    return ".".join(parts)
+
+
+def _collect_local_modules(py_files: Sequence[str]) -> frozenset[str]:
+    mods: set[str] = set()
+    for rel in py_files:
+        if _is_test_py(rel):
+            continue
+        mod = _module_name_for_rel_path(rel)
+        if not mod:
+            continue
+        mods.add(mod)
+        parts = mod.split(".")
+        for idx in range(1, len(parts)):
+            mods.add(".".join(parts[:idx]))
+    return frozenset(mods)
+
+
+class _CrossModulePrivateImportVisitor(ast.NodeVisitor):
+    """Scope-aware AST checker detecting cross-module private ``_`` accesses."""
+
+    def __init__(self, rel_path: str, local_modules: frozenset[str]) -> None:
+        self._rel_path = rel_path
+        self._local_modules = local_modules
+        self._self_mod = _module_name_for_rel_path(rel_path)
+        is_pkg_init = rel_path.endswith("/__init__.py") or rel_path == "__init__.py"
+        if is_pkg_init:
+            self._pkg_parts: tuple[str, ...] = tuple(self._self_mod.split(".")) if self._self_mod else ()
+        elif "." in self._self_mod:
+            self._pkg_parts = tuple(self._self_mod.split(".")[:-1])
+        else:
+            self._pkg_parts = ()
+        # Stack of (binding_map, is_class_scope). Maps bound name -> local module name or None (shadowed).
+        self._scopes: list[tuple[dict[str, str | None], bool]] = [({}, False)]
+        self.violations: list[dict[str, Any]] = []
+
+    def _bind(self, name: str, target_mod: str | None) -> None:
+        self._scopes[-1][0][name] = target_mod
+
+    def _lookup(self, name: str) -> str | None:
+        top_scope, _ = self._scopes[-1]
+        if name in top_scope:
+            return top_scope[name]
+        for scope, is_class_scope in reversed(self._scopes[:-1]):
+            if is_class_scope:
+                continue
+            if name in scope:
+                return scope[name]
+        return None
+
+    def _shadow_target(self, target: ast.AST) -> None:
+        if isinstance(target, ast.Name):
+            self._bind(target.id, None)
+        elif isinstance(target, (ast.Tuple, ast.List)):
+            for elt in target.elts:
+                self._shadow_target(elt)
+        elif isinstance(target, ast.Starred):
+            self._shadow_target(target.value)
+
+    def _resolve_module_expr(self, node: ast.AST) -> str | None:
+        if isinstance(node, ast.Name):
+            return self._lookup(node.id)
+        if isinstance(node, ast.Attribute):
+            base_mod = self._resolve_module_expr(node.value)
+            if base_mod is not None:
+                sub = f"{base_mod}.{node.attr}"
+                if sub in self._local_modules:
+                    return sub
+        return None
+
+    def _record(self, lineno: int, kind: str, target_mod: str, symbol: str) -> None:
+        self.violations.append(
+            {
+                "file": self._rel_path,
+                "kind": kind,
+                "line": lineno,
+                "message": (
+                    f"{self._rel_path}:{lineno}: cross-module private access "
+                    f"({kind}) {target_mod}.{symbol}"
+                ),
+                "symbol": symbol,
+                "target_module": target_mod,
+            }
+        )
+
+    def visit_Import(self, node: ast.Import) -> None:
+        for alias in node.names:
+            if alias.asname:
+                self._bind(
+                    alias.asname,
+                    alias.name if alias.name in self._local_modules else None,
+                )
+            else:
+                root = alias.name.split(".", 1)[0]
+                self._bind(root, root if root in self._local_modules else None)
+
+    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
+        if node.level > 0:
+            up = node.level - 1
+            if up <= len(self._pkg_parts):
+                base_parts = self._pkg_parts[: len(self._pkg_parts) - up]
+                base = ".".join(base_parts)
+                if base and node.module:
+                    target_mod = f"{base}.{node.module}"
+                else:
+                    target_mod = node.module or base
+            else:
+                target_mod = ""
+        else:
+            target_mod = node.module or ""
+
+        for alias in node.names:
+            if alias.name == "*":
+                continue
+            local_name = alias.asname or alias.name
+            sub_mod = f"{target_mod}.{alias.name}" if target_mod else alias.name
+            if sub_mod in self._local_modules:
+                self._bind(local_name, sub_mod)
+            else:
+                self._bind(local_name, None)
+            if (
+                target_mod in self._local_modules
+                and target_mod != self._self_mod
+                and _is_private_symbol(alias.name)
+            ):
+                self._record(node.lineno, "from_import", target_mod, alias.name)
+
+    def visit_Attribute(self, node: ast.Attribute) -> None:
+        self.visit(node.value)
+        target_mod = self._resolve_module_expr(node.value)
+        if (
+            target_mod is not None
+            and target_mod != self._self_mod
+            and _is_private_symbol(node.attr)
+        ):
+            self._record(node.lineno, "attribute", target_mod, node.attr)
+
+    def visit_Call(self, node: ast.Call) -> None:
+        if (
+            isinstance(node.func, ast.Name)
+            and node.func.id in ("getattr", "setattr", "hasattr")
+            and len(node.args) >= 2
+        ):
+            target_mod = self._resolve_module_expr(node.args[0])
+            attr_node = node.args[1]
+            if (
+                target_mod is not None
+                and target_mod != self._self_mod
+                and isinstance(attr_node, ast.Constant)
+                and _is_private_symbol(attr_node.value)
+            ):
+                self._record(
+                    node.lineno, node.func.id, target_mod, str(attr_node.value)
+                )
+        self.generic_visit(node)
+
+    def visit_Assign(self, node: ast.Assign) -> None:
+        self.visit(node.value)
+        rhs_mod = self._resolve_module_expr(node.value)
+        for target in node.targets:
+            self.visit(target)
+            if isinstance(target, ast.Name):
+                self._bind(target.id, rhs_mod)
+            else:
+                self._shadow_target(target)
+
+    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
+        self.visit(node.annotation)
+        rhs_mod: str | None = None
+        if node.value is not None:
+            self.visit(node.value)
+            rhs_mod = self._resolve_module_expr(node.value)
+        self.visit(node.target)
+        if isinstance(node.target, ast.Name):
+            self._bind(node.target.id, rhs_mod)
+        else:
+            self._shadow_target(node.target)
+
+    def visit_AugAssign(self, node: ast.AugAssign) -> None:
+        self.visit(node.value)
+        self.visit(node.target)
+        self._shadow_target(node.target)
+
+    def visit_Delete(self, node: ast.Delete) -> None:
+        for target in node.targets:
+            self.visit(target)
+            self._shadow_target(target)
+
+    def visit_NamedExpr(self, node: ast.NamedExpr) -> None:
+        self.visit(node.value)
+        rhs_mod = self._resolve_module_expr(node.value)
+        self.visit(node.target)
+        if isinstance(node.target, ast.Name):
+            self._bind(node.target.id, rhs_mod)
+
+    def visit_For(self, node: ast.For) -> None:
+        self.visit(node.iter)
+        self.visit(node.target)
+        self._shadow_target(node.target)
+        for stmt in node.body:
+            self.visit(stmt)
+        for stmt in node.orelse:
+            self.visit(stmt)
+
+    visit_AsyncFor = visit_For
+
+    def visit_With(self, node: ast.With) -> None:
+        for item in node.items:
+            self.visit(item.context_expr)
+            if item.optional_vars is not None:
+                self.visit(item.optional_vars)
+                self._shadow_target(item.optional_vars)
+        for stmt in node.body:
+            self.visit(stmt)
+
+    visit_AsyncWith = visit_With
+
+    def visit_ExceptHandler(self, node: ast.ExceptHandler) -> None:
+        if node.type is not None:
+            self.visit(node.type)
+        had_prev = False
+        prev_val: str | None = None
+        if node.name:
+            top = self._scopes[-1][0]
+            had_prev = node.name in top
+            prev_val = top.get(node.name)
+            top[node.name] = None
+        try:
+            for stmt in node.body:
+                self.visit(stmt)
+        finally:
+            if node.name:
+                top = self._scopes[-1][0]
+                if had_prev:
+                    top[node.name] = prev_val
+                else:
+                    top.pop(node.name, None)
+
+    def visit_If(self, node: ast.If) -> None:
+        self.visit(node.test)
+        top = self._scopes[-1][0]
+        saved = dict(top)
+        for stmt in node.body:
+            self.visit(stmt)
+        body_scope = dict(top)
+        top.clear()
+        top.update(saved)
+        for stmt in node.orelse:
+            self.visit(stmt)
+        else_scope = dict(top)
+
+        merged = dict(saved)
+        all_keys = set(body_scope) | set(else_scope)
+        for key in all_keys:
+            in_body = key in body_scope
+            in_else = key in else_scope
+            b_val = body_scope.get(key)
+            e_val = else_scope.get(key)
+            if b_val is not None:
+                merged[key] = b_val
+            elif e_val is not None:
+                merged[key] = e_val
+            elif in_body and in_else and node.orelse:
+                merged[key] = None
+        top.clear()
+        top.update(merged)
+
+    def _visit_args_enclosing(self, args: ast.arguments) -> None:
+        for default in args.defaults:
+            self.visit(default)
+        for kw_default in args.kw_defaults:
+            if kw_default is not None:
+                self.visit(kw_default)
+        all_args = list(args.posonlyargs) + list(args.args) + list(args.kwonlyargs)
+        if args.vararg is not None:
+            all_args.append(args.vararg)
+        if args.kwarg is not None:
+            all_args.append(args.kwarg)
+        for arg in all_args:
+            if arg.annotation is not None:
+                self.visit(arg.annotation)
+
+    def _bind_args_inner(self, args: ast.arguments) -> None:
+        all_args = list(args.posonlyargs) + list(args.args) + list(args.kwonlyargs)
+        if args.vararg is not None:
+            all_args.append(args.vararg)
+        if args.kwarg is not None:
+            all_args.append(args.kwarg)
+        for arg in all_args:
+            self._bind(arg.arg, None)
+
+    def _visit_function(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+        for dec in node.decorator_list:
+            self.visit(dec)
+        self._visit_args_enclosing(node.args)
+        if node.returns is not None:
+            self.visit(node.returns)
+        self._bind(node.name, None)
+        self._scopes.append(({}, False))
+        try:
+            self._bind_args_inner(node.args)
+            for stmt in node.body:
+                self.visit(stmt)
+        finally:
+            self._scopes.pop()
+
+    visit_FunctionDef = _visit_function
+    visit_AsyncFunctionDef = _visit_function
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        for dec in node.decorator_list:
+            self.visit(dec)
+        for base in node.bases:
+            self.visit(base)
+        for kw in node.keywords:
+            self.visit(kw)
+        self._bind(node.name, None)
+        self._scopes.append(({}, True))
+        try:
+            for stmt in node.body:
+                self.visit(stmt)
+        finally:
+            self._scopes.pop()
+
+    def visit_Lambda(self, node: ast.Lambda) -> None:
+        self._visit_args_enclosing(node.args)
+        self._scopes.append(({}, False))
+        try:
+            self._bind_args_inner(node.args)
+            self.visit(node.body)
+        finally:
+            self._scopes.pop()
+
+    def _visit_comp(
+        self, generators: list[ast.comprehension], exprs: Sequence[ast.AST]
+    ) -> None:
+        if generators:
+            self.visit(generators[0].iter)
+        self._scopes.append(({}, False))
+        try:
+            for idx, gen in enumerate(generators):
+                if idx > 0:
+                    self.visit(gen.iter)
+                self.visit(gen.target)
+                self._shadow_target(gen.target)
+                for cond in gen.ifs:
+                    self.visit(cond)
+            for expr in exprs:
+                self.visit(expr)
+        finally:
+            self._scopes.pop()
+
+    def visit_ListComp(self, node: ast.ListComp) -> None:
+        self._visit_comp(node.generators, (node.elt,))
+
+    def visit_SetComp(self, node: ast.SetComp) -> None:
+        self._visit_comp(node.generators, (node.elt,))
+
+    def visit_GeneratorExp(self, node: ast.GeneratorExp) -> None:
+        self._visit_comp(node.generators, (node.elt,))
+
+    def visit_DictComp(self, node: ast.DictComp) -> None:
+        self._visit_comp(node.generators, (node.key, node.value))
+
+
+def audit_cross_module_private_imports_source(
+    source: str,
+    rel_path: str,
+    local_modules: frozenset[str] | set[str],
+) -> list[dict[str, Any]]:
+    """Audit one Python source string for cross-module private ``_`` symbol accesses."""
+    try:
+        tree = ast.parse(source, filename=rel_path, feature_version=(3, 9))
+    except SyntaxError:
+        return []
+    visitor = _CrossModulePrivateImportVisitor(rel_path, frozenset(local_modules))
+    visitor.visit(tree)
+    visitor.violations.sort(
+        key=lambda item: (
+            item["file"],
+            item["line"],
+            item["target_module"],
+            item["symbol"],
+            item["kind"],
+        )
+    )
+    return visitor.violations
+
+
+def _audit_cross_module_private_imports_from_cache(
+    py_files: Sequence[str],
+    py_text_cache: dict[str, str],
+) -> list[dict[str, Any]]:
+    local_modules = _collect_local_modules(py_files)
+    violations: list[dict[str, Any]] = []
+    for rel_path in sorted(py_files):
+        if rel_path in FROZEN_FILES or _is_test_py(rel_path):
+            continue
+        source = py_text_cache.get(rel_path)
+        if source is None:
+            continue
+        violations.extend(
+            audit_cross_module_private_imports_source(source, rel_path, local_modules)
+        )
+    violations.sort(
+        key=lambda item: (
+            item["file"],
+            item["line"],
+            item["target_module"],
+            item["symbol"],
+            item["kind"],
+        )
+    )
+    return violations
+
+
+def audit_cross_module_private_imports(repo_root: Path) -> list[dict[str, Any]]:
+    """Scan all unpinned non-test ``.py`` files under ``repo_root`` for private cross-module accesses."""
+    resolved_root = _resolve_repo_root(repo_root)
+    regular_files, *_ = _walk_repo(resolved_root)
+    py_files = [p for p in regular_files if p.lower().endswith(".py")]
+    py_text_cache: dict[str, str] = {}
+    for rel_path in py_files:
+        if rel_path in FROZEN_FILES or _is_test_py(rel_path):
+            continue
+        try:
+            raw = strict_inputs.read_regular_file(
+                resolved_root / rel_path,
+                max_bytes=strict_inputs.MAX_PIN_BYTES,
+                label=rel_path,
+            )
+            py_text_cache[rel_path] = raw.decode("utf-8")
+        except (strict_inputs.StrictInputError, UnicodeDecodeError):
+            continue
+    return _audit_cross_module_private_imports_from_cache(py_files, py_text_cache)
+
+
 def _find_privacy_keys(obj: Any, rel_path: str, hits: list[str], prefix: str = "") -> None:
     for ptr in cli_hygiene.find_forbidden_privacy_keys(obj, max_hits=MAX_ERRORS):
         key_path = f"{prefix}{ptr}" if prefix else ptr
@@ -1473,6 +1926,15 @@ def evaluate(repo_root: Path | str | None = None, *, run_cli_gates: bool = False
             hygiene_failures += len(privacy_hits)
             errors.extend(privacy_hits)
 
+    # 5d. Permanent static AST ratchet: zero cross-module private '_' accesses
+    # across all unpinned non-test Python files.
+    private_import_violations = _audit_cross_module_private_imports_from_cache(
+        py_files, py_text_cache
+    )
+    if private_import_violations:
+        hygiene_failures += len(private_import_violations)
+        errors.extend(item["message"] for item in private_import_violations)
+
     checks["hygiene_and_privacy"] = CHECK_PASS if hygiene_failures == 0 else CHECK_FAIL
 
     # 6. Optional full CLI gate execution.
@@ -1534,6 +1996,7 @@ def evaluate(repo_root: Path | str | None = None, *, run_cli_gates: bool = False
             "privacy_scanned_json_count": privacy_scanned_jsons,
             "python_file_count": len(py_files),
             "python39_ast_violation_count": ast_failures,
+            "cross_module_private_import_count": len(private_import_violations),
             "hygiene_violation_count": hygiene_failures,
             "offline_explorer_verified": explorer_verified,
             "category_counts": {
@@ -1570,6 +2033,7 @@ def _emit_human_summary(report: dict[str, Any]) -> None:
         f"frozen={s['frozen_verified_count']}/{s['frozen_file_count']}",
         f"jsons={s['discovered_json_count']}/{s['registered_json_count']}",
         f"py39_ast={s['python_file_count']} files ({s['python39_ast_violation_count']} violations)",
+        f"private_imports={s['cross_module_private_import_count']}",
         f"hygiene={s['hygiene_violation_count']} violations",
     ]
     if report["scope"] == "full":
