@@ -241,7 +241,7 @@ def _build_replay_hint(detected_schemas: set[str]) -> dict[str, Any]:
         )
     if has_diff:
         commands.append(
-            "python3 -B artifact_bundle_diff.py diff --before <before-dir> --after <after-dir> --check-generator-sha256 --replay"
+            "python3 -B artifact_bundle_diff.py diff --before-dir <before-dir> --after-dir <after-dir> --check-generator-sha256 --replay"
         )
     if has_series:
         commands.append(

@@ -113,7 +113,7 @@ _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 NOTES: tuple[str, ...] = (
     "additive offline self-verified multi-artifact bundle diff and regression auditor built on unmodified artifact_bundle_verify.py",
     "pre-verifies both before and after bundles via unmodified artifact_bundle_verify.verify_bundle() before emitting any metric deltas",
-    "strictly inspects bundle directories via POSIX O_RDONLY|O_DIRECTORY|O_NOFOLLOW + os.scandir(fd) and dual ancestor os.lstat checks",
+    "strictly inspects bundle directories via POSIX O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_NONBLOCK + os.scandir(fd) and dual ancestor os.lstat checks",
     "guarantees exact identity diff(A, A) == 0 and exact antisymmetry diff(A, B) == -diff(B, A) across provenance and all 7 schemas",
     "outputs are 100% float-free deterministic JSON; leaves all 83 frozen files, 65/65 JSON fixtures, and docs/index.html byte-identical",
     "synthetic offline bookkeeping only; BG-001..015 remain UNRESOLVED and human review remains required",
@@ -157,6 +157,10 @@ _contains_float = cli_hygiene.contains_float
 
 def _redact_host_paths(text: str, repo_root: Path | None = None) -> str:
     return cli_hygiene.redact_host_paths(text, repo_root, REPO_ROOT)
+
+
+def _redact_cli_error(text: Any, repo_root: Path | None = None) -> str:
+    return cli_hygiene.redact_cli_text(text, extra_roots=(repo_root, REPO_ROOT))
 
 
 def _resolve_repo_root(value: Path | str | None) -> Path:
@@ -2898,7 +2902,7 @@ def _emit_diff_summary(report: dict[str, Any], *, fail_on_regression: bool) -> N
         file=stream,
     )
     for err in report["errors"]:
-        print(f"- {err}", file=sys.stderr)
+        print(f"- {_redact_cli_error(err)}", file=sys.stderr)
 
 
 def _emit_check_summary(report: dict[str, Any]) -> None:
@@ -2915,7 +2919,7 @@ def _emit_check_summary(report: dict[str, Any]) -> None:
         file=stream,
     )
     for err in report["errors"]:
-        print(f"- {err}", file=sys.stderr)
+        print(f"- {_redact_cli_error(err)}", file=sys.stderr)
 
 
 _same_existing_dir = safe_outputs.same_existing_dir
@@ -2946,7 +2950,7 @@ def _cmd_diff(args: argparse.Namespace) -> int:
         repo_root = _resolve_repo_root(args.repo_root)
         max_out_bytes = _validate_max_output_bytes(args.max_output_bytes)
     except UsageError as exc:
-        print(f"USAGE_ERROR: {_redact_host_paths(str(exc), repo_root)}", file=sys.stderr)
+        print(f"USAGE_ERROR: {_redact_cli_error(str(exc), repo_root)}", file=sys.stderr)
         return 2
 
     if args.out is not None:
@@ -2957,7 +2961,7 @@ def _cmd_diff(args: argparse.Namespace) -> int:
             _validate_out_outside_bundle_dirs(coerced_out, args.before_dir, args.after_dir)
         except (safe_outputs.SafeOutputError, OSError) as exc:
             print(
-                f"REPORT_WRITE_FAILED: {_redact_host_paths(str(exc), repo_root)}",
+                f"REPORT_WRITE_FAILED: {_redact_cli_error(str(exc), repo_root)}",
                 file=sys.stderr,
             )
             return 2
@@ -2977,7 +2981,7 @@ def _cmd_diff(args: argparse.Namespace) -> int:
             repo_root=repo_root,
         )
     except UsageError as exc:
-        print(f"USAGE_ERROR: {_redact_host_paths(str(exc), repo_root)}", file=sys.stderr)
+        print(f"USAGE_ERROR: {_redact_cli_error(str(exc), repo_root)}", file=sys.stderr)
         return 2
 
     payload = cli_hygiene.canonical_json_bytes(report)
@@ -2990,7 +2994,7 @@ def _cmd_diff(args: argparse.Namespace) -> int:
         )
     except OutputLimitError as exc:
         print(
-            f"REPORT_WRITE_FAILED: {_redact_host_paths(str(exc), repo_root)}",
+            f"REPORT_WRITE_FAILED: {_redact_cli_error(str(exc), repo_root)}",
             file=sys.stderr,
         )
         return 2
@@ -3006,7 +3010,7 @@ def _cmd_diff(args: argparse.Namespace) -> int:
             )
         except (safe_outputs.SafeOutputError, OSError) as exc:
             print(
-                f"REPORT_WRITE_FAILED: {_redact_host_paths(str(exc), repo_root)}",
+                f"REPORT_WRITE_FAILED: {_redact_cli_error(str(exc), repo_root)}",
                 file=sys.stderr,
             )
             return 2
@@ -3024,7 +3028,7 @@ def _cmd_check(args: argparse.Namespace) -> int:
     try:
         repo_root = _resolve_repo_root(args.repo_root)
     except UsageError as exc:
-        print(f"USAGE_ERROR: {_redact_host_paths(str(exc), repo_root)}", file=sys.stderr)
+        print(f"USAGE_ERROR: {_redact_cli_error(str(exc), repo_root)}", file=sys.stderr)
         return 2
 
     if args.out is not None:
@@ -3036,7 +3040,7 @@ def _cmd_check(args: argparse.Namespace) -> int:
             )
         except (safe_outputs.SafeOutputError, OSError) as exc:
             print(
-                f"REPORT_WRITE_FAILED: {_redact_host_paths(str(exc), repo_root)}",
+                f"REPORT_WRITE_FAILED: {_redact_cli_error(str(exc), repo_root)}",
                 file=sys.stderr,
             )
             return 2
@@ -3044,7 +3048,7 @@ def _cmd_check(args: argparse.Namespace) -> int:
     try:
         report = evaluate_check(repo_root)
     except UsageError as exc:
-        print(f"USAGE_ERROR: {_redact_host_paths(str(exc), repo_root)}", file=sys.stderr)
+        print(f"USAGE_ERROR: {_redact_cli_error(str(exc), repo_root)}", file=sys.stderr)
         return 2
 
     payload = cli_hygiene.canonical_json_bytes(report)
@@ -3057,7 +3061,7 @@ def _cmd_check(args: argparse.Namespace) -> int:
         )
     except OutputLimitError as exc:
         print(
-            f"REPORT_WRITE_FAILED: {_redact_host_paths(str(exc), repo_root)}",
+            f"REPORT_WRITE_FAILED: {_redact_cli_error(str(exc), repo_root)}",
             file=sys.stderr,
         )
         return 2
@@ -3074,7 +3078,7 @@ def _cmd_check(args: argparse.Namespace) -> int:
             )
         except (safe_outputs.SafeOutputError, OSError) as exc:
             print(
-                f"REPORT_WRITE_FAILED: {_redact_host_paths(str(exc), repo_root)}",
+                f"REPORT_WRITE_FAILED: {_redact_cli_error(str(exc), repo_root)}",
                 file=sys.stderr,
             )
             return 2

@@ -855,10 +855,12 @@ class SurrogateSafetyAndFinalizeErrorsTests(unittest.TestCase):
         )
         self.assertEqual(fin_custom, ["<host>/secret.json"])
 
-        # Custom redactor that raises UnicodeEncodeError falls back safely WITHOUT leaking host paths (I-R2-1).
+        # Custom redactor that raises UnicodeEncodeError falls back safely WITHOUT leaking host paths (I-R2-1, M-R3-2).
         def strict_utf8_redactor(text: str) -> str:
             text.encode("utf-8")
             return cli_hygiene.redact_host_paths(text)
+
+        non_redacting_utf8 = lambda s: (s.encode("utf-8"), s)[1]
 
         fin_fallback, _ = cli_hygiene.finalize_redacted_errors(
             ["err bad\udcff.json at /" + "workspace/x"],
@@ -866,35 +868,59 @@ class SurrogateSafetyAndFinalizeErrorsTests(unittest.TestCase):
         )
         self.assertEqual(fin_fallback, ["err bad\\udcff.json at <host>/x"])
 
-        for lbl, sample, secret in (
-            ("utf8-home-prefix", "/" + "home/\udcffalice/secret.json", "alice"),
-            ("utf8-users-prefix", "/" + "Users/\udcffbob/secret.json", "bob"),
-            ("utf8-home-mid", "/" + "home/al\udcffice/secret.json", "ice"),
-            ("utf8-win-mid", "C:\\" + "Users\\al\udcffice\\secret.json", "ice"),
-            ("utf8-surrogate-root", f"{surrogate_root}/sub/report.json", "opt/dir"),
+        for redactor_name, redactor_fn in (
+            ("strict_utf8_redactor", strict_utf8_redactor),
+            ("non_redacting_utf8", non_redacting_utf8),
         ):
-            with self.subTest(strict_utf8_case=lbl):
-                fin_u, _ = cli_hygiene.finalize_redacted_errors(
-                    [sample],
+            for lbl, sample, expected_exact in (
+                ("utf8-home-prefix", "/" + "home/\udcffalice/secret.json", ["<host>/secret.json"]),
+                ("utf8-users-prefix", "/" + "Users/\udcffbob/secret.json", ["<host>/secret.json"]),
+                ("utf8-home-mid", "/" + "home/al\udcffice/secret.json", ["<host>/secret.json"]),
+                ("utf8-win-mid", "C:\\" + "Users\\al\udcffice\\secret.json", ["<host>\\secret.json"]),
+            ):
+                # Test with extra_roots=() as well as non-empty extra_roots.
+                for roots_label, roots_arg in (
+                    ("empty_roots", ()),
+                    ("with_surrogate_root", (surrogate_root,)),
+                ):
+                    with self.subTest(redactor=redactor_name, case=lbl, roots=roots_label):
+                        fin_u, _ = cli_hygiene.finalize_redacted_errors(
+                            [sample],
+                            extra_roots=roots_arg,
+                            redactor=redactor_fn,
+                        )
+                        self.assertEqual(fin_u, expected_exact)
+                        self.assertFalse(cli_hygiene.has_surrogates(fin_u[0]))
+                        self.assertIsNone(cli_hygiene.find_host_path_leak(fin_u[0]), fin_u[0])
+
+            with self.subTest(redactor=redactor_name, case="utf8-surrogate-root"):
+                fin_r, _ = cli_hygiene.finalize_redacted_errors(
+                    [f"{surrogate_root}/sub/report.json"],
                     extra_roots=(surrogate_root,),
-                    redactor=strict_utf8_redactor,
+                    redactor=redactor_fn,
                 )
-                self.assertEqual(len(fin_u), 1)
-                self.assertFalse(cli_hygiene.has_surrogates(fin_u[0]))
-                self.assertIsNone(cli_hygiene.find_host_path_leak(fin_u[0]), fin_u[0])
-                self.assertNotIn(secret, fin_u[0], fin_u[0])
+                self.assertEqual(fin_r, ["sub/report.json"])
+                self.assertFalse(cli_hygiene.has_surrogates(fin_r[0]))
+                self.assertIsNone(cli_hygiene.find_host_path_leak(fin_r[0]), fin_r[0])
 
         # Stubborn / identity redactor with roots=() emitting a surrogate-bearing host path fails closed to "<redacted>".
-        for lbl, bad_redactor in (
-            ("identity", lambda s: s),
-            ("stubborn", lambda _s: "/" + "home/\udcffalice/stubborn"),
+        for lbl, sample, bad_redactor in (
+            ("identity-prefix", "/" + "home/\udcffalice/stubborn", lambda s: s),
+            ("stubborn-prefix", "/" + "home/\udcffalice/stubborn", lambda _s: "/" + "home/\udcffalice/stubborn"),
+            ("stubborn-mid", "/" + "home/al\udcffice/stubborn", lambda _s: "/" + "home/al\udcffice/stubborn"),
         ):
             with self.subTest(stubborn_surrogate_redactor=lbl):
                 fin_st, _ = cli_hygiene.finalize_redacted_errors(
-                    ["/" + "home/\udcffalice/stubborn"],
+                    [sample],
                     redactor=bad_redactor,
                 )
                 self.assertEqual(fin_st, ["<redacted>"])
+                fin_trunc, _ = cli_hygiene.finalize_redacted_errors(
+                    [sample],
+                    redactor=bad_redactor,
+                    max_chars=5,
+                )
+                self.assertEqual(fin_trunc, ["<reda"])
 
         # M-2: Invalid bounds fail BEFORE iterating errors or invoking redactor.
         called = {"n": 0}
@@ -925,6 +951,127 @@ class SurrogateSafetyAndFinalizeErrorsTests(unittest.TestCase):
                     cli_hygiene.finalize_redacted_errors(
                         ["err"], extra_roots=bad_roots  # type: ignore[arg-type]
                     )
+
+    def test_final_five_unpinned_clis_uniform_two_pass_surrogate_redaction_and_stderr(self) -> None:
+        import artifact_bundle_diff
+        import artifact_bundle_export
+        import artifact_bundle_verify
+        import build_explorer
+        import queue_lifecycle
+        import review_triage
+        import staffing_envelope
+
+        handoffs = str(ROOT / "handoffs.json")
+        mods = (
+            ("artifact_bundle_export", artifact_bundle_export),
+            ("queue_lifecycle", queue_lifecycle),
+            ("review_triage", review_triage),
+            ("staffing_envelope", staffing_envelope),
+            ("repo_integrity_audit", repo_integrity_audit),
+        )
+        stderr_mods = mods + (
+            ("artifact_bundle_verify", artifact_bundle_verify),
+            ("artifact_bundle_diff", artifact_bundle_diff),
+        )
+
+        # 1. All 5 newly migrated CLIs share two-pass surrogate-safe error finalization (host paths with
+        #    embedded surrogates redacted BEFORE surrogate escape, and truncation cannot synthesize leaks).
+        surr_root = Path("/opt/repo\udcff")
+        samples = [
+            "/" + "home/\udcffalice/secret.json",
+            f"{surr_root}/sub/report.json",
+            "x" * 392 + "/" + "home/bob/leak.json",
+        ]
+        for mod_name, mod in mods:
+            with self.subTest(finalize_cli=mod_name):
+                fin, _ = mod._finalize_errors(samples, surr_root)
+                self.assertEqual(fin[0], "<host>/secret.json")
+                self.assertEqual(fin[1], "sub/report.json")
+                for item in fin:
+                    self.assertFalse(cli_hygiene.has_surrogates(item), item)
+                    self.assertIsNone(cli_hygiene.find_host_path_leak(item), item)
+                    self.assertIsInstance(item.encode("utf-8"), bytes)
+
+        # 2. All 8 CLIs reject surrogate --out at preflight (exit 2) and sanitize control chars +
+        #    surrogates on stderr via cli_hygiene.redact_cli_text().
+        with tempfile.TemporaryDirectory() as directory:
+            tmp = Path(directory).resolve()
+            bad_out = f"{tmp}/r\udcff.json"
+            cli_invocations = (
+                ("artifact_bundle_export", artifact_bundle_export, ["check", "--out", bad_out]),
+                ("artifact_bundle_verify", artifact_bundle_verify, ["check", "--out", bad_out]),
+                ("artifact_bundle_diff", artifact_bundle_diff, ["check", "--out", bad_out]),
+                ("queue_lifecycle", queue_lifecycle, ["analyze", handoffs, "--out", bad_out]),
+                ("review_triage", review_triage, ["simulate", handoffs, "--zero-capacity", "--out", bad_out]),
+                (
+                    "staffing_envelope",
+                    staffing_envelope,
+                    [
+                        "sweep",
+                        handoffs,
+                        "--shift-starts",
+                        "55",
+                        "--shift-durations",
+                        "20",
+                        "--review-minutes",
+                        "10",
+                        "--out",
+                        bad_out,
+                    ],
+                ),
+                ("repo_integrity_audit", repo_integrity_audit, ["static-check", "--out", bad_out]),
+            )
+            for mod_name, mod, argv in cli_invocations:
+                with self.subTest(cli_surrogate_out=mod_name):
+                    err_buf = io.StringIO()
+                    with contextlib.redirect_stderr(err_buf):
+                        rc = mod.main(argv)
+                    self.assertEqual(rc, 2)
+                    stderr_txt = err_buf.getvalue()
+                    self.assertIn("REPORT_WRITE_FAILED:", stderr_txt)
+                    self.assertIn("surrogate", stderr_txt)
+                    self.assertFalse(cli_hygiene.has_surrogates(stderr_txt))
+                    self.assertIsNone(cli_hygiene.find_host_path_leak(stderr_txt))
+                    self.assertEqual(list(tmp.iterdir()), [])
+
+            # build_explorer.py --check --out with control chars & host path escapes stderr cleanly.
+            ctrl_missing = f"{tmp}/missing\x1b[31m\x9b.html"
+            be_err = io.StringIO()
+            with contextlib.redirect_stderr(be_err):
+                be_rc = build_explorer.main(["--check", "--out", ctrl_missing])
+            self.assertEqual(be_rc, 1)
+            be_txt = be_err.getvalue()
+            self.assertNotIn("\x1b", be_txt)
+            self.assertNotIn("\x9b", be_txt)
+            self.assertIn("\\x1b", be_txt)
+            self.assertIn("\\x9b", be_txt)
+            self.assertFalse(cli_hygiene.has_surrogates(be_txt))
+            self.assertIsNone(cli_hygiene.find_host_path_leak(be_txt))
+
+            # build_explorer.py --out with lone surrogate fails fast via parser.error (exit 2) without writing.
+            be_surr_err = io.StringIO()
+            with contextlib.redirect_stderr(be_surr_err):
+                with self.assertRaises(SystemExit) as be_cm:
+                    build_explorer.main(["--out", f"{tmp}/out\udcff.html"])
+            self.assertEqual(be_cm.exception.code, 2)
+            self.assertFalse(cli_hygiene.has_surrogates(be_surr_err.getvalue()))
+            self.assertEqual(list(tmp.iterdir()), [])
+
+            # Verify _redact_cli_error escapes C0/DEL/C1 control chars and lone surrogates on stderr.
+            ctrl_sample = "bad \x1b[31m\x7f\x9b\udcff at /" + "home/\udcffalice/x"
+            for mod_name, mod in stderr_mods:
+                with self.subTest(cli_stderr_ctrl=mod_name):
+                    cleaned = mod._redact_cli_error(ctrl_sample, tmp)
+                    self.assertNotIn("\x1b", cleaned)
+                    self.assertNotIn("\x7f", cleaned)
+                    self.assertNotIn("\x9b", cleaned)
+                    self.assertFalse(cli_hygiene.has_surrogates(cleaned))
+                    self.assertIsNone(cli_hygiene.find_host_path_leak(cleaned))
+                    self.assertNotIn("alice", cleaned)
+                    self.assertIn("\\x1b", cleaned)
+                    self.assertIn("\\x7f", cleaned)
+                    self.assertIn("\\x9b", cleaned)
+                    self.assertIn("\\udcff", cleaned)
 
 
 if __name__ == "__main__":

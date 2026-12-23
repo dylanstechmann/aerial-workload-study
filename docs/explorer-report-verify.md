@@ -6,11 +6,12 @@ CLI ([explorer_report_verify.py](../explorer_report_verify.py), Python
 [explorer_bundle_oracle.py](../explorer_bundle_oracle.py) and
 [artifact_bundle_verify.py](../artifact_bundle_verify.py) (via its public
 `validate_analytical_artifact()` dispatcher). It leaves all **83 frozen files**
-(82 immutable files plus `strict_inputs.py`), all **65/65 JSON files**,
-`explorer_bundle_oracle.py`, and `docs/index.html` (`567,553` bytes,
-`sha256=eea3548be9aa2b99fe1cba5435bf46ce6e3e91959f6c08681e2932f722b37773`)
-100% byte-identical, with `cross_module_private_import_count == 0` and zero
-circular imports.
+(82 immutable files plus `strict_inputs.py`), all **65/65 JSON files**, and
+`explorer_bundle_oracle.py` 100% byte-identical, with
+`cross_module_private_import_count == 0` and zero circular imports, and pairs
+directly with Offline Audit Explorer v8 Section 10's local-only `Blob` JSON
+downloads (`docs/index.html`, `571,846` bytes,
+`sha256=4eaaf2feea88cd31debefeb6bd43375aeb02339ef5f7c214d9da7dd101db8833`).
 
 ## Purpose & architecture
 
@@ -70,7 +71,15 @@ depth**:
    - Matches Offline Audit Explorer Section 10's read-only non-replay boundary:
      never re-runs analytical engines, and emits a deterministic `replay_hint`
      listing the matching `artifact_bundle_{verify,diff,series}.py --replay`
-     commands for cryptographic recomputation.
+     commands (including exact `--before-dir` / `--after-dir` flags for
+     `bundle-diff/1`) for cryptographic recomputation.
+   - Section 10 (`#inspectorReceiptHint` and `#inspectorReplayHint`) emits
+     matching `python3 -B explorer_report_verify.py verify <safe-file> [--handoffs <safe-handoffs>] --json`
+     CLI commands alongside offline `Blob` JSON downloads (`#inspectorDownloadReceiptBtn`
+     and fail-closed `#inspectorBundleDownloadBtn`) so downloaded
+     `local-inspector-receipt.json` receipts and `synthetic-preview-{export,diff,series}.json`
+     artifacts round-trip cleanly into `explorer_report_verify.py verify --json`
+     and back into Section 10.
 
 ## Schemas, checks & exit codes
 

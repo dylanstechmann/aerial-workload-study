@@ -2616,6 +2616,68 @@ function buildSyntheticSamplePreview(kind, fixture) {
     }
   }));
 }
+
+const _R_WIN_RES = /^(?:CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9])$/i, _R_ERV = "python3 -B explorer_report_verify.py verify ";
+function _cleanDl(r) {
+  if (!_ts(r)) return "";
+  const s = _rRedactHostPaths(r.replace(/[\x00-\x1f\x7f-\x9f]/g, "")).trim();
+  if (!s) return "";
+  const g = s.split(/[/\\]+/).filter(Boolean), l = g[g.length - 1];
+  if (!l || l.indexOf("<host>") !== -1 || l.indexOf("<repo>") !== -1 || l.indexOf("<redacted>") !== -1) return "";
+  const t = l.replace(/^[A-Za-z]:/, "").replace(/\.json$/i, "").replace(/[^A-Za-z0-9._-]+/g, "-").replace(/\.{2,}/g, ".").replace(/-{2,}/g, "-").replace(/^[._-]+|[._-]+$/g, "").slice(0, 75).replace(/[._-]+$/g, "");
+  return (!t || _R_WIN_RES.test(t.split(".")[0])) ? "" : t + ".json";
+}
+function sanitizeDownloadFilename(raw, fb) { return _cleanDl(raw) || _cleanDl(fb) || "artifact.json"; }
+function selectDownloadableArtifact(st, i) {
+  if (!_o(st) || !_o(st.res) || !_ar(st.res.artifacts) || !_ar(st.reportItems) || !Number.isInteger(i) || i < 0) return null;
+  const a = st.res.artifacts[i], it = st.reportItems[i];
+  if (!_o(a) || a.valid !== true || !_o(it) || !(it.bytes instanceof Uint8Array) || !it.bytes.byteLength) return null;
+  if (!_sh(a.sha256) || it.bytes.byteLength > REPORT_MAX_ARTIFACT_BYTES || sha256Hex(it.bytes) !== a.sha256) return null;
+  const p = Boolean(st.isSyntheticPreview);
+  return { filename: sanitizeDownloadFilename(a.name || it.name, p ? "synthetic-preview.json" : "selected-report.json"), bytes: it.bytes, label: p ? "Download Preview JSON" : "Download Selected JSON" };
+}
+function buildBundleVerifyCliHint(selName, hName) {
+  const sf = sanitizeDownloadFilename(selName, "report.json");
+  return _R_ERV + sf + (_ts(hName) && hName ? " --handoffs " + sanitizeDownloadFilename(hName, "handoffs.json") : "") + " --json";
+}
+function buildReceiptVerifyCliHints(src, rName) {
+  const rf = sanitizeDownloadFilename(rName, "local-inspector-receipt.json");
+  return { receiptFilename: rf, withHandoffs: buildBundleVerifyCliHint(rf, sanitizeDownloadFilename(src, "handoffs.json")), standalone: buildBundleVerifyCliHint(rf, null) };
+}
+function buildBundleReplayCliHint(res, loadedH, roles) {
+  const sd = sanitizeDownloadFilename, arts = _o(res) && _ar(res.artifacts) ? res.artifacts : [], lin = _o(res) && _o(res.lineage) ? res.lineage : {}, rl = _o(roles) ? roles : {}, lh = _ar(loadedH) ? loadedH : [];
+  if (arts.some(a => _o(a) && a.schema === REPORT_SCHEMA_BUNDLE_SERIES)) {
+    const sa = arts.find(a => _o(a) && a.schema === REPORT_SCHEMA_BUNDLE_SERIES && _o(a.parsed) && _ar(a.parsed.bundles));
+    const bArgs = sa ? sa.parsed.bundles.filter(b => _o(b) && _ts(b.label) && _R_SER_LBL.test(b.label) && b.label !== "." && b.label !== "..").slice(0, 16).map((b, i) => "--bundle=" + b.label + "=<dir-" + i + ">").join(" ") : "";
+    return "python3 -B artifact_bundle_series.py analyze " + (bArgs || "--bundle=s0=<dir-0> --bundle=s1=<dir-1>") + " --replay --check-generator-sha256";
+  }
+  if (arts.some(a => _o(a) && a.schema === REPORT_SCHEMA_BUNDLE_DIFF)) {
+    return "python3 -B artifact_bundle_diff.py diff --before-dir <before-dir> --after-dir <after-dir> --replay --check-generator-sha256";
+  }
+  const ea = arts.find(a => _o(a) && a.valid === true && a.schema === REPORT_SCHEMA_BUNDLE_EXPORT && _o(a.parsed) && _o(a.parsed.bundle) && _ar(a.parsed.bundle.files));
+  const eN = ea ? ea.parsed.bundle.files.filter(f => _o(f) && f.role === "report" && _ts(f.name)).map(f => sd(f.name, "report.json")) : [];
+  const rNames = eN.length ? eN : arts.map(a => sd(_o(a) ? a.name : "", "report.json"));
+  const cp = ["python3 -B artifact_bundle_verify.py verify", rNames.length ? rNames.join(" ") : "report.json"];
+  if (ea && _o(ea.parsed.inputs) && _o(ea.parsed.inputs.handoffs)) {
+    const hIn = ea.parsed.inputs.handoffs, hCli = sd(_ts(hIn.copied_as) ? hIn.copied_as : (_ts(hIn.name) ? hIn.name : ""), "handoffs.json");
+    cp.push("--handoffs " + hCli);
+    if (_o(ea.parsed.inputs.baseline)) {
+      const bIn = ea.parsed.inputs.baseline;
+      cp.push("--baseline " + sd(_ts(bIn.copied_as) ? bIn.copied_as : (_ts(bIn.name) ? bIn.name : ""), "baseline.json"), "--candidate " + hCli);
+    }
+    cp.push("--replay --check-generator-sha256");
+  } else {
+    if (lin.single_source_artifact_count > 0 || (rl.primary && lin.compare_artifact_count === 0)) {
+      cp.push("--handoffs " + sd(_o(rl.primary) ? rl.primary.name : (_o(lh[0]) ? lh[0].name : ""), "handoffs.json"));
+    }
+    if (lin.compare_artifact_count > 0) {
+      const bRaw = _o(rl.baseline) ? rl.baseline.name : (_o(rl.primary) && rl.primary !== rl.candidate ? rl.primary.name : "");
+      cp.push("--baseline " + sd(bRaw, "baseline.json") + " --candidate " + sd(_o(rl.candidate) ? rl.candidate.name : "", "candidate.json"));
+    }
+    cp.push("--replay");
+  }
+  return cp.join(" ");
+}
 """
 
 REPORT_VERIFY_JS: str = "\n" + compact_js(_REPORT_VERIFY_JS_SRC) + "\n"
@@ -2648,6 +2710,8 @@ REPORT_INSPECTOR_CSS: str = r"""    .bundle-panel { margin-top: 14px; padding-to
     .preview-bar-label { font-size: 0.82rem; font-weight: 600; color: var(--muted); }
     .preview-banner { padding: 10px 12px; border-radius: 8px; border: 1px solid var(--warn); background: var(--warn-soft); color: var(--text); font-size: 0.84rem; margin-bottom: 12px; overflow-wrap: anywhere; }
     .preview-banner strong { color: var(--warn); font-family: var(--mono); letter-spacing: 0.02em; }
+    .receipt-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    .bundle-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 10px; }
 """
 
 
@@ -2663,7 +2727,10 @@ REPORT_INSPECTOR_HTML: str = r"""        <div id="inspectorPreviewBanner" class=
           <strong>SYNTHETIC IN-BROWSER PREVIEW</strong> &mdash; generated client-side from embedded study fixtures for offline exploration (not an uploaded local file). <span id="inspectorPreviewMeta" class="mono"></span>
         </div>
         <div id="inspectorBundlePanel" class="bundle-panel hidden">
-          <h3 class="sub-heading" style="margin-top:0;">Offline Analytical Report &amp; Multi-File Bundle Verification (5 Read-Only Checks)</h3>
+          <div class="bundle-head">
+            <h3 class="sub-heading" style="margin:0;">Offline Analytical Report &amp; Multi-File Bundle Verification (5 Read-Only Checks)</h3>
+            <button id="inspectorBundleDownloadBtn" class="preset-btn hidden" type="button" disabled hidden>Download Selected JSON</button>
+          </div>
           <div id="inspectorChecksGrid" class="checks-grid"></div>
           <div id="inspectorLineageBanner" class="lineage-banner" aria-live="polite"></div>
           <div id="inspectorBundleTray" class="bundle-tray" role="tablist" aria-label="Loaded analytical report artifacts"></div>
@@ -2682,12 +2749,33 @@ REPORT_INSPECTOR_UI_JS: str = r"""// Section 10: Offline Local Handoff & Multi-K
   const resultsWrap = $("inspectorResults"), scenarioSelect = $("inspectorScenarioSelect"), compareSlider = $("inspectorCompareSlider"), asOfSlider = $("inspectorAsOfSlider");
   const compareVal = $("inspectorCompareVal"), asOfVal = $("inspectorAsOfVal"), steadyBtn = $("inspectorSteadyBtn"), kpiHost = $("inspectorKpis");
   const qCur = $("inspectorQueueCurrent"), qEnt = $("inspectorQueueEntered"), qClr = $("inspectorQueueCleared"), qStl = $("inspectorQueueStill");
-  const depthFrame = $("inspectorDepthSvgFrame"), dwellBody = $("inspectorDwellBody"), issuesBody = $("inspectorIssuesBody"), receiptPre = $("inspectorReceiptPre"), copyBtn = $("inspectorCopyBtn");
-  const bundlePanel = $("inspectorBundlePanel"), checksGrid = $("inspectorChecksGrid"), lineageBanner = $("inspectorLineageBanner"), bundleTray = $("inspectorBundleTray"), reportDetail = $("inspectorReportDetail"), replayHint = $("inspectorReplayHint");
+  const depthFrame = $("inspectorDepthSvgFrame"), dwellBody = $("inspectorDwellBody"), issuesBody = $("inspectorIssuesBody"), receiptPre = $("inspectorReceiptPre"), copyBtn = $("inspectorCopyBtn"), dlRcptBtn = $("inspectorDownloadReceiptBtn"), rcptHint = $("inspectorReceiptHint");
+  const bundlePanel = $("inspectorBundlePanel"), bDlBtn = $("inspectorBundleDownloadBtn"), checksGrid = $("inspectorChecksGrid"), lineageBanner = $("inspectorLineageBanner"), bundleTray = $("inspectorBundleTray"), reportDetail = $("inspectorReportDetail"), replayHint = $("inspectorReplayHint");
   const previewBtns = [["export", $("inspectorPreviewExportBtn")], ["diff", $("inspectorPreviewDiffBtn")], ["series", $("inspectorPreviewSeriesBtn")]];
   const previewBanner = $("inspectorPreviewBanner"), previewMeta = $("inspectorPreviewMeta");
 
   let activeState = null, activeBundleState = null, selectedArtifactIdx = 0, readSeq = 0, copyResetTimer = null;
+
+  const R_FILE = "local-inspector-receipt.json";
+  function dlJson(data, name, fb) {
+    if (typeof Blob !== "function" || typeof URL === "undefined" || !URL || typeof URL.createObjectURL !== "function") return;
+    const p = data instanceof Uint8Array ? data : (data.endsWith("\n") ? data : data + "\n");
+    const u = URL.createObjectURL(new Blob([p], { type: "application/json" }));
+    let a = null;
+    try {
+      a = el("a", { href: u, download: sanitizeDownloadFilename(name, fb), rel: "noopener" });
+      a.style.display = "none"; document.body.appendChild(a); a.click();
+    } finally {
+      if (a && a.parentNode) a.parentNode.removeChild(a);
+      setTimeout(() => { try { URL.revokeObjectURL(u); } catch (_e) {} }, 1500);
+    }
+  }
+  function setBDl(s) {
+    if (!bDlBtn) return;
+    const ok = s !== null;
+    bDlBtn.disabled = bDlBtn.hidden = !ok; bDlBtn.classList.toggle("hidden", !ok);
+    bDlBtn.textContent = ok ? s.label : "Download Selected JSON";
+  }
 
   function setPreviewBanner(info) {
     const show = Boolean(info);
@@ -2706,6 +2794,8 @@ REPORT_INSPECTOR_UI_JS: str = r"""// Section 10: Offline Local Handoff & Multi-K
     compareVal.textContent = asOfVal.textContent = "m=0";
     if (copyResetTimer !== null) { clearTimeout(copyResetTimer); copyResetTimer = null; }
     copyBtn.textContent = "Copy JSON Receipt";
+    if (dlRcptBtn) dlRcptBtn.disabled = true;
+    if (rcptHint) { rcptHint.textContent = ""; rcptHint.classList.add("hidden"); }
     resultsWrap.classList.add("hidden");
   }
   function resetBundleResults() {
@@ -2713,6 +2803,7 @@ REPORT_INSPECTOR_UI_JS: str = r"""// Section 10: Offline Local Handoff & Multi-K
     for (const node of [checksGrid, lineageBanner, bundleTray, reportDetail, replayHint]) node.textContent = "";
     reportDetail.removeAttribute("aria-labelledby");
     lineageBanner.className = "lineage-banner";
+    setBDl(null);
     bundlePanel.classList.add("hidden");
   }
   function resetInspectorResults() { setPreviewBanner(null); resetHandoffResults(); resetBundleResults(); }
@@ -2834,6 +2925,15 @@ REPORT_INSPECTOR_UI_JS: str = r"""// Section 10: Offline Local Handoff & Multi-K
     }
     const receipt = buildLocalInspectorReceipt(activeState.sourceName, activeState.byteLen, activeState.sha256, scenario.id, lifecycle, asOfMin, cmpMin, curRep, delta);
     receiptPre.textContent = JSON.stringify(receipt, null, 2);
+    if (dlRcptBtn) dlRcptBtn.disabled = false;
+    if (rcptHint) {
+      const rh = buildReceiptVerifyCliHints(activeState.sourceName, R_FILE);
+      rcptHint.textContent = "";
+      rcptHint.appendChild(document.createTextNode("Offline download (never uploaded). Verify with Python CLI:"));
+      rcptHint.appendChild(el("code", null, rh.withHandoffs));
+      rcptHint.appendChild(el("code", null, rh.standalone));
+      rcptHint.classList.remove("hidden");
+    }
   }
 
   function activateHandoffDoc(val, fm, bytes, sourceName, shaHex, isTemplateClone) {
@@ -3373,7 +3473,7 @@ REPORT_INSPECTOR_UI_JS: str = r"""// Section 10: Offline Local Handoff & Multi-K
     if (typeof lin.diff_matched_side === "string") parts.push("matched bundle-diff/1 side: " + lin.diff_matched_side);
     if (Array.isArray(lin.series_matched_bundles) && lin.series_matched_bundles.length) parts.push("matched bundle-series/1 slot(s): " + lin.series_matched_bundles.join(", "));
     if (typeof lin.series_matched_transition === "string") parts.push("matched bundle-series/1 transition: " + lin.series_matched_transition);
-    const hasExpArt = bundleRes.artifacts.some(function (a) { return a.schema === REPORT_SCHEMA_BUNDLE_EXPORT; });
+    const hasExpArt = bundleRes.artifacts.some(a => a.valid === true && a.schema === REPORT_SCHEMA_BUNDLE_EXPORT);
     const hasDiffArt = bundleRes.artifacts.some(function (a) { return a.schema === REPORT_SCHEMA_BUNDLE_DIFF; });
     const hasSeriesArt = bundleRes.artifacts.some(function (a) { return a.schema === REPORT_SCHEMA_BUNDLE_SERIES; });
     if (hasExpArt && linOk) parts.push("export manifest verified");
@@ -3383,6 +3483,16 @@ REPORT_INSPECTOR_UI_JS: str = r"""// Section 10: Offline Local Handoff & Multi-K
 
     bundleTray.textContent = "";
     if (selectedArtifactIdx >= bundleRes.artifacts.length) selectedArtifactIdx = 0;
+    const roles = handoffRoles || {}, replayCmd = buildBundleReplayCliHint(bundleRes, loadedHandoffs, roles);
+    const verifyH = roles.primary ? roles.primary.name : (loadedHandoffs && loadedHandoffs.length ? loadedHandoffs[0].name : null);
+    function syncBundleSelectionAndHints() {
+      setBDl(selectDownloadableArtifact(activeBundleState, selectedArtifactIdx));
+      const sa = bundleRes.artifacts[selectedArtifactIdx] || bundleRes.artifacts[0] || null;
+      replayHint.textContent = "";
+      replayHint.appendChild(document.createTextNode("Read-only offline check (no analytical solver ported to JS). Verify offline with Python CLI. For cryptographic deterministic --replay verification, bundle diffing, or series analysis against unmodified Python engines, run locally:"));
+      replayHint.appendChild(el("code", null, buildBundleVerifyCliHint(sa ? sa.name : "report.json", verifyH)));
+      replayHint.appendChild(el("code", null, replayCmd));
+    }
     function selectTab(nextIdx, moveFocus) {
       if (!bundleRes.artifacts.length) return;
       selectedArtifactIdx = ((nextIdx % bundleRes.artifacts.length) + bundleRes.artifacts.length) % bundleRes.artifacts.length;
@@ -3394,6 +3504,7 @@ REPORT_INSPECTOR_UI_JS: str = r"""// Section 10: Offline Local Handoff & Multi-K
       });
       reportDetail.setAttribute("aria-labelledby", "inspectorBundleTab-" + selectedArtifactIdx);
       renderReportDetailSafe(bundleRes.artifacts[selectedArtifactIdx]);
+      syncBundleSelectionAndHints();
     }
     bundleRes.artifacts.forEach(function (art, i) {
       const active = i === selectedArtifactIdx;
@@ -3417,46 +3528,7 @@ REPORT_INSPECTOR_UI_JS: str = r"""// Section 10: Offline Local Handoff & Multi-K
       reportDetail.removeAttribute("aria-labelledby");
       reportDetail.textContent = "";
     }
-
-    replayHint.textContent = "";
-    replayHint.appendChild(document.createTextNode("Read-only offline structural, fail-closed, hygiene, conservation, and SHA-256 lineage check only (matching artifact_bundle_verify.py non-replay checks; no analytical solver ported to JavaScript). For cryptographic deterministic --replay verification, bundle diffing, or series analysis against unmodified Python engines, run locally:"));
-    const roles = handoffRoles || {};
-    if (hasSeriesArt) {
-      const serArt = bundleRes.artifacts.find(function (a) { return a.schema === REPORT_SCHEMA_BUNDLE_SERIES && _rObj(a.parsed) && Array.isArray(a.parsed.bundles); });
-      const bArgs = serArt ? serArt.parsed.bundles.filter(function (b) { return _rObj(b) && typeof b.label === "string" && _R_SER_LBL.test(b.label) && b.label !== "." && b.label !== ".."; }).slice(0, 16).map(function (b, i) { return "--bundle " + b.label + "=<dir-" + i + ">"; }).join(" ") : "--bundle s0=<dir-0> --bundle s1=<dir-1>";
-      replayHint.appendChild(el("code", null, "python3 -B artifact_bundle_series.py analyze " + (bArgs || "--bundle s0=<dir-0> --bundle s1=<dir-1>") + " --replay --check-generator-sha256"));
-    } else if (hasDiffArt) {
-      replayHint.appendChild(el("code", null, "python3 -B artifact_bundle_diff.py diff --before-dir <before-dir> --after-dir <after-dir> --replay --check-generator-sha256"));
-    } else {
-      const expArt = bundleRes.artifacts.find(function (a) { return a.valid === true && a.schema === REPORT_SCHEMA_BUNDLE_EXPORT && _rObj(a.parsed) && _rObj(a.parsed.bundle) && Array.isArray(a.parsed.bundle.files); });
-      const expNames = expArt ? expArt.parsed.bundle.files.filter(function (f) { return _rObj(f) && f.role === "report" && typeof f.name === "string"; }).map(function (f) { return _rSafeDisplayName(f.name); }) : [];
-      const rArgs = expNames.length ? expNames.join(" ") : (bundleRes.artifacts.map(function (a) { return _rSafeDisplayName(a.name); }).join(" ") || "report.json");
-      const cliParts = ["python3 -B artifact_bundle_verify.py verify", rArgs];
-      if (expArt && _rObj(expArt.parsed.inputs) && _rObj(expArt.parsed.inputs.handoffs)) {
-        const hIn = expArt.parsed.inputs.handoffs;
-        const hCli = typeof hIn.copied_as === "string" ? _rSafeDisplayName(hIn.copied_as) : (typeof hIn.name === "string" ? _rSafeDisplayName(hIn.name) : "handoffs.json");
-        cliParts.push("--handoffs " + hCli);
-        if (_rObj(expArt.parsed.inputs.baseline)) {
-          const bIn = expArt.parsed.inputs.baseline;
-          const bCli = typeof bIn.copied_as === "string" ? _rSafeDisplayName(bIn.copied_as) : (typeof bIn.name === "string" ? _rSafeDisplayName(bIn.name) : "baseline.json");
-          cliParts.push("--baseline " + bCli);
-          cliParts.push("--candidate " + hCli);
-        }
-        cliParts.push("--replay --check-generator-sha256");
-      } else {
-        if (lin.single_source_artifact_count > 0 || (roles.primary && lin.compare_artifact_count === 0)) {
-          const hName = roles.primary ? roles.primary.name : (loadedHandoffs && loadedHandoffs.length ? loadedHandoffs[0].name : "handoffs.json");
-          cliParts.push("--handoffs " + hName);
-        }
-        if (lin.compare_artifact_count > 0) {
-          const bName = roles.baseline ? roles.baseline.name : (roles.primary && roles.primary !== roles.candidate ? roles.primary.name : "baseline.json");
-          const cName = roles.candidate ? roles.candidate.name : "candidate.json";
-          cliParts.push("--baseline " + bName + " --candidate " + cName);
-        }
-        cliParts.push("--replay");
-      }
-      replayHint.appendChild(el("code", null, cliParts.join(" ")));
-    }
+    syncBundleSelectionAndHints();
   }
 
   function extractSingleSha(p) {
@@ -3789,6 +3861,8 @@ REPORT_INSPECTOR_UI_JS: str = r"""// Section 10: Offline Local Handoff & Multi-K
       navigator.clipboard.writeText(text).then(function () { setCopyLabel("Copied Receipt"); }).catch(function () { fallbackCopy(text); });
     } else fallbackCopy(text);
   });
+  if (dlRcptBtn) dlRcptBtn.addEventListener("click", () => { if (activeState && receiptPre.textContent) dlJson(receiptPre.textContent, R_FILE, R_FILE); });
+  if (bDlBtn) bDlBtn.addEventListener("click", () => { const s = selectDownloadableArtifact(activeBundleState, selectedArtifactIdx); if (s) dlJson(s.bytes, s.filename, "selected-report.json"); });
   resetInspectorResults();
   setDiagnostic("IDLE", "info", null, AUDIT_MAX_LOG_BYTES, null, "schema: \u2014", null);
 })();

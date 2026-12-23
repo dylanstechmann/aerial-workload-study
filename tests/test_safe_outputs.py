@@ -1345,6 +1345,102 @@ class FormatAndWriteJsonOutTests(unittest.TestCase):
                     self.assertEqual(bad_p_ctx.exception.kind, safe_outputs.KIND_INVALID_PATH)
                     self.assertEqual(called["count"], 0)
 
+    def test_surrogate_paths_rejected_at_preflight_and_nonblock_flags(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            surr_file = f"{root}/r\udcff.json"
+            surr_dir = f"{root}/dir\udcff"
+            empty_dir = root / "empty-dir"
+            empty_dir.mkdir()
+
+            # SafeOutputError never stores a lone-surrogate path in self.path.
+            err_obj = safe_outputs.SafeOutputError(surr_file, "bad", safe_outputs.KIND_INVALID_PATH)
+            self.assertEqual(err_obj.path, Path("."))
+
+            # File-target preflights and writers reject lone UTF-16 surrogates before touching disk.
+            for label, fn in (
+                ("preflight_atomic", lambda: safe_outputs.preflight_atomic_target(surr_file, label="out")),
+                ("preflight_exclusive", lambda: safe_outputs.preflight_exclusive_target(surr_file, label="out")),
+                ("write_atomic", lambda: safe_outputs.write_atomic_bytes(surr_file, b"{}\n", max_bytes=1024, label="out")),
+                ("write_exclusive", lambda: safe_outputs.write_exclusive_new_bytes(surr_file, b"{}\n", max_bytes=1024, label="out")),
+            ):
+                with self.subTest(file_op=label):
+                    with self.assertRaises(safe_outputs.SafeOutputError) as ctx:
+                        fn()
+                    self.assertEqual(ctx.exception.kind, safe_outputs.KIND_INVALID_PATH)
+                    self.assertIn("surrogate", str(ctx.exception))
+                    self.assertEqual(ctx.exception.path, Path("."))
+
+            # write_json_out rejects surrogate target before invoking serializer and formats cleanly.
+            ser_calls = {"n": 0}
+
+            def _spy_ser(_obj: object) -> bytes:
+                ser_calls["n"] += 1
+                return b"{}\n"
+
+            with self.assertRaises(safe_outputs.SafeOutputError) as wjo_ctx:
+                safe_outputs.write_json_out(
+                    surr_file,
+                    {"ok": True},
+                    max_bytes=1024,
+                    serializer=_spy_ser,
+                    extra_roots=(root,),
+                )
+            self.assertEqual(wjo_ctx.exception.kind, safe_outputs.KIND_INVALID_PATH)
+            self.assertEqual(ser_calls["n"], 0)
+            self.assertIsInstance(str(wjo_ctx.exception).encode("utf-8"), bytes)
+
+            # Directory-target preflights and creators reject lone UTF-16 surrogates before touching disk.
+            for label, fn in (
+                ("preflight_empty_or_new_dir", lambda: safe_outputs.preflight_empty_or_new_dir(surr_dir, label="out dir")),
+                ("ensure_empty_regular_dir", lambda: safe_outputs.ensure_empty_regular_dir(surr_dir, label="out dir")),
+            ):
+                with self.subTest(dir_op=label):
+                    with self.assertRaises(safe_outputs.SafeOutputError) as ctx:
+                        fn()
+                    self.assertEqual(ctx.exception.kind, safe_outputs.KIND_INVALID_PATH)
+                    self.assertIn("surrogate", str(ctx.exception))
+                    self.assertEqual(ctx.exception.path, Path("."))
+
+            # preflight_target_outside_dirs also rejects surrogate target cleanly.
+            with self.assertRaises(safe_outputs.SafeOutputError) as ov_ctx:
+                safe_outputs.preflight_target_outside_dirs(surr_file, [empty_dir], label="out")
+            self.assertEqual(ov_ctx.exception.kind, safe_outputs.KIND_INVALID_PATH)
+            self.assertIn("surrogate", str(ov_ctx.exception))
+
+            # Verify no surrogate files or dirs were created on disk.
+            self.assertEqual(sorted(p.name for p in root.iterdir()), ["empty-dir"])
+
+            # Verify O_NONBLOCK is OR'd into os.open in both _check_dir_empty() and fsync_directory().
+            if getattr(os, "O_DIRECTORY", 0) and getattr(os, "O_NONBLOCK", 0):
+                seen_flags: list[int] = []
+                real_open = os.open
+
+                def spy_open(path, flags, *args, **kwargs):
+                    seen_flags.append(flags)
+                    return real_open(path, flags, *args, **kwargs)
+
+                with mock.patch("safe_outputs.os.open", side_effect=spy_open):
+                    safe_outputs.fsync_directory(empty_dir)
+                self.assertEqual(len(seen_flags), 1)
+                self.assertTrue(bool(seen_flags[0] & os.O_DIRECTORY))
+                self.assertTrue(bool(seen_flags[0] & os.O_NONBLOCK))
+
+                if getattr(os, "O_NOFOLLOW", 0) and os.scandir in getattr(os, "supports_fd", ()):
+                    seen_flags.clear()
+                    with mock.patch("safe_outputs.os.open", side_effect=spy_open):
+                        safe_outputs._check_dir_empty(empty_dir, label="out dir")
+                    self.assertEqual(len(seen_flags), 1)
+                    self.assertTrue(bool(seen_flags[0] & os.O_DIRECTORY))
+                    self.assertTrue(bool(seen_flags[0] & os.O_NOFOLLOW))
+                    self.assertTrue(bool(seen_flags[0] & os.O_NONBLOCK))
+
+            # M-R1-3: fsync_directory and preflight_target_outside_dirs tolerate ValueError from os.open/os.lstat.
+            with mock.patch("safe_outputs.os.open", side_effect=ValueError("embedded null byte")):
+                self.assertIsNone(safe_outputs.fsync_directory(empty_dir))
+            with mock.patch("safe_outputs.os.lstat", side_effect=ValueError("embedded null byte")):
+                safe_outputs.preflight_target_outside_dirs(root / "outside.json", [empty_dir], label="out")
+
 
 if __name__ == "__main__":
     unittest.main()
