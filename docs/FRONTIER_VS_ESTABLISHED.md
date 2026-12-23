@@ -1626,6 +1626,87 @@ neither `strict_dir_inputs.py`, `cli_hygiene.py`, nor the 3-way parity suite
 flies hardware, establishes survey control, authorizes sites or staffing, or
 resolves any `BG-001..015` gate; owner review remains pending.
 
+### Wave 21 Part B — Offline Section 10 `Blob` JSON downloads, `explorer_report_verify.py` CLI hints, `safe_outputs.py` surrogate/`O_NONBLOCK` hardening & uniform 5-CLI two-pass redaction (`2026-12-23`, agent-run; owner review pending)
+
+On wave branch `agy/explorer-blob-download-safe-outputs-001` (stacked on
+`agy/strict-dir-inputs-3way-parity-001` `b612da2`; `origin/main` untouched),
+agent-run offline checks established only that closing Wave 20 R3 minors
+(`M-R3-1`, `M-R3-2`) plus the `explorer_report_verify.py` diff replay flag bug,
+hardening `safe_outputs.py` against lone UTF-16 surrogates and missing
+`O_NONBLOCK` flags, migrating the final 5 unpinned CLIs onto two-pass
+surrogate-safe error redaction, and landing Section 10 offline `Blob` JSON
+downloads with `explorer_report_verify.py verify` CLI hints reproduces
+deterministically across Python `3.9.18`, `3.11.18`, `3.12.16`, and `3.13.18`,
+Node `v24.18.1`, and offline headless Chromium `1247` while preserving all
+**83 frozen files** (82 immutable files + `strict_inputs.py`), all **65/65
+canonical JSON files**, `explorer_bundle_oracle.py`, and all **19/19 CLI check
+gates** 100% untouched:
+
+- **Wave 20 R3 minors (`M-R3-1`, `M-R3-2`) & live diff replay flag bugfix:**
+  - Fixed `explorer_report_verify.py` `_build_replay_hint()` emitting
+    `--before-dir <before-dir> --after-dir <after-dir>` (previously `--before`
+    / `--after`, which exited `2` as ambiguous under `artifact_bundle_diff.py`),
+    with parser verification in `tests/test_explorer_report_verify.py` (`25/25`).
+  - Synced `O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_NONBLOCK` across
+    `README.md`, `docs/artifact-bundle-diff.md`, and `artifact_bundle_diff.py`
+    (`M-R3-1`), tightened `tests/test_cli_hygiene.py` (`22/22`, `extra_roots=()`,
+    non-redacting UTF-8-strict redactor, exact redacted outputs, mid-username
+    stubborn surrogate redactor, `max_chars=5` truncated fallback), and
+    tightened `tests/test_strict_dir_inputs.py` (`11/11`, `spy_lstat` single-walk
+    counts on `reg_file` plus direct `dir_label` & `allow_dir=False` assertions
+    on `inspect_or_scan_regular_json_dir()`, `M-R3-2`).
+- **`safe_outputs.py` surrogate & `O_NONBLOCK` hardening + final 5 unpinned CLIs:**
+  - Rejected lone UTF-16 surrogates via `cli_hygiene.has_surrogates()` in
+    `safe_outputs.py` (`_coerce_path()`, `_coerce_dir_path()`,
+    `SafeOutputError.__init__()`, and `preflight_target_outside_dirs()`), added
+    `| getattr(os, "O_NONBLOCK", 0)` in `fsync_directory()` and
+    `_check_dir_empty()`, synced `docs/artifact-bundle-export.md`, and added
+    regression tests in `tests/test_safe_outputs.py` (`28/28`) and
+    `tests/test_artifact_bundle_export.py` (`16/16`).
+  - Migrated the final 5 unpinned CLIs (`artifact_bundle_export.py`,
+    `queue_lifecycle.py`, `review_triage.py`, `staffing_envelope.py`,
+    `repo_integrity_audit.py`) onto two-pass `cli_hygiene.finalize_redacted_errors()`
+    and `cli_hygiene.redact_cli_text()` stderr sanitization (`private_imports=0`),
+    achieving 100% uniform two-pass surrogate-safe error redaction across all
+    unpinned CLIs with cross-CLI regression coverage in `tests/test_cli_hygiene.py`.
+- **Section 10 offline `Blob` JSON downloads & `explorer_report_verify.py verify` CLI hints (`docs/index.html`):**
+  - Added DOM-only `#inspectorDownloadReceiptBtn` (`Download JSON Receipt`) +
+    `#inspectorReceiptHint` in Section 10.C (`build_explorer.py` +
+    `explorer_report_inspector.py`) and fail-closed `#inspectorBundleDownloadBtn`
+    (`Download Preview JSON` / `Download Selected JSON`, strictly gated by
+    `selectDownloadableArtifact()` requiring `artRec.valid === true` and exact
+    SHA-256-matched `Uint8Array` bytes; hidden/disabled on invalid/rejected
+    artifacts and on `Clear Local Data -> IDLE`) plus expanded
+    `#inspectorReplayHint` emitting both `explorer_report_verify.py verify` and
+    `--replay` commands.
+  - Added strictly ASCII `.json` `sanitizeDownloadFilename()` (host-path
+    redaction before basename extraction, control/surrogate/traversal/leading-dash/
+    Windows-reserved rejection, `<= 80` chars) and regenerated deterministic
+    `docs/index.html` (`571,536` bytes `< 572,000` B and `< 575,000` B,
+    `sha256=9b68d5780aae57e3fccd9c581b69f423150d068ca31b785fa067c4eb074c8929`,
+    `0` `_audit_offline_html` / CSP violations).
+  - Verified full Browser-to-CLI round-trip parity (downloaded
+    `local-inspector-receipt.json` + all 3 `synthetic-preview-{export,diff,series}.json`
+    pass both `explorer_report_verify.py verify --json` and Section 10 re-drop)
+    in Node (`test_explorer.py` `36/36`, `0` `node -e` calls repo-wide) and
+    offline headless Playwright Chromium `1247` (`1280x900` & `390x844` × light
+    & dark, `0 px` overflow, `0` console/page/CSP/network errors, real browser
+    `download` events, invalid-upload suppression, and `Clear Local Data -> IDLE`).
+- **Verified offline checks:** `py_compile`, `build_explorer.py --check`,
+  `artifact_bundle_{verify,export,diff,series}.py check`,
+  `explorer_report_verify.py check`, `repo_integrity_audit.py static-check`
+  (`immutable=82/82 | frozen=83/83 | jsons=65/65 | py39_ast=78 files (0 violations) | private_imports=0 | hygiene=0 violations`),
+  and **671/671 unit tests** (`unittest discover -q`, `2` Windows-only skips on
+  Linux) across Python `3.9.18`, `3.11.18`, `3.12.16`, and `3.13.18`, plus
+  `repo_integrity_audit.py check` (`cli_gates=19/19`) and targeted verbose suite
+  (`149/149`) on Python `3.12.16`.
+
+This remains synthetic offline bookkeeping. The frontier below is unchanged:
+neither offline `Blob` JSON downloads, CLI hints, `safe_outputs.py` hardening,
+nor uniform two-pass CLI error redaction flies hardware, establishes survey
+control, authorizes sites or staffing, or resolves any `BG-001..015` gate;
+owner review remains pending.
+
 ## Frontier / not established
 
 - **Flight, hardware, and physical operations:** No aircraft, drone, free-flyer, battery pack, ground control station, or robot is controlled, built, flown, or physically validated (`controls_flight: false`, `controls_robot: false`, `physical_flight_ready: false`, `physical_operation_authorized: false`).

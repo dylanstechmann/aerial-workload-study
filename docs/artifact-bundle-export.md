@@ -65,12 +65,15 @@ before returning success:
   any input file or invoking any analytical engine, `--out-dir` is validated
   via `safe_outputs.preflight_empty_or_new_dir()` (using descriptor-based
   `O_DIRECTORY | O_NOFOLLOW | O_NONBLOCK` + `os.scandir(fd)` on POSIX, rejecting non-empty
-  directories, symlinks, symlinked or non-directory parents, `..` after missing
-  directories, FIFOs, and regular files without mutating disk). Optional
+  directories, symlinks, symlinked or non-directory parents, lone UTF-16 surrogates,
+  `..` after missing directories, FIFOs, and regular files without mutating disk). Optional
   `--receipt-out` is preflighted via `safe_outputs.preflight_exclusive_target()`
+  (also rejecting lone UTF-16 surrogates before touching disk)
   and verified strictly non-overlapping with `--out-dir` across resolved paths,
   case-insensitive component matches, and device/inode `samestat` bind-mount
-  identity (neither path may lie inside or equal the other).
+  identity (neither path may lie inside or equal the other), with all bounded
+  errors finalized via two-pass `cli_hygiene.finalize_redacted_errors()` and all
+  stderr diagnostics sanitized via `cli_hygiene.redact_cli_text()`.
 - **Double-read TOCTOU closure:** `handoffs_path` is first read and hashed
   strictly via `queue_lifecycle.read_handoffs_file()`; `01-strict-audit.json`
   then passes `expected_sha256=handoffs_sha` into
