@@ -4459,11 +4459,27 @@ class ExplorerTests(unittest.TestCase):
                 out_dir=dir_with_rd,
                 as_of=55,
                 compare_from=46,
+                shifts=[("shift-01", 55, 85)],
+                envelope_shift_starts=[55],
+                envelope_shift_durations=[20, 30],
+                envelope_review_minutes=[10],
+                envelope_sla_max_wait=20,
                 decision_job_id="parcel-02",
                 decision="deferred",
                 decision_as_of=55,
                 include_handoffs=True,
             )
+            for shared_name in (
+                "01-strict-audit.json",
+                "02-queue-lifecycle.json",
+                "04-review-triage.json",
+                "06-staffing-envelope.json",
+            ):
+                self.assertEqual(
+                    hashlib.sha256((dir_good / shared_name).read_bytes()).hexdigest(),
+                    hashlib.sha256((dir_with_rd / shared_name).read_bytes()).hexdigest(),
+                    f"dir_good and dir_with_rd must match byte-identically on {shared_name}",
+                )
             shutil.copytree(dir_good, dir_no_env)
             (dir_no_env / "06-staffing-envelope.json").unlink()
             rcpt_other = abe.export_bundle(handoffs_path=h_del, out_dir=dir_other, include_handoffs=True)
@@ -4727,9 +4743,19 @@ class ExplorerTests(unittest.TestCase):
             cases.append(("r1_i2_sla_ledger_non_bool", [("ser.json", to_b(c_sla_nonbool))], {}))
 
             # 24. R1 M-1: expected_handoffs_sha256 checked on standalone and ineligible co-drop series slots
+            raw_deps = h_deps.read_bytes()
+            sha_deps = hashlib.sha256(raw_deps).hexdigest()
             sha_del = hashlib.sha256(h_del.read_bytes()).hexdigest()
             cases.append(("r1_m1_standalone_mismatched_expected_sha", [("ser.json", to_b(ser_osc))], {"expectedHandoffsSha256": "0" * 64}))
             cases.append(("r1_m1_codrop_ineligible_slot_expected_sha", [("ser.json", to_b(ser_cross)), rep_good_0], {"expectedHandoffsSha256": sha_del}))
+            cases.append((
+                "r1_m1_codrop_handoffs_only_ineligible_slot_expected_sha",
+                [("ser.json", to_b(ser_cross))],
+                {
+                    "handoffFiles": [{"name": h_deps.name, "bytes": len(raw_deps), "sha256": sha_deps}],
+                    "expectedHandoffsSha256": sha_del,
+                },
+            ))
 
             batch = []
             py_by_label = {}
@@ -4742,6 +4768,14 @@ class ExplorerTests(unittest.TestCase):
                     handoffs_bytes=opts.get("handoffsBytes"),
                 )
                 self.assertFalse(py_res["valid"], f"Python unexpectedly accepted {lbl}")
+                if lbl.startswith("r1_c1_"):
+                    self.assertEqual(py_res["lineage"].get("series_matched_bundles"), ["r1"], lbl)
+                if lbl in (
+                    "r1_m1_codrop_ineligible_slot_expected_sha",
+                    "r1_m1_codrop_handoffs_only_ineligible_slot_expected_sha",
+                ):
+                    self.assertEqual(py_res["checks"]["lineage_consistency"], "fail", lbl)
+                    self.assertFalse(py_res["artifacts"][0]["valid"], lbl)
                 py_by_label[lbl] = py_res
                 batch.append({
                     "label": lbl,
@@ -4757,6 +4791,13 @@ class ExplorerTests(unittest.TestCase):
                     self.assertFalse(js_res["valid"], f"JS unexpectedly accepted {lbl}")
                     self.assertEqual(js_res["valid"], py_res["valid"], lbl)
                     self.assertEqual(js_res["unsafe_io"], py_res["unsafe_io"], lbl)
+                    self.assertEqual(
+                        [a["valid"] for a in js_res["artifacts"]],
+                        [a["valid"] for a in py_res["artifacts"]],
+                        lbl,
+                    )
+                    if lbl.startswith("r1_c1_"):
+                        self.assertEqual(js_res["lineage"]["series_matched_bundles"], ["r1"], lbl)
                     self.assertEqual(
                         js_res["lineage"]["series_matched_bundles"],
                         py_res["lineage"].get("series_matched_bundles"),
