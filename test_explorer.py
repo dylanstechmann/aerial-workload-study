@@ -4162,24 +4162,42 @@ class ExplorerTests(unittest.TestCase):
 
     def test_explorer_v8_registry_and_alias_invariants(self):
         self.assertEqual(eri.SCHEMA_BUNDLE_SERIES, "synthetic-aerial-artifact-bundle-series/1")
+        import explorer_bundle_oracle as ebo
+
         self.assertEqual(len(eri.ANALYTICAL_SCHEMAS), 7)
         self.assertEqual(len(eri.SUPPORTED_REPORT_SCHEMAS), 10)
         self.assertIn(eri.SCHEMA_BUNDLE_SERIES, eri.SUPPORTED_REPORT_SCHEMAS)
         self.assertNotIn(eri.SCHEMA_BUNDLE_SERIES, eri.ANALYTICAL_SCHEMAS)
         self.assertTrue(hasattr(eri, "verify_v8_bundle_bytes"))
-        self.assertIs(eri.verify_v7_bundle_bytes, eri.verify_v8_bundle_bytes)
+        self.assertIs(eri.verify_v8_bundle_bytes, ebo.verify_v8_bundle_bytes)
+        self.assertIs(eri.verify_v7_bundle_bytes, ebo.verify_v8_bundle_bytes)
+        self.assertIs(eri.verify_v6_bundle_bytes, ebo.verify_v8_bundle_bytes)
+        self.assertIs(ebo.verify_v7_bundle_bytes, ebo.verify_v8_bundle_bytes)
+        self.assertIs(ebo.verify_v6_bundle_bytes, ebo.verify_v8_bundle_bytes)
 
-        # Zero circular imports in explorer_report_inspector.py (stdlib + cli_hygiene + strict_inputs only).
+        # Zero circular imports in explorer_bundle_oracle.py (stdlib + cli_hygiene + strict_inputs only)
+        # and explorer_report_inspector.py (never imports artifact_bundle_* or build_explorer).
         import ast
 
-        tree = ast.parse((ROOT / "explorer_report_inspector.py").read_text(encoding="utf-8"))
-        imported: set[str] = set()
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Import):
-                for alias in node.names:
-                    imported.add(alias.name.split(".")[0])
-            elif isinstance(node, ast.ImportFrom) and node.module:
-                imported.add(node.module.split(".")[0])
+        def _imported_roots(py_path: Path) -> set[str]:
+            parsed_tree = ast.parse(py_path.read_text(encoding="utf-8"))
+            mods: set[str] = set()
+            for node in ast.walk(parsed_tree):
+                if isinstance(node, ast.Import):
+                    for alias in node.names:
+                        mods.add(alias.name.split(".")[0])
+                elif isinstance(node, ast.ImportFrom) and node.module:
+                    mods.add(node.module.split(".")[0])
+            return mods
+
+        oracle_imported = _imported_roots(ROOT / "explorer_bundle_oracle.py")
+        self.assertTrue(
+            oracle_imported <= {"__future__", "hashlib", "math", "re", "typing", "cli_hygiene", "strict_inputs"},
+            f"unexpected imports in explorer_bundle_oracle.py: {sorted(oracle_imported)}",
+        )
+        self.assertNotIn("explorer_report_inspector", oracle_imported)
+
+        imported = _imported_roots(ROOT / "explorer_report_inspector.py")
         for forbidden in (
             "artifact_bundle_verify",
             "artifact_bundle_export",
@@ -4776,6 +4794,7 @@ class ExplorerTests(unittest.TestCase):
                 ):
                     self.assertEqual(py_res["checks"]["lineage_consistency"], "fail", lbl)
                     self.assertFalse(py_res["artifacts"][0]["valid"], lbl)
+                    self.assertEqual(py_res["lineage"].get("series_matched_bundles"), ["c1"], lbl)
                 py_by_label[lbl] = py_res
                 batch.append({
                     "label": lbl,
