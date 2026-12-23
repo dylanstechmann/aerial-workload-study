@@ -117,7 +117,7 @@ def load_pinned_scenario(
 
 def _audit_baseline_handoffs(handoffs_path: Path) -> tuple[int, int]:
     """Validate and audit handoffs.json at minute 60, returning (job_count, queued_count)."""
-    handoffs_obj, raw = da._load_strict_json_file(handoffs_path, label="handoffs fixture")
+    handoffs_obj, raw = da.load_strict_json_file(handoffs_path, label="handoffs fixture")
     if s6.sha256_bytes(raw) != PINNED_HANDOFFS_SHA256:
         raise s6.ContractError(
             f"{handoffs_path}: handoffs.json SHA-256 mismatch (must remain untouched)"
@@ -399,7 +399,10 @@ def _cmd_emit_settlement_006(args: argparse.Namespace) -> int:
                 create_parents=True,
             )
         except safe_outputs.SafeOutputError as exc:
-            print(f"ERROR: {da._format_safe_output_error(args.out, exc)}", file=sys.stderr)
+            print(
+                f"ERROR: {safe_outputs.format_safe_output_error(exc, out_path=args.out, extra_roots=(REPO_ROOT,))}",
+                file=sys.stderr,
+            )
             return 2
     try:
         contribution = build_operations_contribution(
@@ -409,10 +412,10 @@ def _cmd_emit_settlement_006(args: argparse.Namespace) -> int:
             repo_root=REPO_ROOT,
         )
         if args.out is not None:
-            return da._write_json_out(args.out, contribution)
+            return da.write_json_out(args.out, contribution)
         sys.stdout.write(s6.canonical_json(contribution))
     except (OSError, ValueError, s6.ContractError) as exc:
-        print(f"ERROR: {da._redact_cli_text(str(exc))}", file=sys.stderr)
+        print(f"ERROR: {cli_hygiene.redact_cli_text(str(exc), (REPO_ROOT,))}", file=sys.stderr)
         return 2
     return 0
 
@@ -424,20 +427,20 @@ def _cmd_validate(args: argparse.Namespace) -> int:
             Path(args.scenario), expected_sha256=expected_sha
         )
         contrib_path = Path(args.contribution)
-        obj, _ = da._load_strict_json_file(
+        obj, _ = da.load_strict_json_file(
             contrib_path, label="settlement-006 contribution"
         )
     except (OSError, ValueError, s6.ContractError) as exc:
-        print(f"ERROR: {da._redact_cli_text(str(exc))}", file=sys.stderr)
+        print(f"ERROR: {cli_hygiene.redact_cli_text(str(exc), (REPO_ROOT,))}", file=sys.stderr)
         return 2
     repo_root = Path(args.repo_root) if args.repo_root else None
-    display_contrib = da._redact_cli_text(str(args.contribution))
+    display_contrib = cli_hygiene.redact_cli_text(str(args.contribution), (REPO_ROOT,))
     if errors := s6.validate_contribution(
         obj, scenario, scenario_sha, repo_root=repo_root, raise_on_error=False
     ):
         print(f"INVALID: {display_contrib}", file=sys.stderr)
         for err in errors:
-            print(f"- {da._redact_cli_text(str(err))}", file=sys.stderr)
+            print(f"- {cli_hygiene.redact_cli_text(str(err), (REPO_ROOT,))}", file=sys.stderr)
         return 2
     print(
         f"OK: {display_contrib} (repo={obj['repo']}, zone={obj['zone_id']}, "
@@ -460,13 +463,13 @@ def _cmd_check(args: argparse.Namespace) -> int:
             scenario_path, handoffs_path, repo_root=repo_root
         )
         rebuilt_bytes = s6.canonical_json_bytes(rebuilt)
-        committed_obj, committed_bytes = da._load_strict_json_file(
+        committed_obj, committed_bytes = da.load_strict_json_file(
             contrib_path, label="settlement-006 contribution"
         )
     except (OSError, ValueError, s6.ContractError) as exc:
-        print(f"ERROR: {da._redact_cli_text(str(exc))}", file=sys.stderr)
+        print(f"ERROR: {cli_hygiene.redact_cli_text(str(exc), (REPO_ROOT,))}", file=sys.stderr)
         return 2
-    display_contrib = da._redact_cli_text(str(contrib_path))
+    display_contrib = cli_hygiene.redact_cli_text(str(contrib_path), (REPO_ROOT,))
     if rebuilt_bytes != committed_bytes:
         print(
             f"DRIFT: {display_contrib} differs from re-emitted bytes "
@@ -480,7 +483,7 @@ def _cmd_check(args: argparse.Namespace) -> int:
     ):
         print(f"INVALID: {display_contrib}", file=sys.stderr)
         for err in errors:
-            print(f"- {da._redact_cli_text(str(err))}", file=sys.stderr)
+            print(f"- {cli_hygiene.redact_cli_text(str(err), (REPO_ROOT,))}", file=sys.stderr)
         return 2
     print(
         f"OK: scenario={scenario_sha[:12]} ({len(scenario['sites'])} sites, "

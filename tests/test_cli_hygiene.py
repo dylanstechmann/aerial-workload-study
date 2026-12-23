@@ -610,6 +610,70 @@ class TerminalSanitizeContainsFloatAndParserTests(unittest.TestCase):
                     self.assertIn("non-regular", proc.stderr.lower(), proc.stderr)
                     self.assertIsNone(cli_hygiene.find_host_path_leak(proc.stderr), proc.stderr)
 
+    def test_redact_cli_text_redacts_host_paths_extra_roots_and_control_chars(self) -> None:
+        fake_root = Path("/" + "tmp/custom-study-root")
+        sample = (
+            f"failed reading {fake_root}/examples/handoffs.json and "
+            + "/"
+            + "home/alice/secret\x1b[31m\x7f\x9b"
+        )
+        redacted_kw = cli_hygiene.redact_cli_text(sample, extra_roots=(fake_root,))
+        redacted_pos = cli_hygiene.redact_cli_text(sample, (fake_root,))
+        self.assertEqual(redacted_kw, redacted_pos)
+        self.assertIn("examples/handoffs.json", redacted_kw)
+        self.assertIn("<host>/secret", redacted_kw)
+        self.assertNotIn("alice", redacted_kw)
+        self.assertNotIn(str(fake_root), redacted_kw)
+        self.assertIn("\\x1b[31m\\x7f\\x9b", redacted_kw)
+        self.assertIsNone(cli_hygiene.find_host_path_leak(redacted_kw))
+
+        # Default extra_roots=() still redacts host markers and escapes control characters.
+        default_out = cli_hygiene.redact_cli_text(
+            "bad " + "/" + "workspace/secret.json\r\n"
+        )
+        self.assertEqual(default_out, "bad <host>/secret.json\\x0d\\x0a")
+        self.assertIsNone(cli_hygiene.find_host_path_leak(default_out))
+
+        # Passing a single Path as extra_roots works without iterating characters.
+        single_root = cli_hygiene.redact_cli_text(
+            f"err at {fake_root}/a.json", extra_roots=fake_root  # type: ignore[arg-type]
+        )
+        self.assertEqual(single_root, "err at a.json")
+
+    def test_promoted_public_contracts_and_backward_compat_aliases(self) -> None:
+        import artifact_bundle_verify
+        import queue_lifecycle
+        import review_triage
+        import settlement_006_dispatch_audit
+        import settlement_007_dispatch_audit
+        import settlement_operations_contribution
+
+        self.assertIs(
+            artifact_bundle_verify.COMPARE_DOC_INT_KEYS,
+            artifact_bundle_verify._COMPARE_DOC_INT_KEYS,
+        )
+        self.assertIs(
+            queue_lifecycle.apply_receipt_latency,
+            queue_lifecycle._apply_receipt_latency,
+        )
+        self.assertIs(review_triage.ScenarioCausalModel, review_triage._ScenarioCausalModel)
+        self.assertIs(review_triage.build_triage_timeline, review_triage._build_triage_timeline)
+        self.assertIs(
+            review_triage.run_single_policy_simulation,
+            review_triage._run_single_policy_simulation,
+        )
+        self.assertIs(
+            settlement_007_dispatch_audit.build_72h_multiday_handoffs_document,
+            settlement_007_dispatch_audit._build_72h_multiday_handoffs_document,
+        )
+        for mod in (settlement_006_dispatch_audit, settlement_007_dispatch_audit):
+            self.assertIs(mod.load_strict_json_file, mod._load_strict_json_file)
+            self.assertIs(mod.write_json_out, mod._write_json_out)
+        self.assertIs(
+            settlement_operations_contribution.write_json_out,
+            settlement_operations_contribution._write_json_out,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -311,7 +311,7 @@ def _shift_receipts_strict(
 ) -> tuple[dict[str, Any], int, int]:
     """Shift recorded receipts by ``+delta`` via :mod:`queue_lifecycle`, failing closed > 10080."""
     try:
-        return queue_lifecycle._apply_receipt_latency(doc, delta=delta, scope=scope)
+        return queue_lifecycle.apply_receipt_latency(doc, delta=delta, scope=scope)
     except queue_lifecycle.ValidationError as exc:
         msg = str(exc)
         msg = msg.replace("latency delta ", "receipt delta ")
@@ -341,7 +341,7 @@ def _prepare_document_triage_context(
 
     for scenario in doc["scenarios"]:
         sc_id = str(scenario["id"])
-        causal_models[sc_id] = review_triage._ScenarioCausalModel(scenario)
+        causal_models[sc_id] = review_triage.ScenarioCausalModel(scenario)
         sc_life = queue_lifecycle.analyze_scenario(
             scenario,
             horizon=horizon,
@@ -381,7 +381,7 @@ def _prepare_document_triage_context(
             )
 
     queued_items = [item for item in all_jobs if item["ever_queued"]]
-    timeline = review_triage._build_triage_timeline(
+    timeline = review_triage.build_triage_timeline(
         queued_items=queued_items,
         causal_models=causal_models,
         horizon=horizon,
@@ -999,7 +999,7 @@ def sweep_document(
                     )
                     for pol in clean_policies:
                         try:
-                            sim = review_triage._run_single_policy_simulation(
+                            sim = review_triage.run_single_policy_simulation(
                                 all_jobs=all_jobs,
                                 causal_models=causal_models,
                                 timeline=timeline,
@@ -1206,7 +1206,7 @@ def verify_wait_times_against_audit(
     errors: list[str] = []
     ctx = _prepare_document_triage_context(doc, horizon=clean_horizon)
     clean_shifts = review_triage.normalize_shifts([("shift-01", clean_start, shift_end)])
-    sim = review_triage._run_single_policy_simulation(
+    sim = review_triage.run_single_policy_simulation(
         all_jobs=ctx["all_jobs"],
         causal_models=ctx["causal_models"],
         timeline=ctx["timeline"],
@@ -1338,7 +1338,7 @@ def evaluate_settlement_007_envelope(
         raise ValidationError(str(exc)) from exc
     exp = _extract_s007_expected(s007_audit_doc)
     try:
-        doc_72h, _ = s007_audit._build_72h_multiday_handoffs_document(handoffs_doc)
+        doc_72h, _ = s007_audit.build_72h_multiday_handoffs_document(handoffs_doc)
         audit.validate_document(doc_72h)
     except (KeyError, IndexError, TypeError, ValueError) as exc:
         raise ValidationError(f"failed to construct settlement-007 72h document: {exc}") from exc
@@ -1365,7 +1365,7 @@ def evaluate_settlement_007_envelope(
     baseline_by_policy: dict[str, dict[str, Any]] = {}
     baseline_parity_ok = True
     for pol in clean_policies:
-        base_sim = review_triage._run_single_policy_simulation(
+        base_sim = review_triage.run_single_policy_simulation(
             all_jobs=ctx_72h["all_jobs"],
             causal_models=ctx_72h["causal_models"],
             timeline=ctx_72h["timeline"],
@@ -1455,7 +1455,7 @@ def evaluate_settlement_007_envelope(
                 [(lbl, start, start + cap) for lbl, start in S007_EVENING_STARTS]
             )
             for pol in clean_policies:
-                sim = review_triage._run_single_policy_simulation(
+                sim = review_triage.run_single_policy_simulation(
                     all_jobs=ctx_72h["all_jobs"],
                     causal_models=ctx_72h["causal_models"],
                     timeline=ctx_72h["timeline"],

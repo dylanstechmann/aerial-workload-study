@@ -555,7 +555,7 @@ class ValidationBudgetAndReceiptTests(unittest.TestCase):
         one_sc_doc = {"schema": audit.SCHEMA_ID, "scenarios": [ten_scenarios[0]]}
         # 2 grid cells * (1 doc + 1 sc) * 600 = 2400 bytes > 2000 bytes (would have missed old 300-byte guard = 1200!)
         with mock.patch(
-            "review_triage._run_single_policy_simulation",
+            "review_triage.run_single_policy_simulation",
             side_effect=AssertionError("should fail early byte guard before simulating"),
         ):
             with self.assertRaises(se.OutputLimitError):

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 import stat
@@ -1131,6 +1132,142 @@ class SafeOutputsOverlapGuardTests(unittest.TestCase):
                 self.assertFalse(safe_outputs.same_existing_dir(reg_a, reg_b))
                 with mock.patch("safe_outputs.os.stat", side_effect=OSError("no stat")):
                     self.assertFalse(safe_outputs.same_existing_dir(reg_a, reg_b))
+
+
+class FormatAndWriteJsonOutTests(unittest.TestCase):
+    def test_format_safe_output_error_preserves_symlink_and_non_regular_diagnostics(self) -> None:
+        fake_root = Path("/" + "tmp/study-root")
+        sym_exc = safe_outputs.SafeOutputError(
+            fake_root / "link.json", "out must be a regular non-symlink file", safe_outputs.KIND_SYMLINK
+        )
+        sym_msg = safe_outputs.format_safe_output_error(sym_exc, extra_roots=(fake_root,))
+        self.assertEqual(sym_msg, "refusing to write through symlink path: link.json")
+
+        parent_sym_exc = safe_outputs.SafeOutputError(
+            Path("/" + "home/alice/sym/out.json"),
+            "out symlinked parent",
+            safe_outputs.KIND_SYMLINK_PARENT,
+        )
+        parent_sym_msg = safe_outputs.format_safe_output_error(parent_sym_exc)
+        self.assertIn("symlink", parent_sym_msg)
+        self.assertIn("<host>/sym/out.json", parent_sym_msg)
+        self.assertNotIn("alice", parent_sym_msg)
+
+        for kind in (safe_outputs.KIND_NOT_REGULAR, safe_outputs.KIND_INVALID_PATH):
+            with self.subTest(kind=kind):
+                exc = safe_outputs.SafeOutputError(
+                    Path("/" + "home/alice/pipe.json"), "not regular", kind
+                )
+                msg = safe_outputs.format_safe_output_error(exc)
+                self.assertIn("non-regular", msg.lower())
+                self.assertIn("<host>/pipe.json", msg)
+                self.assertNotIn("alice", msg)
+
+        other_exc = safe_outputs.SafeOutputError(
+            fake_root / "big.json",
+            f"out at {fake_root}/big.json exceeds limit\x1b[31m",
+            safe_outputs.KIND_TOO_LARGE,
+        )
+        other_msg = safe_outputs.format_safe_output_error(other_exc, extra_roots=(fake_root,))
+        self.assertEqual(other_msg, "out at big.json exceeds limit\\x1b[31m")
+
+    def test_write_json_out_atomic_roundtrip_limits_and_error_mapping(self) -> None:
+        class _CustomWriteErr(ValueError):
+            pass
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            nested = root / "nested" / "out.json"
+
+            # create_parents=False fails closed when parent directory does not exist.
+            with self.assertRaises(safe_outputs.SafeOutputError) as missing_ctx:
+                safe_outputs.write_json_out(
+                    nested,
+                    {"ok": True},
+                    max_bytes=4096,
+                    create_parents=False,
+                    serializer=lambda obj: json.dumps(obj, sort_keys=True).encode("utf-8") + b"\n",
+                    extra_roots=(root,),
+                )
+            self.assertEqual(missing_ctx.exception.kind, safe_outputs.KIND_PARENT_MISSING)
+            self.assertFalse(nested.parent.exists())
+
+            # create_parents=True writes atomically and returns exact byte count.
+            written = safe_outputs.write_json_out(
+                nested,
+                {"b": 2, "a": 1},
+                max_bytes=4096,
+                create_parents=True,
+                serializer=lambda obj: json.dumps(obj, sort_keys=True).encode("utf-8") + b"\n",
+                extra_roots=(root,),
+            )
+            self.assertEqual(written, len(b'{"a": 1, "b": 2}\n'))
+            self.assertEqual(nested.read_bytes(), b'{"a": 1, "b": 2}\n')
+            self.assertEqual(list(nested.parent.glob("*.tmp")), [])
+
+            # Exceeding max_bytes maps onto custom error_cls with redacted text.
+            with self.assertRaises(_CustomWriteErr) as cap_ctx:
+                safe_outputs.write_json_out(
+                    root / "too-big.json",
+                    {"payload": "x" * 100},
+                    max_bytes=16,
+                    create_parents=True,
+                    serializer=lambda obj: json.dumps(obj).encode("utf-8"),
+                    error_cls=_CustomWriteErr,
+                    extra_roots=(root,),
+                )
+            self.assertIn("16-byte output limit", str(cap_ctx.exception))
+            self.assertFalse((root / "too-big.json").exists())
+
+            # FIFO target maps onto custom error_cls preserving "non-regular" diagnostic.
+            if hasattr(os, "mkfifo"):
+                fifo = root / "pipe.json"
+                os.mkfifo(fifo)
+                with self.assertRaises(_CustomWriteErr) as fifo_ctx:
+                    safe_outputs.write_json_out(
+                        fifo,
+                        {"ok": True},
+                        max_bytes=4096,
+                        create_parents=True,
+                        serializer=lambda obj: b"{}\n",
+                        error_cls=_CustomWriteErr,
+                        extra_roots=(root,),
+                    )
+                self.assertIn("non-regular", str(fifo_ctx.exception).lower())
+                self.assertNotIn(str(root), str(fifo_ctx.exception))
+
+            # Symlink target maps onto custom error_cls preserving "symlink" diagnostic.
+            sym = root / "sym.json"
+            os.symlink(nested, sym)
+            with self.assertRaises(_CustomWriteErr) as sym_ctx:
+                safe_outputs.write_json_out(
+                    sym,
+                    {"ok": True},
+                    max_bytes=4096,
+                    create_parents=True,
+                    serializer=lambda obj: b"{}\n",
+                    error_cls=_CustomWriteErr,
+                    extra_roots=(root,),
+                )
+            self.assertIn("symlink", str(sym_ctx.exception).lower())
+
+            # Serializer failure maps onto custom error_cls with host path redaction.
+            def _boom(_obj: object) -> bytes:
+                raise ValueError("cannot serialize " + "/" + "home/alice/secret\x1b[0m")
+
+            with self.assertRaises(_CustomWriteErr) as ser_ctx:
+                safe_outputs.write_json_out(
+                    root / "ser-fail.json",
+                    {"x": 1},
+                    max_bytes=4096,
+                    create_parents=True,
+                    serializer=_boom,
+                    error_cls=_CustomWriteErr,
+                    extra_roots=(root,),
+                )
+            self.assertIn("<host>/secret\\x1b[0m", str(ser_ctx.exception))
+            self.assertNotIn("alice", str(ser_ctx.exception))
+            self.assertFalse((root / "ser-fail.json").exists())
 
 
 if __name__ == "__main__":

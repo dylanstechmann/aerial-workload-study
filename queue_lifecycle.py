@@ -1145,7 +1145,7 @@ def analyze_scenario(
     }
 
 
-def _apply_receipt_latency(
+def apply_receipt_latency(
     doc: dict[str, Any], *, delta: int, scope: str
 ) -> tuple[dict[str, Any], int, int]:
     """Return ``(shifted_doc, shifted_handoff_count, max_shifted_receipt)`` without mutating ``doc``."""
@@ -1179,6 +1179,9 @@ def _apply_receipt_latency(
     return shifted, shifted_count, max_receipt
 
 
+_apply_receipt_latency = apply_receipt_latency
+
+
 def sweep_receipt_latency(
     doc: dict[str, Any],
     *,
@@ -1193,7 +1196,7 @@ def sweep_receipt_latency(
     max_delta = clean_deltas[-1]
 
     # Validate maximum shift eagerly so out-of-range deltas always fail closed.
-    max_shifted_doc, _, _ = _apply_receipt_latency(doc, delta=max_delta, scope=scope)
+    max_shifted_doc, _, _ = apply_receipt_latency(doc, delta=max_delta, scope=scope)
     if horizon is not None:
         sweep_horizon = _validate_minute(horizon, "horizon")
     else:
@@ -1226,10 +1229,10 @@ def sweep_receipt_latency(
     for delta in clean_deltas:
         if delta == 0:
             shifted_doc = doc
-            _, shifted_count, _ = _apply_receipt_latency(doc, delta=0, scope=scope)
+            _, shifted_count, _ = apply_receipt_latency(doc, delta=0, scope=scope)
             sc_reports = base_scenarios
         else:
-            shifted_doc, shifted_count, _ = _apply_receipt_latency(doc, delta=delta, scope=scope)
+            shifted_doc, shifted_count, _ = apply_receipt_latency(doc, delta=delta, scope=scope)
             sc_reports = [
                 analyze_scenario(
                     sc,
@@ -2199,7 +2202,7 @@ def evaluate_check(repo_root: Path | str | None = None) -> dict[str, Any]:
             if sp_rel not in loaded_by_path:
                 continue
             sp_doc, sp_dig = loaded_by_path[sp_rel]
-            shifted_doc, _, _ = _apply_receipt_latency(sp_doc, delta=sp_delta, scope=sp_scope)
+            shifted_doc, _, _ = apply_receipt_latency(sp_doc, delta=sp_delta, scope=sp_scope)
             shifted_rep = analyze_document(
                 shifted_doc,
                 input_name=sp_rel,

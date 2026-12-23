@@ -111,40 +111,44 @@ def _load_strict_json_file(
 
 
 def _redact_cli_text(text: str) -> str:
-    return cli_hygiene.sanitize_terminal_text(cli_hygiene.redact_host_paths(text, REPO_ROOT))
+    return cli_hygiene.redact_cli_text(text, extra_roots=(REPO_ROOT,))
 
 
 def _format_safe_output_error(out_path: Path | str, exc: safe_outputs.SafeOutputError) -> str:
-    if exc.kind in (safe_outputs.KIND_SYMLINK, safe_outputs.KIND_SYMLINK_PARENT):
-        msg = f"refusing to write through symlink path: {out_path}"
-    elif exc.kind in (safe_outputs.KIND_NOT_REGULAR, safe_outputs.KIND_INVALID_PATH):
-        msg = f"refusing to write to non-regular file path: {out_path}"
-    else:
-        msg = str(exc)
-    return _redact_cli_text(msg)
+    return safe_outputs.format_safe_output_error(
+        exc, out_path=out_path, extra_roots=(REPO_ROOT,)
+    )
 
 
-def _write_json_out(out_path: Path | str, obj: Any) -> int:
+def write_json_out(out_path: Path | str, obj: Any) -> int:
     """Atomically write canonical JSON to a regular non-symlink output path."""
+    digest_holder: list[str] = []
+
+    def _serialize(value: Any) -> bytes:
+        raw = so.canonical_json_bytes(value)
+        digest_holder.append(so.sha256_bytes(raw))
+        return raw
+
     try:
-        payload = so.canonical_json_bytes(obj)
-        safe_outputs.write_atomic_bytes(
+        written = safe_outputs.write_json_out(
             out_path,
-            payload,
+            obj,
             max_bytes=strict_inputs.MAX_INPUT_BYTES,
-            label="settlement-003 contribution output",
             create_parents=True,
-            fsync=True,
+            serializer=_serialize,
+            label="settlement-003 contribution output",
+            error_cls=so.OperationsError,
+            extra_roots=(REPO_ROOT,),
         )
-    except safe_outputs.SafeOutputError as exc:
-        print(f"ERROR: {_format_safe_output_error(out_path, exc)}", file=sys.stderr)
-        return 2
-    except (OSError, so.OperationsError) as exc:
-        print(f"ERROR: {_redact_cli_text(str(exc))}", file=sys.stderr)
+    except so.OperationsError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
         return 2
     display_out = _redact_cli_text(str(out_path))
-    print(f"Wrote {display_out} ({len(payload)} bytes, sha256={so.sha256_bytes(payload)})")
+    print(f"Wrote {display_out} ({written} bytes, sha256={digest_holder[0]})")
     return 0
+
+
+_write_json_out = write_json_out
 
 
 def verify_vendored_validator_pin(path: Path = VENDORED_VALIDATOR_PATH) -> str:

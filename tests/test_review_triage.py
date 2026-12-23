@@ -380,7 +380,7 @@ class ReviewTriageSimulationTests(unittest.TestCase):
             "examples/settlement-007/multiday-recovery-and-16orbit-leo-audit.json"
         )
         expected = s007_doc["multiday_3day_storm_recovery_audit"]
-        doc_72h, _ = s007_audit._build_72h_multiday_handoffs_document(base_doc)
+        doc_72h, _ = s007_audit.build_72h_multiday_handoffs_document(base_doc)
 
         sim = rt.simulate_review_triage(
             doc_72h,

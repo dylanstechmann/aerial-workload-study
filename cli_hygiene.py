@@ -374,6 +374,19 @@ def sanitize_terminal_text(text: str) -> str:
     return "".join(out)
 
 
+def redact_cli_text(
+    text: str,
+    extra_roots: Sequence[Path | str | None] = (),
+) -> str:
+    """Redact host paths (including ``extra_roots``) and escape terminal control chars."""
+    roots: tuple[Path | str | None, ...]
+    if isinstance(extra_roots, (str, os.PathLike)):
+        roots = (extra_roots,)
+    else:
+        roots = tuple(extra_roots)
+    return sanitize_terminal_text(redact_host_paths(text, *roots))
+
+
 def contains_float(obj: Any) -> bool:
     """Iteratively return True if ``obj`` contains any ``float`` in dicts, lists, or tuples."""
     stack: list[Any] = [obj]
