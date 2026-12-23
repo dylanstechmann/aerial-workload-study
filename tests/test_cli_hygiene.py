@@ -697,5 +697,134 @@ class TerminalSanitizeContainsFloatAndParserTests(unittest.TestCase):
         )
 
 
+class SurrogateSafetyAndFinalizeErrorsTests(unittest.TestCase):
+    def test_has_and_sanitize_surrogates_handles_all_surrogate_codepoints(self) -> None:
+        self.assertFalse(cli_hygiene.has_surrogates(""))
+        self.assertFalse(cli_hygiene.has_surrogates("clean ascii & café ☃"))
+        self.assertFalse(cli_hygiene.has_surrogates("\ud7ff\ue000"))
+
+        for sample in ("\ud800", "\udbff", "\udc00", "\udcff", "\udfff", "bad\udcff.json"):
+            with self.subTest(sample=repr(sample)):
+                self.assertTrue(cli_hygiene.has_surrogates(sample))
+                cleaned = cli_hygiene.sanitize_surrogates(sample)
+                self.assertFalse(cli_hygiene.has_surrogates(cleaned))
+                # Must encode to UTF-8 cleanly without UnicodeEncodeError.
+                self.assertIsInstance(cleaned.encode("utf-8"), bytes)
+
+        self.assertEqual(cli_hygiene.sanitize_surrogates("plain text"), "plain text")
+        self.assertEqual(cli_hygiene.sanitize_surrogates("bad\udcff.json"), "bad\\udcff.json")
+        self.assertEqual(cli_hygiene.sanitize_surrogates("hi\ud800lo\udfff"), "hi\\ud800lo\\udfff")
+
+    def test_validate_input_name_rejects_lone_utf16_surrogates(self) -> None:
+        for bad in ("bad\udcff.json", "hi\ud800.json", "end\udfff.json", "\udc80"):
+            with self.subTest(bad=repr(bad)):
+                with self.assertRaises(_CustomError):
+                    cli_hygiene.validate_input_name(
+                        bad, field="input_name", error_cls=_CustomError
+                    )
+
+    def test_dedupe_and_bound_errors_handles_surrogates_without_unicode_encode_error(self) -> None:
+        raw = [
+            "bad file: stray\udcff.json",
+            "bad file: stray\udcff.json",
+            ("z" * 398) + "\udcff\udcfe",
+        ]
+        bounded, truncated = cli_hygiene.dedupe_and_bound_errors_with_flag(raw)
+        self.assertFalse(truncated)
+        self.assertEqual(len(bounded), 2)
+        for item in bounded:
+            self.assertFalse(cli_hygiene.has_surrogates(item))
+            self.assertLessEqual(len(item), cli_hygiene.MAX_ERROR_CHARS)
+            self.assertIsInstance(item.encode("utf-8"), bytes)
+
+        bounded2 = cli_hygiene.dedupe_and_bound_errors(raw)
+        self.assertEqual(bounded2, bounded)
+
+    def test_sanitize_terminal_text_and_redact_cli_text_escape_surrogates(self) -> None:
+        s = cli_hygiene.sanitize_terminal_text("bad\udcff\x1b[31m")
+        self.assertFalse(cli_hygiene.has_surrogates(s))
+        self.assertEqual(s, "bad\\udcff\\x1b[31m")
+        self.assertIsInstance(s.encode("utf-8"), bytes)
+
+        r = cli_hygiene.redact_cli_text("err /" + "home/alice/bad\udcff.json")
+        self.assertFalse(cli_hygiene.has_surrogates(r))
+        self.assertIsNone(cli_hygiene.find_host_path_leak(r))
+        self.assertNotIn("alice", r)
+        self.assertIsInstance(r.encode("utf-8"), bytes)
+
+    def test_finalize_redacted_errors_handles_surrogates_post_truncation_leaks_and_bounds(self) -> None:
+        # 1. Post-truncation '/workspace...' leak synthesis is re-redacted cleanly.
+        pad = "a" * 387
+        tricky = pad + "/" + "workspaceXXXXXtail"
+        self.assertIsNone(cli_hygiene.find_host_path_leak(tricky))
+
+        fake_root = Path("/" + "tmp/study-root")
+        raw_errors = [
+            tricky,
+            f"read {fake_root}/bad\udcff.json from /" + "home/alice/secret",
+            f"read {fake_root}/bad\udcff.json from /" + "home/alice/secret",
+        ]
+        finalized, truncated = cli_hygiene.finalize_redacted_errors(
+            raw_errors, extra_roots=(fake_root,)
+        )
+        self.assertFalse(truncated)
+        self.assertEqual(len(finalized), 2)
+        for item in finalized:
+            self.assertFalse(cli_hygiene.has_surrogates(item))
+            self.assertLessEqual(len(item), cli_hygiene.MAX_ERROR_CHARS)
+            self.assertIsNone(cli_hygiene.find_host_path_leak(item), item)
+            self.assertNotIn("alice", item)
+            self.assertIsInstance(item.encode("utf-8"), bytes)
+        self.assertIn("<host>", finalized[0])
+        self.assertIn("bad\\udcff.json", finalized[1])
+
+        # 2. Custom expanding redactor in pass 2 is re-truncated and bounded <= MAX_ERROR_CHARS.
+        calls = {"n": 0}
+
+        def expanding_redactor(text: str) -> str:
+            calls["n"] += 1
+            if calls["n"] == 2:
+                return text + "EXTRA_EXPANSION"
+            return text
+
+        long_msg = "x" * (cli_hygiene.MAX_ERROR_CHARS + 20)
+        fin_exp, _ = cli_hygiene.finalize_redacted_errors(
+            [long_msg], redactor=expanding_redactor
+        )
+        self.assertEqual(len(fin_exp), 1)
+        self.assertLessEqual(len(fin_exp[0]), cli_hygiene.MAX_ERROR_CHARS)
+        self.assertIsNone(cli_hygiene.find_host_path_leak(fin_exp[0]))
+
+        # 3. Stubborn redactor that keeps emitting a host leak or > MAX_ERROR_CHARS falls back to "<redacted>".
+        fin_leak, _ = cli_hygiene.finalize_redacted_errors(
+            ["anything"],
+            redactor=lambda _s: "/" + "home/alice/stubborn",
+        )
+        self.assertEqual(fin_leak, ["<redacted>"])
+
+        fin_over, _ = cli_hygiene.finalize_redacted_errors(
+            ["anything"],
+            redactor=lambda _s: "q" * (cli_hygiene.MAX_ERROR_CHARS + 5),
+        )
+        self.assertEqual(fin_over, ["<redacted>"])
+
+        # 4. Two distinct messages that both collapse to "<redacted>" are deduplicated.
+        fin_dedup, _ = cli_hygiene.finalize_redacted_errors(
+            ["first", "second"],
+            redactor=lambda _s: "/" + "workspace/always",
+        )
+        self.assertEqual(fin_dedup, ["<redacted>"])
+
+        # 5. Single Path extra_roots and None extra_roots work cleanly.
+        fin_single, _ = cli_hygiene.finalize_redacted_errors(
+            [f"err at {fake_root}/a.json"], extra_roots=fake_root  # type: ignore[arg-type]
+        )
+        self.assertEqual(fin_single, ["err at a.json"])
+        fin_none, _ = cli_hygiene.finalize_redacted_errors(
+            ["err /" + "home/alice/a.json"], extra_roots=None
+        )
+        self.assertEqual(fin_none, ["err <host>/a.json"])
+
+
 if __name__ == "__main__":
     unittest.main()
