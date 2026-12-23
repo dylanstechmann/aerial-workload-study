@@ -1536,6 +1536,90 @@ This remains synthetic offline bookkeeping. The frontier below is unchanged:
 hardware, never establishes survey control, never authorizes sites or staffing,
 and never resolves any `BG-001..015` gate; owner review remains pending.
 
+## Update 2026-12-23 (Wave 20 Part B): repo-wide UTF-16 surrogate crash fix, shared `strict_dir_inputs.py`, 3-way JS↔Oracle↔CLI parity & Wave 19 R3 minors
+
+On wave branch `agy/strict-dir-inputs-3way-parity-001` (stacked on
+`agy/explorer-report-verify-cli-001` `57f8ffe`; `origin/main` untouched),
+agent-run offline checks established only that fixing the lone UTF-16 surrogate
+`UnicodeEncodeError` crash at its root in `cli_hygiene.py`, consolidating
+duplicated POSIX strict directory-scanning primitives across 4 CLIs into
+pure-stdlib `strict_dir_inputs.py`, adding a 3-way check-by-check JS↔Oracle↔CLI
+parity suite, and closing both Wave 19 R3 minors (`M-R3-1` & `M-R3-2`)
+reproduces deterministically across Python `3.9.18`, `3.11.18`, `3.12.16`, and
+`3.13.18` plus Node `v24.18.1` while preserving all **83 frozen files** (82
+immutable files + `strict_inputs.py`), all **65/65 canonical JSON files**,
+`explorer_bundle_oracle.py`, **`docs/index.html`** (`567,553` bytes,
+`sha256=eea3548be9aa2b99fe1cba5435bf46ce6e3e91959f6c08681e2932f722b37773`), and
+all **19/19 CLI check gates** 100% untouched:
+
+- **Root-cause UTF-16 surrogate crash fix & two-pass redaction (`cli_hygiene.py`):**
+  - Added public `has_surrogates()`, `sanitize_surrogates()`, and two-pass
+    `finalize_redacted_errors()` (sanitizing surrogates and redacting host
+    paths before AND after error bounding so truncation cannot synthesize
+    host-path leaks, enforcing `<= MAX_ERROR_CHARS` + deduplication with
+    `"<redacted>"` fallback).
+  - Hardened `validate_input_name()` to fail closed on lone UTF-16 surrogates,
+    hardened `dedupe_and_bound_errors_with_flag()` with `sanitize_surrogates()`
+    before `.encode("utf-8")` (eliminating `UnicodeEncodeError` crashes across
+    all callers), and hardened `sanitize_terminal_text()` to escape lone
+    surrogates (`tests/test_cli_hygiene.py` `20/20`).
+- **Shared pure-stdlib `strict_dir_inputs.py` & 4-CLI consolidation (net `-319` runtime LOC):**
+  - Added pure-stdlib `strict_dir_inputs.py` (`346` lines; importing only
+    stdlib + frozen `strict_inputs` + `cli_hygiene`, acyclic with zero circular
+    imports and `cross_module_private_import_count == 0`) exporting
+    `StrictDirInputError`, `safe_display_name(..., prefer_repo_relative=...)`,
+    dual-chain raw+normalized ancestor `os.lstat` `validate_regular_file_path()`
+    and `inspect_strict_path()`, and single-scanner POSIX
+    `O_RDONLY | O_DIRECTORY | O_NOFOLLOW` + `fstat`/`samestat` +
+    `os.scandir(fd)` `scan_regular_json_dir()` (`tests/test_strict_dir_inputs.py`
+    `7/7`).
+  - Migrated `artifact_bundle_verify.py`, `artifact_bundle_diff.py`,
+    `artifact_bundle_series.py`, and `explorer_report_verify.py` onto public
+    `strict_dir_inputs.*` and `cli_hygiene.finalize_redacted_errors()`
+    (deleting `~745` duplicated lines across the 4 CLIs for net `-319` runtime
+    LOC while preserving every CLI schema, exit code, and error contract), with
+    non-UTF-8 `surrogateescape` filename regression tests in
+    `tests/test_artifact_bundle_diff.py` (`11/11`) and
+    `tests/test_artifact_bundle_series.py` (`14/14`).
+- **3-way JS Section 10 ↔ Oracle ↔ CLI check-by-check parity & Wave 19 R3 minors:**
+  - Added `ExplorerReportVerifyThreeWayParityTests` in
+    `tests/test_explorer_report_verify.py` (`24/24`, via
+    `tests/_node_harness.py`, `0` `node -e` calls repo-wide) verifying exact
+    verdict (`valid`, `unsafe_io`), check-by-check parity (`strict_json`,
+    `schema_and_fail_closed`, `hygiene_and_privacy`, `internal_conservation`,
+    `lineage_consistency`), and per-artifact parity across in-page JS
+    `verifyReportBundle()`, Python `explorer_bundle_oracle.verify_v8_bundle_bytes()`,
+    and `explorer_report_verify.py verify --json` CLI subprocesses for all 3
+    Section 10 synthetic previews (standalone, handoff-co-dropped, tampered
+    conservation/hygiene/lineage, duplicate JSON key), real multi-file bundles
+    (exported dir, `bundle-export/1`, `bundle-diff/1`, `bundle-series/1`), and
+    the intentional deep-delegation boundary (inner `04-review-triage.json`
+    conservation tamper caught identically by JS and CLI with
+    `internal_conservation="fail"` where raw shallow Oracle passes).
+  - Closed Wave 19 R3 Minor `M-R3-1` (OS-/locale-independent literal
+    `"bad\udcff.json"` / `"h\udcff.json"` in `tests/test_explorer_report_verify.py`)
+    and `M-R3-2` (`len(handoffs_paths) > MAX_HANDOFFS_SOURCES` enforced before
+    `list(handoffs_paths)` in `explorer_report_verify.verify_report_paths()`,
+    covered by a `10**9` lazy-`Sequence` regression test).
+- **Verified offline checks:** `py_compile`, `build_explorer.py --check`,
+  `artifact_bundle_{verify,export,diff,series}.py check`,
+  `explorer_report_verify.py check`, and `repo_integrity_audit.py static-check`
+  (`immutable=82/82 | frozen=83/83 | jsons=65/65 | py39_ast=78 files (0 violations) | private_imports=0 | hygiene=0 violations`)
+  across Python `3.9.18`, `3.11.18`, `3.12.16`, and `3.13.18`, plus
+  `repo_integrity_audit.py check` (`cli_gates=19/19`), targeted verbose suite
+  (`87/87`: `tests/test_strict_dir_inputs.py` `7`,
+  `tests/test_explorer_report_verify.py` `24`, `tests/test_cli_hygiene.py` `20`,
+  `tests/test_artifact_bundle_diff.py` `11`,
+  `tests/test_artifact_bundle_series.py` `14`,
+  `tests/test_repo_integrity_audit.py` `11`), and **660/660 unit tests**
+  (`unittest discover -q`, `2` Windows-only skips on Linux) on Python
+  `3.12.16` (`0` `node -e` calls repo-wide).
+
+This remains synthetic offline bookkeeping. The frontier below is unchanged:
+neither `strict_dir_inputs.py`, `cli_hygiene.py`, nor the 3-way parity suite
+flies hardware, establishes survey control, authorizes sites or staffing, or
+resolves any `BG-001..015` gate; owner review remains pending.
+
 ## Frontier / not established
 
 - **Flight, hardware, and physical operations:** No aircraft, drone, free-flyer, battery pack, ground control station, or robot is controlled, built, flown, or physically validated (`controls_flight: false`, `controls_robot: false`, `physical_flight_ready: false`, `physical_operation_authorized: false`).

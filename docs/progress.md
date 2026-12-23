@@ -1,5 +1,23 @@
 # Progress log
 
+## 2026-12-23 — Repo-wide UTF-16 surrogate crash fix, shared `strict_dir_inputs.py`, 3-way JS↔Oracle↔CLI parity & Wave 19 R3 minors (`agy/strict-dir-inputs-3way-parity-001`, Wave 20 Part B)
+
+### Plan
+
+1. Create Wave 20 Part B branch `agy/strict-dir-inputs-3way-parity-001` stacked on `agy/explorer-report-verify-cli-001` (`57f8ffe`), keeping `origin/main` untouched and preserving all 83 frozen files (82 immutable + `strict_inputs.py`), all 65/65 canonical JSON files, `explorer_bundle_oracle.py`, `docs/index.html` (`567,553` B, `sha256=eea3548b...`), and all 19/19 CLI gates 100% untouched.
+2. Fix the live `UnicodeEncodeError` surrogate crash at its root in `cli_hygiene.py`: add public `has_surrogates()`, `sanitize_surrogates()`, and two-pass `finalize_redacted_errors()`, fail closed on lone UTF-16 surrogates in `validate_input_name()`, and harden `dedupe_and_bound_errors_with_flag()` and `sanitize_terminal_text()`.
+3. Add pure-stdlib `strict_dir_inputs.py` (importing only stdlib + frozen `strict_inputs` + `cli_hygiene`, zero circular imports, `cross_module_private_import_count == 0`) consolidating `StrictDirInputError`, `safe_display_name()`, dual-chain ancestor `os.lstat` `validate_regular_file_path()` & `inspect_strict_path()`, and POSIX `O_RDONLY | O_DIRECTORY | O_NOFOLLOW` + `fstat`/`samestat` + `os.scandir(fd)` `scan_regular_json_dir()`; refactor `artifact_bundle_verify.py`, `artifact_bundle_diff.py`, `artifact_bundle_series.py`, and `explorer_report_verify.py` onto it; and close Wave 19 R3 minors `M-R3-1` & `M-R3-2`.
+4. Add unit tests (`tests/test_strict_dir_inputs.py`, `tests/test_cli_hygiene.py`), non-UTF-8 `surrogateescape` regression tests in `tests/test_artifact_bundle_{diff,series}.py`, a 3-way JS Section 10 ↔ `explorer_bundle_oracle` ↔ `explorer_report_verify.py` CLI check-by-check parity suite in `tests/test_explorer_report_verify.py` (via `tests/_node_harness.py`, `0` `node -e` calls), sync docs, and verify across Python `3.9`, `3.11`, `3.12`, and `3.13` plus Node `v24.18.1`.
+
+### Result
+
+- Fixed the repo-wide lone UTF-16 surrogate crash in `cli_hygiene.py` (`has_surrogates()`, `sanitize_surrogates()`, surrogate-rejecting `validate_input_name()`, surrogate-safe `dedupe_and_bound_errors_with_flag()` and `sanitize_terminal_text()`, plus two-pass `finalize_redacted_errors()`; `tests/test_cli_hygiene.py` `20/20`).
+- Added pure-stdlib `strict_dir_inputs.py` (`346` lines; `tests/test_strict_dir_inputs.py` `7/7`) and migrated `artifact_bundle_verify.py`, `artifact_bundle_diff.py`, `artifact_bundle_series.py`, and `explorer_report_verify.py` onto `strict_dir_inputs` and `cli_hygiene.finalize_redacted_errors()`, deleting `~745` duplicated lines across the 4 CLIs (net `-319` runtime LOC across the 6 runtime files) while adding non-UTF-8 `surrogateescape` regression tests to `tests/test_artifact_bundle_diff.py` (`11/11`) and `tests/test_artifact_bundle_series.py` (`14/14`).
+- Closed Wave 19 R3 minors `M-R3-1` (OS-/locale-independent `"bad\udcff.json"` / `"h\udcff.json"` literals) and `M-R3-2` (`len(handoffs_paths) > MAX_HANDOFFS_SOURCES` checked before `list()` materialization, verified with a `10**9` lazy `Sequence`), and added the 3-way JS Section 10 ↔ `explorer_bundle_oracle` ↔ `explorer_report_verify.py` CLI check-by-check parity suite (all 3 previews standalone/co-dropped/tampered, real multi-file bundles, and the deep-delegation boundary) in `tests/test_explorer_report_verify.py` (`24/24`, `0` `node -e` calls repo-wide).
+- Synced `README.md`, `AGENTS.md`, `docs/repo-integrity-audit.md`, `docs/explorer-report-verify.md`, `docs/FRONTIER_VS_ESTABLISHED.md`, and `docs/progress.md`.
+- Verified `py_compile`, `build_explorer.py --check`, `artifact_bundle_{verify,export,diff,series}.py check`, `explorer_report_verify.py check`, and `repo_integrity_audit.py static-check` (`immutable=82/82 | frozen=83/83 | jsons=65/65 | py39_ast=78 files (0 violations) | private_imports=0 | hygiene=0 violations`) across Python `3.9.18`, `3.11.18`, `3.12.16`, and `3.13.18`, plus `repo_integrity_audit.py check` (`cli_gates=19/19`), targeted verbose suite (`87/87`), and **660/660 unit tests** (`unittest discover -q`, `2` Windows-only skips on Linux) on Python `3.12.16`. All 83 frozen files, 65/65 JSONs, `explorer_bundle_oracle.py`, and `docs/index.html` (`567,553` B, `sha256=eea3548be9aa2b99fe1cba5435bf46ce6e3e91959f6c08681e2932f722b37773`) stayed 100% byte-identical.
+- Agent-run; owner review pending. No authorization is claimed.
+
 ## 2026-12-23 — Standalone `explorer_report_verify.py` (19th CLI gate), public `validate_analytical_artifact()` & Wave 18 R3 `compact_css()` minors (`agy/explorer-report-verify-cli-001`, Wave 19 Part B)
 
 ### Plan
