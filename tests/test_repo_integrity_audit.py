@@ -466,6 +466,28 @@ class RepoIntegrityStaticTests(unittest.TestCase):
                 "import cli_hygiene as ch\n",
                 "consumer.py",
             ),
+            # Round 4 I-1 & M-1 negative: eager headers and eager GeneratorExp outermost iter -> allowed.
+            (
+                "eager-if-header-before-body-import",
+                "ch = object()\n"
+                "if ch._ok:\n"
+                "    import cli_hygiene as ch\n",
+                "consumer.py",
+            ),
+            (
+                "eager-with-header-before-body-import",
+                "ch = object()\n"
+                "with ch._ok():\n"
+                "    import cli_hygiene as ch\n",
+                "consumer.py",
+            ),
+            (
+                "eager-genexp-outermost-iter-before-deferred-import",
+                "ch = object()\n"
+                "GEN = (x for x in ch._ok)\n"
+                "import cli_hygiene as ch\n",
+                "consumer.py",
+            ),
         ]
         for label, src, rel in allowed_cases:
             with self.subTest(allowed=label):
@@ -952,6 +974,93 @@ class RepoIntegrityStaticTests(unittest.TestCase):
                 "ch = None\n"
                 "GEN = (ch._HOST_USER_TOKEN for _ in range(1))\n"
                 "import cli_hygiene as ch\n",
+                "consumer.py",
+                ("attribute", "cli_hygiene", "_HOST_USER_TOKEN"),
+            ),
+            # Round 4 I-1: compound-statement header deferred callables see body/handler imports.
+            (
+                "for-header-genexp-sees-body-import",
+                "ch = None\n"
+                "for val in (ch._HOST_USER_TOKEN if ch else None for _ in range(2)):\n"
+                "    import cli_hygiene as ch\n",
+                "consumer.py",
+                ("attribute", "cli_hygiene", "_HOST_USER_TOKEN"),
+            ),
+            (
+                "for-header-lambda-sees-body-import",
+                "ch = None\n"
+                "for val in make_iter(lambda: ch._HOST_USER_TOKEN):\n"
+                "    import cli_hygiene as ch\n",
+                "consumer.py",
+                ("attribute", "cli_hygiene", "_HOST_USER_TOKEN"),
+            ),
+            (
+                "with-header-lambda-sees-body-import",
+                "ch = None\n"
+                "with on_exit(lambda: ch._HOST_USER_TOKEN):\n"
+                "    import cli_hygiene as ch\n",
+                "consumer.py",
+                ("attribute", "cli_hygiene", "_HOST_USER_TOKEN"),
+            ),
+            (
+                "if-header-walrus-lambda-sees-body-import",
+                "ch = None\n"
+                "if (cb := (lambda: ch._HOST_USER_TOKEN)):\n"
+                "    import cli_hygiene as ch\n",
+                "consumer.py",
+                ("attribute", "cli_hygiene", "_HOST_USER_TOKEN"),
+            ),
+            (
+                "while-header-lambda-sees-body-import-with-cleanup",
+                "ch = None\n"
+                "while register(lambda: ch._HOST_USER_TOKEN):\n"
+                "    import cli_hygiene as ch\n"
+                "    invoke()\n"
+                "    ch = None\n",
+                "consumer.py",
+                ("attribute", "cli_hygiene", "_HOST_USER_TOKEN"),
+            ),
+            (
+                "except-handler-type-lambda-sees-handler-import",
+                "ch = None\n"
+                "try:\n"
+                "    risky()\n"
+                "except get_exc(lambda: ch._HOST_USER_TOKEN):\n"
+                "    import cli_hygiene as ch\n",
+                "consumer.py",
+                ("attribute", "cli_hygiene", "_HOST_USER_TOKEN"),
+            ),
+            # Round 4 M-1: lazy GeneratorExp inner filter, while-continue, and for-continue-else.
+            (
+                "lazy-genexp-inner-filter-sees-deferred-import",
+                "ch = None\n"
+                "GEN = (x for x in range(1) if ch._HOST_USER_TOKEN)\n"
+                "import cli_hygiene as ch\n",
+                "consumer.py",
+                ("attribute", "cli_hygiene", "_HOST_USER_TOKEN"),
+            ),
+            (
+                "while-loop-continue-post-loop",
+                "import cli_hygiene\n"
+                "while cond:\n"
+                "    m = cli_hygiene\n"
+                "    if flag:\n"
+                "        continue\n"
+                "    m = None\n"
+                "X = m._HOST_USER_TOKEN\n",
+                "consumer.py",
+                ("attribute", "cli_hygiene", "_HOST_USER_TOKEN"),
+            ),
+            (
+                "for-loop-continue-reaches-orelse",
+                "import cli_hygiene\n"
+                "for x in items:\n"
+                "    m = cli_hygiene\n"
+                "    if x:\n"
+                "        continue\n"
+                "    m = None\n"
+                "else:\n"
+                "    X = m._HOST_USER_TOKEN\n",
                 "consumer.py",
                 ("attribute", "cli_hygiene", "_HOST_USER_TOKEN"),
             ),
