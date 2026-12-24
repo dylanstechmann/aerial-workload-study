@@ -2128,6 +2128,204 @@ class RepoIntegrityAdversarialTests(unittest.TestCase):
             self.assertEqual(rep_syn["summary"]["node_eval_violation_count"], 0)
             self.assertEqual(rep_syn["summary"]["cli_hygiene_ast_violation_count"], 0)
 
+    def test_wave22_r2_ast_ratchet_eval_order_shell_and_io_fail_closed(self):
+        # I-R2-1: Standalone audit_no_node_eval_calls & audit_cli_hygiene_ast report
+        #         unreadable directories and lstat failures (not dropped by .endswith('.py')).
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            mini = base / "mini"
+            mini.mkdir()
+            (mini / "repo_integrity_audit.py").write_text("# marker\n", encoding="utf-8")
+            sub_unreadable = mini / "locked_dir"
+            sub_unreadable.mkdir()
+            (sub_unreadable / "hidden.py").write_text("x = 1\n", encoding="utf-8")
+            lstat_target = mini / "unstat_entry.py"
+            lstat_target.write_text("y = 2\n", encoding="utf-8")
+
+            orig_scandir = os.scandir
+            orig_lstat = os.lstat
+
+            def mock_scandir(path):
+                if Path(path).resolve() == sub_unreadable.resolve():
+                    raise PermissionError("simulated unreadable dir")
+                return orig_scandir(path)
+
+            def mock_lstat(path, *args, **kwargs):
+                if Path(path).name == "unstat_entry.py":
+                    raise PermissionError("simulated lstat failure")
+                return orig_lstat(path, *args, **kwargs)
+
+            with mock.patch("repo_integrity_audit.os.scandir", side_effect=mock_scandir), mock.patch(
+                "repo_integrity_audit.os.lstat", side_effect=mock_lstat
+            ):
+                node_io_hits = ria.audit_no_node_eval_calls(mini)
+                cli_io_hits = ria.audit_cli_hygiene_ast(mini)
+
+            for name, hits in (("node", node_io_hits), ("cli", cli_io_hits)):
+                by_file = {h["file"]: h for h in hits}
+                self.assertIn("locked_dir", by_file, f"{name}: {hits!r}")
+                self.assertEqual(by_file["locked_dir"]["kind"], "unsafe_io")
+                self.assertIn("unreadable directory", by_file["locked_dir"]["message"])
+                self.assertIn("unstat_entry.py", by_file, f"{name}: {hits!r}")
+                self.assertEqual(by_file["unstat_entry.py"]["kind"], "unsafe_io")
+                self.assertIn("lstat failed", by_file["unstat_entry.py"]["message"])
+
+        # I-R2-2: Pass 2 of 2-pass for/while loops re-evaluates list '+' concatenation.
+        for label, src in (
+            (
+                "for-pass2-binop-concat",
+                'flag = "--check"\nfor _ in items:\n    cmd = ["node"] + [flag, "1"]\n    flag = "-e"\n',
+            ),
+            (
+                "while-pass2-binop-concat",
+                'flag = "--check"\nwhile cond:\n    cmd = (["node"] + [flag]) + ["1"]\n    flag = "-p"\n',
+            ),
+        ):
+            with self.subTest(i_r2_2=label):
+                hits = ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py")
+                self.assertGreaterEqual(len(hits), 1, f"{label}: expected Pass-2 violation")
+                self.assertTrue(all(h["kind"] == "node_eval" for h in hits), hits)
+
+        # I-R2-3: 5 _NoNodeEvalVisitor bypasses (long shell string > 256 B, truncated Name str vals,
+        #         f"{shutil.which('node')} -e 1", "node -e " + code, chained node = cmd = [node]).
+        long_pad = "x" * 300
+        i_r2_3_cases = [
+            (
+                "long-shell-str-over-256",
+                f'cmd = "node -e {long_pad}"\nsubprocess.run(cmd, shell=True)\n',
+            ),
+            (
+                "many-str-branches-node-not-truncated",
+                "import shutil, subprocess\n"
+                + "".join(f'if c{i}:\n    n = "a{i}"\n' for i in range(10))
+                + 'else:\n    n = shutil.which("node")\n'
+                + 'subprocess.run(f"{n} -e 1", shell=True)\n',
+            ),
+            (
+                "fstring-direct-which-call",
+                'import shutil, subprocess\nsubprocess.run(f"{shutil.which(\'node\')} -e 1", shell=True)\n',
+            ),
+            (
+                "str-binop-plus-dynamic-rhs",
+                'subprocess.run("node -e " + code, shell=True)\n',
+            ),
+            (
+                "str-binop-dynamic-lhs-plus-shell",
+                'subprocess.run(prefix + " && node -p 1", shell=True)\n',
+            ),
+            (
+                "chained-assign-node-cmd-self-rebind",
+                'import shutil\nnode = shutil.which("node")\nnode = cmd = [node]\ncmd.append("-e")\n',
+            ),
+        ]
+        for label, src in i_r2_3_cases:
+            with self.subTest(i_r2_3=label):
+                hits = ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py")
+                self.assertGreaterEqual(len(hits), 1, f"{label}: expected violation")
+                self.assertTrue(all(h["kind"] == "node_eval" for h in hits), hits)
+
+        # I-R2-4: Left-to-right evaluation order before tag inspection (walrus in Call/List/Tuple).
+        for label, src, exp_kind in (
+            (
+                "cli-walrus-func-boolop",
+                "import argparse\np = ((ap := argparse) and ap.ArgumentParser)()\n",
+                "raw_argparser",
+            ),
+            (
+                "cli-walrus-type-arg0-to-arg1",
+                "import argparse\nSub = type((b := (argparse.ArgumentParser,)), b, {})\n",
+                "raw_argparser",
+            ),
+            (
+                "cli-walrus-getattr-func",
+                'import argparse\ncls = ((g := getattr) and g)(argparse, "ArgumentParser")\n',
+                "raw_argparser",
+            ),
+        ):
+            with self.subTest(i_r2_4_cli=label):
+                hits = ria.audit_cli_hygiene_ast_source(src, "mod.py")
+                self.assertEqual(len(hits), 1, f"{label}: {hits!r}")
+                self.assertEqual(hits[0]["kind"], exp_kind)
+
+        for label, src in (
+            (
+                "node-walrus-in-list",
+                'subprocess.run([(n := "node") and n, "-e", "1"])\n',
+            ),
+            (
+                "node-walrus-in-tuple",
+                'subprocess.run(((n := "node") and n, "--eval", "1"))\n',
+            ),
+            (
+                "node-walrus-in-kw-args-shell",
+                'subprocess.run(args=(c := "node -e 1") and c, shell=True)\n',
+            ),
+        ):
+            with self.subTest(i_r2_4_node=label):
+                hits = ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py")
+                self.assertGreaterEqual(len(hits), 1, f"{label}: expected violation")
+                self.assertTrue(all(h["kind"] == "node_eval" for h in hits), hits)
+
+        # M-R2-1: Deeply nested starred sequences stay bounded without RecursionError.
+        deep_nested = "[*" * 25 + '["node", "-e", "1"]' + "]" * 25 + "\n"
+        self.assertIsInstance(
+            ria.audit_no_node_eval_calls_source(deep_nested, "tests/test_sample.py"), list
+        )
+
+        # M-R2-2: '--' stripping across += / extend / +, cmd_env_prefix preservation, and env -S.
+        for label, src in (
+            ("iadd-double-dash-then-flag", 'cmd = ["node"]\ncmd += ["--"]\ncmd += ["-e"]\n'),
+            ("extend-double-dash-then-flag", 'cmd = ["node"]\ncmd.extend(["--"])\ncmd.extend(["-e"])\n'),
+            ("binop-double-dash-then-flag", 'cmd = ["node"] + ["--"]\ncmd += ["-e"]\n'),
+        ):
+            with self.subTest(m_r2_2_ok=label):
+                self.assertEqual(
+                    ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py"), []
+                )
+        for label, src in (
+            ("env-split-string-shell", 'subprocess.run("env -S \'node -e 1\'", shell=True)\n'),
+            ("env-split-string-list", 'subprocess.run(["env", "-S", "node -e 1"])\n'),
+            ("env-prefix-concat-preserved", 'cmd = ["/usr/bin/env"] + ["NODE_ENV=test"]\ncmd.append("node")\ncmd.append("-e")\n'),
+            ("flag-before-double-dash-still-caught", 'cmd = ["node"]\ncmd += ["-e", "--"]\n'),
+        ):
+            with self.subTest(m_r2_2_bad=label):
+                hits = ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py")
+                self.assertGreaterEqual(len(hits), 1, f"{label}: expected violation")
+                self.assertTrue(all(h["kind"] == "node_eval" for h in hits), hits)
+
+        # M-R2-3: del getattr / del (getattr, type) restores builtins; deferred star import of os;
+        #         arg annotation visited; POSIX path normalization in audit_no_node_eval_calls_source.
+        del_src = 'import argparse\ngetattr = custom\ndel getattr\ncls = getattr(argparse, "ArgumentParser")\n'
+        del_hits = ria.audit_cli_hygiene_ast_source(del_src, "mod.py")
+        self.assertEqual(len(del_hits), 1, del_hits)
+        self.assertEqual(del_hits[0]["kind"], "raw_argparser")
+
+        del_tup_src = (
+            "import argparse\n"
+            "getattr = custom\n"
+            "type = custom\n"
+            "del (getattr, type)\n"
+            'C = type("C", (argparse.ArgumentParser,), {})\n'
+        )
+        del_tup_hits = ria.audit_cli_hygiene_ast_source(del_tup_src, "mod.py")
+        self.assertEqual(len(del_tup_hits), 1, del_tup_hits)
+        self.assertEqual(del_tup_hits[0]["kind"], "raw_argparser")
+
+        star_os_src = 'def f():\n    system("node -e 1")\nfrom os import *\n'
+        star_hits = ria.audit_no_node_eval_calls_source(star_os_src, "tests/test_sample.py")
+        self.assertEqual(len(star_hits), 1, star_hits)
+
+        annot_src = 'def f(x: ["node", "-e", "1"]):\n    return x\n'
+        annot_hits = ria.audit_no_node_eval_calls_source(annot_src, "tests/test_sample.py")
+        self.assertEqual(len(annot_hits), 1, annot_hits)
+
+        for raw_rel in ("tests\\sub\\sample.py", "tests/./sub/sample.py"):
+            norm_hits = ria.audit_no_node_eval_calls_source(
+                'subprocess.run(["node", "-e", "1"])\n', raw_rel
+            )
+            self.assertEqual(len(norm_hits), 1, raw_rel)
+            self.assertEqual(norm_hits[0]["file"], "tests/sub/sample.py", raw_rel)
+
 
 if __name__ == "__main__":
     unittest.main()

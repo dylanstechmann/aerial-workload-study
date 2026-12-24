@@ -1782,15 +1782,15 @@ files + `strict_inputs.py`), all **65/65 canonical JSON files**,
     `STATIC_CHECK_KEYS` / `FULL_CHECK_KEYS` unchanged and granular summary
     counters (`node_eval_violation_count`, `raw_argparser_violation_count`,
     `direct_dedupe_error_violation_count`, `cli_hygiene_ast_violation_count`
-    all `0`, `tests/test_repo_integrity_audit.py` `13/13`).
+    all `0`, `tests/test_repo_integrity_audit.py` `14/14`).
 - **Verified offline checks:** `py_compile`, `build_explorer.py --check`,
   `artifact_bundle_{verify,export,diff,series}.py check`,
   `explorer_report_verify.py check`, `repo_integrity_audit.py static-check`
   (`immutable=82/82 | frozen=83/83 | jsons=65/65 | py39_ast=78 files (0 violations) | private_imports=0 | hygiene=0 violations`),
-  and **676/676 unit tests** (`unittest discover -q`, `2` Windows-only skips on
+  and **677/677 unit tests** (`unittest discover -q`, `2` Windows-only skips on
   Linux) across Python `3.9.18`, `3.11.18`, `3.12.16`, and `3.13.18`, plus
   `repo_integrity_audit.py check` (`cli_gates=19/19`), targeted verbose suite
-  (`88/88`) on Python `3.12.16`, and offline headless Playwright Chromium `1247`
+  (`89/89`) on Python `3.12.16`, and offline headless Playwright Chromium `1247`
   E2E across all 11 sections × desktop (`1280x900`) & mobile (`390x844`) × light
   & dark (`0 px` overflow, `0` console/page/CSP/network errors, `M-R2-1`
   invalid-diff/series banner suppression verified live).

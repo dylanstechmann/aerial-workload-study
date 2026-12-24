@@ -2176,9 +2176,7 @@ def audit_cross_module_private_imports(repo_root: Path) -> list[dict[str, Any]]:
 _EMPTY_TAGS: frozenset[str] = frozenset()
 _NODE_EXE_BASENAMES: frozenset[str] = frozenset({"node", "node.exe"})
 _ENV_EXE_BASENAMES: frozenset[str] = frozenset({"env", "env.exe"})
-_ENV_FLAGS_WITH_ARG: frozenset[str] = frozenset(
-    {"-u", "--unset", "-C", "--chdir", "-S", "--split-string"}
-)
+_ENV_FLAGS_WITH_ARG: frozenset[str] = frozenset({"-u", "--unset", "-C", "--chdir"})
 _ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 _NODE_EVAL_FLAGS: frozenset[str] = frozenset({"-e", "--eval", "-p", "--print", "-pe", "-ep"})
 _NODE_EVAL_FLAG_PREFIXES: tuple[str, ...] = ("--eval=", "--print=")
@@ -2276,6 +2274,8 @@ def _tags_for_str_value(value: str) -> frozenset[str]:
         tags.add("double_dash")
     if _is_node_eval_flag(value):
         tags.add("node_flag")
+    if _shell_cmd_has_node_eval(value):
+        tags.add("shell_node_eval")
     return frozenset(tags)
 
 
@@ -2391,6 +2391,17 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
                 mod = cur.module or ""
                 for alias in cur.names:
                     if alias.name == "*":
+                        if mod == "os":
+                            found["system"] = found.get("system", _EMPTY_TAGS) | frozenset(
+                                ("os_shell_fn",)
+                            )
+                            found["popen"] = found.get("popen", _EMPTY_TAGS) | frozenset(
+                                ("os_shell_fn",)
+                            )
+                        elif mod == "shutil":
+                            found["which"] = found.get("which", _EMPTY_TAGS) | frozenset(
+                                ("which_fn",)
+                            )
                         continue
                     local = alias.asname or alias.name
                     if mod == "os" and alias.name in ("system", "popen"):
@@ -2418,12 +2429,22 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
         if isinstance(node, ast.Name):
             tags = self._lookup(node.id)
             vals = _str_values_from_tags(tags)
-            if not vals:
-                if "node_exe" in tags:
-                    vals.append("node")
-                if "node_flag" in tags:
-                    vals.append("-e")
-            return vals[:_MAX_TEMPLATE_COMBOS]
+            priority: list[str] = []
+            if "shell_node_eval" in tags and not any(_shell_cmd_has_node_eval(v) for v in vals):
+                priority.append("node -e 1")
+            if "node_exe" in tags and not any(_is_node_exe_str(v) for v in vals):
+                priority.append("node")
+            if "node_flag" in tags and not any(_is_node_eval_flag(v) for v in vals):
+                priority.append("-e")
+            return (priority + vals)[:_MAX_TEMPLATE_COMBOS]
+        if isinstance(node, ast.Call):
+            c_tags = self._expr_tags(node, depth + 1)
+            out_c: list[str] = []
+            if "shell_node_eval" in c_tags:
+                out_c.append("node -e 1")
+            if "node_exe" in c_tags:
+                out_c.append("node")
+            return out_c
         if isinstance(node, ast.NamedExpr):
             return self._resolve_template_strings(node.value, depth + 1)
         if isinstance(node, ast.IfExp):
@@ -2453,8 +2474,12 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
         if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
             lefts = self._resolve_template_strings(node.left, depth + 1)
             rights = self._resolve_template_strings(node.right, depth + 1)
-            if not lefts or not rights:
+            if not lefts and not rights:
                 return []
+            if not lefts:
+                lefts = ["__EXPR__"]
+            elif not rights:
+                rights = ["__EXPR__"]
             combos: list[str] = []
             for l_val in lefts:
                 for r_val in rights:
@@ -2487,15 +2512,23 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
     def _classify_seq_items(self, items: Sequence[tuple[frozenset[str], bool]]) -> frozenset[str]:
         """Classify a sequence of ``(tags, is_starred)`` items into abstract command tags."""
         out: set[str] = set()
-        # Check if any element carries an eval flag before a '--' separator.
+        # Track whether any element carries '--' and whether an eval flag appears before '--'.
+        saw_any_dd = False
         for tags, is_star in items:
-            if "double_dash" in tags:
+            if "double_dash" in tags or (is_star and "cmd_has_double_dash" in tags):
+                saw_any_dd = True
                 break
             if "node_flag" in tags or (
                 is_star and ("cmd_eval_flag" in tags or "cmd_node_eval" in tags)
             ):
                 out.add("cmd_eval_flag")
-                break
+        if not saw_any_dd:
+            for tags, is_star in items:
+                if "double_dash" in tags or (is_star and "cmd_has_double_dash" in tags):
+                    saw_any_dd = True
+                    break
+        if saw_any_dd:
+            out.add("cmd_has_double_dash")
 
         # Skip leading KEY=VAL and env / /usr/bin/env prefixes.
         idx = 0
@@ -2530,6 +2563,9 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
             return frozenset(out)
 
         head_tags, head_star = items[idx]
+        if saw_env and "shell_node_eval" in head_tags:
+            out.add("cmd_node_eval")
+            return frozenset(out)
         if head_star and "cmd_node_eval" in head_tags:
             out.add("cmd_node_eval")
             out.add("cmd_node")
@@ -2539,7 +2575,7 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
         if is_node_head:
             saw_dd = False
             for tags, is_star in items[idx + 1 :]:
-                if "double_dash" in tags:
+                if "double_dash" in tags or (is_star and "cmd_has_double_dash" in tags):
                     saw_dd = True
                     break
                 if "node_flag" in tags or (
@@ -2550,17 +2586,38 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
                 out.add("cmd_node")
         return frozenset(out)
 
-    def _seq_items_from_elts(self, elts: Sequence[ast.AST]) -> list[tuple[frozenset[str], bool]]:
+    def _seq_items_from_elts(
+        self, elts: Sequence[ast.AST], depth: int = 0
+    ) -> list[tuple[frozenset[str], bool]]:
+        if depth > 16:
+            return []
         items: list[tuple[frozenset[str], bool]] = []
         for elt in elts:
             if isinstance(elt, ast.Starred):
                 if isinstance(elt.value, (ast.List, ast.Tuple)):
-                    items.extend(self._seq_items_from_elts(elt.value.elts))
+                    items.extend(self._seq_items_from_elts(elt.value.elts, depth + 1))
                 else:
-                    items.append((self._expr_tags(elt.value), True))
+                    items.append((self._expr_tags(elt.value, depth + 1), True))
             else:
-                items.append((self._expr_tags(elt), False))
+                items.append((self._expr_tags(elt, depth + 1), False))
         return items
+
+    def _visit_and_extract_seq_items(
+        self, elt: ast.AST, depth: int = 0
+    ) -> list[tuple[frozenset[str], bool]]:
+        if depth > 16:
+            self.visit(elt)
+            return []
+        if isinstance(elt, ast.Starred):
+            if isinstance(elt.value, (ast.List, ast.Tuple)):
+                out_items: list[tuple[frozenset[str], bool]] = []
+                for sub in elt.value.elts:
+                    out_items.extend(self._visit_and_extract_seq_items(sub, depth + 1))
+                return out_items
+            self.visit(elt.value)
+            return [(self._expr_tags(elt.value, depth + 1), True)]
+        self.visit(elt)
+        return [(self._expr_tags(elt, depth + 1), False)]
 
     def _expr_tags(self, node: ast.AST, depth: int = 0) -> frozenset[str]:
         if depth > 16:
@@ -2595,22 +2652,31 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
             tags = set()
             for s in self._resolve_template_strings(node, depth + 1):
                 tags.update(_tags_for_str_value(s))
+            if "shell_node_eval" in left_t or "shell_node_eval" in right_t:
+                tags.add("shell_node_eval")
+            if "cmd_has_double_dash" in left_t or "cmd_has_double_dash" in right_t:
+                tags.add("cmd_has_double_dash")
             if "cmd_node" in left_t:
-                tags.add("cmd_node")
                 if "cmd_eval_flag" in right_t or "cmd_node_eval" in right_t:
                     tags.add("cmd_node_eval")
+                if "cmd_has_double_dash" not in right_t:
+                    tags.add("cmd_node")
             if "cmd_env_prefix" in left_t:
                 if "cmd_node_eval" in right_t:
                     tags.add("cmd_node_eval")
                 if "cmd_node" in right_t:
                     tags.add("cmd_node")
+                if "cmd_env_prefix" in right_t:
+                    tags.add("cmd_env_prefix")
             if "cmd_node_eval" in left_t or "cmd_node_eval" in right_t:
                 tags.add("cmd_node_eval")
-            if "cmd_eval_flag" in left_t or "cmd_eval_flag" in right_t:
+            if "cmd_eval_flag" in left_t or (
+                "cmd_eval_flag" in right_t and "cmd_has_double_dash" not in left_t
+            ):
                 tags.add("cmd_eval_flag")
             return frozenset(tags)
         if isinstance(node, (ast.List, ast.Tuple)):
-            return self._classify_seq_items(self._seq_items_from_elts(node.elts))
+            return self._classify_seq_items(self._seq_items_from_elts(node.elts, depth + 1))
         if isinstance(node, ast.Attribute):
             base_t = self._expr_tags(node.value, depth + 1)
             tags = set()
@@ -2687,14 +2753,14 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
                 return
         self._shadow_target(target)
 
-    def _flatten_seq_concat(self, node: ast.AST) -> list[ast.AST] | None:
+    def _flatten_seq_concat(self, node: ast.AST, seen: set[int]) -> list[ast.AST] | None:
         if isinstance(node, (ast.List, ast.Tuple)):
             return list(node.elts)
         if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
-            left = self._flatten_seq_concat(node.left)
-            right = self._flatten_seq_concat(node.right)
+            left = self._flatten_seq_concat(node.left, seen)
+            right = self._flatten_seq_concat(node.right, seen)
             if left is not None and right is not None:
-                self._visited_binops.add(id(node))
+                seen.add(id(node))
                 return left + right
         return None
 
@@ -2750,22 +2816,16 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
         snap = self._snapshot_rhs(node.value)
         for target in node.targets:
             self.visit(target)
-            if isinstance(target, ast.Name):
-                self._bind(target.id, self._expr_tags(node.value))
-            else:
-                self._apply_rhs_snapshot(target, snap)
+            self._apply_rhs_snapshot(target, snap)
 
     def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
         if node.annotation is not None:
             self.visit(node.annotation)
         if node.value is not None:
             self.visit(node.value)
-            val_tags = self._expr_tags(node.value)
+            snap = self._snapshot_rhs(node.value)
             self.visit(node.target)
-            if isinstance(node.target, ast.Name):
-                self._bind(node.target.id, val_tags)
-            else:
-                self._apply_rhs_snapshot(node.target, self._snapshot_rhs(node.value))
+            self._apply_rhs_snapshot(node.target, snap)
         else:
             self.visit(node.target)
 
@@ -2775,13 +2835,19 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
         if isinstance(node.op, ast.Add) and isinstance(node.target, ast.Name):
             cur_t = self._lookup(node.target.id)
             rhs_t = self._expr_tags(node.value)
+            next_t = set(cur_t)
             if "cmd_node_eval" in rhs_t or (
                 "cmd_node" in cur_t and ("cmd_eval_flag" in rhs_t or "cmd_node_eval" in rhs_t)
             ):
                 self._record(getattr(node, "lineno", 1))
-                self._bind(node.target.id, cur_t | frozenset(("cmd_node_eval",)))
+                next_t.add("cmd_node_eval")
+            if "cmd_has_double_dash" in rhs_t:
+                next_t.discard("cmd_node")
+                next_t.add("cmd_has_double_dash")
             elif "cmd_env_prefix" in cur_t and "cmd_node" in rhs_t:
-                self._bind(node.target.id, cur_t | frozenset(("cmd_node",)))
+                next_t.add("cmd_node")
+            if next_t != set(cur_t):
+                self._bind(node.target.id, frozenset(next_t))
 
     def visit_NamedExpr(self, node: ast.NamedExpr) -> None:
         self.visit(node.value)
@@ -2791,78 +2857,140 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
 
     def visit_BinOp(self, node: ast.BinOp) -> None:
         if isinstance(node.op, ast.Add) and id(node) not in self._visited_binops:
-            flat = self._flatten_seq_concat(node)
+            local_seen: set[int] = set()
+            flat = self._flatten_seq_concat(node, local_seen)
             if flat is not None:
-                seq_t = self._classify_seq_items(self._seq_items_from_elts(flat))
-                if "cmd_node_eval" in seq_t:
-                    self._record(getattr(node, "lineno", 1))
-            elif "cmd_node_eval" in self._expr_tags(node):
+                self._visited_binops.update(local_seen)
+                try:
+                    items: list[tuple[frozenset[str], bool]] = []
+                    for elt in flat:
+                        items.extend(self._visit_and_extract_seq_items(elt))
+                    if "cmd_node_eval" in self._classify_seq_items(items):
+                        self._record(getattr(node, "lineno", 1))
+                finally:
+                    self._visited_binops.difference_update(local_seen)
+                return
+            self.visit(node.left)
+            left_t = self._expr_tags(node.left)
+            self.visit(node.right)
+            right_t = self._expr_tags(node.right)
+            if (
+                "cmd_node_eval" in left_t
+                or "cmd_node_eval" in right_t
+                or ("cmd_node" in left_t and "cmd_eval_flag" in right_t)
+                or ("cmd_env_prefix" in left_t and "cmd_node_eval" in right_t)
+            ):
                 self._record(getattr(node, "lineno", 1))
+            return
         self.generic_visit(node)
 
     def visit_List(self, node: ast.List) -> None:
-        if "cmd_node_eval" in self._classify_seq_items(self._seq_items_from_elts(node.elts)):
+        items: list[tuple[frozenset[str], bool]] = []
+        for elt in node.elts:
+            items.extend(self._visit_and_extract_seq_items(elt))
+        if "cmd_node_eval" in self._classify_seq_items(items):
             self._record(getattr(node, "lineno", 1))
-        self.generic_visit(node)
 
     def visit_Tuple(self, node: ast.Tuple) -> None:
-        if "cmd_node_eval" in self._classify_seq_items(self._seq_items_from_elts(node.elts)):
+        items: list[tuple[frozenset[str], bool]] = []
+        for elt in node.elts:
+            items.extend(self._visit_and_extract_seq_items(elt))
+        if "cmd_node_eval" in self._classify_seq_items(items):
             self._record(getattr(node, "lineno", 1))
-        self.generic_visit(node)
 
     def visit_Call(self, node: ast.Call) -> None:
         lineno = getattr(node, "lineno", 1)
+        # Visit in strict Python left-to-right evaluation order: func -> args -> keywords.
+        self.visit(node.func)
+        fn_t = self._expr_tags(node.func)
+        recv_name: str | None = None
+        recv_t: frozenset[str] = _EMPTY_TAGS
+        if isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Name):
+            recv_name = node.func.value.id
+            recv_t = self._lookup(recv_name)
+
+        arg_items: list[tuple[frozenset[str], bool]] = []
+        arg0_t: frozenset[str] = _EMPTY_TAGS
+        arg0_strs: list[str] = []
+        for idx, arg in enumerate(node.args):
+            arg_items.extend(self._visit_and_extract_seq_items(arg))
+            if idx == 0:
+                arg0_t = self._expr_tags(arg)
+                arg0_strs = self._resolve_template_strings(arg)
+
+        is_shell_kw = False
+        kw_args_t: frozenset[str] = _EMPTY_TAGS
+        kw_args_strs: list[str] = []
+        kw_cmd_t: frozenset[str] = _EMPTY_TAGS
+        kw_cmd_strs: list[str] = []
+        has_kw_args = False
+        has_kw_cmd = False
+        for kw in node.keywords:
+            self.visit(kw)
+            if kw.arg == "shell" and isinstance(kw.value, ast.Constant) and bool(kw.value.value):
+                is_shell_kw = True
+            elif kw.arg == "args":
+                has_kw_args = True
+                kw_args_t = self._expr_tags(kw.value)
+                kw_args_strs = self._resolve_template_strings(kw.value)
+            elif kw.arg in ("command", "cmd"):
+                has_kw_cmd = True
+                kw_cmd_t = self._expr_tags(kw.value)
+                kw_cmd_strs = self._resolve_template_strings(kw.value)
+
         # 1. Positional exec calls like create_subprocess_exec("node", "-e", code).
-        if "cmd_node_eval" in self._classify_seq_items(self._seq_items_from_elts(node.args)):
+        if "cmd_node_eval" in self._classify_seq_items(arg_items):
             self._record(lineno)
 
         # 2. Incremental list command builders: cmd.append(...) / cmd.extend(...).
-        if (
-            isinstance(node.func, ast.Attribute)
-            and isinstance(node.func.value, ast.Name)
-            and len(node.args) == 1
-        ):
-            var_name = node.func.value.id
-            cur_t = self._lookup(var_name)
-            arg_t = self._expr_tags(node.args[0])
+        if recv_name is not None and len(node.args) == 1:
+            assert isinstance(node.func, ast.Attribute)
             if node.func.attr == "append":
-                if "cmd_node" in cur_t and "node_flag" in arg_t:
+                if "cmd_node" in recv_t and "node_flag" in arg0_t:
                     self._record(lineno)
-                    self._bind(var_name, cur_t | frozenset(("cmd_node_eval",)))
-                elif "cmd_env_prefix" in cur_t and "node_exe" in arg_t:
-                    self._bind(var_name, cur_t | frozenset(("cmd_node",)))
-                elif "cmd_node" in cur_t and "double_dash" in arg_t:
-                    self._bind(var_name, cur_t - frozenset(("cmd_node",)))
+                    self._bind(recv_name, recv_t | frozenset(("cmd_node_eval",)))
+                elif "cmd_env_prefix" in recv_t and "node_exe" in arg0_t:
+                    self._bind(recv_name, recv_t | frozenset(("cmd_node",)))
+                elif "cmd_node" in recv_t and "double_dash" in arg0_t:
+                    self._bind(
+                        recv_name,
+                        (recv_t - frozenset(("cmd_node",))) | frozenset(("cmd_has_double_dash",)),
+                    )
             elif node.func.attr == "extend":
-                if "cmd_node" in cur_t and (
-                    "cmd_eval_flag" in arg_t or "cmd_node_eval" in arg_t
+                next_t = set(recv_t)
+                if "cmd_node" in recv_t and (
+                    "cmd_eval_flag" in arg0_t or "cmd_node_eval" in arg0_t
                 ):
                     self._record(lineno)
-                    self._bind(var_name, cur_t | frozenset(("cmd_node_eval",)))
-                elif "cmd_env_prefix" in cur_t and "cmd_node" in arg_t:
-                    self._bind(var_name, cur_t | frozenset(("cmd_node",)))
+                    next_t.add("cmd_node_eval")
+                if "cmd_has_double_dash" in arg0_t:
+                    next_t.discard("cmd_node")
+                    next_t.add("cmd_has_double_dash")
+                elif "cmd_env_prefix" in recv_t and "cmd_node" in arg0_t:
+                    next_t.add("cmd_node")
+                if next_t != set(recv_t):
+                    self._bind(recv_name, frozenset(next_t))
 
         # 3. shell=True (positional or keyword args=), os.system, os.popen, and direct imports.
-        kw_map = {kw.arg: kw.value for kw in node.keywords if kw.arg is not None}
-        shell_kw = kw_map.get("shell")
-        is_shell_kw = isinstance(shell_kw, ast.Constant) and bool(shell_kw.value)
-        fn_t = self._expr_tags(node.func)
         is_os_shell = "os_shell_fn" in fn_t or (
             isinstance(node.func, ast.Attribute) and node.func.attr in ("system", "popen")
         )
         if is_shell_kw or is_os_shell:
-            cmd_expr = node.args[0] if node.args else None
-            if cmd_expr is None:
-                cmd_expr = kw_map.get("args") if is_shell_kw else (
-                    kw_map.get("command") or kw_map.get("cmd")
-                )
-            if cmd_expr is not None:
-                for cmd_str in self._resolve_template_strings(cmd_expr):
-                    if _shell_cmd_has_node_eval(cmd_str):
-                        self._record(lineno)
-                        break
-
-        self.generic_visit(node)
+            cmd_t: frozenset[str] = _EMPTY_TAGS
+            cmd_strs: list[str] = []
+            if node.args:
+                cmd_t = arg0_t
+                cmd_strs = arg0_strs
+            elif is_shell_kw and has_kw_args:
+                cmd_t = kw_args_t
+                cmd_strs = kw_args_strs
+            elif is_os_shell and has_kw_cmd:
+                cmd_t = kw_cmd_t
+                cmd_strs = kw_cmd_strs
+            if "shell_node_eval" in cmd_t or any(
+                _shell_cmd_has_node_eval(s) for s in cmd_strs
+            ):
+                self._record(lineno)
 
     def visit_IfExp(self, node: ast.IfExp) -> None:
         self.visit(node.test)
@@ -3068,14 +3196,25 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
         for arg in all_args:
             self._scopes[-1].bindings[arg.arg] = _EMPTY_TAGS
 
+    def _visit_args_enclosing(self, args: ast.arguments) -> None:
+        for default in args.defaults:
+            self.visit(default)
+        for kw_default in args.kw_defaults:
+            if kw_default is not None:
+                self.visit(kw_default)
+        all_args = list(args.posonlyargs) + list(args.args) + list(args.kwonlyargs)
+        if args.vararg is not None:
+            all_args.append(args.vararg)
+        if args.kwarg is not None:
+            all_args.append(args.kwarg)
+        for arg in all_args:
+            if arg.annotation is not None:
+                self.visit(arg.annotation)
+
     def _visit_function(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
         for dec in node.decorator_list:
             self.visit(dec)
-        for default in node.args.defaults:
-            self.visit(default)
-        for kw_default in node.args.kw_defaults:
-            if kw_default is not None:
-                self.visit(kw_default)
+        self._visit_args_enclosing(node.args)
         if node.returns is not None:
             self.visit(node.returns)
         self._bind(node.name, _EMPTY_TAGS)
@@ -3181,21 +3320,22 @@ def audit_no_node_eval_calls_source(
     report_syntax_error: bool = False,
 ) -> list[dict[str, Any]]:
     """Audit one Python source string for forbidden ``node -e``/``--eval``/``-p``/``--print``."""
+    norm_rel = Path(str(rel_path).replace("\\", "/")).as_posix()
     try:
-        tree = ast.parse(source, filename=rel_path, feature_version=(3, 9))
+        tree = ast.parse(source, filename=norm_rel, feature_version=(3, 9))
     except SyntaxError as exc:
         if not report_syntax_error:
             return []
         lineno = int(exc.lineno or 1)
         return [
             {
-                "file": rel_path,
+                "file": norm_rel,
                 "line": lineno,
                 "kind": "syntax_error",
-                "message": f"{rel_path}:{lineno}: SyntaxError: {exc.msg}",
+                "message": f"{norm_rel}:{lineno}: SyntaxError: {exc.msg}",
             }
         ]
-    visitor = _NoNodeEvalVisitor(rel_path)
+    visitor = _NoNodeEvalVisitor(norm_rel)
     visitor.visit(tree)
     visitor.violations.sort(key=lambda item: (item["file"], item["line"], item["kind"]))
     return visitor.violations
@@ -3246,7 +3386,17 @@ def audit_no_node_eval_calls(repo_root: Path) -> list[dict[str, Any]]:
                 }
             )
     for rel_path in non_regular_files:
-        if rel_path.lower().endswith(".py"):
+        if ": unreadable directory (" in rel_path or ": lstat failed (" in rel_path:
+            path_part = rel_path.split(": ", 1)[0]
+            violations.append(
+                {
+                    "file": path_part,
+                    "line": 0,
+                    "kind": "unsafe_io",
+                    "message": _redact_host_paths(rel_path, resolved_root),
+                }
+            )
+        elif rel_path.lower().endswith(".py"):
             violations.append(
                 {
                     "file": rel_path,
@@ -4158,9 +4308,37 @@ class _CliHygieneAstVisitor(ast.NodeVisitor):
             self._loop_break_stack = prev_breaks
             self._loop_continue_stack = prev_continues
 
+    def _unbind_target(self, target: ast.AST) -> None:
+        if isinstance(target, ast.Name):
+            scope = self._target_scope_for_write(target.id)
+            scope.bindings.pop(target.id, None)
+        elif isinstance(target, (ast.Tuple, ast.List)):
+            for elt in target.elts:
+                self._unbind_target(elt)
+
+    def visit_Delete(self, node: ast.Delete) -> None:
+        for target in node.targets:
+            self.visit(target)
+            self._unbind_target(target)
+
     def visit_Call(self, node: ast.Call) -> None:
         lineno = getattr(node, "lineno", 1)
+        # Visit in strict Python left-to-right evaluation order: func -> args -> keywords.
+        self.visit(node.func)
         func_tags = self._expr_tags(node.func)
+        arg0_tags: frozenset[str] = _EMPTY_TAGS
+        arg1_str: str | None = None
+        bases_has_ap_1 = False
+        for idx, arg in enumerate(node.args):
+            self.visit(arg)
+            if idx == 0:
+                arg0_tags = self._expr_tags(arg)
+            elif idx == 1:
+                arg1_str = _resolve_str_const(arg)
+                bases_has_ap_1 = self._bases_expr_has_argparse_parser(arg)
+        for kw in node.keywords:
+            self.visit(kw)
+
         if "argparse_parser" in func_tags:
             self._record(
                 lineno,
@@ -4188,9 +4366,7 @@ class _CliHygieneAstVisitor(ast.NodeVisitor):
         # Flag dynamic getattr(argparse, "ArgumentParser") and getattr(cli_hygiene, "dedupe_*")
         # directly (including aliased builtins), even when stored instead of immediately called.
         if "builtin:getattr" in func_tags and 2 <= len(node.args) <= 3:
-            obj_tags = self._expr_tags(node.args[0])
-            attr_name = _resolve_str_const(node.args[1])
-            if "argparse_mod" in obj_tags and attr_name == "ArgumentParser":
+            if "argparse_mod" in arg0_tags and arg1_str == "ArgumentParser":
                 self._record(
                     lineno,
                     "raw_argparser",
@@ -4201,16 +4377,16 @@ class _CliHygieneAstVisitor(ast.NodeVisitor):
                     ),
                 )
             if (
-                "cli_hygiene_mod" in obj_tags
-                and attr_name in _FORBIDDEN_DEDUPE_NAMES
+                "cli_hygiene_mod" in arg0_tags
+                and arg1_str in _FORBIDDEN_DEDUPE_NAMES
                 and self._rel_path not in _DEDUPE_ERROR_EXEMPT_FILES
             ):
                 self._record(
                     lineno,
                     "direct_dedupe_error",
-                    attr_name,
+                    arg1_str,
                     (
-                        f"dynamic getattr(cli_hygiene, {attr_name!r}) forbidden; "
+                        f"dynamic getattr(cli_hygiene, {arg1_str!r}) forbidden; "
                         f"use cli_hygiene.finalize_redacted_errors()"
                     ),
                 )
@@ -4220,7 +4396,7 @@ class _CliHygieneAstVisitor(ast.NodeVisitor):
             self._rel_path != "cli_hygiene.py"
             and "builtin:type" in func_tags
             and len(node.args) == 3
-            and self._bases_expr_has_argparse_parser(node.args[1])
+            and bases_has_ap_1
         ):
             self._record(
                 lineno,
@@ -4232,8 +4408,6 @@ class _CliHygieneAstVisitor(ast.NodeVisitor):
                 ),
             )
 
-        self.generic_visit(node)
-
 
 def audit_cli_hygiene_ast_source(
     source: str,
@@ -4242,7 +4416,7 @@ def audit_cli_hygiene_ast_source(
     report_syntax_error: bool = False,
 ) -> list[dict[str, Any]]:
     """Audit one Python source string for raw ArgumentParser and direct dedupe error calls."""
-    norm_rel = Path(rel_path).as_posix()
+    norm_rel = Path(str(rel_path).replace("\\", "/")).as_posix()
     try:
         tree = ast.parse(source, filename=norm_rel, feature_version=(3, 9))
     except SyntaxError as exc:
@@ -4317,7 +4491,18 @@ def audit_cli_hygiene_ast(repo_root: Path) -> list[dict[str, Any]]:
                 }
             )
     for rel_path in non_regular_files:
-        if rel_path.lower().endswith(".py") and rel_path not in FROZEN_FILES and not _is_test_py(rel_path):
+        if ": unreadable directory (" in rel_path or ": lstat failed (" in rel_path:
+            path_part = rel_path.split(": ", 1)[0]
+            violations.append(
+                {
+                    "file": path_part,
+                    "line": 0,
+                    "kind": "unsafe_io",
+                    "symbol": "",
+                    "message": _redact_host_paths(rel_path, resolved_root),
+                }
+            )
+        elif rel_path.lower().endswith(".py") and rel_path not in FROZEN_FILES and not _is_test_py(rel_path):
             violations.append(
                 {
                     "file": rel_path,
