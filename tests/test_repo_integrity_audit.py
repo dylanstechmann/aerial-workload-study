@@ -2564,8 +2564,8 @@ class RepoIntegrityAdversarialTests(unittest.TestCase):
             ("dual-u-or-i-direct-node", 'flag = "-u" if cond else "-i"\nsubprocess.run(["env", flag, "node", "-e", "1"])\n'),
             ("dual-u-or-i-with-arg-node", 'flag = "-u" if cond else "-i"\nsubprocess.run(["env", flag, "HOME", "node", "-e", "1"])\n'),
             ("starred-dd-under-env", 'dd = ["--"]\nsubprocess.run(["env", *dd, "node", "-e", "1"])\n'),
-            ("dual-cmd-append-dd-keeps-env", 'cmd = ["node"] if cond else ["env", "-S"]\ncmd.append("--")\ncmd.append("node -e 1")\n'),
-            ("dual-cmd-extend-dd-keeps-env", 'cmd = ["node"] if cond else ["env", "-S"]\ncmd.extend(["--"])\ncmd.append("node -e 1")\n'),
+            ("dual-cmd-append-dd-keeps-env", 'cmd = ["node"] if cond else ["env", "-S"]\ncmd.append("--")\ncmd.append("node")\ncmd.append("-e")\n'),
+            ("dual-cmd-extend-dd-keeps-env", 'cmd = ["node"] if cond else ["env", "-S"]\ncmd.extend(["--"])\ncmd.append("node")\ncmd.append("-e")\n'),
             ("append-node-or-env-non-exclusive", 'cmd = ["env"]\ncmd.append("node" if cond else "env")\ncmd.append("node -e 1")\n'),
             ("iadd-node-or-env-s-non-exclusive", 'cmd = ["env"]\ncmd += (["node"] if cond else ["env", "-S"])\ncmd.append("node -e 1")\n'),
         ):
@@ -2869,6 +2869,108 @@ class RepoIntegrityAdversarialTests(unittest.TestCase):
                 hits = ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py")
                 self.assertGreaterEqual(len(hits), 1, f"{label}: expected violation")
                 self.assertTrue(all(h["kind"] == "node_eval" for h in hits), hits)
+
+        # I-R7-1: cmd_env_exe_dd stays in_env_opts=False; Pass B guards starred cmd_env_tail_* on not o_dd.
+        for label, src in (
+            ("env-dd-append-shell-str-safe", 'cmd = ["env", "--"]\ncmd.append("node -e 1")\n'),
+            ("env-dd-starred-shell-str-safe", 'p = ["env", "--"]\nsubprocess.run([*p, "node -e 1"])\n'),
+            ("env-dd-append-i-node-e-safe", 'cmd = ["env", "--"]\ncmd.append("-i")\ncmd.append("node")\ncmd.append("-e")\n'),
+            ("dd-starred-shell-arg-under-env-safe", 'arg = ["node -e 1"]\ntail = ["--", *arg]\nsubprocess.run(["env", *tail])\n'),
+            ("dd-starred-opts-node-under-env-safe", 'opts = ["-i", "node"]\ntail = ["--", *opts]\nsubprocess.run(["env", *tail, "-e", "1"])\n'),
+            ("env-dd-extend-dd-env-safe", 'cmd = ["env", "--"]\ncmd.extend(["--", "env"])\ncmd.append("node -e 1")\n'),
+        ):
+            with self.subTest(i_r7_1_safe=label):
+                hits = ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py")
+                self.assertEqual(hits, [], f"{label}: unexpected {hits}")
+
+        for label, src in (
+            ("env-dd-append-env-s-shell-bad", 'cmd = ["env", "--"]\ncmd.append("env")\ncmd.append("-S")\ncmd.append("node -e 1")\n'),
+            ("env-dd-append-assign-node-e-bad", 'cmd = ["env", "--"]\ncmd.append("FOO=1")\ncmd.append("node")\ncmd.append("-e")\n'),
+        ):
+            with self.subTest(i_r7_1_bad=label):
+                hits = ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py")
+                self.assertGreaterEqual(len(hits), 1, f"{label}: expected violation")
+                self.assertTrue(all(h["kind"] == "node_eval" for h in hits), hits)
+
+        # I-R7-2: Zero negative may-tag guards in _classify_seq_items (strictly monotone).
+        for label, src in (
+            ("branch-assign-or-shell-node", 'x = "FOO=1" if cond else "node -e 1"\nsubprocess.run([x, "node", "-e", "1"])\n'),
+            ("branch-assign-or-shell-after-env-dd", 'x = "FOO=1" if cond else "node -e 1"\nsubprocess.run(["env", "--", x, "node", "-e", "1"])\n'),
+            ("branch-assign-list-or-env-u", 'p = ["FOO=1"] if cond else ["env", "-u"]\nsubprocess.run([*p, "node", "-e", "1"])\n'),
+        ):
+            with self.subTest(i_r7_2_bad=label):
+                hits = ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py")
+                self.assertGreaterEqual(len(hits), 1, f"{label}: expected violation")
+                self.assertTrue(all(h["kind"] == "node_eval" for h in hits), hits)
+
+        # I-R7-3: Independent sequence & string += in visit_AugAssign(ast.Add).
+        for label, src in (
+            ("empty-or-node-str-iadd", 'cmd = [] if not use_shell else "node"\ncmd += " -e 1"\nos.system(cmd)\n'),
+            ("list-or-shell-str-iadd", 'cmd = ["python3"] if cond else "node -e 1"\ncmd += " && true"\nos.system(cmd)\n'),
+            ("empty-or-str-iadd-shell", 'x = [] if cond else "a"\nx += " && node -e 1"\nos.system(x)\n'),
+            ("str-iadd-empty-or-flag-str", 'arg = [] if cond else " -e 1"\ncmd = "node"\ncmd += arg\nos.system(cmd)\n'),
+        ):
+            with self.subTest(i_r7_3_bad=label):
+                hits = ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py")
+                self.assertGreaterEqual(len(hits), 1, f"{label}: expected violation")
+                self.assertTrue(all(h["kind"] == "node_eval" for h in hits), hits)
+
+        # I-R7-4: _apply_seq_mult for *= and * (exact k=0, k=1, k>=2, dynamic).
+        for label, src in (
+            ("u-mult-2-safe", 'u = ["-u"]\nu *= 2\ncmd = ["/usr/bin/env"]\ncmd.extend(u)\ncmd.append("python3")\ncmd.append("node -e 1")\n'),
+            ("env-u-mult-2-safe", 'cmd = ["/usr/bin/env", "-u"]\ncmd *= 2\ncmd.append("python3")\ncmd.append("node -e 1")\n'),
+            ("binop-u-mult-2-safe", 'cmd = ["/usr/bin/env"]\ncmd.extend(["-u"] * 2)\ncmd.append("python3")\ncmd.append("node -e 1")\n'),
+        ):
+            with self.subTest(i_r7_4_safe=label):
+                hits = ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py")
+                self.assertEqual(hits, [], f"{label}: unexpected {hits}")
+
+        for label, src in (
+            ("dd-mult-0-under-env", 'rest = ["--"]\nrest *= 0\nsubprocess.run(["env", *rest, "node", "-e", "1"])\n'),
+            ("python3-mult-0-under-env", 'rest = ["python3"]\nrest *= 0\nsubprocess.run(["env", *rest, "node", "-e", "1"])\n'),
+            ("multi-elem-mult-0-under-env", 'rest = ["python3", "script.py"]\nrest *= 0\nsubprocess.run(["env", *rest, "node", "-e", "1"])\n'),
+            ("binop-dd-mult-0-under-env", 'subprocess.run(["env", *(["--"] * 0), "node", "-e", "1"])\n'),
+        ):
+            with self.subTest(i_r7_4_bad=label):
+                hits = ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py")
+                self.assertGreaterEqual(len(hits), 1, f"{label}: expected violation")
+                self.assertTrue(all(h["kind"] == "node_eval" for h in hits), hits)
+
+        # I-R7-5: Pass B consumes nested env and post-'--' KEY=VAL in split tails.
+        for label, src in (
+            ("split-tail-i-env-node-e", 'cmd = ["env"]\ncmd.extend(["-i", "env", "node", "-e", "1"])\n'),
+            ("split-tail-dd-env-node-e", 'cmd = ["env"]\ncmd.extend(["--", "env", "node", "-e", "1"])\n'),
+            ("split-tail-dd-assign-node-e", 'cmd = ["env"]\ncmd.extend(["--", "FOO=1", "node", "-e", "1"])\n'),
+            ("split-tail-dd-assign-then-node-e", 'cmd = ["env"]\ncmd.extend(["--", "FOO=1"])\ncmd.append("node")\ncmd.append("-e")\n'),
+            ("split-tail-i-env-then-node-e", 'cmd = ["env"]\ncmd.extend(["-i", "env"])\ncmd.append("node")\ncmd.append("-e")\n'),
+        ):
+            with self.subTest(i_r7_5_bad=label):
+                hits = ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py")
+                self.assertGreaterEqual(len(hits), 1, f"{label}: expected violation")
+                self.assertTrue(all(h["kind"] == "node_eval" for h in hits), hits)
+
+        # M-R7-1: _unbind_target handles ast.Subscript deletions (del rest[0], del rest[:]).
+        for label, src in (
+            ("del-subscript-index-clears-dd", 'rest = ["--"]\ndel rest[0]\nsubprocess.run(["node", *rest, "-e", "1"])\n'),
+            ("del-full-slice-clears-dd-and-empty", 'rest = ["--"]\ndel rest[:]\nsubprocess.run(["env", *rest, "node", "-e", "1"])\n'),
+            ("del-full-slice-python3-under-env", 'rest = ["python3"]\ndel rest[:]\nsubprocess.run(["env", *rest, "node", "-e", "1"])\n'),
+            ("del-global-subscript-clears-dd", 'rest = ["--"]\ndef clear():\n    global rest\n    del rest[0]\nclear()\nsubprocess.run(["node", *rest, "-e", "1"])\n'),
+        ):
+            with self.subTest(m_r7_1_bad=label):
+                hits = ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py")
+                self.assertGreaterEqual(len(hits), 1, f"{label}: expected violation")
+                self.assertTrue(all(h["kind"] == "node_eval" for h in hits), hits)
+
+        # M-R7-2: other.extend(["node", "-e", "1"]) does not double-flag the extend line itself.
+        extend_no_double_src = (
+            'other = ["echo"]\n'
+            'bad = ["node", "-e", "1"]\n'
+            'other.extend(bad)\n'
+        )
+        extend_no_double_hits = ria.audit_no_node_eval_calls_source(
+            extend_no_double_src, "tests/test_sample.py"
+        )
+        self.assertEqual([h["line"] for h in extend_no_double_hits], [2], extend_no_double_hits)
 
 
 if __name__ == "__main__":
