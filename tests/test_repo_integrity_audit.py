@@ -3428,6 +3428,31 @@ class RepoIntegrityAdversarialTests(unittest.TestCase):
                 hits = ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py")
                 self.assertEqual(hits, [], f"{label}: unexpected {hits}")
 
+        # I-R19-1, I-R19-2, M-R19-1: Removed maybe_int Add shortcuts, _UNK_TAGS in Mod/Sub/BitXor/BitAnd,
+        # and empty-string ("str:") short-circuit propagation in BoolOp(And).
+        for label, src in (
+            ("i-r19-1-f1-items-iadd-1-and-str-mod", 'def f1(items):\n    s = 1 and ("%s" % "")\n    items += s\n    del items[0]\n    subprocess.run(["env", *items, "node", "-e", "1"])\n'),
+            ("i-r19-1-f2-items-iadd-str-mod-or-0", 'def f2(items, cond):\n    s = ("%s" % "") if cond else 0\n    items += s\n    del items[0]\n    subprocess.run(["env", *items, "node", "-e", "1"])\n'),
+            ("i-r19-1-f2-items-iadd-1-and-set-sub", 'def f2b(items):\n    items += 1 and ({1} - {1})\n    del items[0]\n    subprocess.run(["env", *items, "node", "-e", "1"])\n'),
+            ("i-r19-1-f2-items-iadd-1-and-empty-set", 'def f2c(items):\n    items += 1 and {*()}\n    del items[0]\n    subprocess.run(["env", *items, "node", "-e", "1"])\n'),
+            ("i-r19-1-f2-items-iadd-1-and-genexpr", 'def f2d(items):\n    items += 1 and (x for x in ())\n    del items[0]\n    subprocess.run(["env", *items, "node", "-e", "1"])\n'),
+            ("i-r19-1-f2-items-iadd-1-and-bytes", 'def f2e(items):\n    items += 1 and b""\n    del items[0]\n    subprocess.run(["env", *items, "node", "-e", "1"])\n'),
+            ("i-r19-1-f3-items-iadd-set-or-0-sub", 'def f3(items, s2, cond):\n    s1 = {1} if cond else 0\n    items += s1 - s2\n    del items[0]\n    subprocess.run(["env", *items, "node", "-e", "1"])\n'),
+            ("i-r19-1-f4-items1-iadd-then-add-items2", 'def f4(items1, items2):\n    items1 += 1 and ("%s" % "")\n    rest = items1 + items2\n    del rest[0]\n    subprocess.run(["env", *rest, "node", "-e", "1"])\n'),
+            ("i-r19-2-g1-chained-set-sub", 'def g1(items, s1, s2, s3):\n    items += (s1 - s2) - s3\n    del items[0]\n    subprocess.run(["env", *items, "node", "-e", "1"])\n'),
+            ("i-r19-2-g1-chained-set-bitxor", 'def g1b(items, s1, s2, s3):\n    items += (s1 ^ s2) ^ s3\n    del items[0]\n    subprocess.run(["env", *items, "node", "-e", "1"])\n'),
+            ("i-r19-2-g1-chained-set-bitand", 'def g1c(items, s1, s2, s3):\n    items += (s1 & s2) & s3\n    del items[0]\n    subprocess.run(["env", *items, "node", "-e", "1"])\n'),
+            ("i-r19-2-g2-chained-fmt-mod", 'def g2(items, fmt):\n    items += (fmt % 0) % 1\n    del items[0]\n    subprocess.run(["env", *items, "node", "-e", "1"])\n'),
+            ("i-r19-2-g3-add-fmt-mod", 'def g3(items, fmt1, fmt2):\n    items += (fmt1 + fmt2) % 1\n    del items[0]\n    subprocess.run(["env", *items, "node", "-e", "1"])\n'),
+            ("i-r19-2-g4-mult-fmt-mod", 'def g4(items, fmt):\n    items += (fmt * 1) % 1\n    del items[0]\n    subprocess.run(["env", *items, "node", "-e", "1"])\n'),
+            ("m-r19-1-node-plus-empty-str-and-x-list", 'subprocess.run(["node" + ("" and "x"), "-e", "1"])\n'),
+            ("m-r19-1-node-plus-empty-str-and-x-shell", 'os.system("node" + ("" and "x") + " -e 1")\n'),
+        ):
+            with self.subTest(r19_bad=label):
+                hits = ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py")
+                self.assertGreaterEqual(len(hits), 1, f"{label}: expected violation")
+                self.assertTrue(all(h["kind"] == "node_eval" for h in hits), hits)
+
 
 if __name__ == "__main__":
     unittest.main()

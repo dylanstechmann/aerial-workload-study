@@ -2585,7 +2585,13 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
                     candidates.extend(self._resolve_template_strings(val, depth + 1))
                 return _prioritize_template_vals(candidates)
             if isinstance(node.op, ast.And) and node.values:
-                return self._resolve_template_strings(node.values[-1], depth + 1)
+                vals = self._resolve_template_strings(node.values[-1], depth + 1)
+                if len(node.values) > 1 and any(
+                    "str:" in self._expr_tags(val, depth + 1) for val in node.values[:-1]
+                ):
+                    if "" not in vals:
+                        vals = [*vals[: _MAX_TEMPLATE_COMBOS - 1], ""]
+                return vals
             return []
         if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
             lefts = self._resolve_template_strings(node.left, depth + 1)
@@ -3071,6 +3077,8 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
                         res = res | _MAYBE_INT_TAGS
                     if any("cmd_empty" in pt for pt in prev_tags):
                         res = res | frozenset(("cmd_empty",))
+                    if any("str:" in pt for pt in prev_tags):
+                        res = res | frozenset(("str:",))
                     return res
                 return last_t
             return _EMPTY_TAGS
@@ -3092,21 +3100,6 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
             right_t = self._expr_tags(node.right, depth + 1)
             left_can_be_int = bool(left_t & _META_TAGS)
             right_can_be_int = bool(right_t & _META_TAGS)
-            if (
-                left_can_be_int
-                and right_can_be_int
-                and (
-                    (
-                        left_t == _MAYBE_INT_TAGS
-                        and not (right_t - _META_TAGS - frozenset(("cmd_empty",)))
-                    )
-                    or (
-                        right_t == _MAYBE_INT_TAGS
-                        and not (left_t - _META_TAGS - frozenset(("cmd_empty",)))
-                    )
-                )
-            ):
-                return _MAYBE_INT_TAGS
             has_seq_add = any(t.startswith("cmd_") for t in left_t) or any(
                 t.startswith("cmd_") for t in right_t
             )
@@ -3160,11 +3153,11 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
             if not (left_can_be_int and right_can_be_int):
                 return _EMPTY_TAGS
             if isinstance(node.op, ast.Mod):
-                if "unknown_container" in left_t or bool(left_t - _META_TAGS):
+                if (left_t & _UNK_TAGS) or bool(left_t - _META_TAGS):
                     return _UNK_SEQ_TAGS | _MAYBE_INT_TAGS
                 return _MAYBE_INT_TAGS
             if isinstance(node.op, (ast.Sub, ast.BitXor, ast.BitAnd)):
-                if "unknown_container" in left_t and "unknown_container" in right_t:
+                if (left_t & _UNK_TAGS) and (right_t & _UNK_TAGS):
                     return _UNK_SEQ_TAGS | _MAYBE_INT_TAGS
                 return _MAYBE_INT_TAGS
             return _MAYBE_INT_TAGS
@@ -3712,23 +3705,6 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
             rhs_t = self._expr_tags(node.value)
             cur_can_be_int = bool(cur_t & _META_TAGS)
             rhs_can_be_int = bool(rhs_t & _META_TAGS)
-            if (
-                cur_can_be_int
-                and rhs_can_be_int
-                and (
-                    (
-                        cur_t == _MAYBE_INT_TAGS
-                        and not (rhs_t - _META_TAGS - frozenset(("cmd_empty",)))
-                    )
-                    or (
-                        rhs_t == _MAYBE_INT_TAGS
-                        and not (cur_t - _META_TAGS - frozenset(("cmd_empty",)))
-                    )
-                )
-            ):
-                if _MAYBE_INT_TAGS != cur_t or is_cross_scope or found is None:
-                    self._bind(node.target.id, _MAYBE_INT_TAGS)
-                return
             has_seq_tags = any(t.startswith("cmd_") for t in cur_t) or any(
                 t.startswith("cmd_") for t in rhs_t
             )
