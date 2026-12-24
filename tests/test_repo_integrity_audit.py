@@ -3391,6 +3391,43 @@ class RepoIntegrityAdversarialTests(unittest.TestCase):
                 hits = ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py")
                 self.assertEqual(hits, [], f"{label}: unexpected {hits}")
 
+        # I-R18-1, I-R18-2, I-R18-3, M-R18-1: AugAssign(Mult) delegation, operand-aware Mod/Sub/BitXor/BitAnd
+        # & non-destructive Add shortcut, BoolOp(And) short-circuit propagation, and forward nonlocal fallback.
+        for label, src in (
+            ("i-r18-1-int-0-imult-list", 'n = 0\nn *= ["python3", "script.py"]\nsubprocess.run(["env", *n, "node", "-e", "1"])\n'),
+            ("i-r18-1-int-0-imult-items", 'def f(items):\n    n = 0\n    n *= items\n    subprocess.run(["env", *n, "node", "-e", "1"])\n'),
+            ("i-r18-1-int-1-imult-shell-str", 'n = 1\nn *= "node -e 1"\nos.system(n)\n'),
+            ("i-r18-1-int-1-imult-node-list", 'n = 1\nn *= ["node"]\nn.append("-e")\nsubprocess.run(n)\n'),
+            ("i-r18-1-str-or-0-imult-items", 'def f(items, cond):\n    n = "unused" if cond else 0\n    n *= items\n    subprocess.run(["env", *n, "node", "-e", "1"])\n'),
+            ("i-r18-2-shell-iadd-str-mod", 'cmd = "node -e 1"\ncmd += " # %s" % "ok"\nos.system(cmd)\n'),
+            ("i-r18-2-str-mod-add-shell", 'os.system(("echo %s; " % "ok") + "node -e 1")\n'),
+            ("i-r18-2-shell-add-str-mod", 'cmd = "node -e 1" + (" # %s" % "ok")\nos.system(cmd)\n'),
+            ("i-r18-2-node-list-iadd-str-mod", 'cmd = ["node"]\ncmd += "%s" % ""\ncmd.append("-e")\nsubprocess.run(cmd)\n'),
+            ("i-r18-2-node-list-iadd-set-sub", 'cmd = ["node"]\ncmd += {1} - {1}\ncmd.append("-e")\nsubprocess.run(cmd)\n'),
+            ("i-r18-2-items-iadd-fmt-mod-1-del-idx0", 'def f(items, fmt):\n    items += fmt % 1\n    del items[0]\n    subprocess.run(["env", *items, "node", "-e", "1"])\n'),
+            ("i-r18-2-items-iadd-set-sub-del-idx0", 'def f(items, s1, s2):\n    items += s1 - s2\n    del items[0]\n    subprocess.run(["env", *items, "node", "-e", "1"])\n'),
+            ("i-r18-2-long-pad-or-0-add-shell", 'def f(cond):\n    pad = ("a" * 300) if cond else 0\n    cmd = pad + "; node -e 1"\n    os.system(cmd)\n'),
+            ("i-r18-2-mixed-shell-or-x-add-fmt-mod-1", 'def f(x, cond1, cond2):\n    cmd = "node -e 1" if cond1 else x\n    fmt = "%s" if cond2 else 0\n    os.system(cmd + (fmt % 1))\n'),
+            ("i-r18-3-cmp-and-str-mult-list", 'def f(cond):\n    n = (cond == 1) and "unused"\n    rest = ["python3", "script.py"] * n\n    subprocess.run(["env", *rest, "node", "-e", "1"])\n'),
+            ("i-r18-3-zero-and-str-mult-list", 'n = 0 and "unused"\nrest = ["python3", "script.py"] * n\nsubprocess.run(["env", *rest, "node", "-e", "1"])\n'),
+            ("i-r18-3-zero-and-list-mult-list", 'n = 0 and ["a", "b"]\nrest = ["python3", "script.py"] * n\nsubprocess.run(["env", *rest, "node", "-e", "1"])\n'),
+            ("i-r18-3-cond-and-str-mult-items", 'def f(items, cond):\n    n = cond and "unused"\n    rest = items * n\n    subprocess.run(["env", *rest, "node", "-e", "1"])\n'),
+            ("i-r18-3-empty-list-and-str", 'n = [] and "unused"\nsubprocess.run(["env", *n, "node", "-e", "1"])\n'),
+            ("m-r18-1-forward-defined-nonlocal-del-idx0", 'def outer():\n    def clear_and_run():\n        nonlocal EXT_LIST\n        del EXT_LIST[0]\n        subprocess.run(["env", *EXT_LIST, "node", "-e", "1"])\n    EXT_LIST = ["python3"]\n    clear_and_run()\nouter()\n'),
+        ):
+            with self.subTest(r18_bad=label):
+                hits = ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py")
+                self.assertGreaterEqual(len(hits), 1, f"{label}: expected violation")
+                self.assertTrue(all(h["kind"] == "node_eval" for h in hits), hits)
+
+        for label, src in (
+            ("i-r18-2-mod-int-mult-list-safe", 'def f(n):\n    m = n % 2\n    rest = ["python3", "script.py"] * m\n    del rest[0]\n    subprocess.run(["env", *rest, "node -e 1"])\n'),
+            ("i-r18-3-cond-and-multi-list-del-idx0-safe", 'def f(cond):\n    rest = cond and ["python3", "script.py"]\n    del rest[0]\n    subprocess.run(["env", *rest, "node -e 1"])\n'),
+        ):
+            with self.subTest(r18_safe=label):
+                hits = ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py")
+                self.assertEqual(hits, [], f"{label}: unexpected {hits}")
+
 
 if __name__ == "__main__":
     unittest.main()

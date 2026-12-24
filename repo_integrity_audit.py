@@ -3065,7 +3065,13 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
             if isinstance(node.op, ast.And) and node.values:
                 last_t = self._expr_tags(node.values[-1], depth + 1)
                 if len(node.values) > 1:
-                    return last_t - _MUST_DD_TAGS
+                    res = last_t - _MUST_DD_TAGS
+                    prev_tags = [self._expr_tags(val, depth + 1) for val in node.values[:-1]]
+                    if any(pt & _META_TAGS for pt in prev_tags):
+                        res = res | _MAYBE_INT_TAGS
+                    if any("cmd_empty" in pt for pt in prev_tags):
+                        res = res | frozenset(("cmd_empty",))
+                    return res
                 return last_t
             return _EMPTY_TAGS
         if isinstance(node, ast.JoinedStr):
@@ -3086,8 +3092,21 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
             right_t = self._expr_tags(node.right, depth + 1)
             left_can_be_int = bool(left_t & _META_TAGS)
             right_can_be_int = bool(right_t & _META_TAGS)
-            if left_t == _MAYBE_INT_TAGS or right_t == _MAYBE_INT_TAGS:
-                return _MAYBE_INT_TAGS if (left_can_be_int and right_can_be_int) else _EMPTY_TAGS
+            if (
+                left_can_be_int
+                and right_can_be_int
+                and (
+                    (
+                        left_t == _MAYBE_INT_TAGS
+                        and not (right_t - _META_TAGS - frozenset(("cmd_empty",)))
+                    )
+                    or (
+                        right_t == _MAYBE_INT_TAGS
+                        and not (left_t - _META_TAGS - frozenset(("cmd_empty",)))
+                    )
+                )
+            ):
+                return _MAYBE_INT_TAGS
             has_seq_add = any(t.startswith("cmd_") for t in left_t) or any(
                 t.startswith("cmd_") for t in right_t
             )
@@ -3134,6 +3153,20 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
                 ast.BitAnd,
             ),
         ):
+            left_t = self._expr_tags(node.left, depth + 1)
+            right_t = self._expr_tags(node.right, depth + 1)
+            left_can_be_int = bool(left_t & _META_TAGS)
+            right_can_be_int = bool(right_t & _META_TAGS)
+            if not (left_can_be_int and right_can_be_int):
+                return _EMPTY_TAGS
+            if isinstance(node.op, ast.Mod):
+                if "unknown_container" in left_t or bool(left_t - _META_TAGS):
+                    return _UNK_SEQ_TAGS | _MAYBE_INT_TAGS
+                return _MAYBE_INT_TAGS
+            if isinstance(node.op, (ast.Sub, ast.BitXor, ast.BitAnd)):
+                if "unknown_container" in left_t and "unknown_container" in right_t:
+                    return _UNK_SEQ_TAGS | _MAYBE_INT_TAGS
+                return _MAYBE_INT_TAGS
             return _MAYBE_INT_TAGS
         if isinstance(node, (ast.List, ast.Tuple)):
             return self._classify_seq_items(self._seq_items_from_elts(node.elts, depth + 1))
@@ -3474,8 +3507,14 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
             target_idx = self._resolve_scope_index_for_read(name)
             if target_idx is None:
                 if name in self._scopes[-1].nonlocals:
-                    return
-                target_idx = 0
+                    for idx in range(len(self._scopes) - 2, 0, -1):
+                        if not self._scopes[idx].is_class:
+                            target_idx = idx
+                            break
+                    if target_idx is None:
+                        return
+                else:
+                    target_idx = 0
             scope = self._scopes[target_idx]
             cur_t = (
                 scope.bindings[name]
@@ -3673,12 +3712,22 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
             rhs_t = self._expr_tags(node.value)
             cur_can_be_int = bool(cur_t & _META_TAGS)
             rhs_can_be_int = bool(rhs_t & _META_TAGS)
-            if cur_t == _MAYBE_INT_TAGS or rhs_t == _MAYBE_INT_TAGS:
-                next_t_f = (
-                    _MAYBE_INT_TAGS if (cur_can_be_int and rhs_can_be_int) else _EMPTY_TAGS
+            if (
+                cur_can_be_int
+                and rhs_can_be_int
+                and (
+                    (
+                        cur_t == _MAYBE_INT_TAGS
+                        and not (rhs_t - _META_TAGS - frozenset(("cmd_empty",)))
+                    )
+                    or (
+                        rhs_t == _MAYBE_INT_TAGS
+                        and not (cur_t - _META_TAGS - frozenset(("cmd_empty",)))
+                    )
                 )
-                if next_t_f != cur_t or is_cross_scope or found is None:
-                    self._bind(node.target.id, next_t_f)
+            ):
+                if _MAYBE_INT_TAGS != cur_t or is_cross_scope or found is None:
+                    self._bind(node.target.id, _MAYBE_INT_TAGS)
                 return
             has_seq_tags = any(t.startswith("cmd_") for t in cur_t) or any(
                 t.startswith("cmd_") for t in rhs_t
@@ -3730,16 +3779,12 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
         elif isinstance(node.op, ast.Mult):
             k = _resolve_int_const(node.value)
             rhs_t = self._expr_tags(node.value)
-            cur_can_be_int = bool(cur_t & _META_TAGS)
-            rhs_can_be_int = (k is not None) or bool(rhs_t & _META_TAGS)
-            int_res = (
-                _MAYBE_INT_TAGS if (cur_can_be_int and rhs_can_be_int) else _EMPTY_TAGS
-            )
-            if cur_t == _MAYBE_INT_TAGS:
-                next_t_f = int_res
-            else:
-                next_t_f = self._apply_seq_mult(cur_t, k) | int_res
-            if "cmd_node_eval" in next_t_f and "cmd_node_eval" not in cur_t:
+            next_t_f = self._eval_binop_mult(node.target, cur_t, node.value, rhs_t)
+            if (
+                "cmd_node_eval" in next_t_f
+                and "cmd_node_eval" not in cur_t
+                and "cmd_node_eval" not in rhs_t
+            ):
                 self._record(getattr(node, "lineno", 1))
             if next_t_f != cur_t or (k != 1 and is_cross_scope) or found is None:
                 self._bind(node.target.id, next_t_f)
