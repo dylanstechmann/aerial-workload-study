@@ -2647,8 +2647,18 @@ function buildReceiptVerifyCliHints(src, rName) {
 function buildBundleReplayCliHint(res, loadedH, roles) {
   const sd = sanitizeDownloadFilename, arts = _o(res) && _ar(res.artifacts) ? res.artifacts : [], lin = _o(res) && _o(res.lineage) ? res.lineage : {}, rl = _o(roles) ? roles : {}, lh = _ar(loadedH) ? loadedH : [];
   if (arts.some(a => _o(a) && a.schema === REPORT_SCHEMA_BUNDLE_SERIES)) {
-    const sa = arts.find(a => _o(a) && a.schema === REPORT_SCHEMA_BUNDLE_SERIES && _o(a.parsed) && _ar(a.parsed.bundles));
-    const bArgs = sa ? sa.parsed.bundles.filter(b => _o(b) && _ts(b.label) && _R_SER_LBL.test(b.label) && b.label !== "." && b.label !== "..").slice(0, 16).map((b, i) => "--bundle=" + b.label + "=<dir-" + i + ">").join(" ") : "";
+    const isSer = a => _o(a) && a.schema === REPORT_SCHEMA_BUNDLE_SERIES && _o(a.parsed) && _ar(a.parsed.bundles);
+    const sa = arts.find(a => isSer(a) && a.valid === true) || arts.find(isSer);
+    const seen = new Set(), uLabels = [];
+    if (sa) {
+      for (const b of sa.parsed.bundles) {
+        if (!_o(b) || !_ts(b.label) || !_R_SER_LBL.test(b.label) || b.label === "." || b.label === ".." || seen.has(b.label)) continue;
+        seen.add(b.label);
+        uLabels.push(b.label);
+        if (uLabels.length >= 16) break;
+      }
+    }
+    const bArgs = uLabels.length >= 2 ? uLabels.map((lbl, i) => "--bundle=" + lbl + "=<dir-" + i + ">").join(" ") : "";
     return "python3 -B artifact_bundle_series.py analyze " + (bArgs || "--bundle=s0=<dir-0> --bundle=s1=<dir-1>") + " --replay --check-generator-sha256";
   }
   if (arts.some(a => _o(a) && a.schema === REPORT_SCHEMA_BUNDLE_DIFF)) {
@@ -3474,8 +3484,8 @@ REPORT_INSPECTOR_UI_JS: str = r"""// Section 10: Offline Local Handoff & Multi-K
     if (Array.isArray(lin.series_matched_bundles) && lin.series_matched_bundles.length) parts.push("matched bundle-series/1 slot(s): " + lin.series_matched_bundles.join(", "));
     if (typeof lin.series_matched_transition === "string") parts.push("matched bundle-series/1 transition: " + lin.series_matched_transition);
     const hasExpArt = bundleRes.artifacts.some(a => a.valid === true && a.schema === REPORT_SCHEMA_BUNDLE_EXPORT);
-    const hasDiffArt = bundleRes.artifacts.some(function (a) { return a.schema === REPORT_SCHEMA_BUNDLE_DIFF; });
-    const hasSeriesArt = bundleRes.artifacts.some(function (a) { return a.schema === REPORT_SCHEMA_BUNDLE_SERIES; });
+    const hasDiffArt = bundleRes.artifacts.some(a => a.valid === true && a.schema === REPORT_SCHEMA_BUNDLE_DIFF);
+    const hasSeriesArt = bundleRes.artifacts.some(a => a.valid === true && a.schema === REPORT_SCHEMA_BUNDLE_SERIES);
     if (hasExpArt && linOk) parts.push("export manifest verified");
     if (hasDiffArt && !parts.length && linOk) parts.push("bundle-diff/1 internal before/after lineage verified");
     if (hasSeriesArt && !parts.length && linOk) parts.push("bundle-series/1 internal N-bundle lineage & telescoping verified");
