@@ -3211,6 +3211,32 @@ class RepoIntegrityAdversarialTests(unittest.TestCase):
                 hits = ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py")
                 self.assertEqual(hits, [], f"{label}: unexpected {hits}")
 
+        # I-R12-1: cmd_single_arg emitted on has_multi_or_unknown (including cmd_seq & branch-merged unknown stars).
+        for label, src in (
+            ("i-r12-1-slice-1-colon-cmd-seq", 'def f1(unknown):\n    arg = ["HOME", *unknown]\n    del arg[1:]\n    subprocess.run(["env", "-u", *arg, "node", "-e", "1"])\n'),
+            ("i-r12-1-slice-call-cmd-seq", 'def f2(unknown):\n    arg = ["HOME", *unknown]\n    del arg[slice(1, None)]\n    subprocess.run(["env", "-u", *arg, "node", "-e", "1"])\n'),
+            ("i-r12-1-index-1-cmd-seq", 'def f3(unknown):\n    arg = ["HOME", *unknown]\n    del arg[1]\n    subprocess.run(["env", "-u", *arg, "node", "-e", "1"])\n'),
+            ("i-r12-1-branch-merged-empty-or-unknown-star", 'def f4(cond, unknown):\n    a = [] if cond else [*unknown]\n    tail = ["HOME", *a]\n    del tail[1]\n    subprocess.run(["env", "-u", *tail, "node", "-e", "1"])\n'),
+            ("m-r12-1-neg-idx-minus1-still-promotes", 'opts = ["-u", "HOME"]\ndel opts[-1]\nsubprocess.run(["env", *opts, "PATH", "node", "-e", "1"])\n'),
+        ):
+            with self.subTest(r12_bad=label):
+                hits = ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py")
+                self.assertGreaterEqual(len(hits), 1, f"{label}: expected violation")
+                self.assertTrue(all(h["kind"] == "node_eval" for h in hits), hits)
+
+        # I-R12-2 & M-R12-1: Zero false positives on 1-element branch merges and idx_k == 0 on ["-u", "HOME"].
+        for label, src in (
+            ("i-r12-2-g1-1elem-u-or-shell-str-safe", 'def g1(cond):\n    samples = ["-u"] if cond else ["node -e 1"]\n    del samples[0]\n    subprocess.run(["env", "-u", *samples, "HOME", "python3"])\n'),
+            ("i-r12-2-g2-1elem-u-or-dd-safe", 'def g2(cond):\n    opts = ["-u"] if cond else ["--"]\n    del opts[0]\n    subprocess.run(["env", "-u", *opts, "node", "-e", "1"])\n'),
+            ("i-r12-2-g3-1elem-u-or-node-safe", 'def g3(cond):\n    opts = ["-u"] if cond else ["node"]\n    del opts[0]\n    subprocess.run(["env", "-u", *opts, "-e", "1"])\n'),
+            ("i-r12-2-1elem-node-del-idx0-append-flag-safe", 'cmd = ["node"]\ndel cmd[0]\ncmd.append("-e")\n'),
+            ("i-r12-2-1elem-env-del-idx0-append-shell-safe", 'cmd = ["env"]\ndel cmd[0]\ncmd.append("node -e 1")\n'),
+            ("m-r12-1-idx0-del-leading-u-home-safe", 'tail = ["-u", "HOME"]\ndel tail[0]\ncmd = ["/usr/bin/env"]\ncmd.extend(tail)\ncmd.append("python3")\ncmd.append("node -e 1")\n'),
+        ):
+            with self.subTest(r12_safe=label):
+                hits = ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py")
+                self.assertEqual(hits, [], f"{label}: unexpected {hits}")
+
 
 if __name__ == "__main__":
     unittest.main()
