@@ -2918,7 +2918,7 @@ class RepoIntegrityAdversarialTests(unittest.TestCase):
         # I-R7-4: _apply_seq_mult for *= and * (exact k=0, k=1, k>=2, dynamic).
         for label, src in (
             ("u-mult-2-safe", 'u = ["-u"]\nu *= 2\ncmd = ["/usr/bin/env"]\ncmd.extend(u)\ncmd.append("python3")\ncmd.append("node -e 1")\n'),
-            ("env-u-mult-2-safe", 'cmd = ["/usr/bin/env", "-u"]\ncmd *= 2\ncmd.append("python3")\ncmd.append("node -e 1")\n'),
+            ("env-u-mult-2-safe", 'cmd = ["/usr/bin/env", "-u"]\ncmd *= 2\ncmd.append("HOME")\ncmd.append("python3")\ncmd.append("node -e 1")\n'),
             ("binop-u-mult-2-safe", 'cmd = ["/usr/bin/env"]\ncmd.extend(["-u"] * 2)\ncmd.append("python3")\ncmd.append("node -e 1")\n'),
         ):
             with self.subTest(i_r7_4_safe=label):
@@ -2971,6 +2971,86 @@ class RepoIntegrityAdversarialTests(unittest.TestCase):
             extend_no_double_src, "tests/test_sample.py"
         )
         self.assertEqual([h["line"] for h in extend_no_double_hits], [2], extend_no_double_hits)
+
+        # I-R8-1: Huge integer string multiplication never raises OverflowError.
+        for label, src in (
+            ("empty-str-huge-mult-binop", 'if False:\n    x = "" * 100000000000000000000\n'),
+            ("empty-str-huge-mult-augassign", 's = ""\ns *= 100000000000000000000\n'),
+            ("nonempty-str-huge-mult", 'x = "a" * 100000000000000000000\n'),
+            ("list-huge-mult", 'x = ["a"] * 100000000000000000000\n'),
+        ):
+            with self.subTest(i_r8_1_no_crash=label):
+                hits = ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py")
+                self.assertEqual(hits, [], f"{label}: unexpected {hits}")
+
+        # I-R8-2: env_assign emitted even when value also matches shell_node_eval (0 FP preserved).
+        for label, src in (
+            ("env-dd-assign-semicolon-shell-node", 'subprocess.run(["env", "--", "FOO=1; node -e 1", "node", "-e", "1"])\n'),
+            ("env-dd-assign-space-shell-node", 'subprocess.run(["env", "--", "FOO=1 node -e 1", "node", "-e", "1"])\n'),
+            ("env-dd-append-assign-shell-node", 'cmd = ["env", "--"]\ncmd.append("FOO=1; node -e 1")\ncmd.append("node")\ncmd.append("-e")\n'),
+            ("env-extend-dd-assign-shell-node", 'cmd = ["env"]\ncmd.extend(["--", "FOO=1; node -e 1", "node", "-e", "1"])\n'),
+            ("env-s-assign-shell-still-caught", 'subprocess.run(["env", "-S", "FOO=1 node -e 1"])\n'),
+        ):
+            with self.subTest(i_r8_2_bad=label):
+                hits = ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py")
+                self.assertGreaterEqual(len(hits), 1, f"{label}: expected violation")
+                self.assertTrue(all(h["kind"] == "node_eval" for h in hits), hits)
+
+        for label, src in (
+            ("bare-assign-shell-str-safe", 'samples = ["FOO=1 node -e 1"]\n'),
+            ("env-dd-assign-shell-python3-safe", 'subprocess.run(["env", "--", "FOO=1; node -e 1", "python3"])\n'),
+        ):
+            with self.subTest(i_r8_2_safe=label):
+                hits = ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py")
+                self.assertEqual(hits, [], f"{label}: unexpected {hits}")
+
+        # I-R8-3: Multi-element * k (k >= 2) preserves cmd_env_exe_arg / cmd_env_opts_arg monotonically.
+        for label, src in (
+            ("env-u-iadd-mult-2-home-node-e", 'cmd = ["env", "-u"]\ncmd *= 2\ncmd.append("HOME")\ncmd.append("node")\ncmd.append("-e")\ncmd.append("1")\n'),
+            ("binop-env-u-mult-2-plus-tail", 'subprocess.run((["env", "-u"] * 2) + ["HOME", "node", "-e", "1"])\n'),
+            ("starred-i-u-mult-2-home-node-e", 'subprocess.run(["env", *(["-i", "-u"] * 2), "HOME", "node", "-e", "1"])\n'),
+            ("starred-u3-mult-2-node-e", 'subprocess.run(["env", *(["-u", "-u", "-u"] * 2), "node", "-e", "1"])\n'),
+            ("branch-merged-u-or-iu-mult-2", 'u = ["-u"] if cond else ["-i", "-u"]\nu *= 2\nsubprocess.run(["env", *u, "HOME", "node", "-e", "1"])\n'),
+        ):
+            with self.subTest(i_r8_3_bad=label):
+                hits = ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py")
+                self.assertGreaterEqual(len(hits), 1, f"{label}: expected violation")
+                self.assertTrue(all(h["kind"] == "node_eval" for h in hits), hits)
+
+        # I-R8-4: Dynamic *= n / * n, bool multiplier, dual-tagged BinOp(Mult), and k <= 0 string mult.
+        for label, src in (
+            ("dynamic-mult-zero-python3", 'n = 0\nrest = ["python3"]\nrest *= n\nsubprocess.run(["env", *rest, "node", "-e", "1"])\n'),
+            ("bool-false-mult-dd", 'rest = ["--"]\nrest *= False\nsubprocess.run(["env", *rest, "node", "-e", "1"])\n'),
+            ("dynamic-mult-one-dd", 'n = 1\ndd = ["--"] * n\nsubprocess.run(["env", *dd, "node", "-e", "1"])\n'),
+            ("dynamic-mult-one-env-u", 'n = 1\ncmd = ["env", "-u"]\ncmd *= n\ncmd.append("HOME")\ncmd.append("node")\ncmd.append("-e")\n'),
+            ("dynamic-mult-one-arg", 'n = 1\narg = ["HOME"] * n\nsubprocess.run(["env", "-u", *arg, "node", "-e", "1"])\n'),
+            ("dynamic-mult-two-u", 'n = 2\nu = ["-u"] * n\nsubprocess.run(["env", *u, "node", "-e", "1"])\n'),
+            ("dual-tagged-str-or-int-mult-list", 'n = "unused" if False else 1\ncmd = ["node"] * n\ncmd.append("-e")\n'),
+            ("dual-tagged-list-or-int-mult-str", 'n = [] if False else 1\nos.system("node -e 1" * n)\n'),
+            ("str-mult-zero-then-concat-flag", 'sep = "x"\nsep *= 0\nflag = sep + "-e"\nsubprocess.run(["node", flag, "1"])\n'),
+            ("inline-str-mult-zero-then-concat-flag", 'flag = ("x" * 0) + "-e"\nsubprocess.run(["node", flag, "1"])\n'),
+        ):
+            with self.subTest(i_r8_4_bad=label):
+                hits = ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py")
+                self.assertGreaterEqual(len(hits), 1, f"{label}: expected violation")
+                self.assertTrue(all(h["kind"] == "node_eval" for h in hits), hits)
+
+        # I-R8-5: Subscript deletion resolves enclosing scope without global/nonlocal, sets cmd_empty,
+        #         and preserves env prefix across del cmd[i].
+        for label, src in (
+            ("enclosing-module-del-index-no-global", 'rest = ["--"]\ndef clear():\n    del rest[0]\nclear()\nsubprocess.run(["node", *rest, "-e", "1"])\n'),
+            ("enclosing-module-del-slice-no-global", 'rest = ["python3"]\ndef clear():\n    del rest[:]\nclear()\nsubprocess.run(["env", *rest, "node", "-e", "1"])\n'),
+            ("enclosing-closure-del-index-no-nonlocal", 'def outer():\n    rest = ["--"]\n    def clear():\n        del rest[0]\n    clear()\n    subprocess.run(["node", *rest, "-e", "1"])\n'),
+            ("local-del-index-dd-under-env", 'rest = ["--"]\ndel rest[0]\nsubprocess.run(["env", *rest, "node", "-e", "1"])\n'),
+            ("local-del-index-python3-under-env", 'rest = ["python3"]\ndel rest[0]\nsubprocess.run(["env", *rest, "node", "-e", "1"])\n'),
+            ("local-del-bounded-slice-under-env", 'rest = ["python3", "script.py"]\ndel rest[0:]\nsubprocess.run(["env", *rest, "node", "-e", "1"])\n'),
+            ("del-env-u-index-preserves-env", 'cmd = ["env", "-u"]\ndel cmd[1]\ncmd.append("node")\ncmd.append("-e")\n'),
+            ("del-env-s-dd-index-restores-env-opts", 'cmd = ["env", "-S", "--"]\ndel cmd[2]\ncmd.append("node -e 1")\n'),
+        ):
+            with self.subTest(i_r8_5_bad=label):
+                hits = ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py")
+                self.assertGreaterEqual(len(hits), 1, f"{label}: expected violation")
+                self.assertTrue(all(h["kind"] == "node_eval" for h in hits), hits)
 
 
 if __name__ == "__main__":
