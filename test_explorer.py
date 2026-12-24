@@ -5629,6 +5629,7 @@ class ExplorerTests(unittest.TestCase):
             "not-a-dict",
             {"__proto__": {"x": 1}},
             {"nested": [{"constructor": 1}]},
+            {"nested_tuple": ({"__proto__": 1},)},
             {"sensitivity": {"leo_eclipse_matrix": [{"a": 1}, {"b": 2}]}},
             {"sensitivity": {"leo_eclipse_matrix": {"cols": ["a"], "rows": [[1, 2]]}}},
             {"review_triage": {"triage_schedule_columns": ["a"]}},
@@ -5713,10 +5714,15 @@ class ExplorerTests(unittest.TestCase):
             + "  ['two-cycle', { review_triage: { cases: [{ by_policy: { a: 'b', b: 'a' } }] } }],\n"
             + "  ['lasso-cycle', { review_triage: { cases: [{ by_policy: { a: 'b', b: 'c', c: 'b' } }] } }],\n"
             + "  ['ql-row-mismatch', { queue_lifecycle: { job_lifecycle_columns: ['a', 'b'], depth_step_columns: ['x'], sweep_row_columns: ['y'], fixtures: [{ scenarios: [{ job_lifecycles: [[1]], depth_steps: [] }], sweeps: {} }] } }],\n"
+            + "  ['ql-missing-rows-prop', { queue_lifecycle: { job_lifecycle_columns: ['a'], depth_step_columns: ['x'], sweep_row_columns: ['y'], fixtures: [{ scenarios: [], sweeps: { s: {} } }] } }],\n"
+            + "  ['ql-missing-jl-prop', { queue_lifecycle: { job_lifecycle_columns: ['a'], depth_step_columns: ['x'], sweep_row_columns: ['y'], fixtures: [{ scenarios: [{ depth_steps: [] }], sweeps: {} }] } }],\n"
             + "];\n"
             + "for (const [label, payload] of badCases) {\n"
             + "  assert.throws(() => unpackExplorerData(payload), /explorer unpack:/, label);\n"
             + "}\n"
+            + "// M-1 symmetry: queue_lifecycle with column metadata and omitted fixtures succeeds like review_triage.\n"
+            + "const qlNoFx = unpackExplorerData({ queue_lifecycle: { job_lifecycle_columns: ['a'], depth_step_columns: ['x'], sweep_row_columns: ['y'] } });\n"
+            + "assert.deepStrictEqual(qlNoFx, { queue_lifecycle: {} });\n"
             + "assert.strictEqual(({}).polluted, undefined);\n"
             + "process.stdout.write(JSON.stringify({ ok: true, isolatedChecks, badCount: badCases.length }));\n"
         )
@@ -5728,7 +5734,27 @@ class ExplorerTests(unittest.TestCase):
         res = json.loads(proc.stdout)
         self.assertIs(res["ok"], True)
         self.assertEqual(res["isolatedChecks"], 12)
-        self.assertEqual(res["badCount"], 19)
+        self.assertEqual(res["badCount"], 21)
+
+        # M-1: non-string elements in review_triage.policies are safely skipped without TypeError.
+        packed_non_str_pol = be.pack_explorer_payload(
+            {
+                "review_triage": {
+                    "policies": [["unhashable"], "audit_queue_order"],
+                    "cases": [
+                        {
+                            "by_policy": {
+                                "audit_queue_order": {
+                                    "triage_schedule": [],
+                                    "shift_reports": [],
+                                }
+                            }
+                        }
+                    ],
+                }
+            }
+        )
+        self.assertIn("audit_queue_order", packed_non_str_pol["review_triage"]["cases"][0]["by_policy"])
 
     @unittest.skipUnless(shutil.which("node"), "node not available for Wave 21 R2 minor regressions")
     def test_explorer_wave22_r2_minors_lineage_banner_and_series_replay_hints(self):

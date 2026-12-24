@@ -1696,8 +1696,8 @@ class ArtifactBundleSeriesTests(unittest.TestCase):
             self.assertNotIn("\x1b", eb_ctl.getvalue())
             self.assertNotIn("\x07", eb_ctl.getvalue())
             self.assertIn("\\x1b", eb_ctl.getvalue())
-            # C1 control characters (0x80..0x9F) escaped in _sanitize_terminal_text and USAGE_ERROR
-            self.assertEqual(abs_mod._sanitize_terminal_text("ok\x9b[31m\x80"), "ok\\x9b[31m\\x80")
+            # C1 control characters (0x80..0x9F) escaped in _redact_cli_error and USAGE_ERROR
+            self.assertEqual(abs_mod._redact_cli_error("ok\x9b[31m\x80"), "ok\\x9b[31m\\x80")
             eb_c1 = io.StringIO()
             with contextlib.redirect_stderr(eb_c1):
                 rc_c1 = abs_mod.main(

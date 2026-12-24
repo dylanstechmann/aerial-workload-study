@@ -2173,15 +2173,25 @@ def audit_cross_module_private_imports(repo_root: Path) -> list[dict[str, Any]]:
     return _audit_cross_module_private_imports_from_cache(py_files, py_text_cache)
 
 
+_EMPTY_TAGS: frozenset[str] = frozenset()
 _NODE_EXE_BASENAMES: frozenset[str] = frozenset({"node", "node.exe"})
-_NODE_EVAL_FLAGS: frozenset[str] = frozenset({"-e", "--eval"})
+_ENV_EXE_BASENAMES: frozenset[str] = frozenset({"env", "env.exe"})
+_ENV_FLAGS_WITH_ARG: frozenset[str] = frozenset(
+    {"-u", "--unset", "-C", "--chdir", "-S", "--split-string"}
+)
+_ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+_NODE_EVAL_FLAGS: frozenset[str] = frozenset({"-e", "--eval", "-p", "--print", "-pe", "-ep"})
+_NODE_EVAL_FLAG_PREFIXES: tuple[str, ...] = ("--eval=", "--print=")
 _SHELL_SEG_SPLIT_RE = re.compile(r"[;&|\n]+")
+_MAX_TRACKED_STR_LEN = 256
+_MAX_TEMPLATE_COMBOS = 8
 _FORBIDDEN_DEDUPE_NAMES: frozenset[str] = frozenset(
     {"dedupe_and_bound_errors", "dedupe_and_bound_errors_with_flag"}
 )
 _DEDUPE_ERROR_EXEMPT_FILES: frozenset[str] = frozenset(
     {"cli_hygiene.py", "explorer_bundle_oracle.py"}
 )
+_TRACKED_BUILTINS: frozenset[str] = frozenset({"getattr", "type", "__import__"})
 
 
 def _resolve_str_const(node: ast.AST, depth: int = 0) -> str | None:
@@ -2203,41 +2213,45 @@ def _is_node_exe_str(value: str) -> bool:
     return base in _NODE_EXE_BASENAMES
 
 
-def _is_node_exe_expr(node: ast.AST) -> bool:
-    sval = _resolve_str_const(node)
-    if sval is not None:
-        return _is_node_exe_str(sval)
-    if isinstance(node, ast.Call) and node.args:
-        fn = node.func
-        is_which = (isinstance(fn, ast.Name) and fn.id == "which") or (
-            isinstance(fn, ast.Attribute) and fn.attr == "which"
-        )
-        if is_which:
-            arg0 = _resolve_str_const(node.args[0])
-            if arg0 is not None and _is_node_exe_str(arg0):
-                return True
-    return False
+def _is_env_exe_str(value: str) -> bool:
+    base = value.replace("\\", "/").rsplit("/", 1)[-1].lower()
+    return base in _ENV_EXE_BASENAMES
 
 
 def _is_node_eval_flag(value: str) -> bool:
-    return value in _NODE_EVAL_FLAGS or value.startswith("--eval=")
+    return value in _NODE_EVAL_FLAGS or value.startswith(_NODE_EVAL_FLAG_PREFIXES)
 
 
-def _sequence_has_node_eval(elts: Sequence[ast.AST]) -> bool:
-    if len(elts) < 2 or not _is_node_exe_expr(elts[0]):
-        return False
-    for elt in elts[1:]:
-        sval = _resolve_str_const(elt)
-        if sval == "--":
-            break
-        if sval is not None and _is_node_eval_flag(sval):
-            return True
-    return False
+def _strip_env_prefix_tokens(tokens: Sequence[str]) -> list[str]:
+    """Skip leading ``KEY=VAL`` assignments and ``env`` / ``/usr/bin/env`` wrappers."""
+    i = 0
+    n = len(tokens)
+    while i < n:
+        while i < n and _ENV_ASSIGN_RE.match(tokens[i]):
+            i += 1
+        if i < n and _is_env_exe_str(tokens[i]):
+            i += 1
+            while i < n:
+                tok = tokens[i]
+                if tok == "--":
+                    i += 1
+                    break
+                if tok in _ENV_FLAGS_WITH_ARG:
+                    i += 2
+                    continue
+                if tok.startswith("-") or _ENV_ASSIGN_RE.match(tok):
+                    i += 1
+                    continue
+                break
+            continue
+        break
+    return list(tokens[i:])
 
 
 def _shell_cmd_has_node_eval(cmd: str) -> bool:
     for seg in _SHELL_SEG_SPLIT_RE.split(cmd):
-        tokens = [tok.strip("'\"") for tok in seg.strip().split() if tok.strip("'\"")]
+        raw_tokens = [tok.strip("'\"") for tok in seg.strip().split() if tok.strip("'\"")]
+        tokens = _strip_env_prefix_tokens(raw_tokens)
         if len(tokens) < 2 or not _is_node_exe_str(tokens[0]):
             continue
         for tok in tokens[1:]:
@@ -2248,11 +2262,38 @@ def _shell_cmd_has_node_eval(cmd: str) -> bool:
     return False
 
 
+def _tags_for_str_value(value: str) -> frozenset[str]:
+    tags: set[str] = set()
+    if len(value) <= _MAX_TRACKED_STR_LEN:
+        tags.add(f"str:{value}")
+    if _is_node_exe_str(value):
+        tags.add("node_exe")
+    if _is_env_exe_str(value):
+        tags.add("env_exe")
+    if _ENV_ASSIGN_RE.match(value):
+        tags.add("env_assign")
+    if value == "--":
+        tags.add("double_dash")
+    if _is_node_eval_flag(value):
+        tags.add("node_flag")
+    return frozenset(tags)
+
+
+def _str_values_from_tags(tags: frozenset[str]) -> list[str]:
+    return [t[4:] for t in sorted(tags) if t.startswith("str:")]
+
+
 class _NoNodeEvalVisitor(ast.NodeVisitor):
-    """AST visitor forbidding ``node -e`` / ``node --eval`` subprocess invocations."""
+    """Scope- and branch-aware AST visitor forbidding ``node -e``/``--eval``/``-p``/``--print``."""
 
     def __init__(self, rel_path: str) -> None:
         self._rel_path = rel_path
+        self._scopes: list[_Scope] = [_Scope()]
+        self._deferred_mod_bindings: dict[str, frozenset[str]] = {}
+        self._loop_break_stack: list[list[dict[str, frozenset[str]]]] = []
+        self._loop_continue_stack: list[list[dict[str, frozenset[str]]]] = []
+        self._loop_pass2_depth = 0
+        self._try_finally_depth = 0
         self._visited_binops: set[int] = set()
         self._seen: set[int] = set()
         self.violations: list[dict[str, Any]] = []
@@ -2267,11 +2308,384 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
                 "line": lineno,
                 "kind": "node_eval",
                 "message": (
-                    f"{self._rel_path}:{lineno}: forbidden node -e/--eval invocation; "
+                    f"{self._rel_path}:{lineno}: forbidden node -e/--eval/-p/--print invocation; "
                     f"use temp-file runner (tests/_node_harness.py)"
                 ),
             }
         )
+
+    def _lookup_module_scope(self, name: str) -> frozenset[str]:
+        cur = self._scopes[0].bindings.get(name, _EMPTY_TAGS)
+        if any(scope.is_deferred for scope in self._scopes):
+            return cur | self._deferred_mod_bindings.get(name, _EMPTY_TAGS)
+        return cur
+
+    def _target_scope_for_write(self, name: str, *, for_walrus: bool = False) -> _Scope:
+        cur_idx = len(self._scopes) - 1
+        if for_walrus:
+            while cur_idx > 0 and self._scopes[cur_idx].is_comp:
+                cur_idx -= 1
+        cur = self._scopes[cur_idx]
+        if name in cur.globals:
+            return self._scopes[0]
+        if name in cur.nonlocals:
+            for idx in range(cur_idx - 1, 0, -1):
+                if self._scopes[idx].is_class:
+                    continue
+                if name in self._scopes[idx].bindings:
+                    return self._scopes[idx]
+            for idx in range(cur_idx - 1, 0, -1):
+                if not self._scopes[idx].is_class:
+                    return self._scopes[idx]
+        return cur
+
+    def _bind(self, name: str, tags: frozenset[str], *, for_walrus: bool = False) -> None:
+        target = self._target_scope_for_write(name, for_walrus=for_walrus)
+        if target is self._scopes[-1]:
+            target.bindings[name] = tags
+        elif tags:
+            target.bindings[name] = target.bindings.get(name, _EMPTY_TAGS) | tags
+
+    def _lookup(self, name: str) -> frozenset[str]:
+        top = self._scopes[-1]
+        if name in top.globals:
+            return self._lookup_module_scope(name)
+        if name in top.nonlocals:
+            for idx in range(len(self._scopes) - 2, 0, -1):
+                scope = self._scopes[idx]
+                if scope.is_class:
+                    continue
+                if name in scope.bindings:
+                    return scope.bindings[name]
+            return _EMPTY_TAGS
+        if top is self._scopes[0]:
+            return self._lookup_module_scope(name)
+        if name in top.bindings:
+            return top.bindings[name]
+        for scope in reversed(self._scopes[:-1]):
+            if scope is self._scopes[0]:
+                return self._lookup_module_scope(name)
+            if scope.is_class:
+                continue
+            if name in scope.globals:
+                return self._lookup_module_scope(name)
+            if name in scope.bindings:
+                return scope.bindings[name]
+        return _EMPTY_TAGS
+
+    def _collect_deferred_mod_bindings(
+        self, stmts: Sequence[ast.stmt]
+    ) -> dict[str, frozenset[str]]:
+        found: dict[str, frozenset[str]] = {}
+        stack: list[ast.stmt] = list(stmts)
+        while stack:
+            cur = stack.pop()
+            if isinstance(cur, ast.Import):
+                for alias in cur.names:
+                    local = alias.asname or alias.name.split(".", 1)[0]
+                    if alias.name == "os":
+                        found[local] = found.get(local, _EMPTY_TAGS) | frozenset(("os_mod",))
+                    elif alias.name == "shutil":
+                        found[local] = found.get(local, _EMPTY_TAGS) | frozenset(("shutil_mod",))
+            elif isinstance(cur, ast.ImportFrom):
+                mod = cur.module or ""
+                for alias in cur.names:
+                    if alias.name == "*":
+                        continue
+                    local = alias.asname or alias.name
+                    if mod == "os" and alias.name in ("system", "popen"):
+                        found[local] = found.get(local, _EMPTY_TAGS) | frozenset(("os_shell_fn",))
+                    elif mod == "shutil" and alias.name == "which":
+                        found[local] = found.get(local, _EMPTY_TAGS) | frozenset(("which_fn",))
+            elif isinstance(cur, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                continue
+            else:
+                for field_name in ("body", "orelse", "finalbody"):
+                    sub = getattr(cur, field_name, None)
+                    if isinstance(sub, list):
+                        stack.extend(sub)
+                handlers = getattr(cur, "handlers", None)
+                if isinstance(handlers, list):
+                    for handler in handlers:
+                        stack.extend(handler.body)
+        return found
+
+    def _resolve_template_strings(self, node: ast.AST, depth: int = 0) -> list[str]:
+        if depth > 12:
+            return []
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            return [node.value]
+        if isinstance(node, ast.Name):
+            tags = self._lookup(node.id)
+            vals = _str_values_from_tags(tags)
+            if not vals:
+                if "node_exe" in tags:
+                    vals.append("node")
+                if "node_flag" in tags:
+                    vals.append("-e")
+            return vals[:_MAX_TEMPLATE_COMBOS]
+        if isinstance(node, ast.NamedExpr):
+            return self._resolve_template_strings(node.value, depth + 1)
+        if isinstance(node, ast.IfExp):
+            seen: list[str] = []
+            for item in (
+                self._resolve_template_strings(node.body, depth + 1)
+                + self._resolve_template_strings(node.orelse, depth + 1)
+            ):
+                if item not in seen:
+                    seen.append(item)
+                if len(seen) >= _MAX_TEMPLATE_COMBOS:
+                    break
+            return seen
+        if isinstance(node, ast.BoolOp):
+            if isinstance(node.op, ast.Or):
+                seen = []
+                for val in node.values:
+                    for item in self._resolve_template_strings(val, depth + 1):
+                        if item not in seen:
+                            seen.append(item)
+                        if len(seen) >= _MAX_TEMPLATE_COMBOS:
+                            return seen
+                return seen
+            if isinstance(node.op, ast.And) and node.values:
+                return self._resolve_template_strings(node.values[-1], depth + 1)
+            return []
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+            lefts = self._resolve_template_strings(node.left, depth + 1)
+            rights = self._resolve_template_strings(node.right, depth + 1)
+            if not lefts or not rights:
+                return []
+            combos: list[str] = []
+            for l_val in lefts:
+                for r_val in rights:
+                    combos.append(l_val + r_val)
+                    if len(combos) >= _MAX_TEMPLATE_COMBOS:
+                        return combos
+            return combos
+        if isinstance(node, ast.JoinedStr):
+            acc: list[str] = [""]
+            for part in node.values:
+                if isinstance(part, ast.Constant) and isinstance(part.value, str):
+                    choices = [part.value]
+                elif isinstance(part, ast.FormattedValue):
+                    resolved = self._resolve_template_strings(part.value, depth + 1)
+                    choices = resolved if resolved else ["__EXPR__"]
+                else:
+                    choices = ["__EXPR__"]
+                next_acc: list[str] = []
+                for prefix in acc:
+                    for ch in choices:
+                        next_acc.append(prefix + ch)
+                        if len(next_acc) >= _MAX_TEMPLATE_COMBOS:
+                            break
+                    if len(next_acc) >= _MAX_TEMPLATE_COMBOS:
+                        break
+                acc = next_acc
+            return acc
+        return []
+
+    def _classify_seq_items(self, items: Sequence[tuple[frozenset[str], bool]]) -> frozenset[str]:
+        """Classify a sequence of ``(tags, is_starred)`` items into abstract command tags."""
+        out: set[str] = set()
+        # Check if any element carries an eval flag before a '--' separator.
+        for tags, is_star in items:
+            if "double_dash" in tags:
+                break
+            if "node_flag" in tags or (
+                is_star and ("cmd_eval_flag" in tags or "cmd_node_eval" in tags)
+            ):
+                out.add("cmd_eval_flag")
+                break
+
+        # Skip leading KEY=VAL and env / /usr/bin/env prefixes.
+        idx = 0
+        n = len(items)
+        saw_env = False
+        while idx < n:
+            while idx < n and "env_assign" in items[idx][0]:
+                saw_env = True
+                idx += 1
+            if idx < n and "env_exe" in items[idx][0]:
+                saw_env = True
+                idx += 1
+                while idx < n:
+                    t = items[idx][0]
+                    if "double_dash" in t:
+                        idx += 1
+                        break
+                    svals = _str_values_from_tags(t)
+                    if any(s in _ENV_FLAGS_WITH_ARG for s in svals):
+                        idx += 2
+                        continue
+                    if "env_assign" in t or any(s.startswith("-") for s in svals):
+                        idx += 1
+                        continue
+                    break
+                continue
+            break
+
+        if idx >= n:
+            if saw_env:
+                out.add("cmd_env_prefix")
+            return frozenset(out)
+
+        head_tags, head_star = items[idx]
+        if head_star and "cmd_node_eval" in head_tags:
+            out.add("cmd_node_eval")
+            out.add("cmd_node")
+            return frozenset(out)
+
+        is_node_head = "node_exe" in head_tags or (head_star and "cmd_node" in head_tags)
+        if is_node_head:
+            saw_dd = False
+            for tags, is_star in items[idx + 1 :]:
+                if "double_dash" in tags:
+                    saw_dd = True
+                    break
+                if "node_flag" in tags or (
+                    is_star and ("cmd_eval_flag" in tags or "cmd_node_eval" in tags)
+                ):
+                    out.add("cmd_node_eval")
+            if not saw_dd:
+                out.add("cmd_node")
+        return frozenset(out)
+
+    def _seq_items_from_elts(self, elts: Sequence[ast.AST]) -> list[tuple[frozenset[str], bool]]:
+        items: list[tuple[frozenset[str], bool]] = []
+        for elt in elts:
+            if isinstance(elt, ast.Starred):
+                if isinstance(elt.value, (ast.List, ast.Tuple)):
+                    items.extend(self._seq_items_from_elts(elt.value.elts))
+                else:
+                    items.append((self._expr_tags(elt.value), True))
+            else:
+                items.append((self._expr_tags(elt), False))
+        return items
+
+    def _expr_tags(self, node: ast.AST, depth: int = 0) -> frozenset[str]:
+        if depth > 16:
+            return _EMPTY_TAGS
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            return _tags_for_str_value(node.value)
+        if isinstance(node, ast.Name):
+            return self._lookup(node.id)
+        if isinstance(node, ast.NamedExpr):
+            return self._expr_tags(node.value, depth + 1)
+        if isinstance(node, ast.IfExp):
+            return self._expr_tags(node.body, depth + 1) | self._expr_tags(
+                node.orelse, depth + 1
+            )
+        if isinstance(node, ast.BoolOp):
+            if isinstance(node.op, ast.Or):
+                acc: frozenset[str] = _EMPTY_TAGS
+                for val in node.values:
+                    acc = acc | self._expr_tags(val, depth + 1)
+                return acc
+            if isinstance(node.op, ast.And) and node.values:
+                return self._expr_tags(node.values[-1], depth + 1)
+            return _EMPTY_TAGS
+        if isinstance(node, ast.JoinedStr):
+            tags: set[str] = set()
+            for s in self._resolve_template_strings(node, depth + 1):
+                tags.update(_tags_for_str_value(s))
+            return frozenset(tags)
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+            left_t = self._expr_tags(node.left, depth + 1)
+            right_t = self._expr_tags(node.right, depth + 1)
+            tags = set()
+            for s in self._resolve_template_strings(node, depth + 1):
+                tags.update(_tags_for_str_value(s))
+            if "cmd_node" in left_t:
+                tags.add("cmd_node")
+                if "cmd_eval_flag" in right_t or "cmd_node_eval" in right_t:
+                    tags.add("cmd_node_eval")
+            if "cmd_env_prefix" in left_t:
+                if "cmd_node_eval" in right_t:
+                    tags.add("cmd_node_eval")
+                if "cmd_node" in right_t:
+                    tags.add("cmd_node")
+            if "cmd_node_eval" in left_t or "cmd_node_eval" in right_t:
+                tags.add("cmd_node_eval")
+            if "cmd_eval_flag" in left_t or "cmd_eval_flag" in right_t:
+                tags.add("cmd_eval_flag")
+            return frozenset(tags)
+        if isinstance(node, (ast.List, ast.Tuple)):
+            return self._classify_seq_items(self._seq_items_from_elts(node.elts))
+        if isinstance(node, ast.Attribute):
+            base_t = self._expr_tags(node.value, depth + 1)
+            tags = set()
+            if "os_mod" in base_t and node.attr in ("system", "popen"):
+                tags.add("os_shell_fn")
+            if "shutil_mod" in base_t and node.attr == "which":
+                tags.add("which_fn")
+            return frozenset(tags)
+        if isinstance(node, ast.Call):
+            fn_t = self._expr_tags(node.func, depth + 1)
+            is_which = (
+                "which_fn" in fn_t
+                or (isinstance(node.func, ast.Name) and node.func.id == "which")
+                or (isinstance(node.func, ast.Attribute) and node.func.attr == "which")
+            )
+            if is_which:
+                cmd_arg = node.args[0] if node.args else None
+                if cmd_arg is None:
+                    for kw in node.keywords:
+                        if kw.arg == "cmd":
+                            cmd_arg = kw.value
+                            break
+                if cmd_arg is not None and "node_exe" in self._expr_tags(cmd_arg, depth + 1):
+                    return frozenset(("node_exe",))
+        return _EMPTY_TAGS
+
+    def _shadow_target(self, target: ast.AST) -> None:
+        if isinstance(target, ast.Name):
+            self._bind(target.id, _EMPTY_TAGS)
+        elif isinstance(target, (ast.Tuple, ast.List)):
+            for elt in target.elts:
+                self._shadow_target(elt)
+        elif isinstance(target, ast.Starred):
+            self._shadow_target(target.value)
+
+    def _snapshot_rhs(self, node: ast.AST) -> tuple[frozenset[str], tuple[Any, ...] | None]:
+        tags = self._expr_tags(node)
+        if isinstance(node, (ast.Tuple, ast.List)) and not any(
+            isinstance(elt, ast.Starred) for elt in node.elts
+        ):
+            return tags, tuple(self._snapshot_rhs(elt) for elt in node.elts)
+        return tags, None
+
+    def _apply_rhs_snapshot(
+        self,
+        target: ast.AST,
+        snap: tuple[frozenset[str], tuple[Any, ...] | None],
+        *,
+        for_walrus: bool = False,
+    ) -> None:
+        tags, sub = snap
+        if isinstance(target, ast.Name):
+            self._bind(target.id, tags, for_walrus=for_walrus)
+            return
+        if isinstance(target, (ast.Tuple, ast.List)) and sub is not None:
+            starred_indices = [
+                idx for idx, elt in enumerate(target.elts) if isinstance(elt, ast.Starred)
+            ]
+            if not starred_indices and len(target.elts) == len(sub):
+                for tgt_elt, snap_elt in zip(target.elts, sub):
+                    self._apply_rhs_snapshot(tgt_elt, snap_elt, for_walrus=for_walrus)
+                return
+            if len(starred_indices) == 1 and len(sub) >= len(target.elts) - 1:
+                s_idx = starred_indices[0]
+                for tgt_elt, snap_elt in zip(target.elts[:s_idx], sub[:s_idx]):
+                    self._apply_rhs_snapshot(tgt_elt, snap_elt, for_walrus=for_walrus)
+                self._shadow_target(target.elts[s_idx])
+                suffix_len = len(target.elts) - 1 - s_idx
+                if suffix_len > 0:
+                    for tgt_elt, snap_elt in zip(
+                        target.elts[s_idx + 1 :], sub[len(sub) - suffix_len :]
+                    ):
+                        self._apply_rhs_snapshot(tgt_elt, snap_elt, for_walrus=for_walrus)
+                return
+        self._shadow_target(target)
 
     def _flatten_seq_concat(self, node: ast.AST) -> list[ast.AST] | None:
         if isinstance(node, (ast.List, ast.Tuple)):
@@ -2284,50 +2698,503 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
                 return left + right
         return None
 
+    def visit_Module(self, node: ast.Module) -> None:
+        self._deferred_mod_bindings = self._collect_deferred_mod_bindings(node.body)
+        for stmt in node.body:
+            self.visit(stmt)
+
+    def visit_Global(self, node: ast.Global) -> None:
+        self._scopes[-1].globals.update(node.names)
+
+    def visit_Nonlocal(self, node: ast.Nonlocal) -> None:
+        self._scopes[-1].nonlocals.update(node.names)
+
+    def visit_Break(self, node: ast.Break) -> None:
+        if self._loop_break_stack:
+            self._loop_break_stack[-1].append(dict(self._scopes[-1].bindings))
+
+    def visit_Continue(self, node: ast.Continue) -> None:
+        if self._loop_continue_stack:
+            self._loop_continue_stack[-1].append(dict(self._scopes[-1].bindings))
+
+    def visit_Import(self, node: ast.Import) -> None:
+        for alias in node.names:
+            local = alias.asname or alias.name.split(".", 1)[0]
+            if alias.name == "os":
+                self._bind(local, frozenset(("os_mod",)))
+            elif alias.name == "shutil":
+                self._bind(local, frozenset(("shutil_mod",)))
+            else:
+                self._bind(local, _EMPTY_TAGS)
+
+    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
+        mod = node.module or ""
+        for alias in node.names:
+            if alias.name == "*":
+                if mod == "os":
+                    self._bind("system", frozenset(("os_shell_fn",)))
+                    self._bind("popen", frozenset(("os_shell_fn",)))
+                elif mod == "shutil":
+                    self._bind("which", frozenset(("which_fn",)))
+                continue
+            local = alias.asname or alias.name
+            if mod == "os" and alias.name in ("system", "popen"):
+                self._bind(local, frozenset(("os_shell_fn",)))
+            elif mod == "shutil" and alias.name == "which":
+                self._bind(local, frozenset(("which_fn",)))
+            else:
+                self._bind(local, _EMPTY_TAGS)
+
+    def visit_Assign(self, node: ast.Assign) -> None:
+        self.visit(node.value)
+        snap = self._snapshot_rhs(node.value)
+        for target in node.targets:
+            self.visit(target)
+            if isinstance(target, ast.Name):
+                self._bind(target.id, self._expr_tags(node.value))
+            else:
+                self._apply_rhs_snapshot(target, snap)
+
+    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
+        if node.annotation is not None:
+            self.visit(node.annotation)
+        if node.value is not None:
+            self.visit(node.value)
+            val_tags = self._expr_tags(node.value)
+            self.visit(node.target)
+            if isinstance(node.target, ast.Name):
+                self._bind(node.target.id, val_tags)
+            else:
+                self._apply_rhs_snapshot(node.target, self._snapshot_rhs(node.value))
+        else:
+            self.visit(node.target)
+
+    def visit_AugAssign(self, node: ast.AugAssign) -> None:
+        self.visit(node.value)
+        self.visit(node.target)
+        if isinstance(node.op, ast.Add) and isinstance(node.target, ast.Name):
+            cur_t = self._lookup(node.target.id)
+            rhs_t = self._expr_tags(node.value)
+            if "cmd_node_eval" in rhs_t or (
+                "cmd_node" in cur_t and ("cmd_eval_flag" in rhs_t or "cmd_node_eval" in rhs_t)
+            ):
+                self._record(getattr(node, "lineno", 1))
+                self._bind(node.target.id, cur_t | frozenset(("cmd_node_eval",)))
+            elif "cmd_env_prefix" in cur_t and "cmd_node" in rhs_t:
+                self._bind(node.target.id, cur_t | frozenset(("cmd_node",)))
+
+    def visit_NamedExpr(self, node: ast.NamedExpr) -> None:
+        self.visit(node.value)
+        val_tags = self._expr_tags(node.value)
+        if isinstance(node.target, ast.Name):
+            self._bind(node.target.id, val_tags, for_walrus=True)
+
     def visit_BinOp(self, node: ast.BinOp) -> None:
         if isinstance(node.op, ast.Add) and id(node) not in self._visited_binops:
             flat = self._flatten_seq_concat(node)
-            if flat is not None and _sequence_has_node_eval(flat):
+            if flat is not None:
+                seq_t = self._classify_seq_items(self._seq_items_from_elts(flat))
+                if "cmd_node_eval" in seq_t:
+                    self._record(getattr(node, "lineno", 1))
+            elif "cmd_node_eval" in self._expr_tags(node):
                 self._record(getattr(node, "lineno", 1))
         self.generic_visit(node)
 
     def visit_List(self, node: ast.List) -> None:
-        if _sequence_has_node_eval(node.elts):
+        if "cmd_node_eval" in self._classify_seq_items(self._seq_items_from_elts(node.elts)):
             self._record(getattr(node, "lineno", 1))
         self.generic_visit(node)
 
     def visit_Tuple(self, node: ast.Tuple) -> None:
-        if _sequence_has_node_eval(node.elts):
+        if "cmd_node_eval" in self._classify_seq_items(self._seq_items_from_elts(node.elts)):
             self._record(getattr(node, "lineno", 1))
         self.generic_visit(node)
 
     def visit_Call(self, node: ast.Call) -> None:
-        if _sequence_has_node_eval(node.args):
-            self._record(getattr(node, "lineno", 1))
-        elif node.args:
-            is_shell_kw = any(
-                kw.arg == "shell"
-                and isinstance(kw.value, ast.Constant)
-                and kw.value.value is True
-                for kw in node.keywords
-            )
-            is_os_shell = isinstance(node.func, ast.Attribute) and node.func.attr in {
-                "system",
-                "popen",
-            }
-            if is_shell_kw or is_os_shell:
-                cmd_str = _resolve_str_const(node.args[0])
-                if cmd_str is not None and _shell_cmd_has_node_eval(cmd_str):
-                    self._record(getattr(node, "lineno", 1))
+        lineno = getattr(node, "lineno", 1)
+        # 1. Positional exec calls like create_subprocess_exec("node", "-e", code).
+        if "cmd_node_eval" in self._classify_seq_items(self._seq_items_from_elts(node.args)):
+            self._record(lineno)
+
+        # 2. Incremental list command builders: cmd.append(...) / cmd.extend(...).
+        if (
+            isinstance(node.func, ast.Attribute)
+            and isinstance(node.func.value, ast.Name)
+            and len(node.args) == 1
+        ):
+            var_name = node.func.value.id
+            cur_t = self._lookup(var_name)
+            arg_t = self._expr_tags(node.args[0])
+            if node.func.attr == "append":
+                if "cmd_node" in cur_t and "node_flag" in arg_t:
+                    self._record(lineno)
+                    self._bind(var_name, cur_t | frozenset(("cmd_node_eval",)))
+                elif "cmd_env_prefix" in cur_t and "node_exe" in arg_t:
+                    self._bind(var_name, cur_t | frozenset(("cmd_node",)))
+                elif "cmd_node" in cur_t and "double_dash" in arg_t:
+                    self._bind(var_name, cur_t - frozenset(("cmd_node",)))
+            elif node.func.attr == "extend":
+                if "cmd_node" in cur_t and (
+                    "cmd_eval_flag" in arg_t or "cmd_node_eval" in arg_t
+                ):
+                    self._record(lineno)
+                    self._bind(var_name, cur_t | frozenset(("cmd_node_eval",)))
+                elif "cmd_env_prefix" in cur_t and "cmd_node" in arg_t:
+                    self._bind(var_name, cur_t | frozenset(("cmd_node",)))
+
+        # 3. shell=True (positional or keyword args=), os.system, os.popen, and direct imports.
+        kw_map = {kw.arg: kw.value for kw in node.keywords if kw.arg is not None}
+        shell_kw = kw_map.get("shell")
+        is_shell_kw = isinstance(shell_kw, ast.Constant) and bool(shell_kw.value)
+        fn_t = self._expr_tags(node.func)
+        is_os_shell = "os_shell_fn" in fn_t or (
+            isinstance(node.func, ast.Attribute) and node.func.attr in ("system", "popen")
+        )
+        if is_shell_kw or is_os_shell:
+            cmd_expr = node.args[0] if node.args else None
+            if cmd_expr is None:
+                cmd_expr = kw_map.get("args") if is_shell_kw else (
+                    kw_map.get("command") or kw_map.get("cmd")
+                )
+            if cmd_expr is not None:
+                for cmd_str in self._resolve_template_strings(cmd_expr):
+                    if _shell_cmd_has_node_eval(cmd_str):
+                        self._record(lineno)
+                        break
+
         self.generic_visit(node)
 
+    def visit_IfExp(self, node: ast.IfExp) -> None:
+        self.visit(node.test)
+        top = self._scopes[-1]
+        saved = dict(top.bindings)
+        self.visit(node.body)
+        body_scope = dict(top.bindings)
+        top.bindings = dict(saved)
+        self.visit(node.orelse)
+        else_scope = dict(top.bindings)
+        top.bindings = _merge_bindings(body_scope, else_scope)
 
-def audit_no_node_eval_calls_source(source: str, rel_path: str) -> list[dict[str, Any]]:
-    """Audit one Python source string for forbidden ``node -e`` / ``--eval`` invocations."""
+    def visit_BoolOp(self, node: ast.BoolOp) -> None:
+        if not node.values:
+            return
+        self.visit(node.values[0])
+        top = self._scopes[-1]
+        merged = dict(top.bindings)
+        for val in node.values[1:]:
+            self.visit(val)
+            merged = _merge_bindings(merged, top.bindings)
+        top.bindings = merged
+
+    def visit_If(self, node: ast.If) -> None:
+        top = self._scopes[-1]
+        self.visit(node.test)
+        saved = dict(top.bindings)
+        for stmt in node.body:
+            self.visit(stmt)
+        body_scope = dict(top.bindings)
+        top.bindings = dict(saved)
+        for stmt in node.orelse:
+            self.visit(stmt)
+        else_scope = dict(top.bindings)
+        top.bindings = _merge_bindings(body_scope, else_scope)
+
+    def visit_For(self, node: ast.For) -> None:
+        top = self._scopes[-1]
+        self.visit(node.iter)
+        saved = dict(top.bindings)
+        break_exits: list[dict[str, frozenset[str]]] = []
+        continue_exits: list[dict[str, frozenset[str]]] = []
+        self._loop_break_stack.append(break_exits)
+        self._loop_continue_stack.append(continue_exits)
+        try:
+            self.visit(node.target)
+            self._shadow_target(node.target)
+            for stmt in node.body:
+                self.visit(stmt)
+            after_p1 = dict(top.bindings)
+            for cont in continue_exits:
+                after_p1 = _merge_bindings(after_p1, cont)
+            loop_entry2 = _merge_bindings(saved, after_p1)
+            if loop_entry2 != saved and self._loop_pass2_depth < 4:
+                self._loop_pass2_depth += 1
+                try:
+                    top.bindings = dict(loop_entry2)
+                    self.visit(node.target)
+                    self._shadow_target(node.target)
+                    for stmt in node.body:
+                        self.visit(stmt)
+                    after_p2 = dict(top.bindings)
+                    for cont in continue_exits:
+                        after_p2 = _merge_bindings(after_p2, cont)
+                    loop_merged = _merge_bindings(loop_entry2, after_p2)
+                finally:
+                    self._loop_pass2_depth -= 1
+            else:
+                loop_merged = loop_entry2
+        finally:
+            self._loop_continue_stack.pop()
+            self._loop_break_stack.pop()
+        top.bindings = dict(loop_merged)
+        for stmt in node.orelse:
+            self.visit(stmt)
+        post_loop = dict(top.bindings)
+        for brk in break_exits:
+            post_loop = _merge_bindings(post_loop, brk)
+        top.bindings = post_loop
+
+    visit_AsyncFor = visit_For
+
+    def visit_While(self, node: ast.While) -> None:
+        top = self._scopes[-1]
+        self.visit(node.test)
+        saved = dict(top.bindings)
+        break_exits: list[dict[str, frozenset[str]]] = []
+        continue_exits: list[dict[str, frozenset[str]]] = []
+        self._loop_break_stack.append(break_exits)
+        self._loop_continue_stack.append(continue_exits)
+        try:
+            for stmt in node.body:
+                self.visit(stmt)
+            after_p1 = dict(top.bindings)
+            for cont in continue_exits:
+                after_p1 = _merge_bindings(after_p1, cont)
+            loop_entry2 = _merge_bindings(saved, after_p1)
+            if loop_entry2 != saved and self._loop_pass2_depth < 4:
+                self._loop_pass2_depth += 1
+                try:
+                    top.bindings = dict(loop_entry2)
+                    self.visit(node.test)
+                    for stmt in node.body:
+                        self.visit(stmt)
+                    after_p2 = dict(top.bindings)
+                    for cont in continue_exits:
+                        after_p2 = _merge_bindings(after_p2, cont)
+                    loop_merged = _merge_bindings(loop_entry2, after_p2)
+                finally:
+                    self._loop_pass2_depth -= 1
+            else:
+                loop_merged = loop_entry2
+        finally:
+            self._loop_continue_stack.pop()
+            self._loop_break_stack.pop()
+        top.bindings = dict(loop_merged)
+        for stmt in node.orelse:
+            self.visit(stmt)
+        post_loop = dict(top.bindings)
+        for brk in break_exits:
+            post_loop = _merge_bindings(post_loop, brk)
+        top.bindings = post_loop
+
+    def visit_With(self, node: ast.With) -> None:
+        for item in node.items:
+            self.visit(item.context_expr)
+            if item.optional_vars is not None:
+                self.visit(item.optional_vars)
+                self._shadow_target(item.optional_vars)
+        for stmt in node.body:
+            self.visit(stmt)
+
+    visit_AsyncWith = visit_With
+
+    def visit_Try(self, node: ast.Try) -> None:
+        top = self._scopes[-1]
+        saved = dict(top.bindings)
+        body_any = dict(saved)
+        for stmt in node.body:
+            self.visit(stmt)
+            body_any = _merge_bindings(body_any, top.bindings)
+        body_scope = dict(top.bindings)
+
+        finally_any = dict(body_any)
+        handler_exits: list[dict[str, frozenset[str]]] = []
+        for handler in node.handlers:
+            top.bindings = dict(body_any)
+            if handler.type is not None:
+                self.visit(handler.type)
+            had_prev = False
+            prev_val = _EMPTY_TAGS
+            if handler.name:
+                had_prev = handler.name in top.bindings
+                prev_val = top.bindings.get(handler.name, _EMPTY_TAGS)
+                top.bindings[handler.name] = _EMPTY_TAGS
+            try:
+                for stmt in handler.body:
+                    self.visit(stmt)
+                    finally_any = _merge_bindings(finally_any, top.bindings)
+            finally:
+                if handler.name:
+                    cur_bindings = self._scopes[-1].bindings
+                    if had_prev:
+                        cur_bindings[handler.name] = prev_val
+                    else:
+                        cur_bindings.pop(handler.name, None)
+            handler_exits.append(dict(top.bindings))
+
+        top.bindings = dict(body_scope)
+        for stmt in node.orelse:
+            self.visit(stmt)
+            finally_any = _merge_bindings(finally_any, top.bindings)
+        merged = dict(top.bindings)
+        for h_exit in handler_exits:
+            merged = _merge_bindings(merged, h_exit)
+
+        if node.finalbody:
+            finally_entry = _merge_bindings(finally_any, merged)
+            if finally_entry != merged and self._try_finally_depth < 4:
+                self._try_finally_depth += 1
+                try:
+                    top.bindings = dict(finally_entry)
+                    for stmt in node.finalbody:
+                        self.visit(stmt)
+                    top.bindings = dict(merged)
+                    for stmt in node.finalbody:
+                        self.visit(stmt)
+                finally:
+                    self._try_finally_depth -= 1
+            else:
+                top.bindings = dict(finally_entry)
+                for stmt in node.finalbody:
+                    self.visit(stmt)
+        else:
+            top.bindings = merged
+
+    def _bind_args(self, args: ast.arguments) -> None:
+        all_args = list(args.posonlyargs) + list(args.args) + list(args.kwonlyargs)
+        if args.vararg is not None:
+            all_args.append(args.vararg)
+        if args.kwarg is not None:
+            all_args.append(args.kwarg)
+        for arg in all_args:
+            self._scopes[-1].bindings[arg.arg] = _EMPTY_TAGS
+
+    def _visit_function(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+        for dec in node.decorator_list:
+            self.visit(dec)
+        for default in node.args.defaults:
+            self.visit(default)
+        for kw_default in node.args.kw_defaults:
+            if kw_default is not None:
+                self.visit(kw_default)
+        if node.returns is not None:
+            self.visit(node.returns)
+        self._bind(node.name, _EMPTY_TAGS)
+        fn_scope = _Scope(is_deferred=True)
+        fn_globals, fn_nonlocals = _collect_scope_decls(node.body)
+        fn_scope.globals.update(fn_globals)
+        fn_scope.nonlocals.update(fn_nonlocals)
+        prev_breaks = self._loop_break_stack
+        prev_continues = self._loop_continue_stack
+        self._loop_break_stack = []
+        self._loop_continue_stack = []
+        self._scopes.append(fn_scope)
+        try:
+            self._bind_args(node.args)
+            for stmt in node.body:
+                self.visit(stmt)
+        finally:
+            self._scopes.pop()
+            self._loop_break_stack = prev_breaks
+            self._loop_continue_stack = prev_continues
+
+    visit_FunctionDef = _visit_function
+    visit_AsyncFunctionDef = _visit_function
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        for dec in node.decorator_list:
+            self.visit(dec)
+        for base in node.bases:
+            self.visit(base)
+        for kw in node.keywords:
+            self.visit(kw)
+        self._bind(node.name, _EMPTY_TAGS)
+        cls_scope = _Scope(is_class=True)
+        cls_globals, cls_nonlocals = _collect_scope_decls(node.body)
+        cls_scope.globals.update(cls_globals)
+        cls_scope.nonlocals.update(cls_nonlocals)
+        prev_breaks = self._loop_break_stack
+        prev_continues = self._loop_continue_stack
+        self._loop_break_stack = []
+        self._loop_continue_stack = []
+        self._scopes.append(cls_scope)
+        try:
+            for stmt in node.body:
+                self.visit(stmt)
+        finally:
+            self._scopes.pop()
+            self._loop_break_stack = prev_breaks
+            self._loop_continue_stack = prev_continues
+
+    def visit_Lambda(self, node: ast.Lambda) -> None:
+        for default in node.args.defaults:
+            self.visit(default)
+        for kw_default in node.args.kw_defaults:
+            if kw_default is not None:
+                self.visit(kw_default)
+        self._scopes.append(_Scope(is_deferred=True))
+        try:
+            self._bind_args(node.args)
+            self.visit(node.body)
+        finally:
+            self._scopes.pop()
+
+    def _visit_comp(
+        self,
+        generators: list[ast.comprehension],
+        exprs: Sequence[ast.AST],
+        *,
+        is_deferred: bool = False,
+    ) -> None:
+        if generators:
+            self.visit(generators[0].iter)
+        self._scopes.append(_Scope(is_comp=True, is_deferred=is_deferred))
+        try:
+            for idx, gen in enumerate(generators):
+                if idx > 0:
+                    self.visit(gen.iter)
+                self.visit(gen.target)
+                self._shadow_target(gen.target)
+                for cond in gen.ifs:
+                    self.visit(cond)
+            for expr in exprs:
+                self.visit(expr)
+        finally:
+            self._scopes.pop()
+
+    def visit_ListComp(self, node: ast.ListComp) -> None:
+        self._visit_comp(node.generators, (node.elt,))
+
+    def visit_SetComp(self, node: ast.SetComp) -> None:
+        self._visit_comp(node.generators, (node.elt,))
+
+    def visit_GeneratorExp(self, node: ast.GeneratorExp) -> None:
+        self._visit_comp(node.generators, (node.elt,), is_deferred=True)
+
+    def visit_DictComp(self, node: ast.DictComp) -> None:
+        self._visit_comp(node.generators, (node.key, node.value))
+
+
+def audit_no_node_eval_calls_source(
+    source: str,
+    rel_path: str,
+    *,
+    report_syntax_error: bool = False,
+) -> list[dict[str, Any]]:
+    """Audit one Python source string for forbidden ``node -e``/``--eval``/``-p``/``--print``."""
     try:
         tree = ast.parse(source, filename=rel_path, feature_version=(3, 9))
-    except SyntaxError:
-        return []
+    except SyntaxError as exc:
+        if not report_syntax_error:
+            return []
+        lineno = int(exc.lineno or 1)
+        return [
+            {
+                "file": rel_path,
+                "line": lineno,
+                "kind": "syntax_error",
+                "message": f"{rel_path}:{lineno}: SyntaxError: {exc.msg}",
+            }
+        ]
     visitor = _NoNodeEvalVisitor(rel_path)
     visitor.visit(tree)
     visitor.violations.sort(key=lambda item: (item["file"], item["line"], item["kind"]))
@@ -2349,37 +3216,95 @@ def _audit_no_node_eval_calls_from_cache(
 
 
 def audit_no_node_eval_calls(repo_root: Path) -> list[dict[str, Any]]:
-    """Scan all ``.py`` files under ``repo_root`` (including ``tests/``) for ``node -e`` / ``--eval``."""
+    """Scan all ``.py`` files under ``repo_root`` (including ``tests/``) for ``node -e``/``-p``."""
     resolved_root = _resolve_repo_root(repo_root)
-    regular_files, *_ = _walk_repo(resolved_root)
+    (
+        regular_files,
+        symlink_files,
+        symlink_dirs,
+        non_regular_files,
+        suspicious_dirs,
+    ) = _walk_repo(resolved_root)
+    violations: list[dict[str, Any]] = []
+    for rel_dir in symlink_dirs:
+        violations.append(
+            {
+                "file": rel_dir,
+                "line": 0,
+                "kind": "unsafe_io",
+                "message": f"{rel_dir}: symlinked directory inside repository",
+            }
+        )
+    for rel_path in symlink_files:
+        if rel_path.lower().endswith(".py"):
+            violations.append(
+                {
+                    "file": rel_path,
+                    "line": 0,
+                    "kind": "unsafe_io",
+                    "message": f"{rel_path}: symlinked Python file inside repository",
+                }
+            )
+    for rel_path in non_regular_files:
+        if rel_path.lower().endswith(".py"):
+            violations.append(
+                {
+                    "file": rel_path,
+                    "line": 0,
+                    "kind": "unsafe_io",
+                    "message": f"{rel_path}: non-regular Python entry inside repository",
+                }
+            )
+    for rel_dir in suspicious_dirs:
+        if rel_dir.lower().endswith(".py"):
+            violations.append(
+                {
+                    "file": rel_dir,
+                    "line": 0,
+                    "kind": "unsafe_io",
+                    "message": f"{rel_dir}: directory has .py suffix",
+                }
+            )
+
     py_files = [p for p in regular_files if p.lower().endswith(".py")]
-    py_text_cache: dict[str, str] = {}
-    for rel_path in py_files:
+    for rel_path in sorted(py_files):
         try:
             raw = strict_inputs.read_regular_file(
                 resolved_root / rel_path,
                 max_bytes=strict_inputs.MAX_PIN_BYTES,
                 label=rel_path,
             )
-            py_text_cache[rel_path] = raw.decode("utf-8")
-        except (strict_inputs.StrictInputError, UnicodeDecodeError):
+        except strict_inputs.StrictInputError as exc:
+            violations.append(
+                {
+                    "file": rel_path,
+                    "line": 0,
+                    "kind": "unsafe_io",
+                    "message": f"{rel_path}: {_redact_host_paths(exc.reason, resolved_root)}",
+                }
+            )
             continue
-    return _audit_no_node_eval_calls_from_cache(py_files, py_text_cache)
-
-
-class _CliScope:
-    """Lexical binding scope for :class:`_CliHygieneAstVisitor`."""
-
-    __slots__ = ("bindings", "is_class", "is_deferred")
-
-    def __init__(self, *, is_class: bool = False, is_deferred: bool = False) -> None:
-        self.bindings: dict[str, str] = {}
-        self.is_class = is_class
-        self.is_deferred = is_deferred
+        try:
+            source = raw.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            violations.append(
+                {
+                    "file": rel_path,
+                    "line": 0,
+                    "kind": "decode_error",
+                    "message": f"{rel_path}: invalid UTF-8 ({exc})",
+                }
+            )
+            continue
+        violations.extend(
+            audit_no_node_eval_calls_source(source, rel_path, report_syntax_error=True)
+        )
+    violations.sort(key=lambda item: (item["file"], item["line"], item["kind"]))
+    return violations
 
 
 class _CliHygieneAstVisitor(ast.NodeVisitor):
-    """Scope- and alias-aware AST checker enforcing CLI hygiene ratchets.
+    """Scope-, branch-, and alias-aware AST checker enforcing CLI hygiene ratchets.
 
     Flags:
     1. Raw ``argparse.ArgumentParser(...)`` instantiations, dynamic
@@ -2393,8 +3318,12 @@ class _CliHygieneAstVisitor(ast.NodeVisitor):
 
     def __init__(self, rel_path: str) -> None:
         self._rel_path = Path(rel_path).as_posix()
-        self._scopes: list[_CliScope] = [_CliScope()]
-        self._deferred_mod_bindings: dict[str, str] = {}
+        self._scopes: list[_Scope] = [_Scope()]
+        self._deferred_mod_bindings: dict[str, frozenset[str]] = {}
+        self._loop_break_stack: list[list[dict[str, frozenset[str]]]] = []
+        self._loop_continue_stack: list[list[dict[str, frozenset[str]]]] = []
+        self._loop_pass2_depth = 0
+        self._try_finally_depth = 0
         self._seen: set[tuple[int, str, str]] = set()
         self.violations: list[dict[str, Any]] = []
 
@@ -2413,55 +3342,118 @@ class _CliHygieneAstVisitor(ast.NodeVisitor):
             }
         )
 
-    def _bind(self, name: str, tag: str) -> None:
-        self._scopes[-1].bindings[name] = tag
+    def _lookup_module_scope(self, name: str) -> frozenset[str]:
+        cur = self._scopes[0].bindings.get(name, _EMPTY_TAGS)
+        if any(scope.is_deferred for scope in self._scopes):
+            cur = cur | self._deferred_mod_bindings.get(name, _EMPTY_TAGS)
+        if name in _TRACKED_BUILTINS and name not in self._scopes[0].bindings:
+            cur = cur | frozenset((f"builtin:{name}",))
+        return cur
 
-    def _lookup(self, name: str) -> str:
+    def _target_scope_for_write(self, name: str, *, for_walrus: bool = False) -> _Scope:
+        cur_idx = len(self._scopes) - 1
+        if for_walrus:
+            while cur_idx > 0 and self._scopes[cur_idx].is_comp:
+                cur_idx -= 1
+        cur = self._scopes[cur_idx]
+        if name in cur.globals:
+            return self._scopes[0]
+        if name in cur.nonlocals:
+            for idx in range(cur_idx - 1, 0, -1):
+                if self._scopes[idx].is_class:
+                    continue
+                if name in self._scopes[idx].bindings:
+                    return self._scopes[idx]
+            for idx in range(cur_idx - 1, 0, -1):
+                if not self._scopes[idx].is_class:
+                    return self._scopes[idx]
+        return cur
+
+    def _bind(self, name: str, tags: frozenset[str], *, for_walrus: bool = False) -> None:
+        target = self._target_scope_for_write(name, for_walrus=for_walrus)
+        if target is self._scopes[-1]:
+            target.bindings[name] = tags
+        elif tags:
+            target.bindings[name] = target.bindings.get(name, _EMPTY_TAGS) | tags
+
+    def _lookup(self, name: str) -> frozenset[str]:
         top = self._scopes[-1]
+        if name in top.globals:
+            return self._lookup_module_scope(name)
+        if name in top.nonlocals:
+            for idx in range(len(self._scopes) - 2, 0, -1):
+                scope = self._scopes[idx]
+                if scope.is_class:
+                    continue
+                if name in scope.bindings:
+                    return scope.bindings[name]
+            return _EMPTY_TAGS
+        if top is self._scopes[0]:
+            return self._lookup_module_scope(name)
         if name in top.bindings:
             return top.bindings[name]
         for scope in reversed(self._scopes[:-1]):
+            if scope is self._scopes[0]:
+                return self._lookup_module_scope(name)
             if scope.is_class:
                 continue
+            if name in scope.globals:
+                return self._lookup_module_scope(name)
             if name in scope.bindings:
                 return scope.bindings[name]
-        if any(scope.is_deferred for scope in self._scopes):
-            return self._deferred_mod_bindings.get(name, "")
-        return ""
+        return _EMPTY_TAGS
 
-    def _collect_deferred_imports(self, stmts: Sequence[ast.stmt]) -> dict[str, str]:
-        found: dict[str, str] = {}
-        stack: list[ast.stmt] = list(stmts)
+    def _extract_top_level_imports(self, stmt: ast.stmt) -> dict[str, frozenset[str]]:
+        found: dict[str, frozenset[str]] = {}
+        stack: list[ast.stmt] = [stmt]
         while stack:
             cur = stack.pop()
             if isinstance(cur, ast.Import):
                 for alias in cur.names:
                     local = alias.asname or alias.name.split(".", 1)[0]
                     if alias.name == "argparse":
-                        found[local] = "argparse_mod"
+                        found[local] = found.get(local, _EMPTY_TAGS) | frozenset(("argparse_mod",))
                     elif alias.name == "cli_hygiene":
-                        found[local] = "cli_hygiene_mod"
+                        found[local] = found.get(local, _EMPTY_TAGS) | frozenset(("cli_hygiene_mod",))
                     elif alias.name == "importlib":
-                        found[local] = "importlib_mod"
+                        found[local] = found.get(local, _EMPTY_TAGS) | frozenset(("importlib_mod",))
+                    elif alias.name == "builtins":
+                        found[local] = found.get(local, _EMPTY_TAGS) | frozenset(("builtins_mod",))
             elif isinstance(cur, ast.ImportFrom):
                 mod = cur.module or ""
                 for alias in cur.names:
                     if alias.name == "*":
                         if mod == "argparse":
-                            found["ArgumentParser"] = "argparse_parser"
+                            found["ArgumentParser"] = (
+                                found.get("ArgumentParser", _EMPTY_TAGS)
+                                | frozenset(("argparse_parser",))
+                            )
                         elif mod == "cli_hygiene":
                             for sym in _FORBIDDEN_DEDUPE_NAMES:
-                                found[sym] = f"dedupe_fn:{sym}"
+                                found[sym] = found.get(sym, _EMPTY_TAGS) | frozenset(
+                                    (f"dedupe_fn:{sym}",)
+                                )
+                        elif mod == "builtins":
+                            for bsym in _TRACKED_BUILTINS:
+                                found[bsym] = found.get(bsym, _EMPTY_TAGS) | frozenset(
+                                    (f"builtin:{bsym}",)
+                                )
                         continue
                     local = alias.asname or alias.name
                     if mod == "argparse" and alias.name == "ArgumentParser":
-                        found[local] = "argparse_parser"
+                        found[local] = found.get(local, _EMPTY_TAGS) | frozenset(("argparse_parser",))
                     elif mod == "cli_hygiene" and alias.name in _FORBIDDEN_DEDUPE_NAMES:
-                        found[local] = f"dedupe_fn:{alias.name}"
+                        found[local] = found.get(local, _EMPTY_TAGS) | frozenset(
+                            (f"dedupe_fn:{alias.name}",)
+                        )
                     elif mod == "" and cur.level >= 1 and alias.name == "cli_hygiene":
-                        found[local] = "cli_hygiene_mod"
+                        found[local] = found.get(local, _EMPTY_TAGS) | frozenset(("cli_hygiene_mod",))
                     elif mod == "importlib" and alias.name == "import_module":
-                        found[local] = "import_module_fn"
+                        found[local] = found.get(local, _EMPTY_TAGS) | frozenset(("import_module_fn",))
+                    elif mod == "builtins" and alias.name in _TRACKED_BUILTINS:
+                        found[local] = found.get(local, _EMPTY_TAGS) | frozenset(
+                            (f"builtin:{alias.name}",)
+                        )
             elif isinstance(cur, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
                 continue
             else:
@@ -2475,184 +3467,583 @@ class _CliHygieneAstVisitor(ast.NodeVisitor):
                         stack.extend(handler.body)
         return found
 
-    def _is_unshadowed_builtin(self, node: ast.AST, builtin_name: str) -> bool:
-        if isinstance(node, ast.Name) and node.id == builtin_name:
-            for scope in reversed(self._scopes):
-                if scope.is_class:
-                    continue
-                if builtin_name in scope.bindings:
-                    return False
-            return True
-        if (
-            isinstance(node, ast.Attribute)
-            and node.attr == builtin_name
-            and isinstance(node.value, ast.Name)
-            and node.value.id == "builtins"
-        ):
-            return True
-        return False
+    def _extract_top_level_imports_seq(
+        self, stmts: Sequence[ast.stmt]
+    ) -> dict[str, frozenset[str]]:
+        return _merge_import_maps(*(self._extract_top_level_imports(s) for s in stmts))
 
-    def _expr_tag(self, node: ast.AST) -> str:
+    def _visit_module_stmt_seq(
+        self,
+        stmts: Sequence[ast.stmt],
+        tail_deferred: dict[str, frozenset[str]],
+        *,
+        track_any: dict[str, frozenset[str]] | None = None,
+    ) -> dict[str, frozenset[str]] | None:
+        if len(self._scopes) != 1:
+            top = self._scopes[-1]
+            for stmt in stmts:
+                self.visit(stmt)
+                if track_any is not None:
+                    track_any = _merge_bindings(track_any, top.bindings)
+            return track_any
+
+        count = len(stmts)
+        per_stmt = [self._extract_top_level_imports(stmt) for stmt in stmts]
+        after: list[dict[str, frozenset[str]]] = [{} for _ in range(count)] + [
+            dict(tail_deferred)
+        ]
+        for idx in range(count - 1, 0, -1):
+            after[idx] = _merge_import_maps(per_stmt[idx], after[idx + 1])
+
+        prev_deferred = self._deferred_mod_bindings
+        top = self._scopes[-1]
+        try:
+            for idx, stmt in enumerate(stmts):
+                self._deferred_mod_bindings = after[idx + 1]
+                self.visit(stmt)
+                if track_any is not None:
+                    track_any = _merge_bindings(track_any, top.bindings)
+        finally:
+            self._deferred_mod_bindings = prev_deferred
+        return track_any
+
+    def _call_mod_name(self, node: ast.Call) -> str | None:
+        if node.args:
+            return _resolve_str_const(node.args[0])
+        for kw in node.keywords:
+            if kw.arg == "name":
+                return _resolve_str_const(kw.value)
+        return None
+
+    def _expr_tags(self, node: ast.AST, depth: int = 0) -> frozenset[str]:
+        if depth > 16:
+            return _EMPTY_TAGS
         if isinstance(node, ast.Name):
             return self._lookup(node.id)
+        if isinstance(node, ast.NamedExpr):
+            return self._expr_tags(node.value, depth + 1)
+        if isinstance(node, ast.IfExp):
+            return self._expr_tags(node.body, depth + 1) | self._expr_tags(
+                node.orelse, depth + 1
+            )
+        if isinstance(node, ast.BoolOp):
+            if isinstance(node.op, ast.Or):
+                acc: frozenset[str] = _EMPTY_TAGS
+                for val in node.values:
+                    acc = acc | self._expr_tags(val, depth + 1)
+                return acc
+            if isinstance(node.op, ast.And) and node.values:
+                return self._expr_tags(node.values[-1], depth + 1)
+            return _EMPTY_TAGS
+        if isinstance(node, (ast.Tuple, ast.List, ast.Set)):
+            seq_out: set[str] = set()
+            for elt in node.elts:
+                if isinstance(elt, ast.Starred):
+                    sub_t = self._expr_tags(elt.value, depth + 1)
+                    if "seq_item:argparse_parser" in sub_t or "argparse_parser" in sub_t:
+                        seq_out.add("seq_item:argparse_parser")
+                else:
+                    elt_t = self._expr_tags(elt, depth + 1)
+                    if "argparse_parser" in elt_t:
+                        seq_out.add("seq_item:argparse_parser")
+            return frozenset(seq_out)
         if isinstance(node, ast.Attribute):
-            base_tag = self._expr_tag(node.value)
-            if base_tag == "argparse_mod" and node.attr == "ArgumentParser":
-                return "argparse_parser"
-            if base_tag == "cli_hygiene_mod" and node.attr in _FORBIDDEN_DEDUPE_NAMES:
-                return f"dedupe_fn:{node.attr}"
-            if base_tag == "importlib_mod" and node.attr == "import_module":
-                return "import_module_fn"
-            return ""
+            base_tags = self._expr_tags(node.value, depth + 1)
+            out: set[str] = set()
+            if "argparse_mod" in base_tags and node.attr == "ArgumentParser":
+                out.add("argparse_parser")
+            if "cli_hygiene_mod" in base_tags and node.attr in _FORBIDDEN_DEDUPE_NAMES:
+                out.add(f"dedupe_fn:{node.attr}")
+            if "importlib_mod" in base_tags and node.attr == "import_module":
+                out.add("import_module_fn")
+            if "builtins_mod" in base_tags and node.attr in _TRACKED_BUILTINS:
+                out.add(f"builtin:{node.attr}")
+            return frozenset(out)
         if isinstance(node, ast.Call):
-            if self._is_unshadowed_builtin(node.func, "getattr") and 2 <= len(node.args) <= 3:
-                obj_tag = self._expr_tag(node.args[0])
+            fn_tags = self._expr_tags(node.func, depth + 1)
+            out = set()
+            if "builtin:getattr" in fn_tags and 2 <= len(node.args) <= 3:
+                obj_tags = self._expr_tags(node.args[0], depth + 1)
                 attr_name = _resolve_str_const(node.args[1])
-                if obj_tag == "argparse_mod" and attr_name == "ArgumentParser":
-                    return "argparse_parser"
-                if obj_tag == "cli_hygiene_mod" and attr_name in _FORBIDDEN_DEDUPE_NAMES:
-                    return f"dedupe_fn:{attr_name}"
-            if (
-                (
-                    self._expr_tag(node.func) == "import_module_fn"
-                    or self._is_unshadowed_builtin(node.func, "__import__")
-                )
-                and node.args
-            ):
-                mod_name = _resolve_str_const(node.args[0])
+                if attr_name is not None:
+                    if "argparse_mod" in obj_tags and attr_name == "ArgumentParser":
+                        out.add("argparse_parser")
+                    if "cli_hygiene_mod" in obj_tags and attr_name in _FORBIDDEN_DEDUPE_NAMES:
+                        out.add(f"dedupe_fn:{attr_name}")
+                    if "importlib_mod" in obj_tags and attr_name == "import_module":
+                        out.add("import_module_fn")
+                    if "builtins_mod" in obj_tags and attr_name in _TRACKED_BUILTINS:
+                        out.add(f"builtin:{attr_name}")
+            if "import_module_fn" in fn_tags or "builtin:__import__" in fn_tags:
+                mod_name = self._call_mod_name(node)
                 if mod_name == "argparse":
-                    return "argparse_mod"
-                if mod_name == "cli_hygiene":
-                    return "cli_hygiene_mod"
-        return ""
+                    out.add("argparse_mod")
+                elif mod_name == "cli_hygiene":
+                    out.add("cli_hygiene_mod")
+                elif mod_name == "importlib":
+                    out.add("importlib_mod")
+                elif mod_name == "builtins":
+                    out.add("builtins_mod")
+            return frozenset(out)
+        return _EMPTY_TAGS
 
-    def _bind_target(self, target: ast.AST, value: ast.AST | None) -> None:
+    def _base_has_argparse_parser(self, base: ast.AST) -> bool:
+        if isinstance(base, ast.Starred):
+            if isinstance(base.value, (ast.Tuple, ast.List, ast.Set)):
+                return any(self._base_has_argparse_parser(e) for e in base.value.elts)
+            t = self._expr_tags(base.value)
+            return "seq_item:argparse_parser" in t or "argparse_parser" in t
+        return "argparse_parser" in self._expr_tags(base)
+
+    def _bases_expr_has_argparse_parser(self, bases_expr: ast.AST) -> bool:
+        if isinstance(bases_expr, (ast.Tuple, ast.List, ast.Set)):
+            return any(self._base_has_argparse_parser(elt) for elt in bases_expr.elts)
+        return "seq_item:argparse_parser" in self._expr_tags(bases_expr)
+
+    def _shadow_target(self, target: ast.AST) -> None:
         if isinstance(target, ast.Name):
-            self._bind(target.id, self._expr_tag(value) if value is not None else "")
+            self._bind(target.id, _EMPTY_TAGS)
         elif isinstance(target, (ast.Tuple, ast.List)):
-            if (
-                value is not None
-                and isinstance(value, (ast.Tuple, ast.List))
-                and len(target.elts) == len(value.elts)
-                and not any(isinstance(e, ast.Starred) for e in target.elts)
-            ):
-                for tgt_elt, val_elt in zip(target.elts, value.elts):
-                    self._bind_target(tgt_elt, val_elt)
-            else:
-                for tgt_elt in target.elts:
-                    self._bind_target(tgt_elt, None)
+            for elt in target.elts:
+                self._shadow_target(elt)
         elif isinstance(target, ast.Starred):
-            self._bind_target(target.value, None)
+            self._shadow_target(target.value)
 
-    def _bind_args(self, args: ast.arguments) -> None:
+    def _snapshot_rhs(self, node: ast.AST) -> tuple[frozenset[str], tuple[Any, ...] | None]:
+        tags = self._expr_tags(node)
+        if isinstance(node, (ast.Tuple, ast.List)) and not any(
+            isinstance(elt, ast.Starred) for elt in node.elts
+        ):
+            return tags, tuple(self._snapshot_rhs(elt) for elt in node.elts)
+        return tags, None
+
+    def _apply_rhs_snapshot(
+        self,
+        target: ast.AST,
+        snap: tuple[frozenset[str], tuple[Any, ...] | None],
+        *,
+        for_walrus: bool = False,
+    ) -> None:
+        tags, sub = snap
+        if isinstance(target, ast.Name):
+            self._bind(target.id, tags, for_walrus=for_walrus)
+            return
+        if isinstance(target, (ast.Tuple, ast.List)) and sub is not None:
+            starred_indices = [
+                idx for idx, elt in enumerate(target.elts) if isinstance(elt, ast.Starred)
+            ]
+            if not starred_indices and len(target.elts) == len(sub):
+                for tgt_elt, snap_elt in zip(target.elts, sub):
+                    self._apply_rhs_snapshot(tgt_elt, snap_elt, for_walrus=for_walrus)
+                return
+            if len(starred_indices) == 1 and len(sub) >= len(target.elts) - 1:
+                s_idx = starred_indices[0]
+                for tgt_elt, snap_elt in zip(target.elts[:s_idx], sub[:s_idx]):
+                    self._apply_rhs_snapshot(tgt_elt, snap_elt, for_walrus=for_walrus)
+                self._shadow_target(target.elts[s_idx])
+                suffix_len = len(target.elts) - 1 - s_idx
+                if suffix_len > 0:
+                    for tgt_elt, snap_elt in zip(
+                        target.elts[s_idx + 1 :], sub[len(sub) - suffix_len :]
+                    ):
+                        self._apply_rhs_snapshot(tgt_elt, snap_elt, for_walrus=for_walrus)
+                return
+        self._shadow_target(target)
+
+    def _visit_args_enclosing(self, args: ast.arguments) -> None:
+        for default in args.defaults:
+            self.visit(default)
+        for kw_default in args.kw_defaults:
+            if kw_default is not None:
+                self.visit(kw_default)
         all_args = list(args.posonlyargs) + list(args.args) + list(args.kwonlyargs)
         if args.vararg is not None:
             all_args.append(args.vararg)
         if args.kwarg is not None:
             all_args.append(args.kwarg)
         for arg in all_args:
-            self._bind(arg.arg, "")
+            if arg.annotation is not None:
+                self.visit(arg.annotation)
+
+    def _bind_args_inner(self, args: ast.arguments) -> None:
+        all_args = list(args.posonlyargs) + list(args.args) + list(args.kwonlyargs)
+        if args.vararg is not None:
+            all_args.append(args.vararg)
+        if args.kwarg is not None:
+            all_args.append(args.kwarg)
+        for arg in all_args:
+            self._scopes[-1].bindings[arg.arg] = _EMPTY_TAGS
 
     def visit_Module(self, node: ast.Module) -> None:
-        self._deferred_mod_bindings = self._collect_deferred_imports(node.body)
-        for stmt in node.body:
-            self.visit(stmt)
+        self._visit_module_stmt_seq(node.body, {})
+
+    def visit_Global(self, node: ast.Global) -> None:
+        self._scopes[-1].globals.update(node.names)
+
+    def visit_Nonlocal(self, node: ast.Nonlocal) -> None:
+        self._scopes[-1].nonlocals.update(node.names)
+
+    def visit_Break(self, node: ast.Break) -> None:
+        if self._loop_break_stack:
+            self._loop_break_stack[-1].append(dict(self._scopes[-1].bindings))
+
+    def visit_Continue(self, node: ast.Continue) -> None:
+        if self._loop_continue_stack:
+            self._loop_continue_stack[-1].append(dict(self._scopes[-1].bindings))
 
     def visit_Import(self, node: ast.Import) -> None:
         for alias in node.names:
             local = alias.asname or alias.name.split(".", 1)[0]
             if alias.name == "argparse":
-                self._bind(local, "argparse_mod")
+                self._bind(local, frozenset(("argparse_mod",)))
             elif alias.name == "cli_hygiene":
-                self._bind(local, "cli_hygiene_mod")
+                self._bind(local, frozenset(("cli_hygiene_mod",)))
             elif alias.name == "importlib":
-                self._bind(local, "importlib_mod")
+                self._bind(local, frozenset(("importlib_mod",)))
+            elif alias.name == "builtins":
+                self._bind(local, frozenset(("builtins_mod",)))
             else:
-                self._bind(local, "")
+                self._bind(local, _EMPTY_TAGS)
 
     def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
         mod = node.module or ""
         for alias in node.names:
             if alias.name == "*":
                 if mod == "argparse":
-                    self._bind("ArgumentParser", "argparse_parser")
+                    self._bind("ArgumentParser", frozenset(("argparse_parser",)))
                 elif mod == "cli_hygiene":
                     for sym in _FORBIDDEN_DEDUPE_NAMES:
-                        self._bind(sym, f"dedupe_fn:{sym}")
+                        self._bind(sym, frozenset((f"dedupe_fn:{sym}",)))
+                elif mod == "builtins":
+                    for bsym in _TRACKED_BUILTINS:
+                        self._bind(bsym, frozenset((f"builtin:{bsym}",)))
                 continue
             local = alias.asname or alias.name
             if mod == "argparse" and alias.name == "ArgumentParser":
-                self._bind(local, "argparse_parser")
+                self._bind(local, frozenset(("argparse_parser",)))
             elif mod == "cli_hygiene" and alias.name in _FORBIDDEN_DEDUPE_NAMES:
-                self._bind(local, f"dedupe_fn:{alias.name}")
+                self._bind(local, frozenset((f"dedupe_fn:{alias.name}",)))
             elif mod == "" and node.level >= 1 and alias.name == "cli_hygiene":
-                self._bind(local, "cli_hygiene_mod")
+                self._bind(local, frozenset(("cli_hygiene_mod",)))
             elif mod == "importlib" and alias.name == "import_module":
-                self._bind(local, "import_module_fn")
+                self._bind(local, frozenset(("import_module_fn",)))
+            elif mod == "builtins" and alias.name in _TRACKED_BUILTINS:
+                self._bind(local, frozenset((f"builtin:{alias.name}",)))
             else:
-                self._bind(local, "")
+                self._bind(local, _EMPTY_TAGS)
 
     def visit_Assign(self, node: ast.Assign) -> None:
         self.visit(node.value)
+        snap = self._snapshot_rhs(node.value)
+        val_tags = self._expr_tags(node.value)
         for target in node.targets:
             self.visit(target)
-            self._bind_target(target, node.value)
+            if isinstance(target, ast.Name):
+                self._bind(target.id, val_tags)
+            else:
+                self._apply_rhs_snapshot(target, snap)
 
     def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
         if node.annotation is not None:
             self.visit(node.annotation)
         if node.value is not None:
             self.visit(node.value)
-        self.visit(node.target)
-        if node.value is not None:
-            self._bind_target(node.target, node.value)
+            val_tags = self._expr_tags(node.value)
+            snap = self._snapshot_rhs(node.value)
+            self.visit(node.target)
+            if isinstance(node.target, ast.Name):
+                self._bind(node.target.id, val_tags)
+            else:
+                self._apply_rhs_snapshot(node.target, snap)
+        else:
+            self.visit(node.target)
 
     def visit_NamedExpr(self, node: ast.NamedExpr) -> None:
         self.visit(node.value)
-        self._bind_target(node.target, node.value)
+        val_tags = self._expr_tags(node.value)
+        if isinstance(node.target, ast.Name):
+            self._bind(node.target.id, val_tags, for_walrus=True)
+
+    def visit_IfExp(self, node: ast.IfExp) -> None:
+        self.visit(node.test)
+        top = self._scopes[-1]
+        saved = dict(top.bindings)
+        self.visit(node.body)
+        body_scope = dict(top.bindings)
+        top.bindings = dict(saved)
+        self.visit(node.orelse)
+        else_scope = dict(top.bindings)
+        top.bindings = _merge_bindings(body_scope, else_scope)
+
+    def visit_BoolOp(self, node: ast.BoolOp) -> None:
+        if not node.values:
+            return
+        self.visit(node.values[0])
+        top = self._scopes[-1]
+        merged = dict(top.bindings)
+        for val in node.values[1:]:
+            self.visit(val)
+            merged = _merge_bindings(merged, top.bindings)
+        top.bindings = merged
+
+    def visit_If(self, node: ast.If) -> None:
+        top = self._scopes[-1]
+        outer_deferred = self._deferred_mod_bindings
+        is_mod = len(self._scopes) == 1
+        try:
+            if is_mod:
+                self._deferred_mod_bindings = _merge_import_maps(
+                    outer_deferred,
+                    self._extract_top_level_imports_seq(node.body),
+                    self._extract_top_level_imports_seq(node.orelse),
+                )
+            self.visit(node.test)
+            self._deferred_mod_bindings = outer_deferred
+            saved = dict(top.bindings)
+            self._visit_module_stmt_seq(node.body, outer_deferred)
+            body_scope = dict(top.bindings)
+            top.bindings = dict(saved)
+            self._visit_module_stmt_seq(node.orelse, outer_deferred)
+            else_scope = dict(top.bindings)
+            top.bindings = _merge_bindings(body_scope, else_scope)
+        finally:
+            self._deferred_mod_bindings = outer_deferred
 
     def visit_For(self, node: ast.For) -> None:
-        self.visit(node.iter)
-        self.visit(node.target)
-        self._bind_target(node.target, None)
-        for stmt in node.body:
-            self.visit(stmt)
-        for stmt in node.orelse:
-            self.visit(stmt)
+        top = self._scopes[-1]
+        outer_deferred = self._deferred_mod_bindings
+        is_mod = len(self._scopes) == 1
+        body_deferred = (
+            _merge_import_maps(
+                outer_deferred,
+                self._extract_top_level_imports_seq(node.body),
+                self._extract_top_level_imports_seq(node.orelse),
+            )
+            if is_mod
+            else outer_deferred
+        )
+        break_exits: list[dict[str, frozenset[str]]] = []
+        continue_exits: list[dict[str, frozenset[str]]] = []
+        try:
+            if is_mod:
+                self._deferred_mod_bindings = body_deferred
+            self.visit(node.iter)
+            saved = dict(top.bindings)
+            self._loop_break_stack.append(break_exits)
+            self._loop_continue_stack.append(continue_exits)
+            try:
+                self.visit(node.target)
+                self._shadow_target(node.target)
+                for stmt in node.body:
+                    self.visit(stmt)
+                after_p1 = dict(top.bindings)
+                for cont in continue_exits:
+                    after_p1 = _merge_bindings(after_p1, cont)
+                loop_entry2 = _merge_bindings(saved, after_p1)
+                if loop_entry2 != saved and self._loop_pass2_depth < 4:
+                    self._loop_pass2_depth += 1
+                    try:
+                        top.bindings = dict(loop_entry2)
+                        self.visit(node.target)
+                        self._shadow_target(node.target)
+                        for stmt in node.body:
+                            self.visit(stmt)
+                        after_p2 = dict(top.bindings)
+                        for cont in continue_exits:
+                            after_p2 = _merge_bindings(after_p2, cont)
+                        loop_merged = _merge_bindings(loop_entry2, after_p2)
+                    finally:
+                        self._loop_pass2_depth -= 1
+                else:
+                    loop_merged = loop_entry2
+            finally:
+                self._loop_continue_stack.pop()
+                self._loop_break_stack.pop()
+        finally:
+            self._deferred_mod_bindings = outer_deferred
+
+        top.bindings = dict(loop_merged)
+        self._visit_module_stmt_seq(node.orelse, outer_deferred)
+        post_loop = dict(top.bindings)
+        for brk in break_exits:
+            post_loop = _merge_bindings(post_loop, brk)
+        top.bindings = post_loop
 
     visit_AsyncFor = visit_For
 
+    def visit_While(self, node: ast.While) -> None:
+        top = self._scopes[-1]
+        outer_deferred = self._deferred_mod_bindings
+        is_mod = len(self._scopes) == 1
+        body_deferred = (
+            _merge_import_maps(
+                outer_deferred,
+                self._extract_top_level_imports_seq(node.body),
+                self._extract_top_level_imports_seq(node.orelse),
+            )
+            if is_mod
+            else outer_deferred
+        )
+        break_exits: list[dict[str, frozenset[str]]] = []
+        continue_exits: list[dict[str, frozenset[str]]] = []
+        try:
+            if is_mod:
+                self._deferred_mod_bindings = body_deferred
+            self.visit(node.test)
+            saved = dict(top.bindings)
+            self._loop_break_stack.append(break_exits)
+            self._loop_continue_stack.append(continue_exits)
+            try:
+                for stmt in node.body:
+                    self.visit(stmt)
+                after_p1 = dict(top.bindings)
+                for cont in continue_exits:
+                    after_p1 = _merge_bindings(after_p1, cont)
+                loop_entry2 = _merge_bindings(saved, after_p1)
+                if loop_entry2 != saved and self._loop_pass2_depth < 4:
+                    self._loop_pass2_depth += 1
+                    try:
+                        top.bindings = dict(loop_entry2)
+                        self.visit(node.test)
+                        for stmt in node.body:
+                            self.visit(stmt)
+                        after_p2 = dict(top.bindings)
+                        for cont in continue_exits:
+                            after_p2 = _merge_bindings(after_p2, cont)
+                        loop_merged = _merge_bindings(loop_entry2, after_p2)
+                    finally:
+                        self._loop_pass2_depth -= 1
+                else:
+                    loop_merged = loop_entry2
+            finally:
+                self._loop_continue_stack.pop()
+                self._loop_break_stack.pop()
+        finally:
+            self._deferred_mod_bindings = outer_deferred
+
+        top.bindings = dict(loop_merged)
+        self._visit_module_stmt_seq(node.orelse, outer_deferred)
+        post_loop = dict(top.bindings)
+        for brk in break_exits:
+            post_loop = _merge_bindings(post_loop, brk)
+        top.bindings = post_loop
+
     def visit_With(self, node: ast.With) -> None:
-        for item in node.items:
-            self.visit(item.context_expr)
-            if item.optional_vars is not None:
-                self.visit(item.optional_vars)
-                self._bind_target(item.optional_vars, None)
-        for stmt in node.body:
-            self.visit(stmt)
+        outer_deferred = self._deferred_mod_bindings
+        is_mod = len(self._scopes) == 1
+        try:
+            if is_mod:
+                self._deferred_mod_bindings = _merge_import_maps(
+                    outer_deferred,
+                    self._extract_top_level_imports_seq(node.body),
+                )
+            for item in node.items:
+                self.visit(item.context_expr)
+                if item.optional_vars is not None:
+                    self.visit(item.optional_vars)
+                    self._shadow_target(item.optional_vars)
+            self._deferred_mod_bindings = outer_deferred
+            self._visit_module_stmt_seq(node.body, outer_deferred)
+        finally:
+            self._deferred_mod_bindings = outer_deferred
 
     visit_AsyncWith = visit_With
 
-    def visit_ExceptHandler(self, node: ast.ExceptHandler) -> None:
-        if node.type is not None:
-            self.visit(node.type)
-        had_prev = False
-        prev_val = ""
-        if node.name:
-            top = self._scopes[-1].bindings
-            had_prev = node.name in top
-            prev_val = top.get(node.name, "")
-            top[node.name] = ""
+    def visit_Try(self, node: ast.Try) -> None:
+        top = self._scopes[-1]
+        saved = dict(top.bindings)
+        outer_deferred = self._deferred_mod_bindings
+        is_mod = len(self._scopes) == 1
+        handler_type_deferred: list[dict[str, frozenset[str]]] = []
+        if is_mod:
+            final_imports = self._extract_top_level_imports_seq(node.finalbody)
+            orelse_imports = self._extract_top_level_imports_seq(node.orelse)
+            per_handler_imports = [
+                self._extract_top_level_imports_seq(h.body) for h in node.handlers
+            ]
+            handlers_imports = _merge_import_maps(*per_handler_imports)
+            body_tail = _merge_import_maps(
+                outer_deferred, handlers_imports, orelse_imports, final_imports
+            )
+            handler_tail = _merge_import_maps(outer_deferred, final_imports)
+            orelse_tail = _merge_import_maps(outer_deferred, final_imports)
+            h_count = len(node.handlers)
+            handler_type_deferred = [{} for _ in range(h_count)] + [handler_tail]
+            for h_idx in range(h_count - 1, -1, -1):
+                handler_type_deferred[h_idx] = _merge_import_maps(
+                    per_handler_imports[h_idx], handler_type_deferred[h_idx + 1]
+                )
+        else:
+            body_tail = outer_deferred
+            handler_tail = outer_deferred
+            orelse_tail = outer_deferred
+
         try:
-            for stmt in node.body:
-                self.visit(stmt)
-        finally:
-            if node.name:
-                top = self._scopes[-1].bindings
-                if had_prev:
-                    top[node.name] = prev_val
+            body_any_res = self._visit_module_stmt_seq(
+                node.body, body_tail, track_any=dict(saved)
+            )
+            body_any = body_any_res if body_any_res is not None else dict(saved)
+            body_scope = dict(top.bindings)
+
+            finally_any = dict(body_any)
+            handler_exits: list[dict[str, frozenset[str]]] = []
+            for h_idx, handler in enumerate(node.handlers):
+                top.bindings = dict(body_any)
+                if handler.type is not None:
+                    if is_mod:
+                        self._deferred_mod_bindings = handler_type_deferred[h_idx]
+                    self.visit(handler.type)
+                    if is_mod:
+                        self._deferred_mod_bindings = outer_deferred
+                had_prev = False
+                prev_val = _EMPTY_TAGS
+                if handler.name:
+                    had_prev = handler.name in top.bindings
+                    prev_val = top.bindings.get(handler.name, _EMPTY_TAGS)
+                    top.bindings[handler.name] = _EMPTY_TAGS
+                try:
+                    updated_any = self._visit_module_stmt_seq(
+                        handler.body, handler_tail, track_any=finally_any
+                    )
+                    if updated_any is not None:
+                        finally_any = updated_any
+                finally:
+                    if handler.name:
+                        cur_bindings = self._scopes[-1].bindings
+                        if had_prev:
+                            cur_bindings[handler.name] = prev_val
+                        else:
+                            cur_bindings.pop(handler.name, None)
+                handler_exits.append(dict(top.bindings))
+
+            top.bindings = dict(body_scope)
+            updated_orelse_any = self._visit_module_stmt_seq(
+                node.orelse, orelse_tail, track_any=finally_any
+            )
+            if updated_orelse_any is not None:
+                finally_any = updated_orelse_any
+            merged = dict(top.bindings)
+            for h_exit in handler_exits:
+                merged = _merge_bindings(merged, h_exit)
+
+            if node.finalbody:
+                finally_entry = _merge_bindings(finally_any, merged)
+                if finally_entry != merged and self._try_finally_depth < 4:
+                    self._try_finally_depth += 1
+                    try:
+                        top.bindings = dict(finally_entry)
+                        self._visit_module_stmt_seq(node.finalbody, outer_deferred)
+                        top.bindings = dict(merged)
+                        self._visit_module_stmt_seq(node.finalbody, outer_deferred)
+                    finally:
+                        self._try_finally_depth -= 1
                 else:
-                    top.pop(node.name, None)
+                    top.bindings = dict(finally_entry)
+                    self._visit_module_stmt_seq(node.finalbody, outer_deferred)
+            else:
+                top.bindings = merged
+        finally:
+            self._deferred_mod_bindings = outer_deferred
 
     def _visit_comp(
         self,
@@ -2663,13 +4054,13 @@ class _CliHygieneAstVisitor(ast.NodeVisitor):
     ) -> None:
         if generators:
             self.visit(generators[0].iter)
-        self._scopes.append(_CliScope(is_deferred=is_deferred))
+        self._scopes.append(_Scope(is_comp=True, is_deferred=is_deferred))
         try:
             for idx, gen in enumerate(generators):
                 if idx > 0:
                     self.visit(gen.iter)
                 self.visit(gen.target)
-                self._bind_target(gen.target, None)
+                self._shadow_target(gen.target)
                 for cond in gen.ifs:
                     self.visit(cond)
             for expr in exprs:
@@ -2692,44 +4083,52 @@ class _CliHygieneAstVisitor(ast.NodeVisitor):
     def _visit_function(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
         for dec in node.decorator_list:
             self.visit(dec)
-        for default in node.args.defaults:
-            self.visit(default)
-        for kw_default in node.args.kw_defaults:
-            if kw_default is not None:
-                self.visit(kw_default)
+        self._visit_args_enclosing(node.args)
         if node.returns is not None:
             self.visit(node.returns)
-        self._bind(node.name, "")
-        self._scopes.append(_CliScope(is_deferred=True))
+        self._bind(node.name, _EMPTY_TAGS)
+        fn_scope = _Scope(is_deferred=True)
+        fn_globals, fn_nonlocals = _collect_scope_decls(node.body)
+        fn_scope.globals.update(fn_globals)
+        fn_scope.nonlocals.update(fn_nonlocals)
+        prev_breaks = self._loop_break_stack
+        prev_continues = self._loop_continue_stack
+        self._loop_break_stack = []
+        self._loop_continue_stack = []
+        self._scopes.append(fn_scope)
         try:
-            self._bind_args(node.args)
+            self._bind_args_inner(node.args)
             for stmt in node.body:
                 self.visit(stmt)
         finally:
             self._scopes.pop()
+            self._loop_break_stack = prev_breaks
+            self._loop_continue_stack = prev_continues
 
     visit_FunctionDef = _visit_function
     visit_AsyncFunctionDef = _visit_function
 
     def visit_Lambda(self, node: ast.Lambda) -> None:
-        for default in node.args.defaults:
-            self.visit(default)
-        for kw_default in node.args.kw_defaults:
-            if kw_default is not None:
-                self.visit(kw_default)
-        self._scopes.append(_CliScope(is_deferred=True))
+        self._visit_args_enclosing(node.args)
+        prev_breaks = self._loop_break_stack
+        prev_continues = self._loop_continue_stack
+        self._loop_break_stack = []
+        self._loop_continue_stack = []
+        self._scopes.append(_Scope(is_deferred=True))
         try:
-            self._bind_args(node.args)
+            self._bind_args_inner(node.args)
             self.visit(node.body)
         finally:
             self._scopes.pop()
+            self._loop_break_stack = prev_breaks
+            self._loop_continue_stack = prev_continues
 
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
         for dec in node.decorator_list:
             self.visit(dec)
         for base in node.bases:
             self.visit(base)
-            if self._rel_path != "cli_hygiene.py" and self._expr_tag(base) == "argparse_parser":
+            if self._rel_path != "cli_hygiene.py" and self._base_has_argparse_parser(base):
                 self._record(
                     getattr(node, "lineno", 1),
                     "raw_argparser",
@@ -2741,18 +4140,28 @@ class _CliHygieneAstVisitor(ast.NodeVisitor):
                 )
         for kw in node.keywords:
             self.visit(kw)
-        self._bind(node.name, "")
-        self._scopes.append(_CliScope(is_class=True))
+        self._bind(node.name, _EMPTY_TAGS)
+        cls_scope = _Scope(is_class=True)
+        cls_globals, cls_nonlocals = _collect_scope_decls(node.body)
+        cls_scope.globals.update(cls_globals)
+        cls_scope.nonlocals.update(cls_nonlocals)
+        prev_breaks = self._loop_break_stack
+        prev_continues = self._loop_continue_stack
+        self._loop_break_stack = []
+        self._loop_continue_stack = []
+        self._scopes.append(cls_scope)
         try:
             for stmt in node.body:
                 self.visit(stmt)
         finally:
             self._scopes.pop()
+            self._loop_break_stack = prev_breaks
+            self._loop_continue_stack = prev_continues
 
     def visit_Call(self, node: ast.Call) -> None:
         lineno = getattr(node, "lineno", 1)
-        func_tag = self._expr_tag(node.func)
-        if func_tag == "argparse_parser":
+        func_tags = self._expr_tags(node.func)
+        if "argparse_parser" in func_tags:
             self._record(
                 lineno,
                 "raw_argparser",
@@ -2762,27 +4171,26 @@ class _CliHygieneAstVisitor(ast.NodeVisitor):
                     "use cli_hygiene.RedactingArgumentParser"
                 ),
             )
-        elif (
-            func_tag.startswith("dedupe_fn:")
-            and self._rel_path not in _DEDUPE_ERROR_EXEMPT_FILES
-        ):
-            sym = func_tag.split(":", 1)[1]
-            self._record(
-                lineno,
-                "direct_dedupe_error",
-                sym,
-                (
-                    f"direct cli_hygiene.{sym}() call forbidden; "
-                    f"use cli_hygiene.finalize_redacted_errors()"
-                ),
-            )
+        if self._rel_path not in _DEDUPE_ERROR_EXEMPT_FILES:
+            for tag in sorted(func_tags):
+                if tag.startswith("dedupe_fn:"):
+                    sym = tag.split(":", 1)[1]
+                    self._record(
+                        lineno,
+                        "direct_dedupe_error",
+                        sym,
+                        (
+                            f"direct cli_hygiene.{sym}() call forbidden; "
+                            f"use cli_hygiene.finalize_redacted_errors()"
+                        ),
+                    )
 
         # Flag dynamic getattr(argparse, "ArgumentParser") and getattr(cli_hygiene, "dedupe_*")
-        # directly, even when stored instead of immediately called.
-        if self._is_unshadowed_builtin(node.func, "getattr") and 2 <= len(node.args) <= 3:
-            obj_tag = self._expr_tag(node.args[0])
+        # directly (including aliased builtins), even when stored instead of immediately called.
+        if "builtin:getattr" in func_tags and 2 <= len(node.args) <= 3:
+            obj_tags = self._expr_tags(node.args[0])
             attr_name = _resolve_str_const(node.args[1])
-            if obj_tag == "argparse_mod" and attr_name == "ArgumentParser":
+            if "argparse_mod" in obj_tags and attr_name == "ArgumentParser":
                 self._record(
                     lineno,
                     "raw_argparser",
@@ -2792,8 +4200,8 @@ class _CliHygieneAstVisitor(ast.NodeVisitor):
                         "use cli_hygiene.RedactingArgumentParser"
                     ),
                 )
-            elif (
-                obj_tag == "cli_hygiene_mod"
+            if (
+                "cli_hygiene_mod" in obj_tags
                 and attr_name in _FORBIDDEN_DEDUPE_NAMES
                 and self._rel_path not in _DEDUPE_ERROR_EXEMPT_FILES
             ):
@@ -2807,36 +4215,50 @@ class _CliHygieneAstVisitor(ast.NodeVisitor):
                     ),
                 )
 
-        # Flag dynamic 3-arg type(name, (argparse.ArgumentParser,), ns) outside cli_hygiene.py.
+        # Flag dynamic 3-arg type(name, bases, ns) outside cli_hygiene.py (including starred/aliased bases).
         if (
             self._rel_path != "cli_hygiene.py"
-            and self._is_unshadowed_builtin(node.func, "type")
+            and "builtin:type" in func_tags
             and len(node.args) == 3
-            and isinstance(node.args[1], (ast.Tuple, ast.List))
+            and self._bases_expr_has_argparse_parser(node.args[1])
         ):
-            for base_elt in node.args[1].elts:
-                if self._expr_tag(base_elt) == "argparse_parser":
-                    self._record(
-                        lineno,
-                        "raw_argparser",
-                        "argparse.ArgumentParser",
-                        (
-                            "dynamic subclassing of argparse.ArgumentParser outside cli_hygiene.py "
-                            "is forbidden; use cli_hygiene.RedactingArgumentParser"
-                        ),
-                    )
-                    break
+            self._record(
+                lineno,
+                "raw_argparser",
+                "argparse.ArgumentParser",
+                (
+                    "dynamic subclassing of argparse.ArgumentParser outside cli_hygiene.py "
+                    "is forbidden; use cli_hygiene.RedactingArgumentParser"
+                ),
+            )
 
         self.generic_visit(node)
 
 
-def audit_cli_hygiene_ast_source(source: str, rel_path: str) -> list[dict[str, Any]]:
+def audit_cli_hygiene_ast_source(
+    source: str,
+    rel_path: str,
+    *,
+    report_syntax_error: bool = False,
+) -> list[dict[str, Any]]:
     """Audit one Python source string for raw ArgumentParser and direct dedupe error calls."""
+    norm_rel = Path(rel_path).as_posix()
     try:
-        tree = ast.parse(source, filename=rel_path, feature_version=(3, 9))
-    except SyntaxError:
-        return []
-    visitor = _CliHygieneAstVisitor(rel_path)
+        tree = ast.parse(source, filename=norm_rel, feature_version=(3, 9))
+    except SyntaxError as exc:
+        if not report_syntax_error:
+            return []
+        lineno = int(exc.lineno or 1)
+        return [
+            {
+                "file": norm_rel,
+                "line": lineno,
+                "kind": "syntax_error",
+                "symbol": "",
+                "message": f"{norm_rel}:{lineno}: SyntaxError: {exc.msg}",
+            }
+        ]
+    visitor = _CliHygieneAstVisitor(norm_rel)
     visitor.visit(tree)
     visitor.violations.sort(
         key=lambda item: (item["file"], item["line"], item["kind"], item["symbol"])
@@ -2865,10 +4287,60 @@ def _audit_cli_hygiene_ast_from_cache(
 def audit_cli_hygiene_ast(repo_root: Path) -> list[dict[str, Any]]:
     """Scan all unpinned non-test ``.py`` files under ``repo_root`` for CLI hygiene violations."""
     resolved_root = _resolve_repo_root(repo_root)
-    regular_files, *_ = _walk_repo(resolved_root)
+    (
+        regular_files,
+        symlink_files,
+        symlink_dirs,
+        non_regular_files,
+        suspicious_dirs,
+    ) = _walk_repo(resolved_root)
+    violations: list[dict[str, Any]] = []
+    for rel_dir in symlink_dirs:
+        violations.append(
+            {
+                "file": rel_dir,
+                "line": 0,
+                "kind": "unsafe_io",
+                "symbol": "",
+                "message": f"{rel_dir}: symlinked directory inside repository",
+            }
+        )
+    for rel_path in symlink_files:
+        if rel_path.lower().endswith(".py") and rel_path not in FROZEN_FILES and not _is_test_py(rel_path):
+            violations.append(
+                {
+                    "file": rel_path,
+                    "line": 0,
+                    "kind": "unsafe_io",
+                    "symbol": "",
+                    "message": f"{rel_path}: symlinked Python file inside repository",
+                }
+            )
+    for rel_path in non_regular_files:
+        if rel_path.lower().endswith(".py") and rel_path not in FROZEN_FILES and not _is_test_py(rel_path):
+            violations.append(
+                {
+                    "file": rel_path,
+                    "line": 0,
+                    "kind": "unsafe_io",
+                    "symbol": "",
+                    "message": f"{rel_path}: non-regular Python entry inside repository",
+                }
+            )
+    for rel_dir in suspicious_dirs:
+        if rel_dir.lower().endswith(".py") and rel_dir not in FROZEN_FILES and not _is_test_py(rel_dir):
+            violations.append(
+                {
+                    "file": rel_dir,
+                    "line": 0,
+                    "kind": "unsafe_io",
+                    "symbol": "",
+                    "message": f"{rel_dir}: directory has .py suffix",
+                }
+            )
+
     py_files = [p for p in regular_files if p.lower().endswith(".py")]
-    py_text_cache: dict[str, str] = {}
-    for rel_path in py_files:
+    for rel_path in sorted(py_files):
         if rel_path in FROZEN_FILES or _is_test_py(rel_path):
             continue
         try:
@@ -2877,10 +4349,37 @@ def audit_cli_hygiene_ast(repo_root: Path) -> list[dict[str, Any]]:
                 max_bytes=strict_inputs.MAX_PIN_BYTES,
                 label=rel_path,
             )
-            py_text_cache[rel_path] = raw.decode("utf-8")
-        except (strict_inputs.StrictInputError, UnicodeDecodeError):
+        except strict_inputs.StrictInputError as exc:
+            violations.append(
+                {
+                    "file": rel_path,
+                    "line": 0,
+                    "kind": "unsafe_io",
+                    "symbol": "",
+                    "message": f"{rel_path}: {_redact_host_paths(exc.reason, resolved_root)}",
+                }
+            )
             continue
-    return _audit_cli_hygiene_ast_from_cache(py_files, py_text_cache)
+        try:
+            source = raw.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            violations.append(
+                {
+                    "file": rel_path,
+                    "line": 0,
+                    "kind": "decode_error",
+                    "symbol": "",
+                    "message": f"{rel_path}: invalid UTF-8 ({exc})",
+                }
+            )
+            continue
+        violations.extend(
+            audit_cli_hygiene_ast_source(source, rel_path, report_syntax_error=True)
+        )
+    violations.sort(
+        key=lambda item: (item["file"], item["line"], item["kind"], item["symbol"])
+    )
+    return violations
 
 
 def _find_privacy_keys(obj: Any, rel_path: str, hits: list[str], prefix: str = "") -> None:

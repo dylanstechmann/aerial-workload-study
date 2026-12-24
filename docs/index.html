@@ -263,8 +263,9 @@ else fail("bad alias "+tgt);}
 }
 }
 }
-if(own.call(out,"queue_lifecycle")&&isObj(out.queue_lifecycle)){const ql=out.queue_lifecycle;const hJ=own.call(ql,"job_lifecycle_columns"),hD=own.call(ql,"depth_step_columns"),hS=own.call(ql,"sweep_row_columns");if(hJ||hD||hS){if(!(hJ&&hD&&hS))fail("ql cols");const jCols=checkCols(ql.job_lifecycle_columns,"ql.jl"),dCols=checkCols(ql.depth_step_columns,"ql.ds"),sCols=checkCols(ql.sweep_row_columns,"ql.sw");delete ql.job_lifecycle_columns;delete ql.depth_step_columns;delete ql.sweep_row_columns;if(!Array.isArray(ql.fixtures))fail("ql.fixtures");for(const fx of ql.fixtures){if(!isObj(fx)||!Array.isArray(fx.scenarios)||!isObj(fx.sweeps))fail("ql.fx");for(const sc of fx.scenarios){if(!isObj(sc))fail("ql.sc");sc.job_lifecycles=expandRows(jCols,sc.job_lifecycles,"ql.jl");sc.depth_steps=expandRows(dCols,sc.depth_steps,"ql.ds");}
-for(const sk of Object.keys(fx.sweeps)){const sw=fx.sweeps[sk];if(!isObj(sw))fail("ql.sw "+sk);sw.rows=expandRows(sCols,sw.rows,"ql.sw."+sk);}
+if(own.call(out,"queue_lifecycle")&&isObj(out.queue_lifecycle)){const ql=out.queue_lifecycle;const hJ=own.call(ql,"job_lifecycle_columns"),hD=own.call(ql,"depth_step_columns"),hS=own.call(ql,"sweep_row_columns");if(hJ||hD||hS){if(!(hJ&&hD&&hS))fail("ql cols");const jCols=checkCols(ql.job_lifecycle_columns,"ql.jl"),dCols=checkCols(ql.depth_step_columns,"ql.ds"),sCols=checkCols(ql.sweep_row_columns,"ql.sw");delete ql.job_lifecycle_columns;delete ql.depth_step_columns;delete ql.sweep_row_columns;if(own.call(ql,"fixtures")){if(!Array.isArray(ql.fixtures))fail("ql.fixtures");for(const fx of ql.fixtures){if(!isObj(fx)||!own.call(fx,"scenarios")||!Array.isArray(fx.scenarios)||!own.call(fx,"sweeps")||!isObj(fx.sweeps))fail("ql.fx");for(const sc of fx.scenarios){if(!isObj(sc)||!own.call(sc,"job_lifecycles")||!own.call(sc,"depth_steps"))fail("ql.sc");sc.job_lifecycles=expandRows(jCols,sc.job_lifecycles,"ql.jl");sc.depth_steps=expandRows(dCols,sc.depth_steps,"ql.ds");}
+for(const sk of Object.keys(fx.sweeps)){const sw=fx.sweeps[sk];if(!isObj(sw)||!own.call(sw,"rows"))fail("ql.sw "+sk);sw.rows=expandRows(sCols,sw.rows,"ql.sw."+sk);}
+}
 }
 }
 }

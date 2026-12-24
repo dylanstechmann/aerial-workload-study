@@ -1741,12 +1741,12 @@ files + `strict_inputs.py`), all **65/65 canonical JSON files**,
     policy aliases into independent objects, rejecting `__proto__`/
     `constructor`/`prototype` keys and columns, mismatched row lengths, and
     missing/cyclic aliases) wired at boot (`const DATA = unpackExplorerData(JSON.parse(...))`).
-  - Regenerated deterministic `docs/index.html` at **`491,332` bytes**
-    (`sha256=8f13d134bcbd0fb63d99f0ae86def50deb2655f00dba6fedc8b409b2128f3e87`,
-    net `-80,514` B below Wave 21's `571,846` B, tightened `< 500,000` B ratchet
+  - Regenerated deterministic `docs/index.html` at **`491,496` bytes**
+    (`sha256=55b8ce1aae1138f43a7965e2228c8023d3b9962f85e260614b48027a53979f14`,
+    net `-80,350` B below Wave 21's `571,846` B, tightened `< 500,000` B ratchet
     in `test_explorer.py`, `0` `_audit_offline_html` / CSP violations), verified
     bit-for-bit identical in Node (`assert.deepStrictEqual(unpackExplorerData(packed), raw)`),
-    with deep-clone mutation isolation across all 12 aliased policies and 19
+    with deep-clone mutation isolation across all 12 aliased policies and 21
     adversarial fail-closed cases.
 - **Banked Wave 21 R2 minors (`M-R2-1`, `M-R2-2`) in `explorer_report_inspector.py`:**
   - Gated `hasDiffArt` and `hasSeriesArt` on `a.valid === true` (matching
@@ -1767,25 +1767,30 @@ files + `strict_inputs.py`), all **65/65 canonical JSON files**,
     surrogate stderr sanitization (`tests/test_cli_hygiene.py` `22/22`,
     `tests/test_artifact_bundle_series.py` `15/15`).
   - Added public stdlib AST auditors `audit_no_node_eval_calls()` (scanning all
-    `.py` files including `tests/` to block `node -e` / `--eval` `E2BIG`
-    regressions) and `audit_cli_hygiene_ast()` (scanning unpinned non-test `.py`
-    files with lexical scope/alias tracking to forbid raw
-    `argparse.ArgumentParser` instantiations/subclasses outside `cli_hygiene.py`
-    and direct `dedupe_and_bound_errors*` calls outside `cli_hygiene.py` and
-    untouched `explorer_bundle_oracle.py`), wired into step `5e` of
-    `hygiene_and_privacy` with `STATIC_CHECK_KEYS` / `FULL_CHECK_KEYS` unchanged
-    and granular summary counters (`node_eval_violation_count`,
-    `raw_argparser_violation_count`, `direct_dedupe_error_violation_count`,
-    `cli_hygiene_ast_violation_count` all `0`, `tests/test_repo_integrity_audit.py`
-    `12/12`).
+    `.py` files including `tests/`, failing closed standalone on symlinked/
+    unreadable/non-UTF-8/`SyntaxError` files, with lexical/branch tracking across
+    `-e`/`--eval`/`-p`/`--print`/`-pe`/`-ep`, `env`/`KEY=VAL` prefixes,
+    `shutil.which("node")`, list builders, `args=`/`shell=True`, `f`-strings,
+    and `os.system`/`os.popen` to block `E2BIG` regressions) and
+    `audit_cli_hygiene_ast()` (scanning unpinned non-test `.py` files with
+    branch-safe `frozenset` scope/alias/`global`/`nonlocal`/walrus/`builtins`/
+    starred-base tracking to forbid raw `argparse.ArgumentParser`
+    instantiations/subclasses outside `cli_hygiene.py` and direct
+    `dedupe_and_bound_errors*` calls outside `cli_hygiene.py` and untouched
+    `explorer_bundle_oracle.py`, failing closed standalone on unsafe I/O and
+    parse errors), wired into step `5e` of `hygiene_and_privacy` with
+    `STATIC_CHECK_KEYS` / `FULL_CHECK_KEYS` unchanged and granular summary
+    counters (`node_eval_violation_count`, `raw_argparser_violation_count`,
+    `direct_dedupe_error_violation_count`, `cli_hygiene_ast_violation_count`
+    all `0`, `tests/test_repo_integrity_audit.py` `13/13`).
 - **Verified offline checks:** `py_compile`, `build_explorer.py --check`,
   `artifact_bundle_{verify,export,diff,series}.py check`,
   `explorer_report_verify.py check`, `repo_integrity_audit.py static-check`
   (`immutable=82/82 | frozen=83/83 | jsons=65/65 | py39_ast=78 files (0 violations) | private_imports=0 | hygiene=0 violations`),
-  and **675/675 unit tests** (`unittest discover -q`, `2` Windows-only skips on
+  and **676/676 unit tests** (`unittest discover -q`, `2` Windows-only skips on
   Linux) across Python `3.9.18`, `3.11.18`, `3.12.16`, and `3.13.18`, plus
   `repo_integrity_audit.py check` (`cli_gates=19/19`), targeted verbose suite
-  (`87/87`) on Python `3.12.16`, and offline headless Playwright Chromium `1247`
+  (`88/88`) on Python `3.12.16`, and offline headless Playwright Chromium `1247`
   E2E across all 11 sections × desktop (`1280x900`) & mobile (`390x844`) × light
   & dark (`0 px` overflow, `0` console/page/CSP/network errors, `M-R2-1`
   invalid-diff/series banner suppression verified live).

@@ -1862,6 +1862,272 @@ class RepoIntegrityAdversarialTests(unittest.TestCase):
             self.assertEqual(rep_ok["summary"]["cli_hygiene_ast_violation_count"], 0)
             self.assertEqual(rep_ok["summary"]["node_eval_violation_count"], 0)
 
+    def test_wave22_r1_ast_ratchet_control_flow_builtins_node_flags_and_fail_closed_io(self):
+        # I-1: Control-flow scope isolation in _CliHygieneAstVisitor (If/Try/For/While).
+        i1_cases = [
+            (
+                "try-except-rebind-dedupe",
+                "try:\n    import cli_hygiene as ch\nexcept ImportError:\n    ch = None\n"
+                "ch.dedupe_and_bound_errors([])\n",
+                "direct_dedupe_error",
+            ),
+            (
+                "if-false-rebind-argparse",
+                "import argparse\nif False:\n    argparse = None\nargparse.ArgumentParser()\n",
+                "raw_argparser",
+            ),
+            (
+                "for-empty-rebind-argparse",
+                "import argparse\nfor _ in ():\n    argparse = None\nargparse.ArgumentParser()\n",
+                "raw_argparser",
+            ),
+            (
+                "while-false-rebind-argparse",
+                "import argparse\nwhile False:\n    argparse = None\nargparse.ArgumentParser()\n",
+                "raw_argparser",
+            ),
+            (
+                "for-loop-pass2-propagation",
+                "import argparse\ncls = None\nfor _ in items:\n    if flag:\n        cls()\n"
+                "    cls = argparse.ArgumentParser\n",
+                "raw_argparser",
+            ),
+            (
+                "while-loop-continue-preserves",
+                "import cli_hygiene as ch\nfn = None\nwhile cond:\n    fn = ch.dedupe_and_bound_errors\n"
+                "    if flag:\n        continue\n    fn = None\nfn([])\n",
+                "direct_dedupe_error",
+            ),
+            (
+                "try-finally-abrupt-preserves",
+                "import argparse\ncls = None\ntry:\n    cls = argparse.ArgumentParser\n    risky()\n"
+                "    cls = None\nfinally:\n    cls()\n",
+                "raw_argparser",
+            ),
+        ]
+        for label, src, exp_kind in i1_cases:
+            with self.subTest(i1=label):
+                hits = ria.audit_cli_hygiene_ast_source(src, "mod.py")
+                self.assertEqual(len(hits), 1, f"{label}: {hits!r}")
+                self.assertEqual(hits[0]["kind"], exp_kind)
+
+        # I-2: Pre-import shadowing, global/nonlocal, comprehension walrus, compound exprs,
+        #      keyword name=, aliased builtins, and starred bases/unpacking.
+        i2_cases = [
+            (
+                "pre-import-shadow-deferred",
+                "ap = None\ndef f():\n    return ap.ArgumentParser()\nimport argparse as ap\n",
+                "raw_argparser",
+            ),
+            (
+                "global-write-seen-module",
+                'ap = None\ndef f():\n    global ap\n    ap = __import__("argparse")\nf()\n'
+                "ap.ArgumentParser()\n",
+                "raw_argparser",
+            ),
+            (
+                "nonlocal-write-seen-outer",
+                "import argparse\ndef outer():\n    cls = None\n    def inner():\n"
+                "        nonlocal cls\n        cls = argparse.ArgumentParser\n"
+                "    inner()\n    return cls()\n",
+                "raw_argparser",
+            ),
+            (
+                "comp-walrus-pep572",
+                "import argparse\n[(AP := argparse.ArgumentParser) for _ in range(1)]\nAP()\n",
+                "raw_argparser",
+            ),
+            (
+                "ifexp-compound",
+                "import argparse\np = (argparse.ArgumentParser if cond else Dummy)()\n",
+                "raw_argparser",
+            ),
+            (
+                "boolop-or-compound",
+                "import argparse\np = (None or argparse.ArgumentParser)()\n",
+                "raw_argparser",
+            ),
+            (
+                "boolop-and-compound",
+                "import argparse\np = (cond and argparse.ArgumentParser)()\n",
+                "raw_argparser",
+            ),
+            (
+                "namedexpr-compound",
+                "import argparse\np = (ap := argparse).ArgumentParser()\n",
+                "raw_argparser",
+            ),
+            (
+                "import-module-kw-name",
+                'import importlib\np = importlib.import_module(name="argparse").ArgumentParser()\n',
+                "raw_argparser",
+            ),
+            (
+                "dunder-import-kw-name",
+                '__import__(name="cli_hygiene").dedupe_and_bound_errors([])\n',
+                "direct_dedupe_error",
+            ),
+            (
+                "builtins-alias-getattr",
+                'import argparse\nimport builtins as b\ncls = b.getattr(argparse, "ArgumentParser")\n',
+                "raw_argparser",
+            ),
+            (
+                "from-builtins-getattr-alias",
+                'import argparse\nfrom builtins import getattr as g\ncls = g(argparse, "ArgumentParser")\n',
+                "raw_argparser",
+            ),
+            (
+                "var-alias-getattr",
+                'import argparse\ng = getattr\ncls = g(argparse, "ArgumentParser")\n',
+                "raw_argparser",
+            ),
+            (
+                "from-builtins-type-alias",
+                'import argparse\nfrom builtins import type as T\nSub = T("Sub", (argparse.ArgumentParser,), {})\n',
+                "raw_argparser",
+            ),
+            (
+                "from-builtins-import-alias",
+                'from builtins import __import__ as imp\np = imp("argparse").ArgumentParser()\n',
+                "raw_argparser",
+            ),
+            (
+                "starred-class-bases-literal",
+                "import argparse\nclass Sub(*(argparse.ArgumentParser,)):\n    pass\n",
+                "raw_argparser",
+            ),
+            (
+                "starred-class-bases-var",
+                "import argparse\nbases = (argparse.ArgumentParser,)\nclass Sub(*bases):\n    pass\n",
+                "raw_argparser",
+            ),
+            (
+                "starred-type-bases-literal",
+                'import argparse\nSub = type("Sub", (*(argparse.ArgumentParser,),), {})\n',
+                "raw_argparser",
+            ),
+            (
+                "starred-type-bases-var",
+                'import argparse\nbases = (argparse.ArgumentParser,)\nSub = type("Sub", bases, {})\n',
+                "raw_argparser",
+            ),
+            (
+                "starred-assign-head",
+                "import argparse\na, *rest = [argparse.ArgumentParser, 1]\na()\n",
+                "raw_argparser",
+            ),
+            (
+                "starred-assign-tail",
+                "import argparse\n*head, last = [1, argparse.ArgumentParser]\nlast()\n",
+                "raw_argparser",
+            ),
+        ]
+        for label, src, exp_kind in i2_cases:
+            with self.subTest(i2=label):
+                hits = ria.audit_cli_hygiene_ast_source(src, "mod.py")
+                self.assertEqual(len(hits), 1, f"{label}: {hits!r}")
+                self.assertEqual(hits[0]["kind"], exp_kind)
+
+        # Clean negatives for I-1/I-2 (unconditional shadowing of builtin/module).
+        for label, src in (
+            (
+                "shadowed-getattr-param",
+                'import argparse\ndef f(getattr):\n    return getattr(argparse, "ArgumentParser")\n',
+            ),
+            (
+                "unconditional-overwrite",
+                "import argparse\nargparse = Dummy()\nargparse()\n",
+            ),
+        ):
+            with self.subTest(i2_ok=label):
+                self.assertEqual(ria.audit_cli_hygiene_ast_source(src, "mod.py"), [])
+
+        # I-3: Variable-bound node/shutil.which, -p/--print/-pe/-ep, builders, env/KEY=VAL,
+        #      keyword args=, direct os.system/popen imports, f-strings, and branch safety.
+        i3_bad_cases = [
+            ("var-which-node", 'import shutil, subprocess\nnode = shutil.which("node")\nsubprocess.run([node, "-e", "1"])\n'),
+            ("which-or-node", 'import shutil, subprocess\nnode = shutil.which("node") or "node"\nsubprocess.run([node, "-e", "1"])\n'),
+            ("ifexp-which-node", 'import shutil, subprocess\nnode = custom if cond else shutil.which("node")\nsubprocess.run([node, "--print", "1"])\n'),
+            ("cmd-append", 'cmd = ["node"]\ncmd.append("-e")\n'),
+            ("cmd-extend", 'cmd = ["node"]\ncmd.extend(["-e", "1"])\n'),
+            ("cmd-iadd", 'cmd = ["node"]\ncmd += ["-p", "1"]\n'),
+            ("cmd-binop-add", 'cmd = ["node"]\nsubprocess.run(cmd + ["--print=1"])\n'),
+            ("flag-p", 'subprocess.run(["node", "-p", "1"])\n'),
+            ("flag-print", 'subprocess.run(["node", "--print", "1"])\n'),
+            ("flag-print-eq", 'subprocess.run(["node", "--print=1"])\n'),
+            ("flag-pe", 'subprocess.run(["node", "-pe", "1"])\n'),
+            ("flag-ep", 'subprocess.run(["node", "-ep", "1"])\n'),
+            ("kw-args-shell", 'subprocess.run(args="node -e 1", shell=True)\n'),
+            ("from-os-system", 'from os import system\nsystem("node -e 1")\n'),
+            ("from-os-popen-alias", 'from os import popen as p\np("node --print 1")\n'),
+            ("fstring-shell", 'subprocess.run(f"node -e {code}", shell=True)\n'),
+            ("fstring-node-var-shell", 'import shutil\nnode = shutil.which("node")\nsubprocess.run(f"{node} -p {code}", shell=True)\n'),
+            ("shell-env-assign", 'subprocess.run("NODE_ENV=test node -e 1", shell=True)\n'),
+            ("list-usr-bin-env", 'subprocess.run(["/usr/bin/env", "node", "-e", "1"])\n'),
+            ("list-env-with-assign", 'subprocess.run(["env", "NODE_ENV=test", "node", "-p", "1"])\n'),
+            ("branch-safe-node-var", 'import shutil, subprocess\nnode = shutil.which("node")\nif False:\n    node = "python3"\nsubprocess.run([node, "-e", "1"])\n'),
+            ("env-prefix-builder", 'cmd = ["/usr/bin/env"]\ncmd.append("node")\ncmd.append("-e")\n'),
+        ]
+        for label, src in i3_bad_cases:
+            with self.subTest(i3_bad=label):
+                hits = ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py")
+                self.assertGreaterEqual(len(hits), 1, f"{label}: expected violation")
+                self.assertTrue(all(h["kind"] == "node_eval" for h in hits), hits)
+
+        i3_ok_cases = [
+            ("append-after-double-dash", 'cmd = ["node", "--"]\ncmd.append("-e")\n'),
+            ("env-node-check", 'subprocess.run(["/usr/bin/env", "node", "--check"])\n'),
+            ("shell-env-node-check", 'subprocess.run("NODE_ENV=test node --check", shell=True)\n'),
+            ("env-node-script", 'subprocess.run(["env", "NODE_ENV=test", "node", str(path)])\n'),
+        ]
+        for label, src in i3_ok_cases:
+            with self.subTest(i3_ok=label):
+                self.assertEqual(ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py"), [])
+
+        # M-2: Standalone audit_no_node_eval_calls(root) & audit_cli_hygiene_ast(root) fail closed
+        #      on symlinked/non-UTF-8/SyntaxError .py files, while evaluate() avoids duplicate counts.
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            mini = base / "mini"
+            mini.mkdir()
+            (mini / "repo_integrity_audit.py").write_text("# marker\n", encoding="utf-8")
+
+            # SyntaxError .py file
+            syn_f = mini / "bad_syntax.py"
+            syn_f.write_text("def broken(:\n", encoding="utf-8")
+            # Non-UTF-8 .py file
+            utf_f = mini / "bad_utf8.py"
+            utf_f.write_bytes(b"\xff\xfe\x00\n")
+            # Symlinked .py file
+            outside_py = base / "outside.py"
+            outside_py.write_text("x = 1\n", encoding="utf-8")
+            sym_f = mini / "sym_mod.py"
+            os.symlink(outside_py, sym_f)
+            # Symlinked directory
+            outside_dir = base / "outside_dir"
+            outside_dir.mkdir()
+            sym_d = mini / "sym_dir"
+            os.symlink(outside_dir, sym_d)
+
+            node_hits = ria.audit_no_node_eval_calls(mini)
+            cli_hits = ria.audit_cli_hygiene_ast(mini)
+            for name, hits in (("node", node_hits), ("cli", cli_hits)):
+                by_file = {h["file"]: h["kind"] for h in hits}
+                self.assertEqual(by_file.get("bad_syntax.py"), "syntax_error", f"{name}: {hits!r}")
+                self.assertEqual(by_file.get("bad_utf8.py"), "decode_error", f"{name}: {hits!r}")
+                self.assertEqual(by_file.get("sym_mod.py"), "unsafe_io", f"{name}: {hits!r}")
+                self.assertEqual(by_file.get("sym_dir"), "unsafe_io", f"{name}: {hits!r}")
+
+            # Confirm evaluate() keeps _audit_*_from_cache deduplicated on SyntaxError.
+            iso = _copy_repo_for_isolation(base)
+            (iso / "syntax_err_tmp.py").write_text("def broken(:\n", encoding="utf-8")
+            rep_syn = ria.evaluate(iso, run_cli_gates=False)
+            self.assertIs(rep_syn["valid"], False)
+            self.assertEqual(rep_syn["checks"]["python39_ast_portability"], ria.CHECK_FAIL)
+            self.assertEqual(rep_syn["summary"]["node_eval_violation_count"], 0)
+            self.assertEqual(rep_syn["summary"]["cli_hygiene_ast_violation_count"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

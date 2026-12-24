@@ -229,7 +229,6 @@ def _sorted_minute_keys(keys: Iterable[Any], label: str) -> list[str]:
 
 
 _contains_float = cli_hygiene.contains_float
-_sanitize_terminal_text = cli_hygiene.sanitize_terminal_text
 
 
 def _prefix_label_once(label: str, message: str) -> str:

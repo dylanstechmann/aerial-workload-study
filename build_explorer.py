@@ -1360,7 +1360,7 @@ def _assert_no_dangerous_keys(node: Any, path: str = "$") -> None:
             if not isinstance(key, str) or key in _PACK_DANGEROUS_KEYS:
                 raise ValueError(f"forbidden object key {key!r} at {path}")
             _assert_no_dangerous_keys(value, f"{path}.{key}")
-    elif isinstance(node, list):
+    elif isinstance(node, (list, tuple)):
         for idx, item in enumerate(node):
             _assert_no_dangerous_keys(item, f"{path}[{idx}]")
 
@@ -1516,7 +1516,7 @@ def pack_explorer_payload(payload: dict[str, Any]) -> dict[str, Any]:
                     order.append("audit_queue_order")
                 if isinstance(declared_policies, list):
                     for pol_name in declared_policies:
-                        if pol_name in bp and pol_name not in order:
+                        if isinstance(pol_name, str) and pol_name in bp and pol_name not in order:
                             order.append(pol_name)
                 for pol_name in sorted(bp):
                     if pol_name not in order:
@@ -3084,18 +3084,20 @@ _AUDIT_ENGINE_JS = (
             if (!(hJ && hD && hS)) fail("ql cols");
             const jCols = checkCols(ql.job_lifecycle_columns, "ql.jl"), dCols = checkCols(ql.depth_step_columns, "ql.ds"), sCols = checkCols(ql.sweep_row_columns, "ql.sw");
             delete ql.job_lifecycle_columns; delete ql.depth_step_columns; delete ql.sweep_row_columns;
-            if (!Array.isArray(ql.fixtures)) fail("ql.fixtures");
-            for (const fx of ql.fixtures) {
-              if (!isObj(fx) || !Array.isArray(fx.scenarios) || !isObj(fx.sweeps)) fail("ql.fx");
-              for (const sc of fx.scenarios) {
-                if (!isObj(sc)) fail("ql.sc");
-                sc.job_lifecycles = expandRows(jCols, sc.job_lifecycles, "ql.jl");
-                sc.depth_steps = expandRows(dCols, sc.depth_steps, "ql.ds");
-              }
-              for (const sk of Object.keys(fx.sweeps)) {
-                const sw = fx.sweeps[sk];
-                if (!isObj(sw)) fail("ql.sw " + sk);
-                sw.rows = expandRows(sCols, sw.rows, "ql.sw." + sk);
+            if (own.call(ql, "fixtures")) {
+              if (!Array.isArray(ql.fixtures)) fail("ql.fixtures");
+              for (const fx of ql.fixtures) {
+                if (!isObj(fx) || !own.call(fx, "scenarios") || !Array.isArray(fx.scenarios) || !own.call(fx, "sweeps") || !isObj(fx.sweeps)) fail("ql.fx");
+                for (const sc of fx.scenarios) {
+                  if (!isObj(sc) || !own.call(sc, "job_lifecycles") || !own.call(sc, "depth_steps")) fail("ql.sc");
+                  sc.job_lifecycles = expandRows(jCols, sc.job_lifecycles, "ql.jl");
+                  sc.depth_steps = expandRows(dCols, sc.depth_steps, "ql.ds");
+                }
+                for (const sk of Object.keys(fx.sweeps)) {
+                  const sw = fx.sweeps[sk];
+                  if (!isObj(sw) || !own.call(sw, "rows")) fail("ql.sw " + sk);
+                  sw.rows = expandRows(sCols, sw.rows, "ql.sw." + sk);
+                }
               }
             }
           }
