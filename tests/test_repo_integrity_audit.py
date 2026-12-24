@@ -3107,6 +3107,74 @@ class RepoIntegrityAdversarialTests(unittest.TestCase):
         self.assertEqual(len(dyn_starred_hits), 1, dyn_starred_hits)
         self.assertEqual(dyn_starred_hits[0]["kind"], "node_eval")
 
+        # I-R10-1: Non-full ast.Slice deletion on 1-element lists preserves live may-tags (0-elem slice path).
+        for label, src in (
+            ("slice-del-1elem-arg-1-colon", 'arg = ["HOME"]\ndel arg[1:]\nsubprocess.run(["env", "-u", *arg, "node", "-e", "1"])\n'),
+            ("slice-del-1elem-u-colon-0", 'u = ["-u"]\ndel u[:0]\nsubprocess.run(["env", "-u", *u, "node", "-e", "1"])\n'),
+            ("slice-del-1elem-opts-1-colon", 'opts = ["-u"]\ndel opts[1:]\nsubprocess.run(["env", *opts, "HOME", "node", "-e", "1"])\n'),
+        ):
+            with self.subTest(i_r10_1_bad=label):
+                hits = ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py")
+                self.assertGreaterEqual(len(hits), 1, f"{label}: expected violation")
+                self.assertTrue(all(h["kind"] == "node_eval" for h in hits), hits)
+
+        # I-R10-2: Pass A preserves can_ge2 across *unknown; index delete keeps cmd_env_arg_tail_* and degrades cmd_env_arg_dd.
+        for label, src in (
+            ("starred-unknown-tail-del-index", 'def f(unknown):\n    tail = ["HOME", "node", "-e", "1", *unknown]\n    del tail[4]\n    subprocess.run(["env", "-u", *tail])\n'),
+            ("nested-starred-unknown-tail-del-index", 'def f(unknown):\n    inner = ["node", *unknown]\n    tail = ["HOME", *inner]\n    del tail[2]\n    subprocess.run(["env", "-u", *tail, "-e", "1"])\n'),
+        ):
+            with self.subTest(i_r10_2_bad=label):
+                hits = ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py")
+                self.assertGreaterEqual(len(hits), 1, f"{label}: expected violation")
+                self.assertTrue(all(h["kind"] == "node_eval" for h in hits), hits)
+
+        # I-R10-3: Deleting -u/-C arg promotes expecting-arg tag; deleting index 0 promotes cmd_env_arg_* (0 FP on non-env).
+        for label, src in (
+            ("del-opts-u-arg-idx1", 'opts = ["-u", "HOME"]\ndel opts[1]\nsubprocess.run(["env", *opts, "PATH", "node", "-e", "1"])\n'),
+            ("del-cmd-env-u-arg-idx2", 'cmd = ["env", "-u", "HOME"]\ndel cmd[2]\ncmd.append("PATH")\ncmd.append("node")\ncmd.append("-e")\ncmd.append("1")\n'),
+            ("del-tail-home-u-arg-idx2", 'tail = ["HOME", "-u", "PATH"]\ndel tail[2]\nsubprocess.run(["env", "-u", *tail, "USER", "node", "-e", "1"])\n'),
+            ("del-tail-home-u-idx0", 'tail = ["HOME", "-u"]\ndel tail[0]\nsubprocess.run(["env", *tail, "PATH", "node", "-e", "1"])\n'),
+            ("del-tail-home-node-e-idx0", 'tail = ["HOME", "node", "-e", "1"]\ndel tail[0]\nsubprocess.run(["env", *tail])\n'),
+            ("del-slice-step2-tail-home-u-path", 'tail = ["HOME", "-u", "PATH"]\ndel tail[::2]\nsubprocess.run(["env", *tail, "USER", "node", "-e", "1"])\n'),
+            ("del-slice-dyn-neg-step-tail", 's = -1\ntail = ["HOME", "node", "-e", "1"]\ndel tail[1::s]\nsubprocess.run(["env", *tail])\n'),
+            ("del-slice-cmd-env-u-home-dd", 'cmd = ["env", "-u", "HOME", "--"]\ndel cmd[2:]\ncmd.append("PATH")\ncmd.append("node")\ncmd.append("-e")\ncmd.append("1")\n'),
+        ):
+            with self.subTest(i_r10_3_bad=label):
+                hits = ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py")
+                self.assertGreaterEqual(len(hits), 1, f"{label}: expected violation")
+                self.assertTrue(all(h["kind"] == "node_eval" for h in hits), hits)
+
+        for label, src in (
+            ("del-non-arg-opts-safe", 'opts = ["-i", "-v"]\ndel opts[1]\ncmd = ["/usr/bin/env"]\ncmd.extend(opts)\ncmd.append("python3")\ncmd.append("node -e 1")\n'),
+            ("del-non-arg-env-cmd-safe", 'cmd = ["/usr/bin/env", "-i", "-v"]\ndel cmd[1]\ncmd.append("python3")\ncmd.append("node -e 1")\n'),
+            ("del-idx0-samples-node-no-env-safe", 'samples = ["HOME", "-i", "node"]\ndel samples[0]\nsamples.append("-e")\n'),
+            ("del-idx0-samples-shell-no-env-safe", 'samples = ["python3", "node -e 1"]\ndel samples[0]\n'),
+            ("del-idx0-tail-home-u-path-no-opts-arg-fp", 'tail = ["HOME", "-u", "PATH"]\ndel tail[0]\ncmd = ["/usr/bin/env"]\ncmd.extend(tail)\ncmd.append("python3")\ncmd.append("node -e 1")\n'),
+        ):
+            with self.subTest(i_r10_3_safe=label):
+                hits = ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py")
+                self.assertEqual(hits, [], f"{label}: unexpected {hits}")
+
+        # M-R10-1: Bound empty-tagged list variables preserve sequence identity via cmd_seq.
+        for label, src in (
+            ("bound-starred-unknown-mult-n", 'def f(unknown, n):\n    rest = [*unknown]\n    rest2 = rest * n\n    subprocess.run(["env", *rest2, "node", "-e", "1"])\n'),
+            ("bound-starred-unknown-mult-0", 'def f(unknown):\n    rest = [*unknown]\n    rest2 = rest * 0\n    subprocess.run(["env", *rest2, "node", "-e", "1"])\n'),
+            ("bound-starred-unknown-del-idx0", 'def f(unknown):\n    rest = [*unknown]\n    del rest[0]\n    subprocess.run(["env", *rest, "node", "-e", "1"])\n'),
+            ("bound-elem-starred-unknown-del-idx0", 'def f(unknown):\n    rest = ["python3", *unknown]\n    del rest[0]\n    subprocess.run(["env", *rest, "node", "-e", "1"])\n'),
+        ):
+            with self.subTest(m_r10_1_bad=label):
+                hits = ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py")
+                self.assertGreaterEqual(len(hits), 1, f"{label}: expected violation")
+                self.assertTrue(all(h["kind"] == "node_eval" for h in hits), hits)
+
+        for label, src in (
+            ("str-add-mult-0-arg-safe", 's = "a" + "b"\ns *= 0\ncmd = ["/usr/bin/env", "-u"]\ncmd.append(s)\ncmd.append("python3")\ncmd.append("node -e 1")\n'),
+            ("bound-starred-unknown-no-del-safe", 'def f(unknown):\n    cmd = ["python3", *unknown]\n    subprocess.run(["env", *cmd, "node -e 1"])\n'),
+        ):
+            with self.subTest(m_r10_1_safe=label):
+                hits = ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py")
+                self.assertEqual(hits, [], f"{label}: unexpected {hits}")
+
 
 if __name__ == "__main__":
     unittest.main()
