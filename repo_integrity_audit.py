@@ -2310,6 +2310,8 @@ def _str_values_from_tags(tags: frozenset[str]) -> list[str]:
 
 _MUST_DD_TAGS: frozenset[str] = frozenset(("double_dash", "cmd_has_double_dash"))
 _UNK_CONTAINER_TAGS: frozenset[str] = frozenset(("unknown_container",))
+_UNK_SEQ_TAGS: frozenset[str] = frozenset(("unknown_seq",))
+_UNK_TAGS: frozenset[str] = _UNK_CONTAINER_TAGS | _UNK_SEQ_TAGS
 
 
 def _join_node_tags(a: frozenset[str], b: frozenset[str]) -> frozenset[str]:
@@ -2672,7 +2674,12 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
                 e0 = "cmd_empty" in t
                 e1 = "cmd_single_arg" in t
                 e2 = "cmd_multi_arg" in t
-                e_unk = "cmd_seq" in t or "unknown_container" in t or not (e0 or e1 or e2)
+                e_unk = (
+                    "cmd_seq" in t
+                    or "unknown_container" in t
+                    or "unknown_seq" in t
+                    or not (e0 or e1 or e2)
+                )
                 if e_unk:
                     has_unknown_star = True
                 item_min = 0 if (e_unk or e0) else (1 if e1 else 2)
@@ -3028,7 +3035,7 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
 
     def _expr_tags(self, node: ast.AST, depth: int = 0) -> frozenset[str]:
         if depth > 16:
-            return _EMPTY_TAGS
+            return _UNK_CONTAINER_TAGS
         if isinstance(node, ast.Constant):
             if isinstance(node.value, str):
                 return _tags_for_str_value(node.value)
@@ -3085,6 +3092,8 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
                 tags.add("double_dash")
             if "shell_node_eval" in left_t or "shell_node_eval" in right_t:
                 tags.add("shell_node_eval")
+            if not has_seq_add and (left_t & _UNK_TAGS) and (right_t & _UNK_TAGS):
+                tags.add("unknown_seq")
             tags.discard("unknown_container")
             return frozenset(tags)
         if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mult):
@@ -3243,7 +3252,7 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
             elif mod == "shutil" and alias.name == "which":
                 self._bind(local, frozenset(("which_fn",)))
             else:
-                self._bind(local, _EMPTY_TAGS)
+                self._bind(local, _UNK_CONTAINER_TAGS)
 
     def visit_Assign(self, node: ast.Assign) -> None:
         self.visit(node.value)
@@ -3278,17 +3287,21 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
         return triggered, seq_t
 
     def _apply_seq_mult(self, cur_t: frozenset[str], k: int | None) -> frozenset[str]:
-        clean_t = cur_t - _UNK_CONTAINER_TAGS
-        if "unknown_container" in cur_t and any(t.startswith("cmd_") for t in clean_t):
+        had_unk = bool(cur_t & _UNK_TAGS)
+        clean_t = cur_t - _UNK_TAGS
+        has_non_empty_cmd = any(t.startswith("cmd_") and t != "cmd_empty" for t in clean_t)
+        if had_unk and has_non_empty_cmd:
             clean_t = clean_t | frozenset(("cmd_seq",))
         has_seq = any(t.startswith("cmd_") for t in clean_t)
         non_seq = {t for t in clean_t if not t.startswith("cmd_")}
         if k is None:
             out_dyn: set[str] = set(clean_t - _MUST_DD_TAGS)
-            if has_seq or not non_seq:
+            if has_seq or had_unk or not non_seq:
                 out_dyn.add("cmd_empty")
             if non_seq:
                 out_dyn.add("str:")
+            if had_unk and not has_non_empty_cmd:
+                out_dyn.add("unknown_seq")
             if clean_t:
                 out_dyn.update(
                     (self._apply_seq_mult(clean_t, 2) | self._apply_seq_mult(clean_t, 3))
@@ -3297,12 +3310,14 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
             return frozenset(out_dyn)
         if k <= 0:
             tags_0: set[str] = set()
-            if has_seq or not non_seq:
+            if has_seq or had_unk or not non_seq:
                 tags_0.add("cmd_empty")
             if non_seq:
                 tags_0.add("str:")
             return frozenset(tags_0)
         if k == 1:
+            if had_unk and not has_non_empty_cmd:
+                return clean_t | _UNK_SEQ_TAGS
             return clean_t
         out: set[str] = set()
         if has_seq:
@@ -3317,6 +3332,8 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
                     out.update(_tags_for_str_value(s * k) - _MUST_DD_TAGS)
             if "shell_node_eval" in non_seq:
                 out.add("shell_node_eval")
+        if had_unk and not has_non_empty_cmd:
+            out.add("unknown_seq")
         return frozenset(out)
 
     def _eval_binop_mult(
@@ -3331,15 +3348,19 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
         right_k = _resolve_int_const(right_node)
         if left_k is not None and right_k is not None:
             return _EMPTY_TAGS
-        left_eff = left_t - _UNK_CONTAINER_TAGS
-        right_eff = right_t - _UNK_CONTAINER_TAGS
+        left_eff = left_t - _UNK_TAGS
+        right_eff = right_t - _UNK_TAGS
         if right_k is not None:
             if right_k >= 2 and isinstance(left_node, (ast.List, ast.Tuple)):
                 reps = 2 if (right_k % 2 == 0) else 3
                 return self._classify_seq_items(
                     self._seq_items_from_elts(left_node.elts, depth + 1) * reps
                 )
-            if left_eff or (right_k <= 0 and isinstance(left_node, (ast.List, ast.Tuple))):
+            if (
+                left_eff
+                or (left_t & _UNK_TAGS)
+                or (right_k <= 0 and isinstance(left_node, (ast.List, ast.Tuple)))
+            ):
                 return self._apply_seq_mult(left_t, right_k)
             return _EMPTY_TAGS
         if left_k is not None:
@@ -3348,14 +3369,29 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
                 return self._classify_seq_items(
                     self._seq_items_from_elts(right_node.elts, depth + 1) * reps
                 )
-            if right_eff or (left_k <= 0 and isinstance(right_node, (ast.List, ast.Tuple))):
+            if (
+                right_eff
+                or (right_t & _UNK_TAGS)
+                or (left_k <= 0 and isinstance(right_node, (ast.List, ast.Tuple)))
+            ):
                 return self._apply_seq_mult(right_t, left_k)
             return _EMPTY_TAGS
         out_m: set[str] = set()
-        if left_eff or isinstance(left_node, (ast.List, ast.Tuple)):
+        left_non_empty = any(t != "cmd_empty" for t in left_eff) or isinstance(
+            left_node, (ast.List, ast.Tuple)
+        )
+        right_non_empty = any(t != "cmd_empty" for t in right_eff) or isinstance(
+            right_node, (ast.List, ast.Tuple)
+        )
+        if left_non_empty:
             out_m.update(self._apply_seq_mult(left_t, None))
-        if right_eff or isinstance(right_node, (ast.List, ast.Tuple)):
+        if right_non_empty:
             out_m.update(self._apply_seq_mult(right_t, None))
+        if not out_m:
+            if (left_t & _UNK_TAGS) or (right_t & _UNK_TAGS):
+                return frozenset(("cmd_empty", "unknown_seq"))
+            if "cmd_empty" in left_eff or "cmd_empty" in right_eff:
+                return frozenset(("cmd_empty",))
         return frozenset(out_m)
 
     def _resolve_scope_index_for_read(self, name: str) -> int | None:
@@ -3402,10 +3438,19 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
             if target_idx is None:
                 return
             scope = self._scopes[target_idx]
-            cur_t = scope.bindings.get(name, _EMPTY_TAGS)
+            cur_t = (
+                scope.bindings[name]
+                if name in scope.bindings
+                else _UNK_CONTAINER_TAGS
+            )
             is_local = target_idx == len(self._scopes) - 1
-            is_unk = (not cur_t) or ("unknown_container" in cur_t)
-            has_seq = any(t.startswith("cmd_") for t in cur_t) or is_unk
+            is_unk_container = "unknown_container" in cur_t
+            is_unk_seq = "unknown_seq" in cur_t
+            has_seq = (
+                any(t.startswith("cmd_") for t in cur_t)
+                or is_unk_container
+                or is_unk_seq
+            )
             is_ast_slice = isinstance(target.slice, ast.Slice)
             idx_k = None if is_ast_slice else _resolve_int_const(target.slice)
             may_be_slice = is_ast_slice or idx_k is None
@@ -3416,8 +3461,10 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
                 and target.slice.step is None
             )
             if is_full_slice:
-                if is_unk:
-                    empty_t = frozenset(("cmd_empty", "unknown_container"))
+                if is_unk_container:
+                    empty_t = frozenset(
+                        ("cmd_empty", "cmd_single_arg", "cmd_seq", "unknown_container")
+                    )
                 elif has_seq:
                     empty_t = frozenset(("cmd_empty",))
                 else:
@@ -3427,12 +3474,17 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
                 )
             else:
                 has_multi_or_unknown = (
-                    "cmd_multi_arg" in cur_t or "cmd_seq" in cur_t or is_unk
+                    "cmd_multi_arg" in cur_t
+                    or "cmd_seq" in cur_t
+                    or is_unk_container
+                    or is_unk_seq
                 )
                 if may_be_slice:
-                    mod = set(cur_t - _MUST_DD_TAGS)
-                    if is_unk:
+                    mod = set(cur_t - _MUST_DD_TAGS - _UNK_SEQ_TAGS)
+                    if is_unk_container:
                         mod.update(("cmd_seq", "unknown_container"))
+                    elif is_unk_seq:
+                        mod.add("cmd_seq")
                     if has_seq:
                         mod.add("cmd_empty")
                     if has_multi_or_unknown:
@@ -3448,7 +3500,7 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
                     if has_seq and "cmd_single_arg" in cur_t and idx_k in (0, -1):
                         mod.add("cmd_empty")
                 else:
-                    drop_tags = _MUST_DD_TAGS | frozenset(
+                    drop_tags = _MUST_DD_TAGS | _UNK_SEQ_TAGS | frozenset(
                         (
                             "cmd_empty",
                             "cmd_single_arg",
@@ -3461,13 +3513,19 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
                         )
                     )
                     mod = set(cur_t - drop_tags)
-                    if is_unk:
+                    if is_unk_container:
                         mod.update(("cmd_seq", "unknown_container"))
+                    elif is_unk_seq:
+                        mod.add("cmd_seq")
                     if has_seq and (
-                        is_unk
+                        is_unk_container
                         or (
                             idx_k in (0, -1)
-                            and ("cmd_single_arg" in cur_t or "cmd_seq" in cur_t)
+                            and (
+                                "cmd_single_arg" in cur_t
+                                or "cmd_seq" in cur_t
+                                or is_unk_seq
+                            )
                         )
                     ):
                         mod.add("cmd_empty")
@@ -3568,7 +3626,8 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
         self.visit(node.target)
         if not isinstance(node.target, ast.Name):
             return
-        cur_t = self._lookup(node.target.id)
+        found = self._lookup_bound(node.target.id)
+        cur_t = _UNK_CONTAINER_TAGS if found is None else found
         target_idx = self._target_scope_index_for_write(node.target.id)
         is_cross_scope = target_idx != len(self._scopes) - 1
         if isinstance(node.op, ast.Add):
@@ -3586,10 +3645,10 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
                 seq_tags = set(seq_next)
 
             cur_non_seq = {
-                t for t in cur_t if not t.startswith("cmd_") and t != "unknown_container"
+                t for t in cur_t if not t.startswith("cmd_") and t not in _UNK_TAGS
             }
             rhs_non_seq = {
-                t for t in rhs_t if not t.startswith("cmd_") and t != "unknown_container"
+                t for t in rhs_t if not t.startswith("cmd_") and t not in _UNK_TAGS
             }
             if rhs_const == "":
                 str_tags = set(cur_non_seq)
@@ -3609,15 +3668,21 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
                     str_tags.add("shell_node_eval")
 
             next_t = seq_tags | str_tags
+            if not has_seq_tags and (cur_t & _UNK_TAGS):
+                next_t.add("unknown_seq")
             next_t.discard("unknown_container")
-            if next_t != set(cur_t) or (rhs_const != "" and is_cross_scope):
+            if (
+                next_t != set(cur_t)
+                or (rhs_const != "" and is_cross_scope)
+                or found is None
+            ):
                 self._bind(node.target.id, frozenset(next_t))
         elif isinstance(node.op, ast.Mult):
             k = _resolve_int_const(node.value)
             next_t_f = self._apply_seq_mult(cur_t, k)
             if "cmd_node_eval" in next_t_f and "cmd_node_eval" not in cur_t:
                 self._record(getattr(node, "lineno", 1))
-            if next_t_f != cur_t or (k != 1 and is_cross_scope):
+            if next_t_f != cur_t or (k != 1 and is_cross_scope) or found is None:
                 self._bind(node.target.id, next_t_f)
         else:
             stripped = cur_t - _MUST_DD_TAGS - frozenset(
@@ -3627,7 +3692,7 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
                 rhs_t = self._expr_tags(node.value)
                 if "unknown_container" in rhs_t:
                     stripped = stripped | _UNK_CONTAINER_TAGS
-            if stripped != cur_t or is_cross_scope:
+            if stripped != cur_t or is_cross_scope or found is None:
                 self._bind(node.target.id, stripped)
 
     def visit_NamedExpr(self, node: ast.NamedExpr) -> None:

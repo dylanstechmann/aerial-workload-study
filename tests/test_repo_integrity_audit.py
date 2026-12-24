@@ -3323,6 +3323,44 @@ class RepoIntegrityAdversarialTests(unittest.TestCase):
                 hits = ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py")
                 self.assertEqual(hits, [], f"{label}: unexpected {hits}")
 
+        # I-R16-1: unknown_seq eliminates benign FPs on list-only ops (* 1, * 2, *= 1, *= 2, * n, +, +=) + del rest[1].
+        for label, src in (
+            ("i-r16-1-items-mult-1-del-idx1-safe", 'def f(items):\n    rest = items * 1\n    del rest[1]\n    subprocess.run(["env", *rest, "node -e 1"])\n'),
+            ("i-r16-1-items-mult-2-del-idx1-safe", 'def f(items):\n    rest = items * 2\n    del rest[1]\n    subprocess.run(["env", *rest, "node -e 1"])\n'),
+            ("i-r16-1-items-imult-1-del-idx1-safe", 'def f(items):\n    items *= 1\n    del items[1]\n    subprocess.run(["env", *items, "node -e 1"])\n'),
+            ("i-r16-1-items-imult-2-del-idx1-safe", 'def f(items):\n    items *= 2\n    del items[1]\n    subprocess.run(["env", *items, "node -e 1"])\n'),
+            ("i-r16-1-items-mult-n-del-idx1-safe", 'def f(items, n):\n    rest = items * n\n    del rest[1]\n    subprocess.run(["env", *rest, "node -e 1"])\n'),
+            ("i-r16-1-a-add-b-del-idx1-safe", 'def f(a, b):\n    rest = a + b\n    del rest[1]\n    subprocess.run(["env", *rest, "node -e 1"])\n'),
+            ("i-r16-1-a-iadd-b-del-idx1-safe", 'def f(a, b):\n    a += b\n    del a[1]\n    subprocess.run(["env", *a, "node -e 1"])\n'),
+        ):
+            with self.subTest(r16_safe=label):
+                hits = ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py")
+                self.assertEqual(hits, [], f"{label}: unexpected {hits}")
+
+        # I-R16-2, I-R16-3, I-R16-4, M-R16-1: unknown_seq bypass closures, ImportFrom unknown symbols,
+        # Python 3.12+ full-slice dict cmd_single_arg/cmd_seq, and unbound AugAssign _lookup_bound.
+        for label, src in (
+            ("i-r16-2-imult-n-del-idx0", 'def f(items, n):\n    items *= n\n    del items[0]\n    subprocess.run(["env", *items, "node", "-e", "1"])\n'),
+            ("i-r16-2-str-merged-mult-1-del-idx0", 'def f(items, cond):\n    if cond:\n        items = "x"\n    rest = items * 1\n    del rest[0]\n    subprocess.run(["env", *rest, "node", "-e", "1"])\n'),
+            ("i-r16-2-items-mult-0", 'def f(items):\n    rest = items * 0\n    subprocess.run(["env", *rest, "node", "-e", "1"])\n'),
+            ("i-r16-2-str-merged-mult-0", 'def f(items, cond):\n    if cond:\n        items = "x"\n    rest = items * 0\n    subprocess.run(["env", *rest, "node", "-e", "1"])\n'),
+            ("i-r16-2-str-merged-imult-0", 'def f(items, cond):\n    if cond:\n        items = "x"\n    items *= 0\n    subprocess.run(["env", *items, "node", "-e", "1"])\n'),
+            ("i-r16-2-str-merged-mult-n", 'def f(items, n, cond):\n    if cond:\n        items = "x"\n    rest = items * n\n    subprocess.run(["env", *rest, "node", "-e", "1"])\n'),
+            ("i-r16-2-str-merged-imult-n", 'def f(items, n, cond):\n    if cond:\n        items = "x"\n    items *= n\n    subprocess.run(["env", *items, "node", "-e", "1"])\n'),
+            ("i-r16-2-items-mult-n-unpack", 'def f(items, n):\n    rest = items * n\n    subprocess.run(["env", *rest, "node", "-e", "1"])\n'),
+            ("i-r16-2-str-merged-iadd-empty-del-idx0", 'def f(items, cond):\n    if cond:\n        items = "x"\n    items += ""\n    del items[0]\n    subprocess.run(["env", *items, "node", "-e", "1"])\n'),
+            ("i-r16-2-str-merged-add-other-del-idx0", 'def f(items, other, cond):\n    if cond:\n        items = "x"\n        other = "y"\n    rest = items + other\n    del rest[0]\n    subprocess.run(["env", *rest, "node", "-e", "1"])\n'),
+            ("i-r16-3-importfrom-ext-dict-merged-multi", 'from ext import EXT_DICT\ndef f(cond):\n    d = EXT_DICT if cond else ["python3", "script.py"]\n    del d[1]\n    subprocess.run(["env", *d, "node", "-e", "1"])\n'),
+            ("i-r16-3-importfrom-d1-bitor-d2-merged-multi", 'from ext import D1, D2\ndef f(cond):\n    d = D1 | D2\n    if cond:\n        d = ["python3", "script.py"]\n    del d[1]\n    subprocess.run(["env", *d, "node", "-e", "1"])\n'),
+            ("i-r16-4-full-slice-dict-single-arg-env-u", 'd = {slice(None): "a", "HOME": "b"}\ndel d[:]\nsubprocess.run(["env", "-u", *d, "node", "-e", "1"])\n'),
+            ("i-r16-4-full-slice-dict-tail-env-u", 'd = {slice(None): "a", "HOME": "b"}\ndel d[:]\ntail = [*d, "node", "-e", "1"]\nsubprocess.run(["env", "-u", *tail])\n'),
+            ("m-r16-1-star-import-bitor-augassign-merged", 'from ext import *\nEXT_DICT |= [(2, "b")]\nif cond:\n    EXT_DICT = ["python3", "script.py"]\ndel EXT_DICT[1]\nsubprocess.run(["env", *EXT_DICT, "node", "-e", "1"])\n'),
+        ):
+            with self.subTest(r16_bad=label):
+                hits = ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py")
+                self.assertGreaterEqual(len(hits), 1, f"{label}: expected violation")
+                self.assertTrue(all(h["kind"] == "node_eval" for h in hits), hits)
+
 
 if __name__ == "__main__":
     unittest.main()
