@@ -26,9 +26,12 @@ repository offline without mutating any file or reading sibling repositories:
    and unpinned runtime Python files; verifies ``docs/index.html`` offline CSP,
    zero external URLs/network primitives, and all 8 fail-closed boundary badges;
    verifies zero forbidden coordinate/GPS/PII keys across all 64 non-schema
-   JSON fixtures; and enforces a permanent static AST ratchet guaranteeing
-   zero cross-module private ``_`` accesses across all unpinned non-test Python
-   files.
+   JSON fixtures; and enforces permanent static AST ratchets guaranteeing zero
+   cross-module private ``_`` accesses across unpinned non-test Python files,
+   zero ``node -e`` / ``--eval`` subprocess invocations across all ``.py``
+   files, zero raw ``argparse.ArgumentParser`` instantiations/subclasses
+   outside ``cli_hygiene.py``, and zero direct ``dedupe_and_bound_errors*``
+   calls outside ``cli_hygiene.py`` and untouched ``explorer_bundle_oracle.py``.
 5. **Unified CLI gate execution (``check`` subcommand):**
    Executes all 19 deterministic repository check gates (3 preflights, 5
    settlement contribution checks, 2 dispatch-audit checks,
@@ -2170,6 +2173,716 @@ def audit_cross_module_private_imports(repo_root: Path) -> list[dict[str, Any]]:
     return _audit_cross_module_private_imports_from_cache(py_files, py_text_cache)
 
 
+_NODE_EXE_BASENAMES: frozenset[str] = frozenset({"node", "node.exe"})
+_NODE_EVAL_FLAGS: frozenset[str] = frozenset({"-e", "--eval"})
+_SHELL_SEG_SPLIT_RE = re.compile(r"[;&|\n]+")
+_FORBIDDEN_DEDUPE_NAMES: frozenset[str] = frozenset(
+    {"dedupe_and_bound_errors", "dedupe_and_bound_errors_with_flag"}
+)
+_DEDUPE_ERROR_EXEMPT_FILES: frozenset[str] = frozenset(
+    {"cli_hygiene.py", "explorer_bundle_oracle.py"}
+)
+
+
+def _resolve_str_const(node: ast.AST, depth: int = 0) -> str | None:
+    """Resolve a compile-time string literal or '+' concatenation of string literals."""
+    if depth > 16:
+        return None
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        left = _resolve_str_const(node.left, depth + 1)
+        right = _resolve_str_const(node.right, depth + 1)
+        if left is not None and right is not None:
+            return left + right
+    return None
+
+
+def _is_node_exe_str(value: str) -> bool:
+    base = value.replace("\\", "/").rsplit("/", 1)[-1].lower()
+    return base in _NODE_EXE_BASENAMES
+
+
+def _is_node_exe_expr(node: ast.AST) -> bool:
+    sval = _resolve_str_const(node)
+    if sval is not None:
+        return _is_node_exe_str(sval)
+    if isinstance(node, ast.Call) and node.args:
+        fn = node.func
+        is_which = (isinstance(fn, ast.Name) and fn.id == "which") or (
+            isinstance(fn, ast.Attribute) and fn.attr == "which"
+        )
+        if is_which:
+            arg0 = _resolve_str_const(node.args[0])
+            if arg0 is not None and _is_node_exe_str(arg0):
+                return True
+    return False
+
+
+def _is_node_eval_flag(value: str) -> bool:
+    return value in _NODE_EVAL_FLAGS or value.startswith("--eval=")
+
+
+def _sequence_has_node_eval(elts: Sequence[ast.AST]) -> bool:
+    if len(elts) < 2 or not _is_node_exe_expr(elts[0]):
+        return False
+    for elt in elts[1:]:
+        sval = _resolve_str_const(elt)
+        if sval == "--":
+            break
+        if sval is not None and _is_node_eval_flag(sval):
+            return True
+    return False
+
+
+def _shell_cmd_has_node_eval(cmd: str) -> bool:
+    for seg in _SHELL_SEG_SPLIT_RE.split(cmd):
+        tokens = [tok.strip("'\"") for tok in seg.strip().split() if tok.strip("'\"")]
+        if len(tokens) < 2 or not _is_node_exe_str(tokens[0]):
+            continue
+        for tok in tokens[1:]:
+            if tok == "--":
+                break
+            if _is_node_eval_flag(tok):
+                return True
+    return False
+
+
+class _NoNodeEvalVisitor(ast.NodeVisitor):
+    """AST visitor forbidding ``node -e`` / ``node --eval`` subprocess invocations."""
+
+    def __init__(self, rel_path: str) -> None:
+        self._rel_path = rel_path
+        self._visited_binops: set[int] = set()
+        self._seen: set[int] = set()
+        self.violations: list[dict[str, Any]] = []
+
+    def _record(self, lineno: int) -> None:
+        if lineno in self._seen:
+            return
+        self._seen.add(lineno)
+        self.violations.append(
+            {
+                "file": self._rel_path,
+                "line": lineno,
+                "kind": "node_eval",
+                "message": (
+                    f"{self._rel_path}:{lineno}: forbidden node -e/--eval invocation; "
+                    f"use temp-file runner (tests/_node_harness.py)"
+                ),
+            }
+        )
+
+    def _flatten_seq_concat(self, node: ast.AST) -> list[ast.AST] | None:
+        if isinstance(node, (ast.List, ast.Tuple)):
+            return list(node.elts)
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+            left = self._flatten_seq_concat(node.left)
+            right = self._flatten_seq_concat(node.right)
+            if left is not None and right is not None:
+                self._visited_binops.add(id(node))
+                return left + right
+        return None
+
+    def visit_BinOp(self, node: ast.BinOp) -> None:
+        if isinstance(node.op, ast.Add) and id(node) not in self._visited_binops:
+            flat = self._flatten_seq_concat(node)
+            if flat is not None and _sequence_has_node_eval(flat):
+                self._record(getattr(node, "lineno", 1))
+        self.generic_visit(node)
+
+    def visit_List(self, node: ast.List) -> None:
+        if _sequence_has_node_eval(node.elts):
+            self._record(getattr(node, "lineno", 1))
+        self.generic_visit(node)
+
+    def visit_Tuple(self, node: ast.Tuple) -> None:
+        if _sequence_has_node_eval(node.elts):
+            self._record(getattr(node, "lineno", 1))
+        self.generic_visit(node)
+
+    def visit_Call(self, node: ast.Call) -> None:
+        if _sequence_has_node_eval(node.args):
+            self._record(getattr(node, "lineno", 1))
+        elif node.args:
+            is_shell_kw = any(
+                kw.arg == "shell"
+                and isinstance(kw.value, ast.Constant)
+                and kw.value.value is True
+                for kw in node.keywords
+            )
+            is_os_shell = isinstance(node.func, ast.Attribute) and node.func.attr in {
+                "system",
+                "popen",
+            }
+            if is_shell_kw or is_os_shell:
+                cmd_str = _resolve_str_const(node.args[0])
+                if cmd_str is not None and _shell_cmd_has_node_eval(cmd_str):
+                    self._record(getattr(node, "lineno", 1))
+        self.generic_visit(node)
+
+
+def audit_no_node_eval_calls_source(source: str, rel_path: str) -> list[dict[str, Any]]:
+    """Audit one Python source string for forbidden ``node -e`` / ``--eval`` invocations."""
+    try:
+        tree = ast.parse(source, filename=rel_path, feature_version=(3, 9))
+    except SyntaxError:
+        return []
+    visitor = _NoNodeEvalVisitor(rel_path)
+    visitor.visit(tree)
+    visitor.violations.sort(key=lambda item: (item["file"], item["line"], item["kind"]))
+    return visitor.violations
+
+
+def _audit_no_node_eval_calls_from_cache(
+    py_files: Sequence[str],
+    py_text_cache: dict[str, str],
+) -> list[dict[str, Any]]:
+    violations: list[dict[str, Any]] = []
+    for rel_path in sorted(py_files):
+        source = py_text_cache.get(rel_path)
+        if source is None:
+            continue
+        violations.extend(audit_no_node_eval_calls_source(source, rel_path))
+    violations.sort(key=lambda item: (item["file"], item["line"], item["kind"]))
+    return violations
+
+
+def audit_no_node_eval_calls(repo_root: Path) -> list[dict[str, Any]]:
+    """Scan all ``.py`` files under ``repo_root`` (including ``tests/``) for ``node -e`` / ``--eval``."""
+    resolved_root = _resolve_repo_root(repo_root)
+    regular_files, *_ = _walk_repo(resolved_root)
+    py_files = [p for p in regular_files if p.lower().endswith(".py")]
+    py_text_cache: dict[str, str] = {}
+    for rel_path in py_files:
+        try:
+            raw = strict_inputs.read_regular_file(
+                resolved_root / rel_path,
+                max_bytes=strict_inputs.MAX_PIN_BYTES,
+                label=rel_path,
+            )
+            py_text_cache[rel_path] = raw.decode("utf-8")
+        except (strict_inputs.StrictInputError, UnicodeDecodeError):
+            continue
+    return _audit_no_node_eval_calls_from_cache(py_files, py_text_cache)
+
+
+class _CliScope:
+    """Lexical binding scope for :class:`_CliHygieneAstVisitor`."""
+
+    __slots__ = ("bindings", "is_class", "is_deferred")
+
+    def __init__(self, *, is_class: bool = False, is_deferred: bool = False) -> None:
+        self.bindings: dict[str, str] = {}
+        self.is_class = is_class
+        self.is_deferred = is_deferred
+
+
+class _CliHygieneAstVisitor(ast.NodeVisitor):
+    """Scope- and alias-aware AST checker enforcing CLI hygiene ratchets.
+
+    Flags:
+    1. Raw ``argparse.ArgumentParser(...)`` instantiations, dynamic
+       ``getattr(argparse, "ArgumentParser")`` lookups, and subclassing
+       ``argparse.ArgumentParser`` outside ``cli_hygiene.py``.
+    2. Direct ``cli_hygiene.dedupe_and_bound_errors(...)`` or
+       ``cli_hygiene.dedupe_and_bound_errors_with_flag(...)`` calls (or dynamic
+       ``getattr`` lookups) outside ``cli_hygiene.py`` and untouched
+       ``explorer_bundle_oracle.py``.
+    """
+
+    def __init__(self, rel_path: str) -> None:
+        self._rel_path = Path(rel_path).as_posix()
+        self._scopes: list[_CliScope] = [_CliScope()]
+        self._deferred_mod_bindings: dict[str, str] = {}
+        self._seen: set[tuple[int, str, str]] = set()
+        self.violations: list[dict[str, Any]] = []
+
+    def _record(self, lineno: int, kind: str, symbol: str, detail: str) -> None:
+        key = (lineno, kind, symbol)
+        if key in self._seen:
+            return
+        self._seen.add(key)
+        self.violations.append(
+            {
+                "file": self._rel_path,
+                "line": lineno,
+                "kind": kind,
+                "symbol": symbol,
+                "message": f"{self._rel_path}:{lineno}: {detail}",
+            }
+        )
+
+    def _bind(self, name: str, tag: str) -> None:
+        self._scopes[-1].bindings[name] = tag
+
+    def _lookup(self, name: str) -> str:
+        top = self._scopes[-1]
+        if name in top.bindings:
+            return top.bindings[name]
+        for scope in reversed(self._scopes[:-1]):
+            if scope.is_class:
+                continue
+            if name in scope.bindings:
+                return scope.bindings[name]
+        if any(scope.is_deferred for scope in self._scopes):
+            return self._deferred_mod_bindings.get(name, "")
+        return ""
+
+    def _collect_deferred_imports(self, stmts: Sequence[ast.stmt]) -> dict[str, str]:
+        found: dict[str, str] = {}
+        stack: list[ast.stmt] = list(stmts)
+        while stack:
+            cur = stack.pop()
+            if isinstance(cur, ast.Import):
+                for alias in cur.names:
+                    local = alias.asname or alias.name.split(".", 1)[0]
+                    if alias.name == "argparse":
+                        found[local] = "argparse_mod"
+                    elif alias.name == "cli_hygiene":
+                        found[local] = "cli_hygiene_mod"
+                    elif alias.name == "importlib":
+                        found[local] = "importlib_mod"
+            elif isinstance(cur, ast.ImportFrom):
+                mod = cur.module or ""
+                for alias in cur.names:
+                    if alias.name == "*":
+                        if mod == "argparse":
+                            found["ArgumentParser"] = "argparse_parser"
+                        elif mod == "cli_hygiene":
+                            for sym in _FORBIDDEN_DEDUPE_NAMES:
+                                found[sym] = f"dedupe_fn:{sym}"
+                        continue
+                    local = alias.asname or alias.name
+                    if mod == "argparse" and alias.name == "ArgumentParser":
+                        found[local] = "argparse_parser"
+                    elif mod == "cli_hygiene" and alias.name in _FORBIDDEN_DEDUPE_NAMES:
+                        found[local] = f"dedupe_fn:{alias.name}"
+                    elif mod == "" and cur.level >= 1 and alias.name == "cli_hygiene":
+                        found[local] = "cli_hygiene_mod"
+                    elif mod == "importlib" and alias.name == "import_module":
+                        found[local] = "import_module_fn"
+            elif isinstance(cur, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                continue
+            else:
+                for field_name in ("body", "orelse", "finalbody"):
+                    sub = getattr(cur, field_name, None)
+                    if isinstance(sub, list):
+                        stack.extend(sub)
+                handlers = getattr(cur, "handlers", None)
+                if isinstance(handlers, list):
+                    for handler in handlers:
+                        stack.extend(handler.body)
+        return found
+
+    def _is_unshadowed_builtin(self, node: ast.AST, builtin_name: str) -> bool:
+        if isinstance(node, ast.Name) and node.id == builtin_name:
+            for scope in reversed(self._scopes):
+                if scope.is_class:
+                    continue
+                if builtin_name in scope.bindings:
+                    return False
+            return True
+        if (
+            isinstance(node, ast.Attribute)
+            and node.attr == builtin_name
+            and isinstance(node.value, ast.Name)
+            and node.value.id == "builtins"
+        ):
+            return True
+        return False
+
+    def _expr_tag(self, node: ast.AST) -> str:
+        if isinstance(node, ast.Name):
+            return self._lookup(node.id)
+        if isinstance(node, ast.Attribute):
+            base_tag = self._expr_tag(node.value)
+            if base_tag == "argparse_mod" and node.attr == "ArgumentParser":
+                return "argparse_parser"
+            if base_tag == "cli_hygiene_mod" and node.attr in _FORBIDDEN_DEDUPE_NAMES:
+                return f"dedupe_fn:{node.attr}"
+            if base_tag == "importlib_mod" and node.attr == "import_module":
+                return "import_module_fn"
+            return ""
+        if isinstance(node, ast.Call):
+            if self._is_unshadowed_builtin(node.func, "getattr") and 2 <= len(node.args) <= 3:
+                obj_tag = self._expr_tag(node.args[0])
+                attr_name = _resolve_str_const(node.args[1])
+                if obj_tag == "argparse_mod" and attr_name == "ArgumentParser":
+                    return "argparse_parser"
+                if obj_tag == "cli_hygiene_mod" and attr_name in _FORBIDDEN_DEDUPE_NAMES:
+                    return f"dedupe_fn:{attr_name}"
+            if (
+                (
+                    self._expr_tag(node.func) == "import_module_fn"
+                    or self._is_unshadowed_builtin(node.func, "__import__")
+                )
+                and node.args
+            ):
+                mod_name = _resolve_str_const(node.args[0])
+                if mod_name == "argparse":
+                    return "argparse_mod"
+                if mod_name == "cli_hygiene":
+                    return "cli_hygiene_mod"
+        return ""
+
+    def _bind_target(self, target: ast.AST, value: ast.AST | None) -> None:
+        if isinstance(target, ast.Name):
+            self._bind(target.id, self._expr_tag(value) if value is not None else "")
+        elif isinstance(target, (ast.Tuple, ast.List)):
+            if (
+                value is not None
+                and isinstance(value, (ast.Tuple, ast.List))
+                and len(target.elts) == len(value.elts)
+                and not any(isinstance(e, ast.Starred) for e in target.elts)
+            ):
+                for tgt_elt, val_elt in zip(target.elts, value.elts):
+                    self._bind_target(tgt_elt, val_elt)
+            else:
+                for tgt_elt in target.elts:
+                    self._bind_target(tgt_elt, None)
+        elif isinstance(target, ast.Starred):
+            self._bind_target(target.value, None)
+
+    def _bind_args(self, args: ast.arguments) -> None:
+        all_args = list(args.posonlyargs) + list(args.args) + list(args.kwonlyargs)
+        if args.vararg is not None:
+            all_args.append(args.vararg)
+        if args.kwarg is not None:
+            all_args.append(args.kwarg)
+        for arg in all_args:
+            self._bind(arg.arg, "")
+
+    def visit_Module(self, node: ast.Module) -> None:
+        self._deferred_mod_bindings = self._collect_deferred_imports(node.body)
+        for stmt in node.body:
+            self.visit(stmt)
+
+    def visit_Import(self, node: ast.Import) -> None:
+        for alias in node.names:
+            local = alias.asname or alias.name.split(".", 1)[0]
+            if alias.name == "argparse":
+                self._bind(local, "argparse_mod")
+            elif alias.name == "cli_hygiene":
+                self._bind(local, "cli_hygiene_mod")
+            elif alias.name == "importlib":
+                self._bind(local, "importlib_mod")
+            else:
+                self._bind(local, "")
+
+    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
+        mod = node.module or ""
+        for alias in node.names:
+            if alias.name == "*":
+                if mod == "argparse":
+                    self._bind("ArgumentParser", "argparse_parser")
+                elif mod == "cli_hygiene":
+                    for sym in _FORBIDDEN_DEDUPE_NAMES:
+                        self._bind(sym, f"dedupe_fn:{sym}")
+                continue
+            local = alias.asname or alias.name
+            if mod == "argparse" and alias.name == "ArgumentParser":
+                self._bind(local, "argparse_parser")
+            elif mod == "cli_hygiene" and alias.name in _FORBIDDEN_DEDUPE_NAMES:
+                self._bind(local, f"dedupe_fn:{alias.name}")
+            elif mod == "" and node.level >= 1 and alias.name == "cli_hygiene":
+                self._bind(local, "cli_hygiene_mod")
+            elif mod == "importlib" and alias.name == "import_module":
+                self._bind(local, "import_module_fn")
+            else:
+                self._bind(local, "")
+
+    def visit_Assign(self, node: ast.Assign) -> None:
+        self.visit(node.value)
+        for target in node.targets:
+            self.visit(target)
+            self._bind_target(target, node.value)
+
+    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
+        if node.annotation is not None:
+            self.visit(node.annotation)
+        if node.value is not None:
+            self.visit(node.value)
+        self.visit(node.target)
+        if node.value is not None:
+            self._bind_target(node.target, node.value)
+
+    def visit_NamedExpr(self, node: ast.NamedExpr) -> None:
+        self.visit(node.value)
+        self._bind_target(node.target, node.value)
+
+    def visit_For(self, node: ast.For) -> None:
+        self.visit(node.iter)
+        self.visit(node.target)
+        self._bind_target(node.target, None)
+        for stmt in node.body:
+            self.visit(stmt)
+        for stmt in node.orelse:
+            self.visit(stmt)
+
+    visit_AsyncFor = visit_For
+
+    def visit_With(self, node: ast.With) -> None:
+        for item in node.items:
+            self.visit(item.context_expr)
+            if item.optional_vars is not None:
+                self.visit(item.optional_vars)
+                self._bind_target(item.optional_vars, None)
+        for stmt in node.body:
+            self.visit(stmt)
+
+    visit_AsyncWith = visit_With
+
+    def visit_ExceptHandler(self, node: ast.ExceptHandler) -> None:
+        if node.type is not None:
+            self.visit(node.type)
+        had_prev = False
+        prev_val = ""
+        if node.name:
+            top = self._scopes[-1].bindings
+            had_prev = node.name in top
+            prev_val = top.get(node.name, "")
+            top[node.name] = ""
+        try:
+            for stmt in node.body:
+                self.visit(stmt)
+        finally:
+            if node.name:
+                top = self._scopes[-1].bindings
+                if had_prev:
+                    top[node.name] = prev_val
+                else:
+                    top.pop(node.name, None)
+
+    def _visit_comp(
+        self,
+        generators: list[ast.comprehension],
+        exprs: Sequence[ast.AST],
+        *,
+        is_deferred: bool = False,
+    ) -> None:
+        if generators:
+            self.visit(generators[0].iter)
+        self._scopes.append(_CliScope(is_deferred=is_deferred))
+        try:
+            for idx, gen in enumerate(generators):
+                if idx > 0:
+                    self.visit(gen.iter)
+                self.visit(gen.target)
+                self._bind_target(gen.target, None)
+                for cond in gen.ifs:
+                    self.visit(cond)
+            for expr in exprs:
+                self.visit(expr)
+        finally:
+            self._scopes.pop()
+
+    def visit_ListComp(self, node: ast.ListComp) -> None:
+        self._visit_comp(node.generators, (node.elt,))
+
+    def visit_SetComp(self, node: ast.SetComp) -> None:
+        self._visit_comp(node.generators, (node.elt,))
+
+    def visit_GeneratorExp(self, node: ast.GeneratorExp) -> None:
+        self._visit_comp(node.generators, (node.elt,), is_deferred=True)
+
+    def visit_DictComp(self, node: ast.DictComp) -> None:
+        self._visit_comp(node.generators, (node.key, node.value))
+
+    def _visit_function(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+        for dec in node.decorator_list:
+            self.visit(dec)
+        for default in node.args.defaults:
+            self.visit(default)
+        for kw_default in node.args.kw_defaults:
+            if kw_default is not None:
+                self.visit(kw_default)
+        if node.returns is not None:
+            self.visit(node.returns)
+        self._bind(node.name, "")
+        self._scopes.append(_CliScope(is_deferred=True))
+        try:
+            self._bind_args(node.args)
+            for stmt in node.body:
+                self.visit(stmt)
+        finally:
+            self._scopes.pop()
+
+    visit_FunctionDef = _visit_function
+    visit_AsyncFunctionDef = _visit_function
+
+    def visit_Lambda(self, node: ast.Lambda) -> None:
+        for default in node.args.defaults:
+            self.visit(default)
+        for kw_default in node.args.kw_defaults:
+            if kw_default is not None:
+                self.visit(kw_default)
+        self._scopes.append(_CliScope(is_deferred=True))
+        try:
+            self._bind_args(node.args)
+            self.visit(node.body)
+        finally:
+            self._scopes.pop()
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        for dec in node.decorator_list:
+            self.visit(dec)
+        for base in node.bases:
+            self.visit(base)
+            if self._rel_path != "cli_hygiene.py" and self._expr_tag(base) == "argparse_parser":
+                self._record(
+                    getattr(node, "lineno", 1),
+                    "raw_argparser",
+                    "argparse.ArgumentParser",
+                    (
+                        "subclassing argparse.ArgumentParser outside cli_hygiene.py is forbidden; "
+                        "use cli_hygiene.RedactingArgumentParser"
+                    ),
+                )
+        for kw in node.keywords:
+            self.visit(kw)
+        self._bind(node.name, "")
+        self._scopes.append(_CliScope(is_class=True))
+        try:
+            for stmt in node.body:
+                self.visit(stmt)
+        finally:
+            self._scopes.pop()
+
+    def visit_Call(self, node: ast.Call) -> None:
+        lineno = getattr(node, "lineno", 1)
+        func_tag = self._expr_tag(node.func)
+        if func_tag == "argparse_parser":
+            self._record(
+                lineno,
+                "raw_argparser",
+                "argparse.ArgumentParser",
+                (
+                    "raw argparse.ArgumentParser instantiation forbidden; "
+                    "use cli_hygiene.RedactingArgumentParser"
+                ),
+            )
+        elif (
+            func_tag.startswith("dedupe_fn:")
+            and self._rel_path not in _DEDUPE_ERROR_EXEMPT_FILES
+        ):
+            sym = func_tag.split(":", 1)[1]
+            self._record(
+                lineno,
+                "direct_dedupe_error",
+                sym,
+                (
+                    f"direct cli_hygiene.{sym}() call forbidden; "
+                    f"use cli_hygiene.finalize_redacted_errors()"
+                ),
+            )
+
+        # Flag dynamic getattr(argparse, "ArgumentParser") and getattr(cli_hygiene, "dedupe_*")
+        # directly, even when stored instead of immediately called.
+        if self._is_unshadowed_builtin(node.func, "getattr") and 2 <= len(node.args) <= 3:
+            obj_tag = self._expr_tag(node.args[0])
+            attr_name = _resolve_str_const(node.args[1])
+            if obj_tag == "argparse_mod" and attr_name == "ArgumentParser":
+                self._record(
+                    lineno,
+                    "raw_argparser",
+                    "argparse.ArgumentParser",
+                    (
+                        "dynamic getattr(argparse, 'ArgumentParser') forbidden; "
+                        "use cli_hygiene.RedactingArgumentParser"
+                    ),
+                )
+            elif (
+                obj_tag == "cli_hygiene_mod"
+                and attr_name in _FORBIDDEN_DEDUPE_NAMES
+                and self._rel_path not in _DEDUPE_ERROR_EXEMPT_FILES
+            ):
+                self._record(
+                    lineno,
+                    "direct_dedupe_error",
+                    attr_name,
+                    (
+                        f"dynamic getattr(cli_hygiene, {attr_name!r}) forbidden; "
+                        f"use cli_hygiene.finalize_redacted_errors()"
+                    ),
+                )
+
+        # Flag dynamic 3-arg type(name, (argparse.ArgumentParser,), ns) outside cli_hygiene.py.
+        if (
+            self._rel_path != "cli_hygiene.py"
+            and self._is_unshadowed_builtin(node.func, "type")
+            and len(node.args) == 3
+            and isinstance(node.args[1], (ast.Tuple, ast.List))
+        ):
+            for base_elt in node.args[1].elts:
+                if self._expr_tag(base_elt) == "argparse_parser":
+                    self._record(
+                        lineno,
+                        "raw_argparser",
+                        "argparse.ArgumentParser",
+                        (
+                            "dynamic subclassing of argparse.ArgumentParser outside cli_hygiene.py "
+                            "is forbidden; use cli_hygiene.RedactingArgumentParser"
+                        ),
+                    )
+                    break
+
+        self.generic_visit(node)
+
+
+def audit_cli_hygiene_ast_source(source: str, rel_path: str) -> list[dict[str, Any]]:
+    """Audit one Python source string for raw ArgumentParser and direct dedupe error calls."""
+    try:
+        tree = ast.parse(source, filename=rel_path, feature_version=(3, 9))
+    except SyntaxError:
+        return []
+    visitor = _CliHygieneAstVisitor(rel_path)
+    visitor.visit(tree)
+    visitor.violations.sort(
+        key=lambda item: (item["file"], item["line"], item["kind"], item["symbol"])
+    )
+    return visitor.violations
+
+
+def _audit_cli_hygiene_ast_from_cache(
+    py_files: Sequence[str],
+    py_text_cache: dict[str, str],
+) -> list[dict[str, Any]]:
+    violations: list[dict[str, Any]] = []
+    for rel_path in sorted(py_files):
+        if rel_path in FROZEN_FILES or _is_test_py(rel_path):
+            continue
+        source = py_text_cache.get(rel_path)
+        if source is None:
+            continue
+        violations.extend(audit_cli_hygiene_ast_source(source, rel_path))
+    violations.sort(
+        key=lambda item: (item["file"], item["line"], item["kind"], item["symbol"])
+    )
+    return violations
+
+
+def audit_cli_hygiene_ast(repo_root: Path) -> list[dict[str, Any]]:
+    """Scan all unpinned non-test ``.py`` files under ``repo_root`` for CLI hygiene violations."""
+    resolved_root = _resolve_repo_root(repo_root)
+    regular_files, *_ = _walk_repo(resolved_root)
+    py_files = [p for p in regular_files if p.lower().endswith(".py")]
+    py_text_cache: dict[str, str] = {}
+    for rel_path in py_files:
+        if rel_path in FROZEN_FILES or _is_test_py(rel_path):
+            continue
+        try:
+            raw = strict_inputs.read_regular_file(
+                resolved_root / rel_path,
+                max_bytes=strict_inputs.MAX_PIN_BYTES,
+                label=rel_path,
+            )
+            py_text_cache[rel_path] = raw.decode("utf-8")
+        except (strict_inputs.StrictInputError, UnicodeDecodeError):
+            continue
+    return _audit_cli_hygiene_ast_from_cache(py_files, py_text_cache)
+
+
 def _find_privacy_keys(obj: Any, rel_path: str, hits: list[str], prefix: str = "") -> None:
     for ptr in cli_hygiene.find_forbidden_privacy_keys(obj, max_hits=MAX_ERRORS):
         key_path = f"{prefix}{ptr}" if prefix else ptr
@@ -2518,6 +3231,25 @@ def evaluate(repo_root: Path | str | None = None, *, run_cli_gates: bool = False
         hygiene_failures += len(private_import_violations)
         errors.extend(item["message"] for item in private_import_violations)
 
+    # 5e. Permanent static AST ratchets: zero `node -e`/`--eval` subprocess calls
+    # across all `.py` files, and zero raw `argparse.ArgumentParser` or direct
+    # `dedupe_and_bound_errors*` calls across unpinned non-test Python files.
+    node_eval_violations = _audit_no_node_eval_calls_from_cache(py_files, py_text_cache)
+    if node_eval_violations:
+        hygiene_failures += len(node_eval_violations)
+        errors.extend(item["message"] for item in node_eval_violations)
+
+    cli_hygiene_violations = _audit_cli_hygiene_ast_from_cache(py_files, py_text_cache)
+    raw_argparser_violations = [
+        item for item in cli_hygiene_violations if item["kind"] == "raw_argparser"
+    ]
+    direct_dedupe_violations = [
+        item for item in cli_hygiene_violations if item["kind"] == "direct_dedupe_error"
+    ]
+    if cli_hygiene_violations:
+        hygiene_failures += len(cli_hygiene_violations)
+        errors.extend(item["message"] for item in cli_hygiene_violations)
+
     checks["hygiene_and_privacy"] = CHECK_PASS if hygiene_failures == 0 else CHECK_FAIL
 
     # 6. Optional full CLI gate execution.
@@ -2579,6 +3311,10 @@ def evaluate(repo_root: Path | str | None = None, *, run_cli_gates: bool = False
             "python_file_count": len(py_files),
             "python39_ast_violation_count": ast_failures,
             "cross_module_private_import_count": len(private_import_violations),
+            "node_eval_violation_count": len(node_eval_violations),
+            "raw_argparser_violation_count": len(raw_argparser_violations),
+            "direct_dedupe_error_violation_count": len(direct_dedupe_violations),
+            "cli_hygiene_ast_violation_count": len(cli_hygiene_violations),
             "hygiene_violation_count": hygiene_failures,
             "offline_explorer_verified": explorer_verified,
             "category_counts": {

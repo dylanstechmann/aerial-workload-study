@@ -247,6 +247,10 @@ def _redact_host_paths(text: str, repo_root: Path | None = None) -> str:
     return cli_hygiene.redact_host_paths(text, repo_root, REPO_ROOT)
 
 
+def _redact_cli_error(text: Any, repo_root: Path | None = None) -> str:
+    return cli_hygiene.redact_cli_text(text, extra_roots=(repo_root, REPO_ROOT))
+
+
 def _resolve_repo_root(value: Path | str | None) -> Path:
     return cli_hygiene.resolve_repo_root(value, default_root=REPO_ROOT, error_cls=UsageError)
 
@@ -2396,6 +2400,7 @@ def _emit_series_summary(
     *,
     fail_on_step_regression: bool,
     fail_on_net_regression: bool,
+    repo_root: Path | None = None,
 ) -> None:
     rc = _compute_series_exit_code(
         report,
@@ -2434,10 +2439,10 @@ def _emit_series_summary(
         file=stream,
     )
     for err in report["errors"]:
-        print(f"- {_sanitize_terminal_text(str(err))}", file=sys.stderr)
+        print(f"- {_redact_cli_error(err, repo_root)}", file=sys.stderr)
 
 
-def _emit_check_summary(report: dict[str, Any]) -> None:
+def _emit_check_summary(report: dict[str, Any], *, repo_root: Path | None = None) -> None:
     status = "OK" if report["valid"] else ("UNSAFE_IO" if report["unsafe_io"] else "FAIL")
     stream = sys.stdout if report["valid"] else sys.stderr
     s = report["summary"]
@@ -2451,7 +2456,7 @@ def _emit_check_summary(report: dict[str, Any]) -> None:
         file=stream,
     )
     for err in report["errors"]:
-        print(f"- {_sanitize_terminal_text(str(err))}", file=sys.stderr)
+        print(f"- {_redact_cli_error(err, repo_root)}", file=sys.stderr)
 
 
 def _validate_out_outside_inputs(
@@ -2490,10 +2495,7 @@ def _cmd_analyze(args: argparse.Namespace) -> int:
                 f"--handoffs-source exceeds maximum count ({MAX_HANDOFFS_SOURCES})"
             )
     except UsageError as exc:
-        print(
-            f"USAGE_ERROR: {_sanitize_terminal_text(_redact_host_paths(str(exc), repo_root))}",
-            file=sys.stderr,
-        )
+        print(f"USAGE_ERROR: {_redact_cli_error(str(exc), repo_root)}", file=sys.stderr)
         return 2
 
     if args.out is not None:
@@ -2504,7 +2506,7 @@ def _cmd_analyze(args: argparse.Namespace) -> int:
             _validate_out_outside_inputs(coerced_out, bundle_entries, handoffs_sources)
         except (safe_outputs.SafeOutputError, OSError) as exc:
             print(
-                f"REPORT_WRITE_FAILED: {_sanitize_terminal_text(_redact_host_paths(str(exc), repo_root))}",
+                f"REPORT_WRITE_FAILED: {_redact_cli_error(str(exc), repo_root)}",
                 file=sys.stderr,
             )
             return 2
@@ -2518,10 +2520,7 @@ def _cmd_analyze(args: argparse.Namespace) -> int:
             repo_root=repo_root,
         )
     except UsageError as exc:
-        print(
-            f"USAGE_ERROR: {_sanitize_terminal_text(_redact_host_paths(str(exc), repo_root))}",
-            file=sys.stderr,
-        )
+        print(f"USAGE_ERROR: {_redact_cli_error(str(exc), repo_root)}", file=sys.stderr)
         return 2
 
     payload = cli_hygiene.canonical_json_bytes(report)
@@ -2534,7 +2533,7 @@ def _cmd_analyze(args: argparse.Namespace) -> int:
         )
     except OutputLimitError as exc:
         print(
-            f"REPORT_WRITE_FAILED: {_sanitize_terminal_text(_redact_host_paths(str(exc), repo_root))}",
+            f"REPORT_WRITE_FAILED: {_redact_cli_error(str(exc), repo_root)}",
             file=sys.stderr,
         )
         return 2
@@ -2550,7 +2549,7 @@ def _cmd_analyze(args: argparse.Namespace) -> int:
             )
         except (safe_outputs.SafeOutputError, OSError) as exc:
             print(
-                f"REPORT_WRITE_FAILED: {_sanitize_terminal_text(_redact_host_paths(str(exc), repo_root))}",
+                f"REPORT_WRITE_FAILED: {_redact_cli_error(str(exc), repo_root)}",
                 file=sys.stderr,
             )
             return 2
@@ -2564,6 +2563,7 @@ def _cmd_analyze(args: argparse.Namespace) -> int:
             report,
             fail_on_step_regression=fail_step,
             fail_on_net_regression=fail_net,
+            repo_root=repo_root,
         )
 
     return _compute_series_exit_code(
@@ -2578,10 +2578,7 @@ def _cmd_check(args: argparse.Namespace) -> int:
     try:
         repo_root = _resolve_repo_root(args.repo_root)
     except UsageError as exc:
-        print(
-            f"USAGE_ERROR: {_sanitize_terminal_text(_redact_host_paths(str(exc), repo_root))}",
-            file=sys.stderr,
-        )
+        print(f"USAGE_ERROR: {_redact_cli_error(str(exc), repo_root)}", file=sys.stderr)
         return 2
 
     if args.out is not None:
@@ -2593,7 +2590,7 @@ def _cmd_check(args: argparse.Namespace) -> int:
             )
         except (safe_outputs.SafeOutputError, OSError) as exc:
             print(
-                f"REPORT_WRITE_FAILED: {_sanitize_terminal_text(_redact_host_paths(str(exc), repo_root))}",
+                f"REPORT_WRITE_FAILED: {_redact_cli_error(str(exc), repo_root)}",
                 file=sys.stderr,
             )
             return 2
@@ -2601,10 +2598,7 @@ def _cmd_check(args: argparse.Namespace) -> int:
     try:
         report = evaluate_check(repo_root)
     except UsageError as exc:
-        print(
-            f"USAGE_ERROR: {_sanitize_terminal_text(_redact_host_paths(str(exc), repo_root))}",
-            file=sys.stderr,
-        )
+        print(f"USAGE_ERROR: {_redact_cli_error(str(exc), repo_root)}", file=sys.stderr)
         return 2
 
     payload = cli_hygiene.canonical_json_bytes(report)
@@ -2617,7 +2611,7 @@ def _cmd_check(args: argparse.Namespace) -> int:
         )
     except OutputLimitError as exc:
         print(
-            f"REPORT_WRITE_FAILED: {_sanitize_terminal_text(_redact_host_paths(str(exc), repo_root))}",
+            f"REPORT_WRITE_FAILED: {_redact_cli_error(str(exc), repo_root)}",
             file=sys.stderr,
         )
         return 2
@@ -2634,7 +2628,7 @@ def _cmd_check(args: argparse.Namespace) -> int:
             )
         except (safe_outputs.SafeOutputError, OSError) as exc:
             print(
-                f"REPORT_WRITE_FAILED: {_sanitize_terminal_text(_redact_host_paths(str(exc), repo_root))}",
+                f"REPORT_WRITE_FAILED: {_redact_cli_error(str(exc), repo_root)}",
                 file=sys.stderr,
             )
             return 2
@@ -2642,7 +2636,7 @@ def _cmd_check(args: argparse.Namespace) -> int:
     if args.json:
         sys.stdout.write(payload.decode("utf-8"))
     else:
-        _emit_check_summary(report)
+        _emit_check_summary(report, repo_root=repo_root)
 
     if report["valid"]:
         return 0

@@ -1679,6 +1679,189 @@ class RepoIntegrityAdversarialTests(unittest.TestCase):
             self.assertEqual(rc, 2)
             self.assertIn("REPORT_WRITE_FAILED", "".join(err_buf))
 
+    def test_wave22_permanent_static_ast_ratchets_node_eval_and_cli_hygiene(self):
+        # 1. Live repo passes all 3 new AST ratchets with 0 violations and unchanged check keys.
+        self.assertEqual(ria.audit_no_node_eval_calls(ROOT), [])
+        self.assertEqual(ria.audit_cli_hygiene_ast(ROOT), [])
+        live = ria.evaluate(ROOT, run_cli_gates=False)
+        self.assertIs(live["valid"], True, live["errors"])
+        self.assertEqual(
+            tuple(live["checks"].keys()),
+            ria.STATIC_CHECK_KEYS,
+        )
+        self.assertEqual(live["summary"]["node_eval_violation_count"], 0)
+        self.assertEqual(live["summary"]["raw_argparser_violation_count"], 0)
+        self.assertEqual(live["summary"]["direct_dedupe_error_violation_count"], 0)
+        self.assertEqual(live["summary"]["cli_hygiene_ast_violation_count"], 0)
+
+        # 2. Ratchet 1: audit_no_node_eval_calls_source catches all list/tuple/call/shell forms
+        #    while allowing safe node --check, temp-file scripts, and post-'--' args.
+        bad_node_cases = [
+            ("list-short", 'subprocess.run(["node", "-e", "1"])\n'),
+            ("tuple-long", 'subprocess.run(("node", "--eval", "1"))\n'),
+            ("intermediate-flag", 'subprocess.run(["node", "--input-type=module", "-e", "1"])\n'),
+            ("eval-equals", 'subprocess.run(["node", "--eval=1+1"])\n'),
+            ("abs-path-node", 'subprocess.run(["/usr/bin/node", "-e", "1"])\n'),
+            ("win-node-exe", 'subprocess.run(["C:\\\\node\\\\node.exe", "--eval", "1"])\n'),
+            ("which-node", 'subprocess.run([shutil.which("node"), "-e", "1"])\n'),
+            ("list-concat", 'cmd = ["node"] + ["-e", "1"]\n'),
+            ("str-concat", 'cmd = ["no" + "de", "-" + "e", "1"]\n'),
+            ("positional-call", 'asyncio.create_subprocess_exec("node", "-e", code)\n'),
+            ("shell-true", 'subprocess.run("node -e 1", shell=True)\n'),
+            ("os-system", 'os.system("node --eval 1")\n'),
+        ]
+        for label, src in bad_node_cases:
+            with self.subTest(bad_node=label):
+                hits = ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py")
+                self.assertEqual(len(hits), 1, f"{label}: {hits!r}")
+                self.assertEqual(hits[0]["kind"], "node_eval")
+                self.assertEqual(hits[0]["file"], "tests/test_sample.py")
+
+        ok_node_cases = [
+            ("node-check", 'subprocess.run(["node", "--check"], input=js)\n'),
+            ("node-tempfile", 'subprocess.run(["node", str(tmp_script)])\n'),
+            ("node-version", 'subprocess.run(("node", "--version"))\n'),
+            ("after-double-dash", 'subprocess.run(["node", "--", "-e", "arg"])\n'),
+            ("other-exe", 'subprocess.run(["python3", "-e", "x"])\n'),
+            ("docstring-only", '"""Avoid node -e and --eval."""\n'),
+        ]
+        for label, src in ok_node_cases:
+            with self.subTest(ok_node=label):
+                self.assertEqual(ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py"), [])
+
+        # 3. Ratchet 2 & 3: audit_cli_hygiene_ast_source catches raw ArgumentParser (direct,
+        #    aliased, from-import, getattr, dynamic import, subclassing) and direct dedupe calls.
+        bad_cli_cases = [
+            ("raw-ap", "import argparse\np = argparse.ArgumentParser()\n", "mod.py", "raw_argparser"),
+            ("aliased-ap", "import argparse as ap\np = ap.ArgumentParser()\n", "mod.py", "raw_argparser"),
+            ("from-ap", "from argparse import ArgumentParser\np = ArgumentParser()\n", "mod.py", "raw_argparser"),
+            ("from-ap-alias", "from argparse import ArgumentParser as AP\np = AP()\n", "mod.py", "raw_argparser"),
+            ("var-alias-ap", "import argparse as ap\ncls = ap.ArgumentParser\np = cls()\n", "mod.py", "raw_argparser"),
+            ("getattr-ap-call", 'import argparse\np = getattr(argparse, "ArgumentParser")()\n', "mod.py", "raw_argparser"),
+            ("getattr-ap-ref", 'import argparse as ap\ncls = getattr(ap, "ArgumentParser")\n', "mod.py", "raw_argparser"),
+            ("importlib-ap", 'import importlib\np = importlib.import_module("argparse").ArgumentParser()\n', "mod.py", "raw_argparser"),
+            ("dunder-import-ap", 'p = __import__("argparse").ArgumentParser()\n', "mod.py", "raw_argparser"),
+            ("subclass-ap", "import argparse\nclass Sub(argparse.ArgumentParser):\n    pass\n", "mod.py", "raw_argparser"),
+            ("subclass-from-ap", "from argparse import ArgumentParser as AP\nclass Sub(AP):\n    pass\n", "mod.py", "raw_argparser"),
+            ("type-subclass-ap", 'import argparse\nSub = type("Sub", (argparse.ArgumentParser,), {})\n', "mod.py", "raw_argparser"),
+            ("deferred-import-ap", "def f():\n    return ap.ArgumentParser()\nimport argparse as ap\n", "mod.py", "raw_argparser"),
+            ("raw-ap-in-cli-hygiene", "import argparse\np = argparse.ArgumentParser()\n", "cli_hygiene.py", "raw_argparser"),
+            ("raw-ap-in-oracle", "import argparse\np = argparse.ArgumentParser()\n", "explorer_bundle_oracle.py", "raw_argparser"),
+            ("direct-dedupe", "import cli_hygiene\ncli_hygiene.dedupe_and_bound_errors([])\n", "mod.py", "direct_dedupe_error"),
+            ("aliased-dedupe-flag", "import cli_hygiene as ch\nch.dedupe_and_bound_errors_with_flag([])\n", "mod.py", "direct_dedupe_error"),
+            ("from-dedupe-alias", "from cli_hygiene import dedupe_and_bound_errors as d\nd([])\n", "mod.py", "direct_dedupe_error"),
+            ("from-dedupe-flag", "from cli_hygiene import dedupe_and_bound_errors_with_flag\ndedupe_and_bound_errors_with_flag([])\n", "mod.py", "direct_dedupe_error"),
+            ("var-alias-dedupe", "import cli_hygiene as ch\nfn = ch.dedupe_and_bound_errors\nfn([])\n", "mod.py", "direct_dedupe_error"),
+            ("getattr-dedupe", 'import cli_hygiene as ch\nfn = getattr(ch, "dedupe_and_bound_errors_with_flag")\n', "mod.py", "direct_dedupe_error"),
+            ("rel-import-dedupe", "from . import cli_hygiene\ncli_hygiene.dedupe_and_bound_errors([])\n", "mod.py", "direct_dedupe_error"),
+        ]
+        for label, src, rel, exp_kind in bad_cli_cases:
+            with self.subTest(bad_cli=label):
+                hits = ria.audit_cli_hygiene_ast_source(src, rel)
+                self.assertEqual(len(hits), 1, f"{label}: {hits!r}")
+                self.assertEqual(hits[0]["kind"], exp_kind)
+                self.assertEqual(hits[0]["file"], rel)
+
+        ok_cli_cases = [
+            (
+                "redacting-parser-and-annotation",
+                "import argparse\nimport cli_hygiene\n"
+                "def build() -> argparse.ArgumentParser:\n"
+                "    return cli_hygiene.RedactingArgumentParser()\n",
+                "mod.py",
+            ),
+            (
+                "from-ap-annotation-only",
+                "from argparse import ArgumentParser\n"
+                "def helper(p: ArgumentParser) -> ArgumentParser:\n"
+                "    return p\n",
+                "mod.py",
+            ),
+            (
+                "finalize-redacted-errors",
+                "import cli_hygiene\ncli_hygiene.finalize_redacted_errors(['e'])\n",
+                "mod.py",
+            ),
+            (
+                "shadowed-param",
+                "from argparse import ArgumentParser\n"
+                "def f(ArgumentParser):\n"
+                "    return ArgumentParser()\n",
+                "mod.py",
+            ),
+            (
+                "cli-hygiene-subclass-and-dedupe-exempt",
+                "import argparse\n"
+                "class RedactingArgumentParser(argparse.ArgumentParser):\n"
+                "    pass\n"
+                "def finalize():\n"
+                "    return dedupe_and_bound_errors_with_flag([])\n"
+                "from cli_hygiene import dedupe_and_bound_errors_with_flag\n",
+                "cli_hygiene.py",
+            ),
+            (
+                "oracle-dedupe-exempt",
+                "import cli_hygiene\n"
+                "cli_hygiene.dedupe_and_bound_errors_with_flag([])\n",
+                "explorer_bundle_oracle.py",
+            ),
+        ]
+        for label, src, rel in ok_cli_cases:
+            with self.subTest(ok_cli=label):
+                self.assertEqual(ria.audit_cli_hygiene_ast_source(src, rel), [])
+
+        # 4. Repo-level isolation: verify tests/ is scanned by node-eval ratchet while exempt
+        #    from CLI hygiene ratchet, and unpinned modules trigger evaluate() hygiene_and_privacy=fail.
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            repo = _copy_repo_for_isolation(base)
+
+            # Inject node -e inside tests/ -> caught by audit_no_node_eval_calls and evaluate().
+            bad_test = repo / "tests" / "test_bad_node_eval_tmp.py"
+            bad_test.write_text(
+                "import subprocess\nsubprocess.run(['node', '-e', '1'])\n",
+                encoding="utf-8",
+            )
+            rep_node = ria.evaluate(repo, run_cli_gates=False)
+            self.assertIs(rep_node["valid"], False)
+            self.assertEqual(rep_node["checks"]["hygiene_and_privacy"], ria.CHECK_FAIL)
+            self.assertEqual(rep_node["summary"]["node_eval_violation_count"], 1)
+            self.assertEqual(rep_node["summary"]["cli_hygiene_ast_violation_count"], 0)
+            self.assertTrue(any("forbidden node -e/--eval" in e for e in rep_node["errors"]))
+            bad_test.unlink()
+
+            # Inject raw ArgumentParser + direct dedupe in unpinned runtime module -> caught!
+            bad_mod = repo / "unpinned_bad_cli_tmp.py"
+            bad_mod.write_text(
+                "import argparse as ap\n"
+                "from cli_hygiene import dedupe_and_bound_errors_with_flag as dbf\n"
+                "P = ap.ArgumentParser()\n"
+                "E = dbf([])\n",
+                encoding="utf-8",
+            )
+            rep_cli = ria.evaluate(repo, run_cli_gates=False)
+            self.assertIs(rep_cli["valid"], False)
+            self.assertEqual(rep_cli["checks"]["hygiene_and_privacy"], ria.CHECK_FAIL)
+            self.assertEqual(rep_cli["summary"]["node_eval_violation_count"], 0)
+            self.assertEqual(rep_cli["summary"]["raw_argparser_violation_count"], 1)
+            self.assertEqual(rep_cli["summary"]["direct_dedupe_error_violation_count"], 1)
+            self.assertEqual(rep_cli["summary"]["cli_hygiene_ast_violation_count"], 2)
+            bad_mod.unlink()
+
+            # Inject raw ArgumentParser + direct dedupe in tests/ -> exempt from CLI hygiene ratchet.
+            ok_test = repo / "tests" / "test_ok_cli_usage_tmp.py"
+            ok_test.write_text(
+                "import argparse\n"
+                "import cli_hygiene\n"
+                "P = argparse.ArgumentParser()\n"
+                "E = cli_hygiene.dedupe_and_bound_errors([])\n",
+                encoding="utf-8",
+            )
+            rep_ok = ria.evaluate(repo, run_cli_gates=False)
+            self.assertIs(rep_ok["valid"], True, rep_ok["errors"])
+            self.assertEqual(rep_ok["summary"]["cli_hygiene_ast_violation_count"], 0)
+            self.assertEqual(rep_ok["summary"]["node_eval_violation_count"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()
