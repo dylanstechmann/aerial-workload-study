@@ -2264,10 +2264,16 @@ def _tags_for_str_value(value: str) -> frozenset[str]:
     tags: set[str] = set()
     if len(value) <= _MAX_TRACKED_STR_LEN:
         tags.add(f"str:{value}")
-    elif "__EXPR__" in value and "__LONG__" not in value and not value.replace("__EXPR__", ""):
-        tags.add("str:__EXPR__")
+    elif "__EXPR__" in value and "__LONG__" not in value:
+        rem = value.replace("__EXPR__", "")
+        if len(rem) <= 1:
+            tags.add(f"str:{rem}__EXPR__")
+        else:
+            tags.add("str_long")
     else:
         tags.add("str_long")
+    if value and set(value) == {"-"}:
+        tags.add("all_dash_str")
     if _is_node_exe_str(value):
         tags.add("node_exe")
     if _is_env_exe_str(value):
@@ -2319,7 +2325,16 @@ _UNK_TAGS: frozenset[str] = _UNK_CONTAINER_TAGS | _UNK_SEQ_TAGS
 _MAYBE_INT_TAGS: frozenset[str] = frozenset(("maybe_int",))
 _META_TAGS: frozenset[str] = _UNK_TAGS | _MAYBE_INT_TAGS
 _MOD_PRESERVED_STR_TAGS: frozenset[str] = frozenset(
-    ("shell_node_eval", "node_exe", "node_flag", "env_exe", "env_opt", "env_opt_arg", "env_assign")
+    (
+        "shell_node_eval",
+        "node_exe",
+        "node_flag",
+        "env_exe",
+        "env_opt",
+        "env_opt_arg",
+        "env_assign",
+        "str:--",
+    )
 )
 _SET_OP_TAGS: frozenset[str] = frozenset(
     ("cmd_empty", "cmd_single_arg", "cmd_multi_arg", "cmd_seq")
@@ -2359,7 +2374,9 @@ def _has_unk_len_str(tags: frozenset[str]) -> bool:
 
 
 def _has_all_dash_str(tags: frozenset[str]) -> bool:
-    return any(tag.startswith("str:") and len(tag) >= 5 and set(tag[4:]) == {"-"} for tag in tags)
+    return ("all_dash_str" in tags) or any(
+        tag.startswith("str:") and len(tag) >= 5 and set(tag[4:]) == {"-"} for tag in tags
+    )
 
 
 def _join_node_tags(a: frozenset[str], b: frozenset[str]) -> frozenset[str]:
@@ -2380,7 +2397,7 @@ def _prioritize_template_vals(
     for bucket, tag, fallback in (
         (pri_shell, "shell_node_eval", "node -e 1"),
         (pri_exe, "node_exe", "node"),
-        (pri_flag, "node_flag", "-e"),
+        (pri_flag, "node_flag", "--eval=1"),
         (pri_env, "env_exe", "env"),
     ):
         rep = bucket[0] if bucket else (fallback if tag in tags else None)
@@ -2607,7 +2624,23 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
             return [node.value]
         if isinstance(node, ast.Name):
             tags = self._lookup(node.id)
-            return _prioritize_template_vals(_str_values_from_tags(tags), tags)
+            vals = _prioritize_template_vals(_str_values_from_tags(tags), tags)
+            if vals:
+                if tags & _UNK_TAGS:
+                    if "__EXPR__" not in vals:
+                        vals = (
+                            [*vals, "__EXPR__"]
+                            if len(vals) < _MAX_TEMPLATE_COMBOS
+                            else [*vals[: _MAX_TEMPLATE_COMBOS - 1], "__EXPR__"]
+                        )
+                elif "str_long" in tags:
+                    if "__LONG__" not in vals:
+                        vals = (
+                            [*vals, "__LONG__"]
+                            if len(vals) < _MAX_TEMPLATE_COMBOS
+                            else [*vals[: _MAX_TEMPLATE_COMBOS - 1], "__LONG__"]
+                        )
+            return vals
         if isinstance(node, ast.Call):
             c_tags = self._expr_tags(node, depth + 1)
             out_c: list[str] = []
@@ -2619,17 +2652,10 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
         if isinstance(node, ast.NamedExpr):
             return self._resolve_template_strings(node.value, depth + 1)
         if isinstance(node, ast.IfExp):
-            candidates = (
-                self._resolve_template_strings(node.body, depth + 1)
-                + self._resolve_template_strings(node.orelse, depth + 1)
-            )
-            return _prioritize_template_vals(candidates)
+            return self._resolve_branch_templates((node.body, node.orelse), depth)
         if isinstance(node, ast.BoolOp):
             if isinstance(node.op, ast.Or):
-                candidates = []
-                for val in node.values:
-                    candidates.extend(self._resolve_template_strings(val, depth + 1))
-                return _prioritize_template_vals(candidates)
+                return self._resolve_branch_templates(node.values, depth)
             if isinstance(node.op, ast.And) and node.values:
                 vals = self._resolve_template_strings(node.values[-1], depth + 1)
                 if len(node.values) > 1 and any(
@@ -2656,7 +2682,7 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
                     if len(combos) >= _MAX_TEMPLATE_COMBOS:
                         return combos
             return combos
-        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mult):
+        if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Mult, ast.Mod)):
             m_tags = self._expr_tags(node, depth + 1)
             return _prioritize_template_vals(_str_values_from_tags(m_tags), m_tags)
         if isinstance(node, ast.JoinedStr):
@@ -2666,11 +2692,21 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
                     choices = [part.value]
                 elif isinstance(part, ast.FormattedValue):
                     resolved = self._resolve_template_strings(part.value, depth + 1)
-                    choices = (
-                        resolved
-                        if resolved
-                        else [self._placeholder_for_expr(part.value, depth + 1)]
-                    )
+                    if part.format_spec is not None:
+                        choices = list(resolved) if resolved else []
+                        if "__EXPR__" not in choices:
+                            choices = [*choices[: _MAX_TEMPLATE_COMBOS - 1], "__EXPR__"]
+                    else:
+                        choices = (
+                            list(resolved)
+                            if resolved
+                            else [self._placeholder_for_expr(part.value, depth + 1)]
+                        )
+                        if (
+                            (self._expr_tags(part.value, depth + 1) & _MAYBE_INT_TAGS)
+                            and "__EXPR__" not in choices
+                        ):
+                            choices = [*choices[: _MAX_TEMPLATE_COMBOS - 1], "__EXPR__"]
                 else:
                     choices = ["__EXPR__"]
                 next_acc: list[str] = []
@@ -2685,9 +2721,40 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
             return acc
         return []
 
+    def _resolve_branch_templates(
+        self, branches: Sequence[ast.AST], depth: int
+    ) -> list[str]:
+        resolved_per_branch = [
+            self._resolve_template_strings(b, depth + 1) for b in branches
+        ]
+        if not any(resolved_per_branch):
+            return []
+        candidates: list[str] = []
+        placeholders: list[str] = []
+        for b, r in zip(branches, resolved_per_branch):
+            if r:
+                candidates.extend(r)
+            else:
+                bt = self._expr_tags(b, depth + 1)
+                if bt & (_UNK_TAGS | frozenset(("str_long",))):
+                    ph = self._placeholder_for_expr(b, depth + 1)
+                    if ph not in placeholders:
+                        placeholders.append(ph)
+        result = _prioritize_template_vals(candidates)
+        for ph in placeholders:
+            if ph not in result:
+                result = (
+                    [*result, ph]
+                    if len(result) < _MAX_TEMPLATE_COMBOS
+                    else [*result[: _MAX_TEMPLATE_COMBOS - 1], ph]
+                )
+        return result
+
     def _placeholder_for_expr(self, node: ast.AST, depth: int) -> str:
         t = self._expr_tags(node, depth + 1)
-        if "str_long" in t and not (t & _UNK_TAGS):
+        if "str_long" in t and not (
+            t - (frozenset(("str_long", "all_dash_str")) | _MOD_PRESERVED_STR_TAGS)
+        ):
             return "__LONG__"
         return "__EXPR__"
 
@@ -3211,6 +3278,8 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
                 tags.add("shell_node_eval")
             if "str_long" in left_t or "str_long" in right_t:
                 tags.add("str_long")
+            if _has_all_dash_str(left_t) and _has_all_dash_str(right_t):
+                tags.add("all_dash_str")
             if not has_seq_add and (left_t & _UNK_TAGS) and (right_t & _UNK_TAGS):
                 tags.add("unknown_seq")
             if left_can_be_int and right_can_be_int:
@@ -3227,15 +3296,17 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
             tags_or: set[str] = set()
             if "unknown_container" in left_t or "unknown_container" in right_t:
                 tags_or.add("unknown_container")
-            elif (left_t & _SET_OP_TAGS) and (right_t & _SET_OP_TAGS):
+            if bool(left_t & _SET_OP_TAGS) and bool(right_t & _SET_OP_TAGS):
                 if ("cmd_empty" in left_t or "cmd_seq" in left_t) and (
                     "cmd_empty" in right_t or "cmd_seq" in right_t
                 ):
-                    tags_or.update(("cmd_empty", "cmd_seq"))
+                    tags_or.update(("cmd_empty", "cmd_single_arg", "cmd_seq"))
                 else:
                     tags_or.update(("cmd_single_arg", "cmd_multi_arg"))
-            elif (left_t & (_UNK_TAGS | _SET_OP_TAGS)) and (
-                right_t & (_UNK_TAGS | _SET_OP_TAGS)
+            elif (
+                (bool(left_t & _SET_OP_TAGS) and bool(right_t & _UNK_TAGS))
+                or (bool(right_t & _SET_OP_TAGS) and bool(left_t & _UNK_TAGS))
+                or (bool(left_t & _UNK_SEQ_TAGS) and bool(right_t & _UNK_SEQ_TAGS))
             ):
                 tags_or.add("unknown_seq")
             if bool(left_t & _META_TAGS) and bool(right_t & _META_TAGS):
@@ -3264,18 +3335,29 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
                     res_mod = (_UNK_SEQ_TAGS | _MAYBE_INT_TAGS) if is_fmt else _MAYBE_INT_TAGS
                 else:
                     res_mod = _UNK_SEQ_TAGS if is_fmt else _EMPTY_TAGS
-                return res_mod | (left_t & _MOD_PRESERVED_STR_TAGS)
+                res_mod = res_mod | (left_t & _MOD_PRESERVED_STR_TAGS)
+                if any(tag.startswith("str:") or tag == "str_long" for tag in left_t):
+                    res_mod = res_mod | frozenset(("str:__EXPR__",))
+                return res_mod
             if isinstance(node.op, (ast.Sub, ast.BitXor, ast.BitAnd)):
+                both_set_like = bool(left_t & _SET_OP_TAGS) and bool(right_t & _SET_OP_TAGS)
+                one_set_one_unk = (
+                    (bool(left_t & _SET_OP_TAGS) and bool(right_t & _UNK_TAGS))
+                    or (bool(right_t & _SET_OP_TAGS) and bool(left_t & _UNK_TAGS))
+                )
+                if both_set_like or one_set_one_unk:
+                    res_set = frozenset(("cmd_empty", "cmd_single_arg", "cmd_seq"))
+                    return (
+                        (res_set | _MAYBE_INT_TAGS)
+                        if (left_can_be_int and right_can_be_int)
+                        else res_set
+                    )
                 if left_can_be_int and right_can_be_int:
-                    if (left_t & (_UNK_TAGS | _SET_OP_TAGS)) and (
-                        right_t & (_UNK_TAGS | _SET_OP_TAGS)
-                    ):
+                    if bool(left_t & _UNK_TAGS) and bool(right_t & _UNK_TAGS):
                         return _UNK_SEQ_TAGS | _MAYBE_INT_TAGS
                     return _MAYBE_INT_TAGS
-                if (left_t & (_UNK_TAGS | _SET_OP_TAGS)) and (
-                    right_t & (_UNK_TAGS | _SET_OP_TAGS)
-                ):
-                    return frozenset(("cmd_empty", "cmd_seq"))
+                if bool(left_t & _UNK_TAGS) and bool(right_t & _UNK_TAGS):
+                    return _UNK_SEQ_TAGS
                 return _EMPTY_TAGS
             if not (left_can_be_int and right_can_be_int):
                 return _EMPTY_TAGS
@@ -3286,16 +3368,20 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
             items = self._seq_items_from_elts(node.elts, depth + 1)
             if not items:
                 return frozenset(("cmd_empty",))
-            if any(is_star for _, is_star in items):
-                res = self._classify_seq_items(items)
-                if "cmd_multi_arg" in res:
-                    res = res | frozenset(("cmd_single_arg",))
-                return res
-            return (
-                frozenset(("cmd_single_arg",))
-                if len(items) == 1
-                else frozenset(("cmd_single_arg", "cmd_multi_arg"))
-            )
+            if len(items) == 1 and not items[0][1]:
+                return self._classify_seq_items(items)
+            no_dd = [(t - _MUST_DD_TAGS, is_star) for t, is_star in items]
+            res = set(self._classify_seq_items(no_dd))
+            if len(no_dd) >= 2:
+                res.update(self._classify_seq_items(no_dd[::-1]))
+            if any(
+                ("cmd_has_double_dash" in t) if is_star else ("double_dash" in t)
+                for t, is_star in items
+            ):
+                res.add("cmd_has_double_dash")
+            if "cmd_multi_arg" in res:
+                res.add("cmd_single_arg")
+            return frozenset(res)
         if isinstance(node, (ast.ListComp, ast.SetComp)):
             return frozenset(("cmd_seq",))
         if isinstance(
@@ -3524,8 +3610,20 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
                         out.add("str:__EXPR__")
                     else:
                         out.add("str_long")
+                    if set(s) == {"-"}:
+                        out.add("all_dash_str")
+                    if s.startswith(_NODE_EVAL_FLAG_PREFIXES):
+                        out.add("node_flag")
+                    if _ENV_ASSIGN_RE.match(s):
+                        out.add("env_assign")
             if "str_long" in non_seq:
                 out.add("str_long")
+                if "node_flag" in non_seq:
+                    out.add("node_flag")
+                if "env_assign" in non_seq:
+                    out.add("env_assign")
+            if "all_dash_str" in non_seq:
+                out.add("all_dash_str")
             if "shell_node_eval" in non_seq:
                 out.add("shell_node_eval")
         if had_unk and not has_non_empty_cmd:
@@ -3693,7 +3791,10 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
                 )
                 if may_be_slice:
                     mod = set(
-                        cur_t - _MUST_DD_TAGS - _UNK_SEQ_TAGS - frozenset(("str:", "str_long"))
+                        cur_t
+                        - _MUST_DD_TAGS
+                        - _UNK_SEQ_TAGS
+                        - frozenset(("str:", "str_long", "all_dash_str"))
                     )
                     if is_unk_container:
                         mod.update(("cmd_seq", "unknown_container"))
@@ -3713,7 +3814,8 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
                     mod = {
                         t
                         for t in cur_t
-                        if not t.startswith("cmd_") and t not in ("str:", "str_long")
+                        if not t.startswith("cmd_")
+                        and t not in ("str:", "str_long", "all_dash_str")
                     }
                     if has_seq and "cmd_single_arg" in cur_t and idx_k in (0, -1):
                         mod.add("cmd_empty")
@@ -3722,6 +3824,7 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
                         (
                             "str:",
                             "str_long",
+                            "all_dash_str",
                             "cmd_empty",
                             "cmd_single_arg",
                             "cmd_has_env_opt_arg",
@@ -3882,29 +3985,58 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
             else:
                 cur_strs = _prioritize_template_vals(_str_values_from_tags(cur_t), cur_t)
                 rhs_strs = self._resolve_template_strings(node.value)
-                if cur_strs and rhs_strs:
+                cur_vals = list(cur_strs)
+                if cur_t & _UNK_TAGS:
+                    if "__EXPR__" not in cur_vals:
+                        cur_vals = (
+                            [*cur_vals, "__EXPR__"]
+                            if len(cur_vals) < _MAX_TEMPLATE_COMBOS
+                            else [*cur_vals[: _MAX_TEMPLATE_COMBOS - 1], "__EXPR__"]
+                        )
+                elif "str_long" in cur_non_seq:
+                    if "__LONG__" not in cur_vals:
+                        cur_vals = (
+                            [*cur_vals, "__LONG__"]
+                            if len(cur_vals) < _MAX_TEMPLATE_COMBOS
+                            else [*cur_vals[: _MAX_TEMPLATE_COMBOS - 1], "__LONG__"]
+                        )
+                rhs_vals = list(rhs_strs)
+                if rhs_t & _UNK_TAGS:
+                    if "__EXPR__" not in rhs_vals:
+                        rhs_vals = (
+                            [*rhs_vals, "__EXPR__"]
+                            if len(rhs_vals) < _MAX_TEMPLATE_COMBOS
+                            else [*rhs_vals[: _MAX_TEMPLATE_COMBOS - 1], "__EXPR__"]
+                        )
+                elif "str_long" in rhs_non_seq:
+                    if "__LONG__" not in rhs_vals:
+                        rhs_vals = (
+                            [*rhs_vals, "__LONG__"]
+                            if len(rhs_vals) < _MAX_TEMPLATE_COMBOS
+                            else [*rhs_vals[: _MAX_TEMPLATE_COMBOS - 1], "__LONG__"]
+                        )
+                if (
+                    (
+                        cur_strs
+                        or rhs_strs
+                        or "str_long" in cur_non_seq
+                        or "str_long" in rhs_non_seq
+                    )
+                    and cur_vals
+                    and rhs_vals
+                ):
                     str_tags = set()
-                    for l_val in cur_strs:
-                        for r_val in rhs_strs:
+                    for l_val in cur_vals:
+                        for r_val in rhs_vals:
                             str_tags.update(_tags_for_str_value(l_val + r_val) - _MUST_DD_TAGS)
-                elif cur_strs and (bool(rhs_t & _UNK_TAGS) or "str_long" in rhs_non_seq):
-                    suffix = "__EXPR__" if (rhs_t & _UNK_TAGS) else "__LONG__"
-                    str_tags = set()
-                    for l_val in cur_strs:
-                        str_tags.update(_tags_for_str_value(l_val + suffix) - _MUST_DD_TAGS)
-                elif rhs_strs and (bool(cur_t & _UNK_TAGS) or "str_long" in cur_non_seq):
-                    prefix = "__EXPR__" if (cur_t & _UNK_TAGS) else "__LONG__"
-                    str_tags = set()
-                    for r_val in rhs_strs:
-                        str_tags.update(_tags_for_str_value(prefix + r_val) - _MUST_DD_TAGS)
-                elif not rhs_strs:
-                    str_tags = set()
                 else:
-                    str_tags = set(cur_non_seq) - _MUST_DD_TAGS - frozenset(("str:--",))
+                    str_tags = set()
                 if "shell_node_eval" in cur_non_seq or "shell_node_eval" in rhs_non_seq:
                     str_tags.add("shell_node_eval")
                 if "str_long" in cur_non_seq or "str_long" in rhs_non_seq:
                     str_tags.add("str_long")
+                if _has_all_dash_str(cur_t) and _has_all_dash_str(rhs_t):
+                    str_tags.add("all_dash_str")
 
             next_t = seq_tags | str_tags
             if not has_seq_tags and (cur_t & _UNK_TAGS):
@@ -3940,23 +4072,33 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
             else:
                 next_t_f = _UNK_SEQ_TAGS if is_fmt else _EMPTY_TAGS
             next_t_f = next_t_f | (cur_t & _MOD_PRESERVED_STR_TAGS)
+            if any(tag.startswith("str:") or tag == "str_long" for tag in cur_t):
+                next_t_f = next_t_f | frozenset(("str:__EXPR__",))
             if next_t_f != cur_t or is_cross_scope or found is None:
                 self._bind(node.target.id, next_t_f)
         elif isinstance(node.op, (ast.Sub, ast.BitXor, ast.BitAnd)):
             rhs_t = self._expr_tags(node.value)
             cur_can_be_int = bool(cur_t & _META_TAGS)
             rhs_can_be_int = bool(rhs_t & _META_TAGS)
-            if cur_can_be_int and rhs_can_be_int:
-                if (cur_t & (_UNK_TAGS | _SET_OP_TAGS)) and (
-                    rhs_t & (_UNK_TAGS | _SET_OP_TAGS)
-                ):
+            both_set_like = bool(cur_t & _SET_OP_TAGS) and bool(rhs_t & _SET_OP_TAGS)
+            one_set_one_unk = (
+                (bool(cur_t & _SET_OP_TAGS) and bool(rhs_t & _UNK_TAGS))
+                or (bool(rhs_t & _SET_OP_TAGS) and bool(cur_t & _UNK_TAGS))
+            )
+            if both_set_like or one_set_one_unk:
+                res_set = frozenset(("cmd_empty", "cmd_single_arg", "cmd_seq"))
+                next_t_f = (
+                    (res_set | _MAYBE_INT_TAGS)
+                    if (cur_can_be_int and rhs_can_be_int)
+                    else res_set
+                )
+            elif cur_can_be_int and rhs_can_be_int:
+                if bool(cur_t & _UNK_TAGS) and bool(rhs_t & _UNK_TAGS):
                     next_t_f = _UNK_SEQ_TAGS | _MAYBE_INT_TAGS
                 else:
                     next_t_f = _MAYBE_INT_TAGS
-            elif (cur_t & (_UNK_TAGS | _SET_OP_TAGS)) and (
-                rhs_t & (_UNK_TAGS | _SET_OP_TAGS)
-            ):
-                next_t_f = frozenset(("cmd_empty", "cmd_seq"))
+            elif bool(cur_t & _UNK_TAGS) and bool(rhs_t & _UNK_TAGS):
+                next_t_f = _UNK_SEQ_TAGS
             else:
                 next_t_f = _EMPTY_TAGS
             if next_t_f != cur_t or is_cross_scope or found is None:
@@ -3968,15 +4110,17 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
             tags_ior: set[str] = set()
             if "unknown_container" in cur_t or "unknown_container" in rhs_t:
                 tags_ior.add("unknown_container")
-            elif (cur_t & _SET_OP_TAGS) and (rhs_t & _SET_OP_TAGS):
+            if bool(cur_t & _SET_OP_TAGS) and bool(rhs_t & _SET_OP_TAGS):
                 if ("cmd_empty" in cur_t or "cmd_seq" in cur_t) and (
                     "cmd_empty" in rhs_t or "cmd_seq" in rhs_t
                 ):
-                    tags_ior.update(("cmd_empty", "cmd_seq"))
+                    tags_ior.update(("cmd_empty", "cmd_single_arg", "cmd_seq"))
                 else:
                     tags_ior.update(("cmd_single_arg", "cmd_multi_arg"))
-            elif (cur_t & (_UNK_TAGS | _SET_OP_TAGS)) and (
-                rhs_t & (_UNK_TAGS | _SET_OP_TAGS)
+            elif (
+                (bool(cur_t & _SET_OP_TAGS) and bool(rhs_t & _UNK_TAGS))
+                or (bool(rhs_t & _SET_OP_TAGS) and bool(cur_t & _UNK_TAGS))
+                or (bool(cur_t & _UNK_SEQ_TAGS) and bool(rhs_t & _UNK_SEQ_TAGS))
             ):
                 tags_ior.add("unknown_seq")
             if cur_can_be_int and rhs_can_be_int:
