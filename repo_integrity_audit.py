@@ -2312,6 +2312,8 @@ _MUST_DD_TAGS: frozenset[str] = frozenset(("double_dash", "cmd_has_double_dash")
 _UNK_CONTAINER_TAGS: frozenset[str] = frozenset(("unknown_container",))
 _UNK_SEQ_TAGS: frozenset[str] = frozenset(("unknown_seq",))
 _UNK_TAGS: frozenset[str] = _UNK_CONTAINER_TAGS | _UNK_SEQ_TAGS
+_MAYBE_INT_TAGS: frozenset[str] = frozenset(("maybe_int",))
+_META_TAGS: frozenset[str] = _UNK_TAGS | _MAYBE_INT_TAGS
 
 
 def _join_node_tags(a: frozenset[str], b: frozenset[str]) -> frozenset[str]:
@@ -3039,6 +3041,8 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
         if isinstance(node, ast.Constant):
             if isinstance(node.value, str):
                 return _tags_for_str_value(node.value)
+            if isinstance(node.value, int):
+                return _MAYBE_INT_TAGS
             return _EMPTY_TAGS
         if isinstance(node, ast.Name):
             found = self._lookup_bound(node.id)
@@ -3075,9 +3079,15 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
             ):
                 tags.add("double_dash")
             return frozenset(tags)
+        if isinstance(node, (ast.UnaryOp, ast.Compare)):
+            return _MAYBE_INT_TAGS
         if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
             left_t = self._expr_tags(node.left, depth + 1)
             right_t = self._expr_tags(node.right, depth + 1)
+            left_can_be_int = bool(left_t & _META_TAGS)
+            right_can_be_int = bool(right_t & _META_TAGS)
+            if left_t == _MAYBE_INT_TAGS or right_t == _MAYBE_INT_TAGS:
+                return _MAYBE_INT_TAGS if (left_can_be_int and right_can_be_int) else _EMPTY_TAGS
             has_seq_add = any(t.startswith("cmd_") for t in left_t) or any(
                 t.startswith("cmd_") for t in right_t
             )
@@ -3094,6 +3104,8 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
                 tags.add("shell_node_eval")
             if not has_seq_add and (left_t & _UNK_TAGS) and (right_t & _UNK_TAGS):
                 tags.add("unknown_seq")
+            if left_can_be_int and right_can_be_int:
+                tags.add("maybe_int")
             tags.discard("unknown_container")
             return frozenset(tags)
         if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mult):
@@ -3103,9 +3115,26 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
         if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr):
             left_t = self._expr_tags(node.left, depth + 1)
             right_t = self._expr_tags(node.right, depth + 1)
+            tags_or: set[str] = set()
             if "unknown_container" in left_t or "unknown_container" in right_t:
-                return _UNK_CONTAINER_TAGS
-            return _EMPTY_TAGS
+                tags_or.add("unknown_container")
+            if bool(left_t & _META_TAGS) and bool(right_t & _META_TAGS):
+                tags_or.add("maybe_int")
+            return frozenset(tags_or)
+        if isinstance(node, ast.BinOp) and isinstance(
+            node.op,
+            (
+                ast.Sub,
+                ast.FloorDiv,
+                ast.Mod,
+                ast.Pow,
+                ast.LShift,
+                ast.RShift,
+                ast.BitXor,
+                ast.BitAnd,
+            ),
+        ):
+            return _MAYBE_INT_TAGS
         if isinstance(node, (ast.List, ast.Tuple)):
             return self._classify_seq_items(self._seq_items_from_elts(node.elts, depth + 1))
         if isinstance(node, ast.ListComp):
@@ -3288,7 +3317,7 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
 
     def _apply_seq_mult(self, cur_t: frozenset[str], k: int | None) -> frozenset[str]:
         had_unk = bool(cur_t & _UNK_TAGS)
-        clean_t = cur_t - _UNK_TAGS
+        clean_t = cur_t - _META_TAGS
         has_non_empty_cmd = any(t.startswith("cmd_") and t != "cmd_empty" for t in clean_t)
         if had_unk and has_non_empty_cmd:
             clean_t = clean_t | frozenset(("cmd_seq",))
@@ -3346,52 +3375,60 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
     ) -> frozenset[str]:
         left_k = _resolve_int_const(left_node)
         right_k = _resolve_int_const(right_node)
+        left_eff = left_t - _META_TAGS
+        right_eff = right_t - _META_TAGS
+        left_can_be_int = (left_k is not None) or bool(left_t & _META_TAGS)
+        right_can_be_int = (right_k is not None) or bool(right_t & _META_TAGS)
+        int_result = _MAYBE_INT_TAGS if (left_can_be_int and right_can_be_int) else _EMPTY_TAGS
         if left_k is not None and right_k is not None:
-            return _EMPTY_TAGS
-        left_eff = left_t - _UNK_TAGS
-        right_eff = right_t - _UNK_TAGS
+            return int_result
         if right_k is not None:
             if right_k >= 2 and isinstance(left_node, (ast.List, ast.Tuple)):
                 reps = 2 if (right_k % 2 == 0) else 3
-                return self._classify_seq_items(
-                    self._seq_items_from_elts(left_node.elts, depth + 1) * reps
+                return (
+                    self._classify_seq_items(
+                        self._seq_items_from_elts(left_node.elts, depth + 1) * reps
+                    )
+                    | int_result
                 )
             if (
                 left_eff
                 or (left_t & _UNK_TAGS)
                 or (right_k <= 0 and isinstance(left_node, (ast.List, ast.Tuple)))
             ):
-                return self._apply_seq_mult(left_t, right_k)
-            return _EMPTY_TAGS
+                return self._apply_seq_mult(left_t, right_k) | int_result
+            return int_result
         if left_k is not None:
             if left_k >= 2 and isinstance(right_node, (ast.List, ast.Tuple)):
                 reps = 2 if (left_k % 2 == 0) else 3
-                return self._classify_seq_items(
-                    self._seq_items_from_elts(right_node.elts, depth + 1) * reps
+                return (
+                    self._classify_seq_items(
+                        self._seq_items_from_elts(right_node.elts, depth + 1) * reps
+                    )
+                    | int_result
                 )
             if (
                 right_eff
                 or (right_t & _UNK_TAGS)
                 or (left_k <= 0 and isinstance(right_node, (ast.List, ast.Tuple)))
             ):
-                return self._apply_seq_mult(right_t, left_k)
-            return _EMPTY_TAGS
-        out_m: set[str] = set()
+                return self._apply_seq_mult(right_t, left_k) | int_result
+            return int_result
+        out_m: set[str] = set(int_result)
         left_non_empty = any(t != "cmd_empty" for t in left_eff) or isinstance(
             left_node, (ast.List, ast.Tuple)
         )
         right_non_empty = any(t != "cmd_empty" for t in right_eff) or isinstance(
             right_node, (ast.List, ast.Tuple)
         )
-        if left_non_empty:
+        if right_can_be_int and (
+            left_non_empty or (left_t & _UNK_TAGS) or "cmd_empty" in left_eff
+        ):
             out_m.update(self._apply_seq_mult(left_t, None))
-        if right_non_empty:
+        if left_can_be_int and (
+            right_non_empty or (right_t & _UNK_TAGS) or "cmd_empty" in right_eff
+        ):
             out_m.update(self._apply_seq_mult(right_t, None))
-        if not out_m:
-            if (left_t & _UNK_TAGS) or (right_t & _UNK_TAGS):
-                return frozenset(("cmd_empty", "unknown_seq"))
-            if "cmd_empty" in left_eff or "cmd_empty" in right_eff:
-                return frozenset(("cmd_empty",))
         return frozenset(out_m)
 
     def _resolve_scope_index_for_read(self, name: str) -> int | None:
@@ -3436,7 +3473,9 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
             name = target.value.id
             target_idx = self._resolve_scope_index_for_read(name)
             if target_idx is None:
-                return
+                if name in self._scopes[-1].nonlocals:
+                    return
+                target_idx = 0
             scope = self._scopes[target_idx]
             cur_t = (
                 scope.bindings[name]
@@ -3632,6 +3671,15 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
         is_cross_scope = target_idx != len(self._scopes) - 1
         if isinstance(node.op, ast.Add):
             rhs_t = self._expr_tags(node.value)
+            cur_can_be_int = bool(cur_t & _META_TAGS)
+            rhs_can_be_int = bool(rhs_t & _META_TAGS)
+            if cur_t == _MAYBE_INT_TAGS or rhs_t == _MAYBE_INT_TAGS:
+                next_t_f = (
+                    _MAYBE_INT_TAGS if (cur_can_be_int and rhs_can_be_int) else _EMPTY_TAGS
+                )
+                if next_t_f != cur_t or is_cross_scope or found is None:
+                    self._bind(node.target.id, next_t_f)
+                return
             has_seq_tags = any(t.startswith("cmd_") for t in cur_t) or any(
                 t.startswith("cmd_") for t in rhs_t
             )
@@ -3645,10 +3693,10 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
                 seq_tags = set(seq_next)
 
             cur_non_seq = {
-                t for t in cur_t if not t.startswith("cmd_") and t not in _UNK_TAGS
+                t for t in cur_t if not t.startswith("cmd_") and t not in _META_TAGS
             }
             rhs_non_seq = {
-                t for t in rhs_t if not t.startswith("cmd_") and t not in _UNK_TAGS
+                t for t in rhs_t if not t.startswith("cmd_") and t not in _META_TAGS
             }
             if rhs_const == "":
                 str_tags = set(cur_non_seq)
@@ -3670,6 +3718,8 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
             next_t = seq_tags | str_tags
             if not has_seq_tags and (cur_t & _UNK_TAGS):
                 next_t.add("unknown_seq")
+            if cur_can_be_int and rhs_can_be_int:
+                next_t.add("maybe_int")
             next_t.discard("unknown_container")
             if (
                 next_t != set(cur_t)
@@ -3679,7 +3729,16 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
                 self._bind(node.target.id, frozenset(next_t))
         elif isinstance(node.op, ast.Mult):
             k = _resolve_int_const(node.value)
-            next_t_f = self._apply_seq_mult(cur_t, k)
+            rhs_t = self._expr_tags(node.value)
+            cur_can_be_int = bool(cur_t & _META_TAGS)
+            rhs_can_be_int = (k is not None) or bool(rhs_t & _META_TAGS)
+            int_res = (
+                _MAYBE_INT_TAGS if (cur_can_be_int and rhs_can_be_int) else _EMPTY_TAGS
+            )
+            if cur_t == _MAYBE_INT_TAGS:
+                next_t_f = int_res
+            else:
+                next_t_f = self._apply_seq_mult(cur_t, k) | int_res
             if "cmd_node_eval" in next_t_f and "cmd_node_eval" not in cur_t:
                 self._record(getattr(node, "lineno", 1))
             if next_t_f != cur_t or (k != 1 and is_cross_scope) or found is None:
@@ -3692,6 +3751,8 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
                 rhs_t = self._expr_tags(node.value)
                 if "unknown_container" in rhs_t:
                     stripped = stripped | _UNK_CONTAINER_TAGS
+                if bool(cur_t & _META_TAGS) and bool(rhs_t & _META_TAGS):
+                    stripped = stripped | _MAYBE_INT_TAGS
             if stripped != cur_t or is_cross_scope or found is None:
                 self._bind(node.target.id, stripped)
 

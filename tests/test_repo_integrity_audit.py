@@ -3361,6 +3361,36 @@ class RepoIntegrityAdversarialTests(unittest.TestCase):
                 self.assertGreaterEqual(len(hits), 1, f"{label}: expected violation")
                 self.assertTrue(all(h["kind"] == "node_eval" for h in hits), hits)
 
+        # I-R17-1 & I-R17-3: maybe_int gates dynamic mult on mixed str/list-or-int multipliers,
+        # and _unbind_target falls back to module scope for star-imported / forward-defined globals.
+        for label, src in (
+            ("i-r17-1-f-str-or-0-mult-items", 'def f(items, cond):\n    n = "unused" if cond else 0\n    rest = items * n\n    subprocess.run(["env", *rest, "node", "-e", "1"])\n'),
+            ("i-r17-1-f-sym-n-mult-items", 'def f(items, cond):\n    n = "unused" if cond else 0\n    rest = n * items\n    subprocess.run(["env", *rest, "node", "-e", "1"])\n'),
+            ("i-r17-1-g-str-or-1-mult-items-del-idx0", 'def g(items, cond):\n    n = "unused" if cond else 1\n    rest = items * n\n    del rest[0]\n    subprocess.run(["env", *rest, "node", "-e", "1"])\n'),
+            ("i-r17-1-g-sym-n-mult-items-del-idx0", 'def g(items, cond):\n    n = "unused" if cond else 1\n    rest = n * items\n    del rest[0]\n    subprocess.run(["env", *rest, "node", "-e", "1"])\n'),
+            ("i-r17-1-h-list-or-1-mult-items-del-idx0", 'def h(items, cond):\n    n = ["python3", "script.py"] if cond else 1\n    rest = items * n\n    del rest[0]\n    subprocess.run(["env", *rest, "node", "-e", "1"])\n'),
+            ("i-r17-1-h-sym-n-mult-items-del-idx0", 'def h(items, cond):\n    n = ["python3", "script.py"] if cond else 1\n    rest = n * items\n    del rest[0]\n    subprocess.run(["env", *rest, "node", "-e", "1"])\n'),
+            ("i-r17-3-star-import-del-idx1", 'from ext import *\ndel EXT_DICT[1]\nsubprocess.run(["env", *EXT_DICT, "node", "-e", "1"])\n'),
+            ("i-r17-3-star-import-del-full-slice", 'from ext import *\ndel EXT_DICT[:]\nsubprocess.run(["env", "-u", *EXT_DICT, "node", "-e", "1"])\n'),
+            ("i-r17-3-forward-defined-global-del-idx0", 'def clear_and_run():\n    del EXT_LIST[0]\n    subprocess.run(["env", *EXT_LIST, "node", "-e", "1"])\nEXT_LIST = ["python3"]\nclear_and_run()\n'),
+        ):
+            with self.subTest(r17_bad=label):
+                hits = ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py")
+                self.assertGreaterEqual(len(hits), 1, f"{label}: expected violation")
+                self.assertTrue(all(h["kind"] == "node_eval" for h in hits), hits)
+
+        # I-R17-2: Integer arithmetic (+ 1, + offset, += 1, * 0 + 1) never pollutes sequence multiplication.
+        for label, src in (
+            ("i-r17-2-f-n-mul-k-plus-1-safe", 'def f(n, k):\n    m = n * k + 1\n    rest = ["python3", "script.py"] * m\n    del rest[0]\n    subprocess.run(["env", *rest, "node -e 1"])\n'),
+            ("i-r17-2-f-n-mul-k-plus-offset-safe", 'def f(n, k, offset):\n    m = n * k + offset\n    rest = ["python3", "script.py"] * m\n    del rest[0]\n    subprocess.run(["env", *rest, "node -e 1"])\n'),
+            ("i-r17-2-g-n-mul-0-plus-1-safe", 'def g(n):\n    m = n * 0 + 1\n    rest = ["python3", "script.py"] * m\n    del rest[0]\n    subprocess.run(["env", *rest, "node -e 1"])\n'),
+            ("i-r17-2-h-n-mul-k-iadd-1-safe", 'def h(n, k):\n    m = n * k\n    m += 1\n    rest = ["python3", "script.py"] * m\n    del rest[0]\n    subprocess.run(["env", *rest, "node -e 1"])\n'),
+            ("i-r17-2-int-imult-k-safe", 'def p(k):\n    m = 1\n    m *= k\n    rest = ["python3", "script.py"] * m\n    del rest[0]\n    subprocess.run(["env", *rest, "node -e 1"])\n'),
+        ):
+            with self.subTest(r17_safe=label):
+                hits = ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py")
+                self.assertEqual(hits, [], f"{label}: unexpected {hits}")
+
 
 if __name__ == "__main__":
     unittest.main()
