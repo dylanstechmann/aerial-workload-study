@@ -3534,6 +3534,64 @@ class RepoIntegrityAdversarialTests(unittest.TestCase):
                 hits = ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py")
                 self.assertEqual(hits, [], f"{label}: unexpected {hits}")
 
+        # I-R22-1..I-R22-4 & M-R22-1: __LONG__ vs __EXPR__ concrete lengths, _MOD_PRESERVED_STR_TAGS,
+        # symmetric AugAssign(Add) unknown/str_long LHS, Set/SetComp & set ops, and all-dash *"-"/--".
+        for label, src in (
+            ("i-r22-1-fstring-star-del-idx0", 'def f(x):\n    s = f"{x}"\n    rest = [*s]\n    del rest[0]\n    subprocess.run(["env", *rest, "node", "-e", "1"])\n'),
+            ("i-r22-1-a-plus-x-star-del-idx0", 'def f(x):\n    s = "a" + x\n    rest = [*s]\n    del rest[0]\n    subprocess.run(["env", *rest, "node", "-e", "1"])\n'),
+            ("i-r22-1-a-iadd-x-star-del-idx0", 'def f(x):\n    s = "a"\n    s += x\n    rest = [*s]\n    del rest[0]\n    subprocess.run(["env", *rest, "node", "-e", "1"])\n'),
+            ("i-r22-1-empty-plus-x-star-del-idx0", 'def f(x):\n    s = "" + x\n    rest = [*s]\n    del rest[0]\n    subprocess.run(["env", *rest, "node", "-e", "1"])\n'),
+            ("i-r22-1-env-u-star-a-plus-x", 'def f(x):\n    subprocess.run(["env", "-u", *("a" + x), "node", "-e", "1"])\n'),
+            ("i-r22-1-env-u-star-fstring-x", 'def f(x):\n    subprocess.run(["env", "-u", *f"{x}", "node", "-e", "1"])\n'),
+            ("i-r22-1-node-plus-fstring-and-x", 'def f(x):\n    subprocess.run(["node" + (f"{x}" and "x"), "-e", "1"])\n'),
+            ("i-r22-1-fstring-and-list", 'def f(x):\n    rest = f"{x}" and ["python3", "script.py"]\n    subprocess.run(["env", *rest, "node", "-e", "1"])\n'),
+            ("i-r22-1-fstring-mul-40-and-list", 'def f(x):\n    rest = (f"{x}" * 40) and ["python3", "script.py"]\n    subprocess.run(["env", *rest, "node", "-e", "1"])\n'),
+            ("i-r22-1-long-or-unk-plus-1char-del-idx0", 'def f(cond, x):\n    s = ("a" * 260) if cond else x\n    rest = [*(s + "b")]\n    del rest[0]\n    subprocess.run(["env", *rest, "node", "-e", "1"])\n'),
+            ("i-r22-2-imod-eval-flag", 'flag = "--eval=%s"\nflag %= "1"\nsubprocess.run(["node", flag])\n'),
+            ("i-r22-2-imod-node-path", 'exe = "%s/node"\nexe %= "/usr/bin"\nsubprocess.run([exe, "-e", "1"])\n'),
+            ("i-r22-2-imod-node-literal", 'exe = "node"\nexe %= ()\nsubprocess.run([exe, "-e", "1"])\n'),
+            ("i-r22-2-imod-env-assign", 'assign = "FOO=%s"\nassign %= "1"\nsubprocess.run(["env", "--", assign, "node", "-e", "1"])\n'),
+            ("i-r22-2-binop-mod-eval-flag", 'subprocess.run(["node", "--eval=%s" % "1"])\n'),
+            ("i-r22-2-binop-mod-node-path", 'subprocess.run(["%s/node" % "/usr/bin", "-e", "1"])\n'),
+            ("i-r22-2-binop-mod-env-assign", 'subprocess.run(["env", "FOO=%s" % "1", "node", "-e", "1"])\n'),
+            ("i-r22-3-long-iadd-slash-node", 'pad = "a" * 260\npad += "/node"\nsubprocess.run([pad, "-e", "1"])\n'),
+            ("i-r22-3-long-iadd-shell-chain", 'pad = "a" * 260\npad += "; node "\npad += "-e 1"\nos.system(pad)\n'),
+            ("i-r22-3-unknown-iadd-slash-node", 'def f(prefix):\n    prefix += "/node"\n    subprocess.run([prefix, "-e", "1"])\n'),
+            ("i-r22-3-unknown-iadd-shell-chain", 'def f(prefix):\n    prefix += "; node "\n    prefix += "-e 1"\n    os.system(prefix)\n'),
+            ("i-r22-4-setcomp-and-list", 'def f(xs):\n    rest = {x for x in xs} and ["python3", "script.py"]\n    subprocess.run(["env", *rest, "node", "-e", "1"])\n'),
+            ("i-r22-4-empty-star-set-and-list", 'rest = {*()} and ["python3", "script.py"]\nsubprocess.run(["env", *rest, "node", "-e", "1"])\n'),
+            ("i-r22-4-env-star-empty-set", 'subprocess.run(["env", *{*()}, "node", "-e", "1"])\n'),
+            ("i-r22-4-set-sub-and-list", 'rest = ({1} - {1}) and ["python3", "script.py"]\nsubprocess.run(["env", *rest, "node", "-e", "1"])\n'),
+            ("i-r22-4-env-star-set-sub", 'subprocess.run(["env", *({1} - {1}), "node", "-e", "1"])\n'),
+            ("i-r22-4-set-isub", 's = {1}\ns -= {1}\nsubprocess.run(["env", *s, "node", "-e", "1"])\n'),
+            ("i-r22-4-set-ixor", 's = {1}\ns ^= {1}\nsubprocess.run(["env", *s, "node", "-e", "1"])\n'),
+            ("i-r22-4-set-iand", 's = {1}\ns &= {2}\nsubprocess.run(["env", *s, "node", "-e", "1"])\n'),
+            ("i-r22-4-empty-set-bitor", 'subprocess.run(["env", *({*()} | {*()}), "node", "-e", "1"])\n'),
+            ("m-r22-1-env-star-single-dash", 'subprocess.run(["env", *"-", "node", "-e", "1"])\n'),
+            ("m-r22-1-env-star-double-dash", 'subprocess.run(["env", *"--", "node", "-e", "1"])\n'),
+        ):
+            with self.subTest(r22_bad=label):
+                hits = ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py")
+                self.assertGreaterEqual(len(hits), 1, f"{label}: expected violation")
+                self.assertTrue(all(h["kind"] == "node_eval" for h in hits), hits)
+
+        # R22 benign 0-FP guards.
+        for label, src in (
+            ("i-r22-1-env-star-fstring-safe", 'def f(x):\n    subprocess.run(["env", *f"{x}", "node -e 1"])\n'),
+            ("i-r22-1-env-u-star-fstring-python-safe", 'def f(x):\n    subprocess.run(["env", "-u", *f"{x}", "python3", "node -e 1"])\n'),
+            ("i-r22-1-long-plus-x-del-idx0-safe", 'pad = "a" * 260\nrest = [*(pad + "x")]\ndel rest[0]\nsubprocess.run(["env", *rest, "node -e 1"])\n'),
+            ("i-r22-1-a-plus-long-del-idx0-safe", 'rest = [*("a" + ("b" * 260))]\ndel rest[0]\nsubprocess.run(["env", *rest, "node -e 1"])\n'),
+            ("i-r22-4-nonempty-set-and-list-safe", 'rest = {1} and ["python3", "script.py"]\nsubprocess.run(["env", *rest, "node -e 1"])\n'),
+            ("i-r22-4-nonempty-set-bitor-and-list-safe", 'rest = ({1} | {2}) and ["python3", "script.py"]\nsubprocess.run(["env", *rest, "node -e 1"])\n'),
+            ("i-r22-4-int-sub-float-safe", 'def f(cond):\n    x = ["python3", "script.py"] if cond else (10 - 3.5)\n    if cond:\n        del x[0]\n        subprocess.run(["env", *x, "node -e 1"])\n'),
+            ("i-r22-4-n-mul-k-sub-1-safe", 'def f(n, k):\n    m = n * k - 1\n    rest = ["python3", "script.py"] * m\n    del rest[0]\n    subprocess.run(["env", *rest, "node -e 1"])\n'),
+            ("m-r22-1-env-star-dash-i-safe", 'subprocess.run(["env", *"-i", "node", "-e", "1"])\n'),
+            ("m-r22-1-env-dd-star-dash-safe", 'subprocess.run(["env", "--", *"-", "node", "-e", "1"])\n'),
+        ):
+            with self.subTest(r22_safe=label):
+                hits = ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py")
+                self.assertEqual(hits, [], f"{label}: unexpected {hits}")
+
 
 if __name__ == "__main__":
     unittest.main()
