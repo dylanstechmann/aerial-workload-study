@@ -2659,6 +2659,217 @@ class RepoIntegrityAdversarialTests(unittest.TestCase):
         self.assertEqual(len(cls_del_hits), 1, cls_del_hits)
         self.assertEqual(cls_del_hits[0]["kind"], "raw_argparser")
 
+        # I-R6-1: Stale sequence-shape tags cleared on .append() / .extend() / += / *=.
+        for label, src in (
+            (
+                "stale-empty-append-python3",
+                'extra = []\nextra.append("python3")\ncmd = ["/usr/bin/env"]\ncmd.extend(extra)\ncmd.append("node -e 1")\n',
+            ),
+            (
+                "stale-empty-extend-python3",
+                'extra = []\nextra.extend(["python3", "-c"])\ncmd = ["/usr/bin/env"]\ncmd.extend(extra)\ncmd.append("node -e 1")\n',
+            ),
+            (
+                "stale-empty-starred-python3",
+                'extra = []\nextra.append("python3")\nsubprocess.run(["/usr/bin/env", *extra, "node -e 1"])\n',
+            ),
+            (
+                "stale-env-dd-append-python3",
+                'tail = ["--"]\ntail.append("python3")\ncmd = ["/usr/bin/env"]\ncmd.extend(tail)\ncmd.append("node -e 1")\n',
+            ),
+            (
+                "stale-env-opts-append-python3",
+                'opts = ["-i"]\nopts.append("python3")\ncmd = ["/usr/bin/env"]\ncmd.extend(opts)\ncmd.append("node -e 1")\n',
+            ),
+            (
+                "stale-single-arg-append-script",
+                'a = ["python3"]\na.append("script.py")\ncmd = ["/usr/bin/env", "-u"]\ncmd.extend(a)\ncmd.append("node -e 1")\n',
+            ),
+            (
+                "stale-expect-arg-append-foo",
+                'u = ["-u"]\nu.append("FOO")\ncmd = ["/usr/bin/env"]\ncmd.extend(u)\ncmd.append("python3")\ncmd.append("node -e 1")\n',
+            ),
+            (
+                "stale-single-arg-mult-two",
+                'a = ["python3"]\na *= 2\ncmd = ["/usr/bin/env", "-u"]\ncmd.extend(a)\ncmd.append("node -e 1")\n',
+            ),
+            (
+                "stale-env-dd-mult-two",
+                'tail = ["--"]\ntail *= 2\ncmd = ["/usr/bin/env"]\ncmd.extend(tail)\ncmd.append("node -e 1")\n',
+            ),
+        ):
+            with self.subTest(i_r6_1_safe=label):
+                hits = ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py")
+                self.assertEqual(hits, [], f"{label}: unexpected {hits}")
+
+        for label, src in (
+            (
+                "env-opts-append-u-transition",
+                'u = ["-i"]\nu.append("-u")\ncmd = ["env"]\ncmd.extend(u)\ncmd.append("HOME")\ncmd.append("node")\ncmd.append("-e")\n',
+            ),
+            (
+                "empty-append-node-append-e",
+                'cmd = []\ncmd.append("node")\ncmd.append("-e")\n',
+            ),
+        ):
+            with self.subTest(i_r6_1_bad=label):
+                hits = ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py")
+                self.assertGreaterEqual(len(hits), 1, f"{label}: expected violation")
+                self.assertTrue(all(h["kind"] == "node_eval" for h in hits), hits)
+
+        # I-R6-2: Complete closure of deferred-global listcomp & cross-scope AugAssign.
+        for label, src in (
+            (
+                "deferred-outer-global-in-listcomp",
+                'sep = "--"\ndef outer():\n    global sep\n    return [["node", sep, "-e", "1"] for _ in range(1)]\nsep = "safe.js"\nsubprocess.run(outer()[0])\n',
+            ),
+            (
+                "global-mult-zero-clears-dd",
+                'rest = ["--"]\ndef clear():\n    global rest\n    rest *= 0\nclear()\nsubprocess.run(["node", *rest, "-e", "1"])\n',
+            ),
+            (
+                "nonlocal-mult-zero-clears-dd",
+                'def outer():\n    rest = ["--"]\n    def clear():\n        nonlocal rest\n        rest *= 0\n    clear()\n    subprocess.run(["node", *rest, "-e", "1"])\n',
+            ),
+            (
+                "global-str-iadd-clears-dd",
+                'sep = "--"\ndef mutate(x):\n    global sep\n    sep += x\nmutate("a")\nsubprocess.run(["node", sep, "-e", "1"])\n',
+            ),
+            (
+                "nonlocal-str-iadd-clears-dd",
+                'def outer():\n    sep = "--"\n    def mutate(x):\n        nonlocal sep\n        sep += x\n    mutate("a")\n    subprocess.run(["node", sep, "-e", "1"])\n',
+            ),
+        ):
+            with self.subTest(i_r6_2_bad=label):
+                hits = ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py")
+                self.assertGreaterEqual(len(hits), 1, f"{label}: expected violation")
+                self.assertTrue(all(h["kind"] == "node_eval" for h in hits), hits)
+
+        # I-R6-3: Non-exclusive cmd_env_expect_arg + cmd_single_arg transitions.
+        for label, src in (
+            (
+                "dual-env-or-env-u-append",
+                'cmd = ["env"] if cond else ["env", "-u"]\ncmd.append("-u")\ncmd.append("HOME")\ncmd.append("node")\ncmd.append("-e")\n',
+            ),
+            (
+                "dual-env-or-env-u-extend",
+                'cmd = ["env"] if cond else ["env", "-u"]\ncmd.extend(["-u"])\ncmd.extend(["HOME"])\ncmd.append("node")\ncmd.append("-e")\n',
+            ),
+            (
+                "dual-env-or-env-u-binop",
+                'e = ["env"] if cond else ["env", "-u"]\nu = ["-u"]\na = ["HOME"]\nc = e + u + a\nc.append("node")\nc.append("-e")\n',
+            ),
+            (
+                "starred-single-arg-after-u",
+                'arg = ["HOME"]\nsubprocess.run(["env", "-u", *arg, "node", "-e", "1"])\n',
+            ),
+            (
+                "env-plus-grouped-u-plus-arg",
+                'e = ["env"]\nu = ["-u"]\na = ["HOME"]\nc = e + (u + a)\nc.append("node")\nc.append("-e")\n',
+            ),
+        ):
+            with self.subTest(i_r6_3_bad=label):
+                hits = ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py")
+                self.assertGreaterEqual(len(hits), 1, f"{label}: expected violation")
+                self.assertTrue(all(h["kind"] == "node_eval" for h in hits), hits)
+
+        # I-R6-4: >256-char env opt, node_flag-merged env opt, and split env option + command tails.
+        long_chdir_lit = "--chdir=/" + ("a" * 260)
+        for label, src in (
+            (
+                "long-chdir-opts-extend",
+                f'long_chdir = {long_chdir_lit!r}\nopts = [long_chdir]\ncmd = ["env"]\ncmd.extend(opts)\ncmd.append("node")\ncmd.append("-e")\n',
+            ),
+            (
+                "long-chdir-inline",
+                f'subprocess.run(["env", {long_chdir_lit!r}, "node", "-e", "1"])\n',
+            ),
+            (
+                "node-flag-merged-env-opt",
+                'opt = "-S" if cond else "-e"\nopts = [opt]\nsubprocess.run(["env", *opts, "node -e 1"])\n',
+            ),
+            ("split-tail-s-shell", 'cmd = ["env"]\ncmd.extend(["-S", "node -e 1"])\n'),
+            ("split-tail-i-node-e", 'cmd2 = ["env"]\ncmd2.extend(["-i", "node", "-e", "1"])\n'),
+            ("split-tail-dd-node-e", 'cmd3 = ["env"]\ncmd3.extend(["--", "node", "-e", "1"])\n'),
+            ("split-tail-u-foo-node-e", 'cmd4 = ["env"]\ncmd4.extend(["-u", "FOO", "node", "-e", "1"])\n'),
+            ("split-tail-dd-node-then-e", 'cmd5 = ["env"]\ncmd5.extend(["--", "node"])\ncmd5.append("-e")\n'),
+            ("inline-env-dd-node-then-e", 'cmd6 = ["env", "--", "node"]\ncmd6.append("-e")\n'),
+        ):
+            with self.subTest(i_r6_4_bad=label):
+                hits = ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py")
+                self.assertGreaterEqual(len(hits), 1, f"{label}: expected violation")
+                self.assertTrue(all(h["kind"] == "node_eval" for h in hits), hits)
+
+        for label, src in (
+            ("standalone-dd-node-e-safe", 'tail = ["--", "node", "-e", "1"]\n'),
+            ("env-dd-python3-shell-str-safe", 'subprocess.run(["/usr/bin/env", "--", "python3", "node -e 1"])\n'),
+            ("env-dd-shell-str-not-split-safe", 'subprocess.run(["env", "--", "node -e 1"])\n'),
+            ("env-extend-dd-python3-shell-str-safe", 'cmd = ["/usr/bin/env"]\ncmd.extend(["--", "python3", "node -e 1"])\n'),
+            ("env-extend-dd-node-then-dd-e-safe", 'cmd = ["env"]\ncmd.extend(["--", "node"])\ncmd.append("--")\ncmd.append("-e")\n'),
+        ):
+            with self.subTest(i_r6_4_safe=label):
+                hits = ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py")
+                self.assertEqual(hits, [], f"{label}: unexpected {hits}")
+
+        # M-R6-1: visit_AugAssign string concat prioritization & stale node_flag clearing.
+        eight_benign_plus_node = (
+            "if c0:\n    cmd = 'a0'\n"
+            + "".join(f"elif c{i}:\n    cmd = 'a{i}'\n" for i in range(1, 8))
+            + "else:\n    cmd = 'node'\n"
+            + 'cmd += " -e 1"\nos.system(cmd)\n'
+        )
+        for label, src in (
+            ("which-node-str-iadd", 'import shutil\ncmd = shutil.which("node")\ncmd += " -e 1"\nos.system(cmd)\n'),
+            ("8-benign-plus-node-str-iadd", eight_benign_plus_node),
+            ("param-str-iadd-shell-eval", 'def f(x):\n    x += " && node -e 1"\n    os.system(x)\n'),
+            ("which-node-str-iadd-empty-preserves", 'import shutil\ncmd = shutil.which("node")\ncmd += ""\nsubprocess.run([cmd, "-e", "1"])\n'),
+        ):
+            with self.subTest(m_r6_1_bad=label):
+                hits = ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py")
+                self.assertGreaterEqual(len(hits), 1, f"{label}: expected violation")
+                self.assertTrue(all(h["kind"] == "node_eval" for h in hits), hits)
+
+        stale_flag_src = 'flag = "-e"\nflag += "xperimental-modules"\nsubprocess.run(["node", flag, "script.js"])\n'
+        self.assertEqual(
+            ria.audit_no_node_eval_calls_source(stale_flag_src, "tests/test_sample.py"),
+            [],
+        )
+
+        # M-R6-2: O(N) suffix array eliminates O(N^2) Pass C scan on long dual-tagged lists.
+        long_dual_src = (
+            'x = "node" if cond else "FOO=1"\n'
+            + "cmd = ["
+            + ", ".join(["x"] * 500)
+            + ', "-e", "1"]\n'
+        )
+        long_dual_hits = ria.audit_no_node_eval_calls_source(long_dual_src, "tests/test_sample.py")
+        self.assertEqual(len(long_dual_hits), 1, long_dual_hits)
+        self.assertEqual(long_dual_hits[0]["kind"], "node_eval")
+
+        # M-R6-3: visit_Delete in _NoNodeEvalVisitor (class/module/function/cross-scope).
+        for label, src in (
+            (
+                "class-del-restores-outer-non-dd",
+                'sep = "safe.js"\nclass C:\n    sep = "--"\n    del sep\n    cmd = ["node", sep, "-e", "1"]\n',
+            ),
+            (
+                "module-del-clears-dd",
+                'sep = "--"\ndel sep\nsubprocess.run(["node", sep, "-e", "1"])\n',
+            ),
+            (
+                "global-del-clears-dd",
+                'sep = "--"\ndef cleanup():\n    global sep\n    del sep\nsubprocess.run(["node", sep, "-e", "1"])\n',
+            ),
+            (
+                "global-del-preserves-live-node-exe",
+                'exe = "node"\ndef cleanup():\n    global exe\n    del exe\nsubprocess.run([exe, "-e", "1"])\n',
+            ),
+        ):
+            with self.subTest(m_r6_3_bad=label):
+                hits = ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py")
+                self.assertGreaterEqual(len(hits), 1, f"{label}: expected violation")
+                self.assertTrue(all(h["kind"] == "node_eval" for h in hits), hits)
+
 
 if __name__ == "__main__":
     unittest.main()

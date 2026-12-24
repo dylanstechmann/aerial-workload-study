@@ -2277,7 +2277,9 @@ def _tags_for_str_value(value: str) -> frozenset[str]:
     is_shell_eval = _shell_cmd_has_node_eval(value)
     if is_shell_eval:
         tags.add("shell_node_eval")
-    if (
+    if value in _ENV_FLAGS_WITH_ARG:
+        tags.add("env_opt_arg")
+    elif (
         value.startswith("-")
         and value != "--"
         and not _is_node_eval_flag(value)
@@ -2375,7 +2377,11 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
                 continue
             if name in scope.globals:
                 tags = self._lookup_module_scope(name)
-                return (tags - _MUST_DD_TAGS) if crossed_deferred else tags
+                return (
+                    (tags - _MUST_DD_TAGS)
+                    if (crossed_deferred or scope.is_deferred)
+                    else tags
+                )
             if name in scope.bindings:
                 tags = scope.bindings[name]
                 return (tags - _MUST_DD_TAGS) if crossed_deferred else tags
@@ -2585,29 +2591,45 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
         if not items:
             return frozenset(("cmd_empty",))
         out: set[str] = set()
-        # Pass A: Track must-'--' and whether an eval flag appears before '--'.
-        # Check eval flags BEFORE '--' so starred ["-e", "--"] or branch-merged ("-e" | "--")
-        # still records the eval flag before terminating on '--'.
-        saw_any_dd = False
-        for tags, is_star in items:
-            if "node_flag" in tags or (
-                is_star and ("cmd_eval_flag" in tags or "cmd_node_eval" in tags)
-            ):
-                out.add("cmd_eval_flag")
-            if "double_dash" in tags or (is_star and "cmd_has_double_dash" in tags):
-                saw_any_dd = True
-                break
-        if saw_any_dd:
-            out.add("cmd_has_double_dash")
-
         n = len(items)
-        if n == 1 and not items[0][1]:
-            out.add("cmd_single_arg")
-        if all(is_star and "cmd_empty" in tags for tags, is_star in items):
-            out.add("cmd_empty")
 
-        # Pass B: Small O(N) worklist recognizing pure env-option/assign/(-u|-C, arg) sequences
-        # (emitting cmd_env_opts / cmd_env_expect_arg) and option-terminated '--' (cmd_env_dd).
+        # Pass A: Single O(N) reverse pass computing suffix must-'--' and eval-flag-before-'--'.
+        # Also compute exact 0/1 length reachability (cmd_empty / cmd_single_arg) in O(N).
+        suffix_dd = [False] * (n + 1)
+        suffix_eval_before_dd = [False] * (n + 1)
+        for i in range(n - 1, -1, -1):
+            t, is_star = items[i]
+            item_dd = ("cmd_has_double_dash" in t) if is_star else ("double_dash" in t)
+            item_eval = (
+                ("cmd_eval_flag" in t or "cmd_node_eval" in t) if is_star else ("node_flag" in t)
+            )
+            suffix_dd[i] = item_dd or suffix_dd[i + 1]
+            suffix_eval_before_dd[i] = item_eval or (
+                False if item_dd else suffix_eval_before_dd[i + 1]
+            )
+        if suffix_dd[0]:
+            out.add("cmd_has_double_dash")
+        if suffix_eval_before_dd[0]:
+            out.add("cmd_eval_flag")
+
+        can_0 = True
+        can_1 = False
+        for t, is_star in items:
+            if not is_star:
+                can_1 = can_0
+                can_0 = False
+            else:
+                e0 = "cmd_empty" in t
+                e1 = "cmd_single_arg" in t
+                can_0, can_1 = (can_0 and e0), ((can_0 and e1) or (can_1 and e0))
+        if can_0:
+            out.add("cmd_empty")
+        if can_1:
+            out.add("cmd_single_arg")
+
+        # Pass B: O(N) worklist recognizing pure env-option/assign/(-u|-C, arg) sequences
+        # (cmd_env_opts / cmd_env_opts_arg), option-terminated '--' (cmd_env_dd), and split
+        # env-option + command tails (cmd_env_tail_node / cmd_env_tail_eval).
         opt_queue: list[tuple[int, bool, bool]] = [(0, False, False)]
         opt_seen: set[tuple[int, bool, bool]] = {(0, False, False)}
         opt_head = 0
@@ -2617,12 +2639,41 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
             if o_idx == n:
                 if o_dd:
                     out.add("cmd_env_dd")
+                elif o_exp:
+                    out.add("cmd_env_opts_arg")
                 else:
                     out.add("cmd_env_opts")
-                    if o_exp:
-                        out.add("cmd_env_expect_arg")
                 continue
             t, is_star = items[o_idx]
+            if o_exp:
+                if is_star and "cmd_empty" in t:
+                    nxt = (o_idx + 1, True, False)
+                    if nxt not in opt_seen:
+                        opt_seen.add(nxt)
+                        opt_queue.append(nxt)
+                if (not is_star) or ("cmd_single_arg" in t):
+                    nxt = (o_idx + 1, False, False)
+                    if nxt not in opt_seen:
+                        opt_seen.add(nxt)
+                        opt_queue.append(nxt)
+                continue
+
+            # 1. Stop-here tail command checks (for split env option + command tails).
+            if is_star and ("cmd_node_eval" in t or "cmd_env_tail_eval" in t):
+                out.add("cmd_env_tail_eval")
+            if not o_dd and (
+                (not is_star and "shell_node_eval" in t)
+                or (is_star and "cmd_shell_node_eval" in t)
+            ):
+                out.add("cmd_env_tail_eval")
+            if (not is_star and "node_exe" in t) or (
+                is_star and ("cmd_node" in t or "cmd_env_tail_node" in t)
+            ):
+                if suffix_eval_before_dd[o_idx + 1]:
+                    out.add("cmd_env_tail_eval")
+                if not suffix_dd[o_idx + 1]:
+                    out.add("cmd_env_tail_node")
+
             if o_dd:
                 if is_star and "cmd_empty" in t:
                     nxt = (o_idx + 1, False, True)
@@ -2630,70 +2681,58 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
                         opt_seen.add(nxt)
                         opt_queue.append(nxt)
                 continue
-            if o_exp:
-                if is_star and "cmd_empty" in t:
-                    nxt = (o_idx + 1, True, False)
-                    if nxt not in opt_seen:
-                        opt_seen.add(nxt)
-                        opt_queue.append(nxt)
-                elif not is_star:
-                    nxt = (o_idx + 1, False, False)
-                    if nxt not in opt_seen:
-                        opt_seen.add(nxt)
-                        opt_queue.append(nxt)
-                continue
+
+            # 2. Consume env options / assigns / '--'.
             if is_star:
                 if "cmd_empty" in t:
                     nxt = (o_idx + 1, False, False)
                     if nxt not in opt_seen:
                         opt_seen.add(nxt)
                         opt_queue.append(nxt)
-                if "cmd_env_opts" in t or ("cmd_env_prefix" in t and "cmd_env_exe" not in t):
-                    for exp_flag in (
-                        (False, True) if "cmd_env_expect_arg" in t else (False,)
-                    ):
-                        nxt = (o_idx + 1, exp_flag, False)
-                        if nxt not in opt_seen:
-                            opt_seen.add(nxt)
-                            opt_queue.append(nxt)
+                if "cmd_env_opts" in t or (
+                    "cmd_env_prefix" in t
+                    and "cmd_env_exe" not in t
+                    and "cmd_env_exe_arg" not in t
+                ):
+                    nxt = (o_idx + 1, False, False)
+                    if nxt not in opt_seen:
+                        opt_seen.add(nxt)
+                        opt_queue.append(nxt)
+                if "cmd_env_opts_arg" in t:
+                    nxt = (o_idx + 1, True, False)
+                    if nxt not in opt_seen:
+                        opt_seen.add(nxt)
+                        opt_queue.append(nxt)
                 if "cmd_env_dd" in t:
                     nxt = (o_idx + 1, False, True)
                     if nxt not in opt_seen:
                         opt_seen.add(nxt)
                         opt_queue.append(nxt)
                 continue
-            svals = _str_values_from_tags(t)
             if "double_dash" in t or "str:--" in t:
                 nxt = (o_idx + 1, False, True)
                 if nxt not in opt_seen:
                     opt_seen.add(nxt)
                     opt_queue.append(nxt)
-            if "env_assign" in t and "shell_node_eval" not in t and "node_exe" not in t:
+            if "env_assign" in t and "shell_node_eval" not in t:
                 nxt = (o_idx + 1, False, False)
                 if nxt not in opt_seen:
                     opt_seen.add(nxt)
                     opt_queue.append(nxt)
-            if any(s in _ENV_FLAGS_WITH_ARG for s in svals):
+            if "env_opt_arg" in t:
                 nxt = (o_idx + 1, True, False)
                 if nxt not in opt_seen:
                     opt_seen.add(nxt)
                     opt_queue.append(nxt)
-            if (
-                any(
-                    s.startswith("-") and s != "--" and s not in _ENV_FLAGS_WITH_ARG
-                    for s in svals
-                )
-                and "node_flag" not in t
-                and "shell_node_eval" not in t
-            ):
+            if "env_opt" in t:
                 nxt = (o_idx + 1, False, False)
                 if nxt not in opt_seen:
                     opt_seen.add(nxt)
                     opt_queue.append(nxt)
 
         # Pass C: O(N) BFS worklist over (idx, saw_env, saw_env_exe, in_env_opts, expect_arg)
-        # exploring BOTH stop-here command classification AND consume-and-advance env prefix
-        # transitions independently (at most 16 * (n + 1) states).
+        # exploring BOTH stop-here command classification (O(1) via suffix arrays) AND
+        # consume-and-advance env prefix transitions independently (<= 16 * (n + 1) states).
         work: list[tuple[int, bool, bool, bool, bool]] = [(0, False, False, False, False)]
         visited: set[tuple[int, bool, bool, bool, bool]] = {(0, False, False, False, False)}
         w_head = 0
@@ -2704,9 +2743,10 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
                 if saw_env:
                     out.add("cmd_env_prefix")
                 if saw_env_exe:
-                    out.add("cmd_env_exe")
-                if exp_arg:
-                    out.add("cmd_env_expect_arg")
+                    if exp_arg:
+                        out.add("cmd_env_exe_arg")
+                    else:
+                        out.add("cmd_env_exe")
                 continue
 
             t, is_star = items[idx]
@@ -2716,33 +2756,35 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
                     if st not in visited:
                         visited.add(st)
                         work.append(st)
-                elif not is_star:
+                if (not is_star) or ("cmd_single_arg" in t):
                     st = (idx + 1, saw_env, saw_env_exe, in_env_opts, False)
                     if st not in visited:
                         visited.add(st)
                         work.append(st)
                 continue
 
-            # 1. Stop-here command-head classification at items[idx:].
-            if "shell_node_eval" in t or (is_star and "cmd_shell_node_eval" in t):
-                if saw_env_exe:
+            # 1. Stop-here command-head classification at items[idx:] (O(1) via suffix arrays).
+            if (not is_star and "shell_node_eval" in t) or (
+                is_star and "cmd_shell_node_eval" in t
+            ):
+                if saw_env_exe and in_env_opts:
                     out.add("cmd_node_eval")
-                else:
+                elif not saw_env_exe:
                     out.add("cmd_shell_node_eval")
+            if saw_env_exe and in_env_opts and is_star:
+                if "cmd_env_tail_eval" in t:
+                    out.add("cmd_node_eval")
+                if "cmd_env_tail_node" in t:
+                    if suffix_eval_before_dd[idx + 1]:
+                        out.add("cmd_node_eval")
+                    if not suffix_dd[idx + 1]:
+                        out.add("cmd_node")
             if is_star and "cmd_node_eval" in t:
                 out.add("cmd_node_eval")
-                out.add("cmd_node")
-            if "node_exe" in t or (is_star and "cmd_node" in t):
-                saw_dd = False
-                for sub_t, sub_star in items[idx + 1 :]:
-                    if "node_flag" in sub_t or (
-                        sub_star and ("cmd_eval_flag" in sub_t or "cmd_node_eval" in sub_t)
-                    ):
-                        out.add("cmd_node_eval")
-                    if "double_dash" in sub_t or (sub_star and "cmd_has_double_dash" in sub_t):
-                        saw_dd = True
-                        break
-                if not saw_dd:
+            if (not is_star and "node_exe" in t) or (is_star and "cmd_node" in t):
+                if suffix_eval_before_dd[idx + 1]:
+                    out.add("cmd_node_eval")
+                if not suffix_dd[idx + 1]:
                     out.add("cmd_node")
 
             # 2. Consume-and-advance env prefix transitions (independent of stop-here).
@@ -2752,23 +2794,26 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
                     if st not in visited:
                         visited.add(st)
                         work.append(st)
-                if (not is_star and "env_assign" in t) or (
-                    is_star and "cmd_env_prefix" in t and "cmd_env_exe" not in t
+                if (not is_star and "env_assign" in t and "shell_node_eval" not in t) or (
+                    is_star
+                    and "cmd_env_prefix" in t
+                    and "cmd_env_exe" not in t
+                    and "cmd_env_exe_arg" not in t
                 ):
                     st = (idx + 1, True, saw_env_exe, False, False)
                     if st not in visited:
                         visited.add(st)
                         work.append(st)
                 if (not is_star and "env_exe" in t) or (is_star and "cmd_env_exe" in t):
-                    for next_exp in (
-                        (False, True)
-                        if (is_star and "cmd_env_expect_arg" in t)
-                        else (False,)
-                    ):
-                        st = (idx + 1, True, True, True, next_exp)
-                        if st not in visited:
-                            visited.add(st)
-                            work.append(st)
+                    st = (idx + 1, True, True, True, False)
+                    if st not in visited:
+                        visited.add(st)
+                        work.append(st)
+                if is_star and "cmd_env_exe_arg" in t:
+                    st = (idx + 1, True, True, True, True)
+                    if st not in visited:
+                        visited.add(st)
+                        work.append(st)
             else:
                 if is_star and "cmd_empty" in t:
                     st = (idx + 1, saw_env, saw_env_exe, True, False)
@@ -2782,33 +2827,46 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
                     if st not in visited:
                         visited.add(st)
                         work.append(st)
-                if (not is_star and "env_assign" in t) or (
-                    is_star and ("cmd_env_prefix" in t or "cmd_env_opts" in t)
+                if (not is_star and "env_assign" in t and "shell_node_eval" not in t) or (
+                    is_star
+                    and (
+                        "cmd_env_opts" in t
+                        or (
+                            "cmd_env_prefix" in t
+                            and "cmd_env_exe" not in t
+                            and "cmd_env_exe_arg" not in t
+                        )
+                    )
                 ):
-                    for next_exp in (
-                        (False, True)
-                        if (is_star and "cmd_env_expect_arg" in t)
-                        else (False,)
-                    ):
-                        st = (idx + 1, True, True, True, next_exp)
-                        if st not in visited:
-                            visited.add(st)
-                            work.append(st)
-                if not is_star:
-                    svals = _str_values_from_tags(t)
-                    if any(s in _ENV_FLAGS_WITH_ARG for s in svals):
-                        st = (idx + 1, True, True, True, True)
-                        if st not in visited:
-                            visited.add(st)
-                            work.append(st)
-                    if any(
-                        s.startswith("-") and s != "--" and s not in _ENV_FLAGS_WITH_ARG
-                        for s in svals
-                    ):
-                        st = (idx + 1, True, True, True, False)
-                        if st not in visited:
-                            visited.add(st)
-                            work.append(st)
+                    st = (idx + 1, True, True, True, False)
+                    if st not in visited:
+                        visited.add(st)
+                        work.append(st)
+                if is_star and "cmd_env_opts_arg" in t:
+                    st = (idx + 1, True, True, True, True)
+                    if st not in visited:
+                        visited.add(st)
+                        work.append(st)
+                if (not is_star and "env_exe" in t) or (is_star and "cmd_env_exe" in t):
+                    st = (idx + 1, True, True, True, False)
+                    if st not in visited:
+                        visited.add(st)
+                        work.append(st)
+                if is_star and "cmd_env_exe_arg" in t:
+                    st = (idx + 1, True, True, True, True)
+                    if st not in visited:
+                        visited.add(st)
+                        work.append(st)
+                if not is_star and "env_opt_arg" in t:
+                    st = (idx + 1, True, True, True, True)
+                    if st not in visited:
+                        visited.add(st)
+                        work.append(st)
+                if not is_star and "env_opt" in t:
+                    st = (idx + 1, True, True, True, False)
+                    if st not in visited:
+                        visited.add(st)
+                        work.append(st)
 
         return frozenset(out)
 
@@ -2887,62 +2945,13 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
         if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
             left_t = self._expr_tags(node.left, depth + 1)
             right_t = self._expr_tags(node.right, depth + 1)
-            tags = set()
+            tags = set(self._classify_seq_items([(left_t, True), (right_t, True)]))
             for s in self._resolve_template_strings(node, depth + 1):
                 tags.update(_tags_for_str_value(s) - _MUST_DD_TAGS)
             if _resolve_str_const(node) == "--":
                 tags.add("double_dash")
             if "shell_node_eval" in left_t or "shell_node_eval" in right_t:
                 tags.add("shell_node_eval")
-            if "cmd_has_double_dash" in left_t or "cmd_has_double_dash" in right_t:
-                tags.add("cmd_has_double_dash")
-            if "cmd_empty" in left_t:
-                tags.update(right_t - _MUST_DD_TAGS)
-            if "cmd_empty" in right_t:
-                tags.update(left_t - _MUST_DD_TAGS)
-            if "cmd_empty" in left_t and "cmd_empty" in right_t:
-                tags.add("cmd_empty")
-            if "cmd_node" in left_t:
-                if "cmd_eval_flag" in right_t or "cmd_node_eval" in right_t:
-                    tags.add("cmd_node_eval")
-                if "cmd_has_double_dash" not in right_t:
-                    tags.add("cmd_node")
-            if "cmd_env_exe" in left_t and "cmd_shell_node_eval" in right_t:
-                tags.add("cmd_node_eval")
-            if "cmd_env_prefix" in left_t:
-                if "cmd_node_eval" in right_t:
-                    tags.add("cmd_node_eval")
-                if "cmd_node" in right_t:
-                    tags.add("cmd_node")
-                if "cmd_env_expect_arg" in left_t and "cmd_single_arg" in right_t:
-                    tags.add("cmd_env_prefix")
-                    if "cmd_env_exe" in left_t:
-                        tags.add("cmd_env_exe")
-                elif (
-                    "cmd_env_prefix" in right_t
-                    or "cmd_empty" in right_t
-                    or (
-                        "cmd_env_exe" in left_t
-                        and ("cmd_env_opts" in right_t or "cmd_env_dd" in right_t)
-                    )
-                ):
-                    tags.add("cmd_env_prefix")
-                    if "cmd_env_exe" in left_t or "cmd_env_exe" in right_t:
-                        tags.add("cmd_env_exe")
-                    if "cmd_env_expect_arg" in right_t:
-                        tags.add("cmd_env_expect_arg")
-            if "cmd_env_opts" in left_t and "cmd_env_opts" in right_t:
-                tags.add("cmd_env_opts")
-                if "cmd_env_expect_arg" in right_t:
-                    tags.add("cmd_env_expect_arg")
-            if "cmd_env_opts" in left_t and "cmd_env_dd" in right_t:
-                tags.add("cmd_env_dd")
-            if "cmd_node_eval" in left_t or "cmd_node_eval" in right_t:
-                tags.add("cmd_node_eval")
-            if "cmd_eval_flag" in left_t or (
-                "cmd_eval_flag" in right_t and "cmd_has_double_dash" not in left_t
-            ):
-                tags.add("cmd_eval_flag")
             return frozenset(tags)
         if isinstance(node, (ast.List, ast.Tuple)):
             return self._classify_seq_items(self._seq_items_from_elts(node.elts, depth + 1))
@@ -3098,99 +3107,44 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
         else:
             self.visit(node.target)
 
-    @staticmethod
     def _apply_seq_append(
-        cur_t: frozenset[str], arg0_t: frozenset[str]
+        self, cur_t: frozenset[str], arg0_t: frozenset[str]
     ) -> tuple[bool, frozenset[str]]:
-        triggered = False
-        next_t = set(cur_t)
-        if ("cmd_node" in cur_t and "node_flag" in arg0_t) or (
-            "cmd_env_exe" in cur_t and "shell_node_eval" in arg0_t
-        ):
-            triggered = True
-            next_t.add("cmd_node_eval")
-        # 1. Handle cmd_node -> '--' independently of env prefix state.
-        if "cmd_node" in cur_t and "double_dash" in arg0_t:
-            next_t.discard("cmd_node")
-            next_t.add("cmd_has_double_dash")
-        # 2. Handle cmd_env_prefix / cmd_env_exe transitions independently (non-exclusive).
-        if "cmd_env_prefix" in cur_t:
-            if "cmd_env_expect_arg" in cur_t:
-                next_t.discard("cmd_env_expect_arg")
-                if "node_exe" in arg0_t:
-                    next_t.add("cmd_node")
-            else:
-                svals = _str_values_from_tags(arg0_t)
-                keep_env = False
-                if "node_exe" in arg0_t:
-                    next_t.add("cmd_node")
-                if "env_exe" in arg0_t:
-                    next_t.add("cmd_env_exe")
-                    keep_env = True
-                if "env_assign" in arg0_t:
-                    keep_env = True
-                if "cmd_env_exe" in cur_t:
-                    if any(s in _ENV_FLAGS_WITH_ARG for s in svals):
-                        keep_env = True
-                        next_t.add("cmd_env_expect_arg")
-                    if (
-                        "env_opt" in arg0_t
-                        or "double_dash" in arg0_t
-                        or "str:--" in arg0_t
-                    ):
-                        keep_env = True
-                if not keep_env:
-                    next_t.discard("cmd_env_exe")
-                    next_t.discard("cmd_env_prefix")
-        return triggered, frozenset(next_t)
+        seq_t = self._classify_seq_items([(cur_t, True), (arg0_t, False)])
+        triggered = "cmd_node_eval" in seq_t and "cmd_node_eval" not in cur_t
+        return triggered, seq_t
 
-    @staticmethod
     def _apply_seq_extend(
-        cur_t: frozenset[str], rhs_t: frozenset[str]
+        self, cur_t: frozenset[str], rhs_t: frozenset[str]
     ) -> tuple[bool, frozenset[str]]:
-        triggered = False
-        next_t = set(cur_t)
-        if (
+        seq_t = self._classify_seq_items([(cur_t, True), (rhs_t, True)])
+        triggered = ("cmd_node_eval" in seq_t and "cmd_node_eval" not in cur_t) or (
             "cmd_node_eval" in rhs_t
-            or ("cmd_node" in cur_t and ("cmd_eval_flag" in rhs_t or "cmd_node_eval" in rhs_t))
-            or ("cmd_env_exe" in cur_t and "cmd_shell_node_eval" in rhs_t)
-        ):
-            triggered = True
-            next_t.add("cmd_node_eval")
-        # 1. Handle cmd_node -> '--' independently of env prefix state.
-        if "cmd_node" in cur_t and "cmd_has_double_dash" in rhs_t:
-            next_t.discard("cmd_node")
-            next_t.add("cmd_has_double_dash")
-        elif "cmd_has_double_dash" in rhs_t:
-            next_t.add("cmd_has_double_dash")
-        # 2. Handle cmd_env_prefix / cmd_env_exe transitions independently (non-exclusive).
-        if "cmd_env_prefix" in cur_t:
-            if "cmd_env_expect_arg" in cur_t and "cmd_single_arg" in rhs_t:
-                if "cmd_empty" not in rhs_t:
-                    next_t.discard("cmd_env_expect_arg")
-                if "cmd_node" in rhs_t:
-                    next_t.add("cmd_node")
-            else:
-                if "cmd_empty" not in rhs_t:
-                    next_t.discard("cmd_env_expect_arg")
-                keep_env = False
-                if "cmd_node" in rhs_t:
-                    next_t.add("cmd_node")
-                if "cmd_env_exe" in rhs_t:
-                    next_t.add("cmd_env_exe")
-                    keep_env = True
-                if "cmd_env_prefix" in rhs_t or "cmd_empty" in rhs_t:
-                    keep_env = True
-                if "cmd_env_exe" in cur_t and (
-                    "cmd_env_opts" in rhs_t or "cmd_env_dd" in rhs_t
-                ):
-                    keep_env = True
-                if keep_env and "cmd_env_expect_arg" in rhs_t:
-                    next_t.add("cmd_env_expect_arg")
-                if not keep_env:
-                    next_t.discard("cmd_env_exe")
-                    next_t.discard("cmd_env_prefix")
-        return triggered, frozenset(next_t)
+        )
+        return triggered, seq_t
+
+    def _unbind_target(self, target: ast.AST) -> None:
+        if isinstance(target, ast.Name):
+            target_idx = self._target_scope_index_for_write(target.id)
+            scope = self._scopes[target_idx]
+            if target_idx == len(self._scopes) - 1:
+                if scope is self._scopes[0] or scope.is_class:
+                    scope.bindings.pop(target.id, None)
+                else:
+                    # Function-local delete keeps outer must-'--' masked.
+                    scope.bindings[target.id] = _EMPTY_TAGS
+            elif target.id in scope.bindings:
+                scope.bindings[target.id] = (
+                    scope.bindings[target.id] - _MUST_DD_TAGS - frozenset(("str:--",))
+                )
+        elif isinstance(target, (ast.Tuple, ast.List)):
+            for elt in target.elts:
+                self._unbind_target(elt)
+
+    def visit_Delete(self, node: ast.Delete) -> None:
+        for target in node.targets:
+            self.visit(target)
+            self._unbind_target(target)
 
     def visit_AugAssign(self, node: ast.AugAssign) -> None:
         self.visit(node.value)
@@ -3198,27 +3152,43 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
         if not isinstance(node.target, ast.Name):
             return
         cur_t = self._lookup(node.target.id)
+        target_idx = self._target_scope_index_for_write(node.target.id)
+        is_cross_scope = target_idx != len(self._scopes) - 1
         if isinstance(node.op, ast.Add):
             rhs_t = self._expr_tags(node.value)
-            triggered, seq_next = self._apply_seq_extend(cur_t, rhs_t)
-            if triggered:
-                self._record(getattr(node, "lineno", 1))
-            next_t = set(seq_next)
-            if "double_dash" in cur_t and _resolve_str_const(node.value) != "":
+            has_seq_tags = any(t.startswith("cmd_") for t in cur_t) or any(
+                t.startswith("cmd_") for t in rhs_t
+            )
+            rhs_const = _resolve_str_const(node.value)
+            next_t = set(cur_t)
+            if has_seq_tags:
+                triggered, seq_next = self._apply_seq_extend(cur_t, rhs_t)
+                if triggered:
+                    self._record(getattr(node, "lineno", 1))
+                next_t = set(seq_next)
+            if rhs_const != "":
                 next_t.discard("double_dash")
                 next_t.discard("str:--")
-            cur_strs = _str_values_from_tags(cur_t)
-            if cur_strs and _resolve_str_const(node.value) != "":
-                rhs_strs = self._resolve_template_strings(node.value)
-                if rhs_strs:
-                    for l_val in cur_strs[:_MAX_TEMPLATE_COMBOS]:
-                        for r_val in rhs_strs[:_MAX_TEMPLATE_COMBOS]:
-                            next_t.update(_tags_for_str_value(l_val + r_val) - _MUST_DD_TAGS)
-            if next_t != set(cur_t):
+                if not has_seq_tags:
+                    cur_strs = _prioritize_template_vals(_str_values_from_tags(cur_t), cur_t)
+                    rhs_strs = self._resolve_template_strings(node.value)
+                    if cur_strs and rhs_strs:
+                        rebuilt: set[str] = set()
+                        for l_val in cur_strs:
+                            for r_val in rhs_strs:
+                                rebuilt.update(_tags_for_str_value(l_val + r_val) - _MUST_DD_TAGS)
+                        next_t = rebuilt
+                    elif not rhs_strs:
+                        next_t = set()
+                    if "shell_node_eval" in cur_t or "shell_node_eval" in rhs_t:
+                        next_t.add("shell_node_eval")
+            if next_t != set(cur_t) or (rhs_const != "" and is_cross_scope):
                 self._bind(node.target.id, frozenset(next_t))
         else:
-            stripped = cur_t - _MUST_DD_TAGS - frozenset(("str:--",))
-            if stripped != cur_t:
+            stripped = cur_t - _MUST_DD_TAGS - frozenset(
+                ("str:--", "cmd_single_arg", "cmd_env_dd")
+            )
+            if stripped != cur_t or is_cross_scope:
                 self._bind(node.target.id, stripped)
 
     def visit_NamedExpr(self, node: ast.NamedExpr) -> None:
@@ -3246,13 +3216,7 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
             left_t = self._expr_tags(node.left)
             self.visit(node.right)
             right_t = self._expr_tags(node.right)
-            if (
-                "cmd_node_eval" in left_t
-                or "cmd_node_eval" in right_t
-                or ("cmd_node" in left_t and "cmd_eval_flag" in right_t)
-                or ("cmd_env_prefix" in left_t and "cmd_node_eval" in right_t)
-                or ("cmd_env_exe" in left_t and "cmd_shell_node_eval" in right_t)
-            ):
+            if "cmd_node_eval" in self._classify_seq_items([(left_t, True), (right_t, True)]):
                 self._record(getattr(node, "lineno", 1))
             return
         self.generic_visit(node)
