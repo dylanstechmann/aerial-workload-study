@@ -2326,6 +2326,126 @@ class RepoIntegrityAdversarialTests(unittest.TestCase):
             self.assertEqual(len(norm_hits), 1, raw_rel)
             self.assertEqual(norm_hits[0]["file"], "tests/sub/sample.py", raw_rel)
 
+        # I-R3-1: Eval flags checked before '--' in _classify_seq_items.
+        for label, src in (
+            ("starred-eval-before-dd", 'rest = ["-e", "--"]\nsubprocess.run(["node", *rest])\n'),
+            ("concat-starred-eval-before-dd", 'rest = ["-e", "--"]\nargs = [*rest, "1"]\nsubprocess.run(["node"] + args)\n'),
+            ("branch-merged-eval-or-dd", 'flag = "-e" if cond else "--"\nsubprocess.run(["node", flag, "1"])\n'),
+            ("branch-merged-dd-or-script", 'sep = "--" if cond else "safe.js"\nsubprocess.run(["node", sep, "-e", "1"])\n'),
+            ("append-branch-merged-dd-or-script", 'cmd = ["node"]\ncmd.append("--" if cond else "safe.js")\ncmd.append("-e")\n'),
+        ):
+            with self.subTest(i_r3_1_bad=label):
+                hits = ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py")
+                self.assertGreaterEqual(len(hits), 1, f"{label}: expected violation")
+                self.assertTrue(all(h["kind"] == "node_eval" for h in hits), hits)
+
+        for label, src in (
+            ("starred-dd-before-eval-safe", 'rest = ["--", "-e"]\nsubprocess.run(["node", *rest])\n'),
+        ):
+            with self.subTest(i_r3_1_safe=label):
+                hits = ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py")
+                self.assertEqual(hits, [], f"{label}: unexpected {hits}")
+
+        # I-R3-2: _unbind_target preserves live hazardous bindings in outer global/nonlocal scopes.
+        for label, src in (
+            (
+                "global-del-preserves-live-argparse",
+                "import argparse\ndef cleanup():\n    global argparse\n    del argparse\nargparse.ArgumentParser()\n",
+            ),
+            (
+                "nonlocal-del-preserves-live-cls",
+                "import argparse\ndef outer():\n    cls = argparse.ArgumentParser\n    def inner():\n        nonlocal cls\n        del cls\n    cls()\n",
+            ),
+            (
+                "global-del-clears-empty-builtin-shadow",
+                'import argparse\ngetattr = custom\ndef restore():\n    global getattr\n    del getattr\ngetattr(argparse, "ArgumentParser")\n',
+            ),
+        ):
+            with self.subTest(i_r3_2=label):
+                hits = ria.audit_cli_hygiene_ast_source(src, "mod.py")
+                self.assertEqual(len(hits), 1, f"{label}: {hits}")
+                self.assertEqual(hits[0]["kind"], "raw_argparser")
+
+        # I-R3-3: _resolve_template_strings hoists hazardous representatives ahead of benign vals.
+        ten_branch_n = (
+            "if c0:\n    n = 'a0'\n"
+            + "".join(f"elif c{i}:\n    n = 'a{i}'\n" for i in range(1, 10))
+            + "else:\n    n = 'node'\n"
+            + 'os.system(f"{n} -e 1")\n'
+        )
+        four_by_four = (
+            "if c0:\n    n = 'a0'\nelif c1:\n    n = 'a1'\nelif c2:\n    n = 'a2'\nelse:\n    n = 'node'\n"
+            "if d0:\n    f = 'b0'\nelif d1:\n    f = 'b1'\nelif d2:\n    f = 'b2'\nelse:\n    f = '-e'\n"
+            'os.system(f"{n} {f} 1")\n'
+        )
+        ten_branch_shell = (
+            "if c0:\n    c = 'a0'\n"
+            + "".join(f"elif c{i}:\n    c = 'a{i}'\n" for i in range(1, 10))
+            + "else:\n    c = 'node -e 1'\n"
+            + "os.system(c)\n"
+        )
+        for label, src in (
+            ("10-branch-n-fstring", ten_branch_n),
+            ("4x4-n-f-fstring", four_by_four),
+            ("10-branch-shell-cmd", ten_branch_shell),
+        ):
+            with self.subTest(i_r3_3=label):
+                hits = ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py")
+                self.assertEqual(len(hits), 1, f"{label}: {hits}")
+                self.assertEqual(hits[0]["kind"], "node_eval")
+
+        # M-R3-1: Store/Del tuple/list unpacking targets do not trigger false positives.
+        for label, src in (
+            ("tuple-unpack-store", 'exe = "node"\nflag = "-e"\nexe, flag = "python3", "--version"\n'),
+            ("list-unpack-store", 'exe = "node"\nflag = "-e"\n[exe, flag] = ["python3", "--version"]\n'),
+            ("for-target-unpack", 'exe = "node"\nflag = "-e"\nfor exe, flag in pairs:\n    pass\n'),
+        ):
+            with self.subTest(m_r3_1_safe=label):
+                hits = ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py")
+                self.assertEqual(hits, [], f"{label}: unexpected {hits}")
+
+        # M-R3-2: Sentinel-based split preserves ': ' in path names; env -S edge cases caught.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fake_walk = (
+                [],
+                [],
+                [],
+                [
+                    "a: b: unreadable directory (Permission denied)",
+                    "c: d: lstat failed (Permission denied)",
+                ],
+                [],
+            )
+            with mock.patch("repo_integrity_audit._walk_repo", return_value=fake_walk):
+                ne_colon = ria.audit_no_node_eval_calls(root)
+                ch_colon = ria.audit_cli_hygiene_ast(root)
+            self.assertEqual([v["file"] for v in ne_colon], ["a: b", "c: d"], ne_colon)
+            self.assertTrue(all(v["kind"] == "unsafe_io" for v in ne_colon), ne_colon)
+            self.assertEqual([v["file"] for v in ch_colon], ["a: b", "c: d"], ch_colon)
+            self.assertTrue(all(v["kind"] == "unsafe_io" for v in ch_colon), ch_colon)
+
+        for label, src in (
+            ("env-s-env-assign-shell", 'subprocess.run(["env", "-S", "FOO=1 node -e 1"])\n'),
+            ("env-s-append-shell", 'cmd = ["env", "-S"]\ncmd.append("node -e 1")\n'),
+            ("env-s-append-env-assign-shell", 'cmd = ["env", "-S"]\ncmd.append("FOO=1 node -e 1")\n'),
+            ("env-s-extend-shell", 'cmd = ["env", "-S"]\ncmd.extend(["node -e 1"])\n'),
+            ("env-s-iadd-shell", 'cmd = ["env", "-S"]\ncmd += ["node -e 1"]\n'),
+            ("env-s-add-shell", 'cmd = ["env", "-S"]\nsubprocess.run(cmd + ["node -e 1"])\n'),
+        ):
+            with self.subTest(m_r3_2_bad=label):
+                hits = ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py")
+                self.assertGreaterEqual(len(hits), 1, f"{label}: expected violation")
+                self.assertTrue(all(h["kind"] == "node_eval" for h in hits), hits)
+
+        for label, src in (
+            ("bare-list-with-shell-str", 'samples = ["FOO=1 node -e 1"]\n'),
+            ("bare-env-assign-and-shell-str", 'samples = ["FOO=1", "node -e 1"]\n'),
+        ):
+            with self.subTest(m_r3_2_safe=label):
+                hits = ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py")
+                self.assertEqual(hits, [], f"{label}: unexpected {hits}")
+
 
 if __name__ == "__main__":
     unittest.main()
