@@ -2264,6 +2264,8 @@ def _tags_for_str_value(value: str) -> frozenset[str]:
     tags: set[str] = set()
     if len(value) <= _MAX_TRACKED_STR_LEN:
         tags.add(f"str:{value}")
+    else:
+        tags.add("str_long")
     if _is_node_exe_str(value):
         tags.add("node_exe")
     if _is_env_exe_str(value):
@@ -2587,7 +2589,8 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
             if isinstance(node.op, ast.And) and node.values:
                 vals = self._resolve_template_strings(node.values[-1], depth + 1)
                 if len(node.values) > 1 and any(
-                    "str:" in self._expr_tags(val, depth + 1) for val in node.values[:-1]
+                    "str:" in pt or (pt & _UNK_TAGS)
+                    for pt in (self._expr_tags(val, depth + 1) for val in node.values[:-1])
                 ):
                     if "" not in vals:
                         vals = [*vals[: _MAX_TEMPLATE_COMBOS - 1], ""]
@@ -2679,9 +2682,15 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
                 can_1 = can_0
                 can_0 = False
             else:
+                has_str_1 = any(tag.startswith("str:") and len(tag) == 5 for tag in t)
+                has_str_ge2 = any(
+                    (tag.startswith("str:") and len(tag) >= 6)
+                    or tag in ("node_exe", "env_exe", "shell_node_eval", "str_long")
+                    for tag in t
+                )
                 e0 = "cmd_empty" in t or "str:" in t
-                e1 = "cmd_single_arg" in t
-                e2 = "cmd_multi_arg" in t
+                e1 = "cmd_single_arg" in t or has_str_1
+                e2 = "cmd_multi_arg" in t or has_str_ge2
                 e_unk = (
                     "cmd_seq" in t
                     or "unknown_container" in t
@@ -2744,7 +2753,11 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
                     if nxt not in opt_seen:
                         opt_seen.add(nxt)
                         opt_queue.append(nxt)
-                if (not is_star) or ("cmd_single_arg" in t):
+                if (
+                    (not is_star)
+                    or ("cmd_single_arg" in t)
+                    or any(tag.startswith("str:") and len(tag) == 5 for tag in t)
+                ):
                     nxt = (o_idx + 1, False, False, s_exp, True)
                     if nxt not in opt_seen:
                         opt_seen.add(nxt)
@@ -2894,7 +2907,11 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
                     if st not in visited:
                         visited.add(st)
                         work.append(st)
-                if (not is_star) or ("cmd_single_arg" in t):
+                if (
+                    (not is_star)
+                    or ("cmd_single_arg" in t)
+                    or any(tag.startswith("str:") and len(tag) == 5 for tag in t)
+                ):
                     st = (idx + 1, saw_env, saw_env_exe, in_env_opts, False)
                     if st not in visited:
                         visited.add(st)
@@ -3081,9 +3098,12 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
                     prev_tags = [self._expr_tags(val, depth + 1) for val in node.values[:-1]]
                     if any(pt & _META_TAGS for pt in prev_tags):
                         res = res | _MAYBE_INT_TAGS
-                    if any("cmd_empty" in pt or (pt & _UNK_TAGS) for pt in prev_tags):
+                    if any(
+                        "cmd_empty" in pt or "cmd_seq" in pt or (pt & _UNK_TAGS)
+                        for pt in prev_tags
+                    ):
                         res = res | frozenset(("cmd_empty",))
-                    if any("str:" in pt for pt in prev_tags):
+                    if any("str:" in pt or (pt & _UNK_TAGS) for pt in prev_tags):
                         res = res | frozenset(("str:",))
                     return res
                 return last_t
@@ -3129,6 +3149,8 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
                 tags.add("double_dash")
             if "shell_node_eval" in left_t or "shell_node_eval" in right_t:
                 tags.add("shell_node_eval")
+            if "str_long" in left_t or "str_long" in right_t:
+                tags.add("str_long")
             if not has_seq_add and (left_t & _UNK_TAGS) and (right_t & _UNK_TAGS):
                 tags.add("unknown_seq")
             if left_can_be_int and right_can_be_int:
@@ -3168,8 +3190,12 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
             if isinstance(node.op, ast.Mod):
                 is_fmt = bool(left_t & _UNK_TAGS) or bool(left_t - _META_TAGS)
                 if left_can_be_int and right_can_be_int:
-                    return (_UNK_SEQ_TAGS | _MAYBE_INT_TAGS) if is_fmt else _MAYBE_INT_TAGS
-                return _UNK_SEQ_TAGS
+                    res_mod = (_UNK_SEQ_TAGS | _MAYBE_INT_TAGS) if is_fmt else _MAYBE_INT_TAGS
+                else:
+                    res_mod = _UNK_SEQ_TAGS if is_fmt else _EMPTY_TAGS
+                if "shell_node_eval" in left_t:
+                    res_mod = res_mod | frozenset(("shell_node_eval",))
+                return res_mod
             if not (left_can_be_int and right_can_be_int):
                 return _EMPTY_TAGS
             if isinstance(node.op, (ast.Sub, ast.BitXor, ast.BitAnd)):
@@ -3401,6 +3427,10 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
                     out.update(_tags_for_str_value("") - _MUST_DD_TAGS)
                 elif len(s) * k <= _MAX_TRACKED_STR_LEN:
                     out.update(_tags_for_str_value(s * k) - _MUST_DD_TAGS)
+                else:
+                    out.add("str_long")
+            if "str_long" in non_seq:
+                out.add("str_long")
             if "shell_node_eval" in non_seq:
                 out.add("shell_node_eval")
         if had_unk and not has_non_empty_cmd:
@@ -3567,7 +3597,9 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
                     or is_unk_seq
                 )
                 if may_be_slice:
-                    mod = set(cur_t - _MUST_DD_TAGS - _UNK_SEQ_TAGS - frozenset(("str:",)))
+                    mod = set(
+                        cur_t - _MUST_DD_TAGS - _UNK_SEQ_TAGS - frozenset(("str:", "str_long"))
+                    )
                     if is_unk_container:
                         mod.update(("cmd_seq", "unknown_container"))
                     elif is_unk_seq:
@@ -3584,7 +3616,9 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
                         mod.add("cmd_env_exe")
                 elif not has_multi_or_unknown:
                     mod = {
-                        t for t in cur_t if not t.startswith("cmd_") and t != "str:"
+                        t
+                        for t in cur_t
+                        if not t.startswith("cmd_") and t not in ("str:", "str_long")
                     }
                     if has_seq and "cmd_single_arg" in cur_t and idx_k in (0, -1):
                         mod.add("cmd_empty")
@@ -3592,6 +3626,7 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
                     drop_tags = _MUST_DD_TAGS | _UNK_SEQ_TAGS | frozenset(
                         (
                             "str:",
+                            "str_long",
                             "cmd_empty",
                             "cmd_single_arg",
                             "cmd_has_env_opt_arg",
@@ -3757,12 +3792,18 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
                     for l_val in cur_strs:
                         for r_val in rhs_strs:
                             str_tags.update(_tags_for_str_value(l_val + r_val) - _MUST_DD_TAGS)
+                elif cur_strs and (bool(rhs_t & _UNK_TAGS) or "str_long" in rhs_non_seq):
+                    str_tags = set()
+                    for l_val in cur_strs:
+                        str_tags.update(_tags_for_str_value(l_val + "__EXPR__") - _MUST_DD_TAGS)
                 elif not rhs_strs:
                     str_tags = set()
                 else:
                     str_tags = set(cur_non_seq) - _MUST_DD_TAGS - frozenset(("str:--",))
                 if "shell_node_eval" in cur_non_seq or "shell_node_eval" in rhs_non_seq:
                     str_tags.add("shell_node_eval")
+                if "str_long" in cur_non_seq or "str_long" in rhs_non_seq:
+                    str_tags.add("str_long")
 
             next_t = seq_tags | str_tags
             if not has_seq_tags and (cur_t & _UNK_TAGS):
@@ -3787,6 +3828,19 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
             ):
                 self._record(getattr(node, "lineno", 1))
             if next_t_f != cur_t or (k != 1 and is_cross_scope) or found is None:
+                self._bind(node.target.id, next_t_f)
+        elif isinstance(node.op, ast.Mod):
+            rhs_t = self._expr_tags(node.value)
+            cur_can_be_int = bool(cur_t & _META_TAGS)
+            rhs_can_be_int = bool(rhs_t & _META_TAGS)
+            is_fmt = bool(cur_t & _UNK_TAGS) or bool(cur_t - _META_TAGS)
+            if cur_can_be_int and rhs_can_be_int:
+                next_t_f = (_UNK_SEQ_TAGS | _MAYBE_INT_TAGS) if is_fmt else _MAYBE_INT_TAGS
+            else:
+                next_t_f = _UNK_SEQ_TAGS if is_fmt else _EMPTY_TAGS
+            if "shell_node_eval" in cur_t:
+                next_t_f = next_t_f | frozenset(("shell_node_eval",))
+            if next_t_f != cur_t or is_cross_scope or found is None:
                 self._bind(node.target.id, next_t_f)
         else:
             stripped = cur_t - _MUST_DD_TAGS - frozenset(

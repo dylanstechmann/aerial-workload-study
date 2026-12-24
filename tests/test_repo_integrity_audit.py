@@ -3491,6 +3491,49 @@ class RepoIntegrityAdversarialTests(unittest.TestCase):
                 hits = ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py")
                 self.assertEqual(hits, [], f"{label}: unexpected {hits}")
 
+        # I-R21-1, I-R21-2, I-R21-3, I-R21-4: 1-char/>=2-char string tags in Pass A/B/C,
+        # visit_AugAssign(ast.Mod), str_long for >256-char strings, and BoolOp(And) cmd_seq/_UNK_TAGS.
+        long_fmt = ("a" * 260) + "%s"
+        for label, src in (
+            ("i-r21-1-star-empty-or-1char-str-del-idx0", 'def f(cond):\n    s = "" if cond else "a"\n    rest = [*s]\n    del rest[0]\n    subprocess.run(["env", *rest, "node", "-e", "1"])\n'),
+            ("i-r21-1-star-1char-mul-n-del-idx0", 'def f(n):\n    s = "a" * n\n    rest = [*s]\n    del rest[0]\n    subprocess.run(["env", *rest, "node", "-e", "1"])\n'),
+            ("i-r21-1-tail-home-star-1char-del-idx1", 'def f(cond):\n    s = "" if cond else "a"\n    tail = ["HOME", *s]\n    del tail[1]\n    subprocess.run(["env", "-u", *tail, "node", "-e", "1"])\n'),
+            ("i-r21-1-env-u-star-1char-str", 'subprocess.run(["env", "-u", *"x", "node", "-e", "1"])\n'),
+            ("i-r21-2-bytes-imod-items-iadd-del-idx0", 'def g(items):\n    fmt = b"%s"\n    fmt %= b""\n    items += fmt\n    del items[0]\n    subprocess.run(["env", *items, "node", "-e", "1"])\n'),
+            ("i-r21-2-bytes-imod-single-list-iadd-del-idx0", 'fmt = b"%s"\nfmt %= b""\ncmd = ["python3"]\ncmd += fmt\ndel cmd[0]\nsubprocess.run(["env", *cmd, "node", "-e", "1"])\n'),
+            ("i-r21-2-shell-str-imod-preserves-shell", 'cmd = "node -e 1; # %s"\ncmd %= "ok"\nos.system(cmd)\n'),
+            ("i-r21-3-long-fmt-or-0-mod-1-mul-0", f'def g(cond):\n    fmt = "{long_fmt}" if cond else 0\n    rest = (fmt % 1) * 0\n    subprocess.run(["env", *rest, "node", "-e", "1"])\n'),
+            ("i-r21-3-str-mul-257-mul-0", 'rest = ("a" * 257) * 0\nsubprocess.run(["env", *rest, "node", "-e", "1"])\n'),
+            ("i-r21-3-str-long-iadd-mul-0", 'pad = "a" * 260\npad += "x"\nrest = pad * 0\nsubprocess.run(["env", *rest, "node", "-e", "1"])\n'),
+            ("i-r21-3-str-iadd-unknown-mul-0", 'def f(x):\n    s = "a"\n    s += x\n    rest = s * 0\n    subprocess.run(["env", *rest, "node", "-e", "1"])\n'),
+            ("i-r21-3-shell-prefix-iadd-unknown", 'def f(x):\n    s = "node -e "\n    s += x\n    os.system(s)\n'),
+            ("i-r21-3-bytearray-mul-mod-float-del-idx0", 'def f(n, k):\n    x = n * k % 1.0\n    del x[0]\n    subprocess.run(["env", *x, "node", "-e", "1"])\n'),
+            ("i-r21-3-shell-str-binop-mod-preserves-shell", 'os.system("node -e 1; # %s" % "ok")\n'),
+            ("i-r21-4-listcomp-and-list", 'def f(xs):\n    rest = [x for x in xs] and ["python3", "script.py"]\n    subprocess.run(["env", *rest, "node", "-e", "1"])\n'),
+            ("i-r21-4-listcomp-and-1-add-items2", 'def f(xs, items2):\n    s = [x for x in xs] and 1\n    rest = items2 + s\n    del rest[0]\n    subprocess.run(["env", *rest, "node", "-e", "1"])\n'),
+            ("i-r21-4-vararg-and-list", 'def f(*args):\n    rest = args and ["python3", "script.py"]\n    subprocess.run(["env", *rest, "node", "-e", "1"])\n'),
+            ("i-r21-4-items-add-bytes-and-list", 'def g(items):\n    rest = (items + b"") and ["python3", "script.py"]\n    subprocess.run(["env", *rest, "node", "-e", "1"])\n'),
+            ("i-r21-4-node-plus-str-mod-and-x-list", 'subprocess.run(["node" + (("%s" % "") and "x"), "-e", "1"])\n'),
+            ("i-r21-4-node-plus-str-mod-and-x-shell", 'os.system("node" + (("%s" % "") and "x") + " -e 1")\n'),
+            ("i-r21-4-node-plus-cond-and-x-list", 'def h(cond):\n    subprocess.run(["node" + (cond and "x"), "-e", "1"])\n'),
+        ):
+            with self.subTest(r21_bad=label):
+                hits = ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py")
+                self.assertGreaterEqual(len(hits), 1, f"{label}: expected violation")
+                self.assertTrue(all(h["kind"] == "node_eval" for h in hits), hits)
+
+        # I-R21-1 / I-R21-3 benign 0-FP guards (>=2-char str unpack & non-format float-modulo).
+        for label, src in (
+            ("i-r21-1-env-u-star-2char-str-safe", 'subprocess.run(["env", "-u", *"xy", "node", "-e", "1"])\n'),
+            ("i-r21-3-str-long-star-del-idx0-safe", 's = "a" * 260\nrest = [*s]\ndel rest[0]\nsubprocess.run(["env", *rest, "node -e 1"])\n'),
+            ("i-r21-3-int-const-add-mod-float-safe", 'def f(cond, n, k):\n    x = ["python3", "script.py"] if cond else ((n * k + 1) % 1.0)\n    if cond:\n        del x[0]\n        subprocess.run(["env", *x, "node -e 1"])\n'),
+            ("i-r21-3-int-mod-float-safe", 'def f(cond):\n    x = ["python3", "script.py"] if cond else (10 % 3.5)\n    if cond:\n        del x[0]\n        subprocess.run(["env", *x, "node -e 1"])\n'),
+            ("i-r21-3-float-mod-float-safe", 'def f(cond):\n    x = ["python3", "script.py"] if cond else (1.5 % 0.5)\n    if cond:\n        del x[0]\n        subprocess.run(["env", *x, "node -e 1"])\n'),
+        ):
+            with self.subTest(r21_safe=label):
+                hits = ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py")
+                self.assertEqual(hits, [], f"{label}: unexpected {hits}")
+
 
 if __name__ == "__main__":
     unittest.main()
