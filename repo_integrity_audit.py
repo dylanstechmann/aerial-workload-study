@@ -2640,23 +2640,31 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
         can_0 = True
         can_1 = False
         can_ge2 = False
-        non_star_count = 0
+        min_len = 0
         has_unknown_star = False
         for t, is_star in items:
             if not is_star:
-                non_star_count += 1
-                can_ge2 = can_ge2 or can_1 or non_star_count >= 2
+                min_len = min(2, min_len + 1)
+                can_ge2 = can_ge2 or can_1 or min_len >= 2
                 can_1 = can_0
                 can_0 = False
             else:
                 e0 = "cmd_empty" in t
                 e1 = "cmd_single_arg" in t
                 e2 = "cmd_multi_arg" in t
-                if "cmd_seq" in t or not (e0 or e1 or e2):
+                e_unk = "cmd_seq" in t or not (e0 or e1 or e2)
+                if e_unk:
                     has_unknown_star = True
+                item_min = 0 if (e_unk or e0) else (1 if e1 else 2)
+                min_len = min(2, min_len + item_min)
                 next_0 = can_0 and e0
                 next_1 = (can_0 and e1) or (can_1 and e0)
-                next_2 = can_ge2 or (can_1 and (e1 or e2)) or (can_0 and e2)
+                next_2 = (
+                    can_ge2
+                    or (can_1 and (e1 or e2))
+                    or (can_0 and e2)
+                    or min_len >= 2
+                )
                 can_0, can_1, can_ge2 = next_0, next_1, next_2
         if can_0:
             out.add("cmd_empty")
@@ -2664,7 +2672,7 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
             out.add("cmd_single_arg")
         if can_ge2:
             out.add("cmd_multi_arg")
-        if has_unknown_star and non_star_count < 2:
+        if has_unknown_star and min_len < 2:
             out.add("cmd_seq")
 
         # Pass B: O(N) worklist over (o_idx, o_exp, o_dd, started_exp) recognizing pure
@@ -3358,9 +3366,13 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
                     empty_t if is_local else _join_node_tags(cur_t, empty_t)
                 )
             else:
-                has_multi_or_unknown = "cmd_multi_arg" in cur_t or "cmd_seq" in cur_t
+                has_multi_or_unknown = (
+                    "cmd_multi_arg" in cur_t or "cmd_seq" in cur_t or not cur_t
+                )
                 if may_be_slice:
                     mod = set(cur_t - _MUST_DD_TAGS)
+                    if not cur_t:
+                        mod.add("cmd_seq")
                     if has_seq:
                         mod.add("cmd_empty")
                     if has_multi_or_unknown:
@@ -3373,7 +3385,7 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
                         mod.add("cmd_env_exe")
                 elif not has_multi_or_unknown:
                     mod = {t for t in cur_t if not t.startswith("cmd_")}
-                    if has_seq and ("cmd_single_arg" in cur_t or not cur_t):
+                    if has_seq and "cmd_single_arg" in cur_t and idx_k in (0, -1):
                         mod.add("cmd_empty")
                 else:
                     drop_tags = _MUST_DD_TAGS | frozenset(
@@ -3388,20 +3400,25 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
                         )
                     )
                     mod = set(cur_t - drop_tags)
+                    if not cur_t:
+                        mod.add("cmd_seq")
                     if has_seq and (
-                        "cmd_single_arg" in cur_t or "cmd_seq" in cur_t or not cur_t
+                        not cur_t
+                        or (
+                            idx_k in (0, -1)
+                            and ("cmd_single_arg" in cur_t or "cmd_seq" in cur_t)
+                        )
                     ):
                         mod.add("cmd_empty")
                     mod.add("cmd_single_arg")
-                    if "cmd_multi_arg" in cur_t:
-                        if "cmd_env_opts_arg" in cur_t:
-                            mod.update(("cmd_env_opts", "cmd_env_opts_arg"))
-                        if "cmd_env_dd" in cur_t:
-                            mod.add("cmd_env_opts")
-                        if "cmd_env_arg_opts_arg" in cur_t:
-                            mod.update(("cmd_env_arg_opts", "cmd_env_arg_opts_arg"))
-                        if "cmd_env_arg_opts" in cur_t:
-                            mod.add("cmd_env_arg_opts")
+                    if "cmd_env_opts_arg" in cur_t:
+                        mod.update(("cmd_env_opts", "cmd_env_opts_arg"))
+                    if "cmd_env_dd" in cur_t:
+                        mod.add("cmd_env_opts")
+                    if "cmd_env_arg_opts_arg" in cur_t:
+                        mod.update(("cmd_env_arg_opts", "cmd_env_arg_opts_arg"))
+                    if "cmd_env_arg_opts" in cur_t:
+                        mod.add("cmd_env_arg_opts")
                     if "cmd_has_env_opt_arg" in cur_t:
                         mod.add("cmd_has_env_opt_arg")
                     if "cmd_env_arg_dd" in cur_t:

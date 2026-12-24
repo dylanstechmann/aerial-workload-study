@@ -3237,6 +3237,33 @@ class RepoIntegrityAdversarialTests(unittest.TestCase):
                 hits = ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py")
                 self.assertEqual(hits, [], f"{label}: unexpected {hits}")
 
+        # I-R13-1 & I-R13-3: Unwrapped cmd_env_* restoration inside else: and unknown-container deletion (not cur_t).
+        for label, src in (
+            ("i-r13-1-opts-u-branch-unknown-del-idx1", 'def f(cond, unknown):\n    a = [] if cond else [*unknown]\n    opts = ["-u", *a]\n    del opts[1]\n    subprocess.run(["env", *opts, "HOME", "node", "-e", "1"])\n'),
+            ("i-r13-1-opts-u-branch-unknown-del-idx0", 'def f(cond, unknown):\n    a = [] if cond else [*unknown]\n    opts = ["-u", *a]\n    del opts[0]\n    subprocess.run(["env", *opts, "HOME", "node", "-e", "1"])\n'),
+            ("i-r13-3-f1-unknown-del-slice-1-colon", 'def f1(unknown):\n    del unknown[1:]\n    subprocess.run(["env", "-u", *unknown, "node", "-e", "1"])\n'),
+            ("i-r13-3-f2-unknown-del-idx1", 'def f2(unknown):\n    del unknown[1]\n    subprocess.run(["env", "-u", *unknown, "node", "-e", "1"])\n'),
+            ("i-r13-3-f3-list-call-del-idx1", 'def f3():\n    arg = list(["HOME", "extra"])\n    del arg[1]\n    subprocess.run(["env", "-u", *arg, "node", "-e", "1"])\n'),
+            ("i-r13-3-f4-unknown-del-then-unpack-tail", 'def f4(unknown):\n    del unknown[0]\n    tail = ["HOME", *unknown]\n    del tail[1]\n    subprocess.run(["env", "-u", *tail, "node", "-e", "1"])\n'),
+            ("i-r13-3-f5-unknown-repeated-del-idx0", 'def f5(unknown):\n    del unknown[0]\n    del unknown[0]\n    subprocess.run(["env", "-u", *unknown, "node", "-e", "1"])\n'),
+        ):
+            with self.subTest(r13_bad=label):
+                hits = ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py")
+                self.assertGreaterEqual(len(hits), 1, f"{label}: expected violation")
+                self.assertTrue(all(h["kind"] == "node_eval" for h in hits), hits)
+
+        # I-R13-2: Pass A min_len >= 2 and idx_k in (0, -1) guard eliminate R13 FPs.
+        for label, src in (
+            ("i-r13-2-f1-extend-unknown-safe", 'def f1(unknown):\n    rest = ["python3", "script.py"]\n    rest.extend(unknown)\n    del rest[0]\n    subprocess.run(["env", *rest, "node -e 1"])\n'),
+            ("i-r13-2-f1-add-unknown-safe", 'def f1b(unknown):\n    rest = ["python3", "script.py"] + unknown\n    del rest[0]\n    subprocess.run(["env", *rest, "node -e 1"])\n'),
+            ("i-r13-2-f1-iadd-unknown-safe", 'def f1c(unknown):\n    rest = ["python3", "script.py"]\n    rest += unknown\n    del rest[0]\n    subprocess.run(["env", *rest, "node -e 1"])\n'),
+            ("i-r13-2-f2-two-single-stars-and-unknown-safe", 'def f2(unknown):\n    a = ["python3"]\n    b = ["script.py"]\n    rest = [*a, *b, *unknown]\n    del rest[0]\n    subprocess.run(["env", *rest, "node -e 1"])\n'),
+            ("i-r13-2-f3-branch-multi-or-unknown-del-idx1-safe", 'def f3(cond, unknown):\n    a = ["arg1", "arg2"] if cond else [*unknown]\n    cmd = ["python3", *a]\n    del cmd[1]\n    subprocess.run(["env", *cmd, "node -e 1"])\n'),
+        ):
+            with self.subTest(r13_safe=label):
+                hits = ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py")
+                self.assertEqual(hits, [], f"{label}: unexpected {hits}")
+
 
 if __name__ == "__main__":
     unittest.main()
