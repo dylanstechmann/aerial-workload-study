@@ -2678,8 +2678,7 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
                 if o_dd:
                     out.add("cmd_env_arg_dd" if s_exp else "cmd_env_dd")
                 elif o_exp:
-                    if not s_exp:
-                        out.add("cmd_env_opts_arg")
+                    out.add("cmd_env_arg_opts_arg" if s_exp else "cmd_env_opts_arg")
                 else:
                     out.add("cmd_env_arg_opts" if s_exp else "cmd_env_opts")
                 continue
@@ -2705,6 +2704,11 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
                             out.add("cmd_env_arg_tail_node" if s_exp else "cmd_env_tail_node")
                     if "cmd_env_arg_opts" in t:
                         nxt = (o_idx + 1, False, False, s_exp)
+                        if nxt not in opt_seen:
+                            opt_seen.add(nxt)
+                            opt_queue.append(nxt)
+                    if "cmd_env_arg_opts_arg" in t:
+                        nxt = (o_idx + 1, True, False, s_exp)
                         if nxt not in opt_seen:
                             opt_seen.add(nxt)
                             opt_queue.append(nxt)
@@ -2845,6 +2849,11 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
                             out.add("cmd_node")
                     if "cmd_env_arg_opts" in t:
                         st = (idx + 1, True, True, True, False)
+                        if st not in visited:
+                            visited.add(st)
+                            work.append(st)
+                    if "cmd_env_arg_opts_arg" in t:
+                        st = (idx + 1, True, True, True, True)
                         if st not in visited:
                             visited.add(st)
                             work.append(st)
@@ -3203,7 +3212,7 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
                 out_dyn.add("cmd_empty")
             if non_seq:
                 out_dyn.add("str:")
-            if has_seq:
+            if cur_t:
                 out_dyn.update(
                     (self._apply_seq_mult(cur_t, 2) | self._apply_seq_mult(cur_t, 3))
                     - _MUST_DD_TAGS
@@ -3222,10 +3231,6 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
         if has_seq:
             reps = 2 if (k % 2 == 0) else 3
             out.update(self._classify_seq_items([(cur_t, True)] * reps))
-            if "cmd_env_exe_arg" in cur_t:
-                out.add("cmd_env_exe_arg")
-            if "cmd_env_opts_arg" in cur_t and "cmd_multi_arg" in cur_t:
-                out.update(("cmd_env_opts", "cmd_env_opts_arg"))
         if non_seq:
             cur_strs = _prioritize_template_vals(_str_values_from_tags(cur_t), cur_t)
             for s in cur_strs:
@@ -3268,9 +3273,9 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
                 return self._apply_seq_mult(right_t, left_k)
             return _EMPTY_TAGS
         out_m: set[str] = set()
-        if left_t:
+        if left_t or isinstance(left_node, (ast.List, ast.Tuple)):
             out_m.update(self._apply_seq_mult(left_t, None))
-        if right_t:
+        if right_t or isinstance(right_node, (ast.List, ast.Tuple)):
             out_m.update(self._apply_seq_mult(right_t, None))
         return frozenset(out_m)
 
@@ -3334,7 +3339,16 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
                 )
             else:
                 drop_tags = _MUST_DD_TAGS | frozenset(
-                    ("cmd_single_arg", "cmd_env_dd", "cmd_env_opts_arg")
+                    (
+                        "cmd_single_arg",
+                        "cmd_env_dd",
+                        "cmd_env_opts_arg",
+                        "cmd_env_arg_opts",
+                        "cmd_env_arg_opts_arg",
+                        "cmd_env_arg_dd",
+                        "cmd_env_arg_tail_node",
+                        "cmd_env_arg_tail_eval",
+                    )
                 )
                 mod = set(cur_t - drop_tags)
                 if has_seq and (
@@ -3343,10 +3357,20 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
                     mod.add("cmd_empty")
                 if "cmd_multi_arg" in cur_t:
                     mod.add("cmd_single_arg")
+                    if "cmd_env_opts_arg" in cur_t:
+                        mod.update(("cmd_env_opts", "cmd_env_opts_arg"))
+                    if "cmd_env_dd" in cur_t:
+                        mod.add("cmd_env_opts")
+                    if "cmd_env_arg_opts_arg" in cur_t:
+                        mod.update(("cmd_env_arg_opts", "cmd_env_arg_opts_arg"))
+                    if "cmd_env_arg_opts" in cur_t or "cmd_env_arg_dd" in cur_t:
+                        mod.add("cmd_env_arg_opts")
+                    if "cmd_env_arg_tail_node" in cur_t:
+                        mod.add("cmd_env_arg_tail_node")
+                    if "cmd_env_arg_tail_eval" in cur_t:
+                        mod.add("cmd_env_arg_tail_eval")
                 if "cmd_env_exe_arg" in cur_t or "cmd_env_exe_dd" in cur_t:
                     mod.add("cmd_env_exe")
-                if "cmd_env_opts_arg" in cur_t or "cmd_env_dd" in cur_t:
-                    mod.add("cmd_env_opts")
                 mod_f = frozenset(mod)
                 scope.bindings[name] = (
                     mod_f if is_local else _join_node_tags(cur_t, mod_f)

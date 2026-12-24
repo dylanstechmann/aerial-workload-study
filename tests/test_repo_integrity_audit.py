@@ -3052,6 +3052,61 @@ class RepoIntegrityAdversarialTests(unittest.TestCase):
                 self.assertGreaterEqual(len(hits), 1, f"{label}: expected violation")
                 self.assertTrue(all(h["kind"] == "node_eval" for h in hits), hits)
 
+        # I-R9-1: Pass B monoid completion (cmd_env_arg_opts_arg) without ad-hoc _apply_seq_mult fallback.
+        for label, src in (
+            ("env-u-extend-home-u-path-node-e", 'cmd = ["env", "-u"]\ncmd.extend(["HOME", "-u"])\ncmd.append("PATH")\ncmd.append("node")\ncmd.append("-e")\ncmd.append("1")\n'),
+            ("env-u-starred-home-u-path-node-e", 'tail = ["HOME", "-u"]\nsubprocess.run(["env", "-u", *tail, "PATH", "node", "-e", "1"])\n'),
+            ("env-u-starred-home-u-mult-2", 'subprocess.run(["env", "-u", *(["HOME", "-u"] * 2), "PATH", "node", "-e", "1"])\n'),
+            ("env-u-extend-inner-env-u", 'inner = ["env", "-u"]\ncmd = ["env", "-u"]\ncmd.extend(inner)\ncmd.append("HOME")\ncmd.append("node")\ncmd.append("-e")\n'),
+        ):
+            with self.subTest(i_r9_1_bad=label):
+                hits = ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py")
+                self.assertGreaterEqual(len(hits), 1, f"{label}: expected violation")
+                self.assertTrue(all(h["kind"] == "node_eval" for h in hits), hits)
+
+        for label, src in (
+            ("u-home-u-mult-2-safe", 'u = ["-u", "HOME", "-u"]\nu *= 2\ncmd = ["/usr/bin/env"]\ncmd.extend(u)\ncmd.append("python3")\ncmd.append("node -e 1")\n'),
+            ("i-u-mult-2-consumes-node-as-arg-safe", 'u = ["-i", "-u"]\nu *= 2\ncmd = ["/usr/bin/env"]\ncmd.extend(u)\ncmd.append("node")\ncmd.append("-e")\ncmd.append("1")\n'),
+        ):
+            with self.subTest(i_r9_1_safe=label):
+                hits = ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py")
+                self.assertEqual(hits, [], f"{label}: unexpected {hits}")
+
+        # I-R9-2: Subscript deletion preserves cmd_env_opts_arg on multi-arg lists and drops stale
+        #         cmd_env_arg_* on single-element deletes.
+        for label, src in (
+            ("del-opts-index-0-preserves-opts-arg", 'opts = ["-i", "-u"]\ndel opts[0]\nsubprocess.run(["env", *opts, "HOME", "node", "-e", "1"])\n'),
+            ("del-opts-slice-1-preserves-opts-arg", 'opts = ["-i", "-u"]\ndel opts[:1]\nsubprocess.run(["env", *opts, "HOME", "node", "-e", "1"])\n'),
+        ):
+            with self.subTest(i_r9_2_bad=label):
+                hits = ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py")
+                self.assertGreaterEqual(len(hits), 1, f"{label}: expected violation")
+                self.assertTrue(all(h["kind"] == "node_eval" for h in hits), hits)
+
+        for label, src in (
+            ("del-single-u-clears-stale-arg-opts-safe", 'opts = ["-u"]\ndel opts[0]\ncmd = ["/usr/bin/env", "-u"]\ncmd.extend(opts)\ncmd.append("node -e 1")\n'),
+        ):
+            with self.subTest(i_r9_2_safe=label):
+                hits = ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py")
+                self.assertEqual(hits, [], f"{label}: unexpected {hits}")
+
+        # I-R9-3: Dynamic string multiplication (* n / *= n) covers k in {2, 3}.
+        for label, src in (
+            ("dyn-str-mult-binop-eval", 'n = 2\nsubprocess.run(["node", ("-" * n) + "eval", "1"])\n'),
+            ("dyn-str-mult-augassign-eval", 'n = 2\ns = "-"\ns *= n\nsubprocess.run(["node", s + "eval", "1"])\n'),
+            ("dyn-str-mult-fstring-eval", 'n = 2\nos.system(f"node {\'-\' * n}eval 1")\n'),
+        ):
+            with self.subTest(i_r9_3_bad=label):
+                hits = ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py")
+                self.assertGreaterEqual(len(hits), 1, f"{label}: expected violation")
+                self.assertTrue(all(h["kind"] == "node_eval" for h in hits), hits)
+
+        # M-R9-1: Dynamic * n on empty-tagged starred list literal [*unknown] * n.
+        dyn_starred_src = 'def f(unknown, n):\n    rest = [*unknown] * n\n    subprocess.run(["env", *rest, "node", "-e", "1"])\n'
+        dyn_starred_hits = ria.audit_no_node_eval_calls_source(dyn_starred_src, "tests/test_sample.py")
+        self.assertEqual(len(dyn_starred_hits), 1, dyn_starred_hits)
+        self.assertEqual(dyn_starred_hits[0]["kind"], "node_eval")
+
 
 if __name__ == "__main__":
     unittest.main()
