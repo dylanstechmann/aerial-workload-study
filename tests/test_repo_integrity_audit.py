@@ -3453,6 +3453,44 @@ class RepoIntegrityAdversarialTests(unittest.TestCase):
                 self.assertGreaterEqual(len(hits), 1, f"{label}: expected violation")
                 self.assertTrue(all(h["kind"] == "node_eval" for h in hits), hits)
 
+        # I-R20-1, I-R20-2, I-R20-3, M-R20-2: BoolOp(And) cmd_empty on _UNK_TAGS, bytes constant lengths &
+        # Mod before int guard, starred empty-str ("str:"), and direct Mod * 0 regressions.
+        for label, src in (
+            ("i-r20-1-f1-items1-and-1-add-items2", 'def f1(items1, items2):\n    s = items1 and 1\n    rest = items2 + s\n    del rest[0]\n    subprocess.run(["env", *rest, "node", "-e", "1"])\n'),
+            ("i-r20-1-f2-items2-iadd-items1-and-list", 'def f2(items1, items2):\n    items2 += items1 and ["python3", "script.py"]\n    del items2[0]\n    subprocess.run(["env", *items2, "node", "-e", "1"])\n'),
+            ("i-r20-1-f3-single-add-items1-and-list", 'def f3(items1):\n    rest = ["python3"] + (items1 and ["a", "b"])\n    del rest[0]\n    subprocess.run(["env", *rest, "node", "-e", "1"])\n'),
+            ("i-r20-2-g-mod-str-mul-0", 'def g_mod_str(fmt):\n    rest = (fmt % "a") * 0\n    subprocess.run(["env", *rest, "node", "-e", "1"])\n'),
+            ("i-r20-2-g-mod-tuple-mul-0", 'def g_mod_tuple(fmt):\n    rest = (fmt % ()) * 0\n    subprocess.run(["env", *rest, "node", "-e", "1"])\n'),
+            ("i-r20-2-g-mod-lit-mul-0", 'def g_mod_lit():\n    rest = ("%s" % 1) * 0\n    subprocess.run(["env", *rest, "node", "-e", "1"])\n'),
+            ("i-r20-2-g-mod-chain-mul-0", 'def g_mod_chain(fmt):\n    rest = ((fmt % "a") % 1) * 0\n    subprocess.run(["env", *rest, "node", "-e", "1"])\n'),
+            ("i-r20-2-g-add-and-bytes", 'def g_add_and_bytes(items):\n    rest = items + (1 and b"")\n    del rest[0]\n    subprocess.run(["env", *rest, "node", "-e", "1"])\n'),
+            ("i-r20-2-g-add-bytes", 'def g_add_bytes(items):\n    rest = items + b""\n    del rest[0]\n    subprocess.run(["env", *rest, "node", "-e", "1"])\n'),
+            ("i-r20-2-g-add-bytes-mod", 'def g_add_bytes_mod(items, fmt):\n    rest = items + (fmt % ())\n    del rest[0]\n    subprocess.run(["env", *rest, "node", "-e", "1"])\n'),
+            ("i-r20-3-star-empty-str-and-python3", 'subprocess.run(["env", *("" and "python3"), "node", "-e", "1"])\n'),
+            ("i-r20-3-env-iadd-empty-str-and-python3", 'cmd = ["env"]\ncmd += ("" and "python3")\ncmd.append("node")\ncmd.append("-e")\ncmd.append("1")\nsubprocess.run(cmd)\n'),
+            ("i-r20-3-env-u-star-empty-str-and-x", 'subprocess.run(["env", "-u", *("" and "x"), "HOME", "node", "-e", "1"])\n'),
+            ("i-r20-3-env-star-empty-str-lit", 'subprocess.run(["env", *"", "node", "-e", "1"])\n'),
+            ("i-r20-3-env-star-str-mul-0", 'subprocess.run(["env", *("a" * 0), "node", "-e", "1"])\n'),
+            ("m-r20-2-direct-mod-nested-mul-0", 'def g_mod_nested(fmt):\n    rest = ((fmt % 0) % 1) * 0\n    subprocess.run(["env", *rest, "node", "-e", "1"])\n'),
+            ("m-r20-2-direct-mod-add-mul-0", 'def g_mod_add(fmt1, fmt2):\n    rest = ((fmt1 + fmt2) % 1) * 0\n    subprocess.run(["env", *rest, "node", "-e", "1"])\n'),
+            ("m-r20-2-direct-mod-mul-mul-0", 'def g_mod_mul(fmt):\n    rest = ((fmt * 1) % 1) * 0\n    subprocess.run(["env", *rest, "node", "-e", "1"])\n'),
+        ):
+            with self.subTest(r20_bad=label):
+                hits = ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py")
+                self.assertGreaterEqual(len(hits), 1, f"{label}: expected violation")
+                self.assertTrue(all(h["kind"] == "node_eval" for h in hits), hits)
+
+        # I-R20-1, I-R20-3, M-R20-1 benign 0-FP guards.
+        for label, src in (
+            ("i-r20-1-cond-and-1-mult-list-del-idx0-safe", 'def f(cond):\n    m = cond and 1\n    rest = ["python3", "script.py"] * m\n    del rest[0]\n    subprocess.run(["env", *rest, "node -e 1"])\n'),
+            ("i-r20-3-empty-str-or-multi-del-idx0-safe", 'def f(cond):\n    x = "" if cond else ["python3", "script.py"]\n    del x[0]\n    subprocess.run(["env", *x, "node -e 1"])\n'),
+            ("i-r20-3-empty-str-or-single-del-idx1-safe", 'def f(cond):\n    x = "" if cond else ["python3"]\n    del x[1]\n    subprocess.run(["env", *x, "node -e 1"])\n'),
+            ("m-r20-1-list-or-int-const-add-del-idx0-safe", 'def f(cond, n, k):\n    x = ["python3", "script.py"] if cond else (n * k + 1)\n    if cond:\n        del x[0]\n        subprocess.run(["env", *x, "node -e 1"])\n'),
+        ):
+            with self.subTest(r20_safe=label):
+                hits = ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py")
+                self.assertEqual(hits, [], f"{label}: unexpected {hits}")
+
 
 if __name__ == "__main__":
     unittest.main()

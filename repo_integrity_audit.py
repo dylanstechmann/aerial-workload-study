@@ -2679,7 +2679,7 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
                 can_1 = can_0
                 can_0 = False
             else:
-                e0 = "cmd_empty" in t
+                e0 = "cmd_empty" in t or "str:" in t
                 e1 = "cmd_single_arg" in t
                 e2 = "cmd_multi_arg" in t
                 e_unk = (
@@ -2739,7 +2739,7 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
                 continue
             t, is_star = items[o_idx]
             if o_exp:
-                if is_star and "cmd_empty" in t:
+                if is_star and ("cmd_empty" in t or "str:" in t):
                     nxt = (o_idx + 1, True, False, s_exp, non_empty)
                     if nxt not in opt_seen:
                         opt_seen.add(nxt)
@@ -2794,7 +2794,7 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
 
             if o_dd:
                 if is_star:
-                    if "cmd_empty" in t:
+                    if "cmd_empty" in t or "str:" in t:
                         nxt = (o_idx + 1, False, True, s_exp, non_empty)
                         if nxt not in opt_seen:
                             opt_seen.add(nxt)
@@ -2829,7 +2829,7 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
 
             # 2. Consume env options / assigns / nested env / '--' (strictly monotone).
             if is_star:
-                if "cmd_empty" in t:
+                if "cmd_empty" in t or "str:" in t:
                     nxt = (o_idx + 1, False, False, s_exp, non_empty)
                     if nxt not in opt_seen:
                         opt_seen.add(nxt)
@@ -2889,7 +2889,7 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
 
             t, is_star = items[idx]
             if exp_arg:
-                if is_star and "cmd_empty" in t:
+                if is_star and ("cmd_empty" in t or "str:" in t):
                     st = (idx + 1, saw_env, saw_env_exe, in_env_opts, True)
                     if st not in visited:
                         visited.add(st)
@@ -2950,7 +2950,7 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
 
             # 2. Consume-and-advance env prefix transitions (strictly monotone on may-tags).
             if not in_env_opts:
-                if is_star and "cmd_empty" in t:
+                if is_star and ("cmd_empty" in t or "str:" in t):
                     st = (idx + 1, saw_env, saw_env_exe, False, False)
                     if st not in visited:
                         visited.add(st)
@@ -2976,7 +2976,7 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
                         visited.add(st)
                         work.append(st)
             else:
-                if is_star and "cmd_empty" in t:
+                if is_star and ("cmd_empty" in t or "str:" in t):
                     st = (idx + 1, saw_env, saw_env_exe, True, False)
                     if st not in visited:
                         visited.add(st)
@@ -3047,6 +3047,12 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
         if isinstance(node, ast.Constant):
             if isinstance(node.value, str):
                 return _tags_for_str_value(node.value)
+            if isinstance(node.value, bytes):
+                if len(node.value) == 0:
+                    return frozenset(("cmd_empty",))
+                if len(node.value) == 1:
+                    return frozenset(("cmd_single_arg",))
+                return frozenset(("cmd_multi_arg",))
             if isinstance(node.value, int):
                 return _MAYBE_INT_TAGS
             return _EMPTY_TAGS
@@ -3075,7 +3081,7 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
                     prev_tags = [self._expr_tags(val, depth + 1) for val in node.values[:-1]]
                     if any(pt & _META_TAGS for pt in prev_tags):
                         res = res | _MAYBE_INT_TAGS
-                    if any("cmd_empty" in pt for pt in prev_tags):
+                    if any("cmd_empty" in pt or (pt & _UNK_TAGS) for pt in prev_tags):
                         res = res | frozenset(("cmd_empty",))
                     if any("str:" in pt for pt in prev_tags):
                         res = res | frozenset(("str:",))
@@ -3100,6 +3106,15 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
             right_t = self._expr_tags(node.right, depth + 1)
             left_can_be_int = bool(left_t & _META_TAGS)
             right_can_be_int = bool(right_t & _META_TAGS)
+            if (
+                _resolve_int_const(node.left) is not None
+                or _resolve_int_const(node.right) is not None
+            ):
+                return (
+                    _MAYBE_INT_TAGS
+                    if (left_can_be_int and right_can_be_int)
+                    else _EMPTY_TAGS
+                )
             has_seq_add = any(t.startswith("cmd_") for t in left_t) or any(
                 t.startswith("cmd_") for t in right_t
             )
@@ -3150,12 +3165,13 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
             right_t = self._expr_tags(node.right, depth + 1)
             left_can_be_int = bool(left_t & _META_TAGS)
             right_can_be_int = bool(right_t & _META_TAGS)
+            if isinstance(node.op, ast.Mod):
+                is_fmt = bool(left_t & _UNK_TAGS) or bool(left_t - _META_TAGS)
+                if left_can_be_int and right_can_be_int:
+                    return (_UNK_SEQ_TAGS | _MAYBE_INT_TAGS) if is_fmt else _MAYBE_INT_TAGS
+                return _UNK_SEQ_TAGS
             if not (left_can_be_int and right_can_be_int):
                 return _EMPTY_TAGS
-            if isinstance(node.op, ast.Mod):
-                if (left_t & _UNK_TAGS) or bool(left_t - _META_TAGS):
-                    return _UNK_SEQ_TAGS | _MAYBE_INT_TAGS
-                return _MAYBE_INT_TAGS
             if isinstance(node.op, (ast.Sub, ast.BitXor, ast.BitAnd)):
                 if (left_t & _UNK_TAGS) and (right_t & _UNK_TAGS):
                     return _UNK_SEQ_TAGS | _MAYBE_INT_TAGS
@@ -3551,7 +3567,7 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
                     or is_unk_seq
                 )
                 if may_be_slice:
-                    mod = set(cur_t - _MUST_DD_TAGS - _UNK_SEQ_TAGS)
+                    mod = set(cur_t - _MUST_DD_TAGS - _UNK_SEQ_TAGS - frozenset(("str:",)))
                     if is_unk_container:
                         mod.update(("cmd_seq", "unknown_container"))
                     elif is_unk_seq:
@@ -3567,12 +3583,15 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
                     if "cmd_env_exe_arg" in cur_t or "cmd_env_exe_dd" in cur_t:
                         mod.add("cmd_env_exe")
                 elif not has_multi_or_unknown:
-                    mod = {t for t in cur_t if not t.startswith("cmd_")}
+                    mod = {
+                        t for t in cur_t if not t.startswith("cmd_") and t != "str:"
+                    }
                     if has_seq and "cmd_single_arg" in cur_t and idx_k in (0, -1):
                         mod.add("cmd_empty")
                 else:
                     drop_tags = _MUST_DD_TAGS | _UNK_SEQ_TAGS | frozenset(
                         (
+                            "str:",
                             "cmd_empty",
                             "cmd_single_arg",
                             "cmd_has_env_opt_arg",
@@ -3705,6 +3724,11 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
             rhs_t = self._expr_tags(node.value)
             cur_can_be_int = bool(cur_t & _META_TAGS)
             rhs_can_be_int = bool(rhs_t & _META_TAGS)
+            if _resolve_int_const(node.value) is not None:
+                next_t_f = _MAYBE_INT_TAGS if cur_can_be_int else _EMPTY_TAGS
+                if next_t_f != cur_t or is_cross_scope or found is None:
+                    self._bind(node.target.id, next_t_f)
+                return
             has_seq_tags = any(t.startswith("cmd_") for t in cur_t) or any(
                 t.startswith("cmd_") for t in rhs_t
             )
