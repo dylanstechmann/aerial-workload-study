@@ -5101,8 +5101,8 @@ class ExplorerTests(unittest.TestCase):
         self.assertIn("REPORT_INSPECTOR_PREVIEW_HTML", eri.__all__)
         html = INDEX_HTML.read_text(encoding="utf-8")
         html_bytes = html.encode("utf-8")
-        # Net size comfortably under 572,000 B Wave 21 budget and hard 575,000 B cap.
-        self.assertLess(len(html_bytes), 572_000)
+        # Net size comfortably under 500,000 B Wave 22 budget and hard 575,000 B cap.
+        self.assertLess(len(html_bytes), 500_000)
         self.assertLess(len(html_bytes), 575_000)
 
         for marker in (
@@ -5582,6 +5582,153 @@ class ExplorerTests(unittest.TestCase):
                     self.assertIs(rep["valid"], True, rep["errors"])
                     self.assertEqual(rep["errors"], [])
                     self.assertEqual(rep["summary"]["meta_artifact_count"], 1)
+
+    @unittest.skipUnless(shutil.which("node"), "node not available for lossless DATA packing parity")
+    def test_explorer_lossless_data_packing_deep_strict_equal_and_isolation(self):
+        import copy
+
+        raw = be.collect_explorer_payload(ROOT, packed=False)
+        self.assertEqual(raw, be.collect_explorer_payload())
+        raw_snapshot = copy.deepcopy(raw)
+        packed = be.pack_explorer_payload(raw)
+        # Purity: pack_explorer_payload must not mutate its input.
+        self.assertEqual(raw, raw_snapshot)
+        # Determinism & idempotence.
+        self.assertEqual(packed, be.collect_explorer_payload(ROOT, packed=True))
+        self.assertEqual(be.pack_explorer_payload(packed), packed)
+
+        # Verify embedded JSON in committed docs/index.html matches packed payload exactly
+        # and reclaims >= 80 KB losslessly under the < 500,000 B HTML budget.
+        html = INDEX_HTML.read_text(encoding="utf-8")
+        self.assertLess(len(html.encode("utf-8")), 500_000)
+        self.assertIn("function unpackExplorerData(", html)
+        self.assertIn("unpackExplorerData(JSON.parse(", html)
+        embedded = _extract_embedded_json(html)
+        self.assertEqual(embedded, packed)
+
+        raw_json_bytes = json.dumps(raw, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
+        packed_json_bytes = json.dumps(packed, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
+        self.assertGreaterEqual(len(raw_json_bytes) - len(packed_json_bytes), 80_000)
+
+        # Verify review_triage keeps audit_queue_order as full object and aliases 12 identical copies.
+        alias_count = 0
+        for case in packed["review_triage"]["cases"]:
+            bp = case["by_policy"]
+            self.assertIsInstance(bp["audit_queue_order"], dict)
+            for pol, val in bp.items():
+                if isinstance(val, str):
+                    alias_count += 1
+                    self.assertIn(val, bp)
+                    self.assertIsInstance(bp[val], dict)
+        self.assertEqual(alias_count, 12)
+
+        # Python fail-closed packing guards.
+        with self.assertRaises(ValueError):
+            be.collect_explorer_payload(ROOT.parent, packed=False)
+        for bad_payload in (
+            "not-a-dict",
+            {"__proto__": {"x": 1}},
+            {"nested": [{"constructor": 1}]},
+            {"sensitivity": {"leo_eclipse_matrix": [{"a": 1}, {"b": 2}]}},
+            {"sensitivity": {"leo_eclipse_matrix": {"cols": ["a"], "rows": [[1, 2]]}}},
+            {"review_triage": {"triage_schedule_columns": ["a"]}},
+            {
+                "review_triage": {
+                    "triage_schedule_columns": [],
+                    "shift_report_columns": [],
+                    "cases": [{"by_policy": {"a": "b", "b": "a"}}],
+                }
+            },
+            {"queue_lifecycle": {"job_lifecycle_columns": ["a"]}},
+        ):
+            with self.subTest(bad_pack=repr(bad_payload)[:60]):
+                with self.assertRaises(ValueError):
+                    be.pack_explorer_payload(bad_payload)  # type: ignore[arg-type]
+
+        # Node proof: assert.deepStrictEqual(unpackExplorerData(packed), raw) + deep-clone isolation
+        # + adversarial negative cases (prototype pollution, mismatched rows, cyclic/missing aliases).
+        engine_js = _extract_audit_engine_js(html)
+        js_harness = (
+            "const assert = require('assert');\n"
+            + engine_js
+            + "\nconst inp = JSON.parse(require('fs').readFileSync(0, 'utf8'));\n"
+            + "const packedBefore = JSON.parse(JSON.stringify(inp.packed));\n"
+            + "const unpacked = unpackExplorerData(inp.packed);\n"
+            + "assert.deepStrictEqual(unpacked, inp.raw);\n"
+            + "assert.deepStrictEqual(inp.packed, packedBefore);\n"
+            + "const unpackedEmb = unpackExplorerData(inp.embedded);\n"
+            + "assert.deepStrictEqual(unpackedEmb, inp.raw);\n"
+            + "const unpackedAlready = unpackExplorerData(inp.raw);\n"
+            + "assert.deepStrictEqual(unpackedAlready, inp.raw);\n"
+            + "\n"
+            + "// Deep-clone mutation isolation on every aliased policy in review_triage.\n"
+            + "let isolatedChecks = 0;\n"
+            + "for (let ci = 0; ci < inp.packed.review_triage.cases.length; ci++) {\n"
+            + "  const pBp = inp.packed.review_triage.cases[ci].by_policy;\n"
+            + "  const uBp = unpacked.review_triage.cases[ci].by_policy;\n"
+            + "  for (const pol of Object.keys(pBp)) {\n"
+            + "    if (typeof pBp[pol] !== 'string') continue;\n"
+            + "    const canon = pBp[pol];\n"
+            + "    assert.notStrictEqual(uBp[pol], uBp[canon]);\n"
+            + "    assert.notStrictEqual(uBp[pol].summary, uBp[canon].summary);\n"
+            + "    assert.notStrictEqual(uBp[pol].invariants, uBp[canon].invariants);\n"
+            + "    assert.notStrictEqual(uBp[pol].triage_schedule, uBp[canon].triage_schedule);\n"
+            + "    assert.notStrictEqual(uBp[pol].shift_reports, uBp[canon].shift_reports);\n"
+            + "    const origMin = uBp[canon].summary.total_triage_minutes;\n"
+            + "    uBp[pol].summary.total_triage_minutes = -999;\n"
+            + "    assert.strictEqual(uBp[canon].summary.total_triage_minutes, origMin);\n"
+            + "    if (uBp[pol].triage_schedule.length) {\n"
+            + "      const origJob = uBp[canon].triage_schedule[0].job_id;\n"
+            + "      uBp[pol].triage_schedule[0].job_id = 'MUTATED';\n"
+            + "      assert.strictEqual(uBp[canon].triage_schedule[0].job_id, origJob);\n"
+            + "    }\n"
+            + "    if (uBp[pol].shift_reports.length) {\n"
+            + "      const origLbl = uBp[canon].shift_reports[0].label;\n"
+            + "      uBp[pol].shift_reports[0].label = 'MUTATED';\n"
+            + "      assert.strictEqual(uBp[canon].shift_reports[0].label, origLbl);\n"
+            + "    }\n"
+            + "    isolatedChecks += 1;\n"
+            + "  }\n"
+            + "}\n"
+            + "assert.strictEqual(isolatedChecks, 12);\n"
+            + "\n"
+            + "// Negative fail-closed tests.\n"
+            + "const badCases = [\n"
+            + "  ['null-root', null],\n"
+            + "  ['array-root', []],\n"
+            + "  ['proto-key', JSON.parse('{\"__proto__\":{\"polluted\":1}}')],\n"
+            + "  ['ctor-key', { constructor: { x: 1 } }],\n"
+            + "  ['prototype-key', { prototype: { x: 1 } }],\n"
+            + "  ['proto-col', { sensitivity: { leo_eclipse_matrix: { cols: ['__proto__'], rows: [[{ polluted: 1 }]] } } }],\n"
+            + "  ['ctor-col', { sensitivity: { leo_eclipse_matrix: { cols: ['constructor'], rows: [[1]] } } }],\n"
+            + "  ['dup-col', { sensitivity: { leo_eclipse_matrix: { cols: ['a', 'a'], rows: [[1, 2]] } } }],\n"
+            + "  ['row-len-mismatch', { sensitivity: { leo_eclipse_matrix: { cols: ['a', 'b'], rows: [[1]] } } }],\n"
+            + "  ['extra-tbl-key', { storm_72h: { checkpoints: { cols: ['a'], rows: [[1]], extra: 1 } } }],\n"
+            + "  ['rt-incomplete-cols', { review_triage: { triage_schedule_columns: ['a'], cases: [] } }],\n"
+            + "  ['ql-incomplete-cols', { queue_lifecycle: { job_lifecycle_columns: ['a'], fixtures: [] } }],\n"
+            + "  ['missing-alias', { review_triage: { cases: [{ by_policy: { a: 'nope' } }] } }],\n"
+            + "  ['proto-chain-alias', { review_triage: { cases: [{ by_policy: { a: 'toString' } }] } }],\n"
+            + "  ['ctor-alias', { review_triage: { cases: [{ by_policy: { a: 'constructor' } }] } }],\n"
+            + "  ['self-cycle', { review_triage: { cases: [{ by_policy: { a: 'a' } }] } }],\n"
+            + "  ['two-cycle', { review_triage: { cases: [{ by_policy: { a: 'b', b: 'a' } }] } }],\n"
+            + "  ['lasso-cycle', { review_triage: { cases: [{ by_policy: { a: 'b', b: 'c', c: 'b' } }] } }],\n"
+            + "  ['ql-row-mismatch', { queue_lifecycle: { job_lifecycle_columns: ['a', 'b'], depth_step_columns: ['x'], sweep_row_columns: ['y'], fixtures: [{ scenarios: [{ job_lifecycles: [[1]], depth_steps: [] }], sweeps: {} }] } }],\n"
+            + "];\n"
+            + "for (const [label, payload] of badCases) {\n"
+            + "  assert.throws(() => unpackExplorerData(payload), /explorer unpack:/, label);\n"
+            + "}\n"
+            + "assert.strictEqual(({}).polluted, undefined);\n"
+            + "process.stdout.write(JSON.stringify({ ok: true, isolatedChecks, badCount: badCases.length }));\n"
+        )
+        proc = _node_harness.run_node_script(
+            js_harness,
+            stdin_text=json.dumps({"raw": raw, "packed": packed, "embedded": embedded}),
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        res = json.loads(proc.stdout)
+        self.assertIs(res["ok"], True)
+        self.assertEqual(res["isolatedChecks"], 12)
+        self.assertEqual(res["badCount"], 19)
 
 
 if __name__ == "__main__":
