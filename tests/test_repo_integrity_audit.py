@@ -3286,6 +3286,43 @@ class RepoIntegrityAdversarialTests(unittest.TestCase):
                 self.assertGreaterEqual(len(hits), 1, f"{label}: expected violation")
                 self.assertTrue(all(h["kind"] == "node_eval" for h in hits), hits)
 
+        # I-R15-1 & M-R15-2: Eager unknown_container tag preserves dict/unknown-container identity across merges,
+        # operators (d1 | d2, items * 1, rest.append), and Python 3.12+ hashable slice(None) full-slice deletion.
+        for label, src in (
+            ("i-r15-1-repro1-param-merged-empty-multi", 'def f(rest, c1, c2):\n    if c1:\n        rest = []\n    if c2:\n        rest = ["python3", "script.py"]\n    del rest[1]\n    subprocess.run(["env", *rest, "node", "-e", "1"])\n'),
+            ("i-r15-1-repro2-literal-dict-merged-empty-multi", 'def f(c1, c2):\n    d = {1: "a"}\n    if c1:\n        d = []\n    if c2:\n        d = ["python3", "script.py"]\n    del d[1]\n    subprocess.run(["env", *d, "node", "-e", "1"])\n'),
+            ("i-r15-1-repro3-dict-merged-multi-mult-n", 'def f(d, cond, n):\n    if cond:\n        d = ["python3", "script.py"] * n\n    del d[1]\n    subprocess.run(["env", *d, "node", "-e", "1"])\n'),
+            ("i-r15-1-repro4a-ifexp-multi-dict", 'def f(cond):\n    d = ["python3", "script.py"] if cond else {1: "a"}\n    del d[1]\n    subprocess.run(["env", *d, "node", "-e", "1"])\n'),
+            ("i-r15-1-repro4b-ifexp-empty-dict", 'def f(cond):\n    d = [] if cond else {1: "a"}\n    del d[1]\n    subprocess.run(["env", *d, "node", "-e", "1"])\n'),
+            ("i-r15-1-repro4c-ifexp-1elem-dict", 'def f(cond):\n    d = ["python3"] if cond else {1: "a"}\n    del d[1]\n    subprocess.run(["env", *d, "node", "-e", "1"])\n'),
+            ("i-r15-1-repro4d-ifexp-str-dict", 'def f(cond):\n    d = "x" if cond else {1: "a"}\n    del d[1]\n    subprocess.run(["env", *d, "node", "-e", "1"])\n'),
+            ("i-r15-1-repro4e-boolop-or-param-multi", 'def f(d):\n    x = d or ["python3", "script.py"]\n    del x[1]\n    subprocess.run(["env", *x, "node", "-e", "1"])\n'),
+            ("i-r15-1-dict-bitor-merge-with-multi", 'def f(d1, d2, cond):\n    d = d1 | d2\n    if cond:\n        d = ["python3", "script.py"]\n    del d[1]\n    subprocess.run(["env", *d, "node", "-e", "1"])\n'),
+            ("i-r15-1-dict-bitor-augassign-merge", 'def f(d2, cond):\n    d = {1: "a"}\n    d |= d2\n    if cond:\n        d = ["python3", "script.py"]\n    del d[1]\n    subprocess.run(["env", *d, "node", "-e", "1"])\n'),
+            ("i-r15-1-merged-param-mult-1-del-idx0", 'def f(items, cond):\n    if cond:\n        items = ["python3", "script.py"]\n    rest = items * 1\n    del rest[0]\n    subprocess.run(["env", *rest, "node", "-e", "1"])\n'),
+            ("i-r15-1-merged-param-append-del-idx0", 'def f(rest, cond):\n    if cond:\n        rest = ["python3", "script.py"]\n    rest.append("arg")\n    del rest[0]\n    subprocess.run(["env", *rest, "node", "-e", "1"])\n'),
+            ("i-r15-1-unbound-global-merged-multi", 'def f(cond):\n    d = EXT_DICT if cond else ["python3", "script.py"]\n    del d[1]\n    subprocess.run(["env", *d, "node", "-e", "1"])\n'),
+            ("m-r15-2-hashable-slice-none-dict-del-full-then-key", 'd = {slice(None): "a", 1: "b"}\ndel d[:]\ndel d[1]\nsubprocess.run(["env", *d, "node", "-e", "1"])\n'),
+        ):
+            with self.subTest(r15_bad=label):
+                hits = ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py")
+                self.assertGreaterEqual(len(hits), 1, f"{label}: expected violation")
+                self.assertTrue(all(h["kind"] == "node_eval" for h in hits), hits)
+
+        # M-R15-1 & I-R15-1 benign guards: list-only ops (* n, * 1, append, ListComp, None merge) strip unknown_container.
+        for label, src in (
+            ("m-r15-1-del-then-mult-n-then-del-idx1-safe", 'def f(items, n):\n    del items[1]\n    rest = items * n\n    del rest[1]\n    subprocess.run(["env", *rest, "node -e 1"])\n'),
+            ("m-r15-1-del-then-mult-1-then-del-idx1-safe", 'def f(items):\n    del items[1]\n    rest = items * 1\n    del rest[1]\n    subprocess.run(["env", *rest, "node -e 1"])\n'),
+            ("i-r15-1-none-merged-multi-del-idx0-safe", 'def f(cond):\n    rest = None\n    if cond:\n        rest = ["python3", "script.py"]\n    del rest[0]\n    subprocess.run(["env", *rest, "node -e 1"])\n'),
+            ("i-r15-1-param-mult-int-then-multi-mult-safe", 'def f(n):\n    m = n * 2\n    rest = ["python3", "script.py"] * m\n    del rest[0]\n    subprocess.run(["env", *rest, "node -e 1"])\n'),
+            ("i-r15-1-merged-param-mult-1-del-idx1-safe", 'def f(items, cond):\n    if cond:\n        items = ["python3", "script.py"]\n    rest = items * 1\n    del rest[1]\n    subprocess.run(["env", *rest, "node -e 1"])\n'),
+            ("i-r15-1-merged-param-append-del-idx1-safe", 'def f(rest, cond):\n    if cond:\n        rest = ["python3", "script.py"]\n    rest.append("arg")\n    del rest[1]\n    subprocess.run(["env", *rest, "node -e 1"])\n'),
+            ("i-r15-1-listcomp-del-idx1-safe", 'def f(xs):\n    rest = [x for x in xs]\n    del rest[1]\n    subprocess.run(["env", *rest, "node -e 1"])\n'),
+        ):
+            with self.subTest(r15_safe=label):
+                hits = ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py")
+                self.assertEqual(hits, [], f"{label}: unexpected {hits}")
+
 
 if __name__ == "__main__":
     unittest.main()

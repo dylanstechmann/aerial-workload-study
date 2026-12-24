@@ -2309,6 +2309,7 @@ def _str_values_from_tags(tags: frozenset[str]) -> list[str]:
 
 
 _MUST_DD_TAGS: frozenset[str] = frozenset(("double_dash", "cmd_has_double_dash"))
+_UNK_CONTAINER_TAGS: frozenset[str] = frozenset(("unknown_container",))
 
 
 def _join_node_tags(a: frozenset[str], b: frozenset[str]) -> frozenset[str]:
@@ -2374,24 +2375,32 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
             }
         )
 
-    def _lookup_module_scope(self, name: str) -> frozenset[str]:
+    def _lookup_module_scope_bound(self, name: str) -> frozenset[str] | None:
+        in_mod = name in self._scopes[0].bindings
         cur = self._scopes[0].bindings.get(name, _EMPTY_TAGS)
         if any(scope.is_deferred for scope in self._scopes):
-            return cur | self._deferred_mod_bindings.get(name, _EMPTY_TAGS)
-        return cur
+            if name in self._deferred_mod_bindings:
+                return cur | self._deferred_mod_bindings[name]
+        return cur if in_mod else None
 
-    def _lookup_enclosing(self, scope_idx: int, name: str) -> frozenset[str]:
-        """Look up ``name`` in scopes strictly below ``scope_idx``."""
+    def _lookup_enclosing_bound(
+        self, scope_idx: int, name: str
+    ) -> frozenset[str] | None:
+        """Look up ``name`` in scopes strictly below ``scope_idx`` (``None`` if unbound)."""
         crossed_deferred = self._scopes[scope_idx].is_deferred
         for idx in range(scope_idx - 1, -1, -1):
             scope = self._scopes[idx]
             if idx == 0:
-                tags = self._lookup_module_scope(name)
+                tags = self._lookup_module_scope_bound(name)
+                if tags is None:
+                    return None
                 return (tags - _MUST_DD_TAGS) if crossed_deferred else tags
             if scope.is_class:
                 continue
             if name in scope.globals:
-                tags = self._lookup_module_scope(name)
+                tags = self._lookup_module_scope_bound(name)
+                if tags is None:
+                    return None
                 return (
                     (tags - _MUST_DD_TAGS)
                     if (crossed_deferred or scope.is_deferred)
@@ -2402,7 +2411,12 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
                 return (tags - _MUST_DD_TAGS) if crossed_deferred else tags
             if scope.is_deferred:
                 crossed_deferred = True
-        return _EMPTY_TAGS
+        return None
+
+    def _lookup_enclosing(self, scope_idx: int, name: str) -> frozenset[str]:
+        """Look up ``name`` in scopes strictly below ``scope_idx``."""
+        found = self._lookup_enclosing_bound(scope_idx, name)
+        return _EMPTY_TAGS if found is None else found
 
     def _merge_scope_bindings(
         self,
@@ -2457,10 +2471,12 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
             if combined or (outer_val & _MUST_DD_TAGS):
                 target.bindings[name] = combined
 
-    def _lookup(self, name: str) -> frozenset[str]:
+    def _lookup_bound(self, name: str) -> frozenset[str] | None:
         top = self._scopes[-1]
         if name in top.globals:
-            tags = self._lookup_module_scope(name)
+            tags = self._lookup_module_scope_bound(name)
+            if tags is None:
+                return None
             if any(scope.is_deferred for scope in self._scopes[1:]):
                 return tags - _MUST_DD_TAGS
             return tags
@@ -2475,12 +2491,16 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
                     return (tags - _MUST_DD_TAGS) if crossed_deferred else tags
                 if scope.is_deferred:
                     crossed_deferred = True
-            return _EMPTY_TAGS
+            return None
         if top is self._scopes[0]:
-            return self._lookup_module_scope(name)
+            return self._lookup_module_scope_bound(name)
         if name in top.bindings:
             return top.bindings[name]
-        return self._lookup_enclosing(len(self._scopes) - 1, name)
+        return self._lookup_enclosing_bound(len(self._scopes) - 1, name)
+
+    def _lookup(self, name: str) -> frozenset[str]:
+        found = self._lookup_bound(name)
+        return _EMPTY_TAGS if found is None else found
 
     def _collect_deferred_mod_bindings(
         self, stmts: Sequence[ast.stmt]
@@ -2652,7 +2672,7 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
                 e0 = "cmd_empty" in t
                 e1 = "cmd_single_arg" in t
                 e2 = "cmd_multi_arg" in t
-                e_unk = "cmd_seq" in t or not (e0 or e1 or e2)
+                e_unk = "cmd_seq" in t or "unknown_container" in t or not (e0 or e1 or e2)
                 if e_unk:
                     has_unknown_star = True
                 item_min = 0 if (e_unk or e0) else (1 if e1 else 2)
@@ -2675,24 +2695,26 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
         if has_unknown_star and min_len < 2:
             out.add("cmd_seq")
 
-        # Pass B: O(N) worklist over (o_idx, o_exp, o_dd, started_exp) recognizing pure
+        # Pass B: O(N) worklist over (o_idx, o_exp, o_dd, started_exp, non_empty) recognizing pure
         # env-option/assign/(-u|-C, arg) sequences (cmd_env_opts / cmd_env_opts_arg),
         # option-terminated '--' (cmd_env_dd), split env-option + command tails
         # (cmd_env_tail_node / cmd_env_tail_eval), and their post-(-u|-C) arg counterparts
-        # (cmd_env_arg_*). Strictly monotone on may-tags (<= 8 * (n + 1) states).
-        opt_queue: list[tuple[int, bool, bool, bool]] = [
-            (0, False, False, False),
-            (0, True, False, True),
+        # (cmd_env_arg_*). Strictly monotone on may-tags (<= 16 * (n + 1) states).
+        opt_queue: list[tuple[int, bool, bool, bool, bool]] = [
+            (0, False, False, False, False),
+            (0, True, False, True, False),
         ]
-        opt_seen: set[tuple[int, bool, bool, bool]] = {
-            (0, False, False, False),
-            (0, True, False, True),
+        opt_seen: set[tuple[int, bool, bool, bool, bool]] = {
+            (0, False, False, False, False),
+            (0, True, False, True, False),
         }
         opt_head = 0
         while opt_head < len(opt_queue):
-            o_idx, o_exp, o_dd, s_exp = opt_queue[opt_head]
+            o_idx, o_exp, o_dd, s_exp, non_empty = opt_queue[opt_head]
             opt_head += 1
             if o_idx == n:
+                if not non_empty:
+                    continue
                 if o_dd:
                     out.add("cmd_env_arg_dd" if s_exp else "cmd_env_dd")
                 elif o_exp:
@@ -2703,12 +2725,12 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
             t, is_star = items[o_idx]
             if o_exp:
                 if is_star and "cmd_empty" in t:
-                    nxt = (o_idx + 1, True, False, s_exp)
+                    nxt = (o_idx + 1, True, False, s_exp, non_empty)
                     if nxt not in opt_seen:
                         opt_seen.add(nxt)
                         opt_queue.append(nxt)
                 if (not is_star) or ("cmd_single_arg" in t):
-                    nxt = (o_idx + 1, False, False, s_exp)
+                    nxt = (o_idx + 1, False, False, s_exp, True)
                     if nxt not in opt_seen:
                         opt_seen.add(nxt)
                         opt_queue.append(nxt)
@@ -2721,17 +2743,17 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
                         if not suffix_dd[o_idx + 1]:
                             out.add("cmd_env_arg_tail_node" if s_exp else "cmd_env_tail_node")
                     if "cmd_env_arg_opts" in t:
-                        nxt = (o_idx + 1, False, False, s_exp)
+                        nxt = (o_idx + 1, False, False, s_exp, True)
                         if nxt not in opt_seen:
                             opt_seen.add(nxt)
                             opt_queue.append(nxt)
                     if "cmd_env_arg_opts_arg" in t:
-                        nxt = (o_idx + 1, True, False, s_exp)
+                        nxt = (o_idx + 1, True, False, s_exp, True)
                         if nxt not in opt_seen:
                             opt_seen.add(nxt)
                             opt_queue.append(nxt)
                     if "cmd_env_arg_dd" in t:
-                        nxt = (o_idx + 1, False, True, s_exp)
+                        nxt = (o_idx + 1, False, True, s_exp, True)
                         if nxt not in opt_seen:
                             opt_seen.add(nxt)
                             opt_queue.append(nxt)
@@ -2757,29 +2779,34 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
 
             if o_dd:
                 if is_star:
-                    if "cmd_empty" in t or "cmd_env_prefix" in t or "cmd_env_exe_dd" in t:
-                        nxt = (o_idx + 1, False, True, s_exp)
+                    if "cmd_empty" in t:
+                        nxt = (o_idx + 1, False, True, s_exp, non_empty)
+                        if nxt not in opt_seen:
+                            opt_seen.add(nxt)
+                            opt_queue.append(nxt)
+                    if "cmd_env_prefix" in t or "cmd_env_exe_dd" in t:
+                        nxt = (o_idx + 1, False, True, s_exp, True)
                         if nxt not in opt_seen:
                             opt_seen.add(nxt)
                             opt_queue.append(nxt)
                     if "cmd_env_exe" in t:
-                        nxt = (o_idx + 1, False, False, s_exp)
+                        nxt = (o_idx + 1, False, False, s_exp, True)
                         if nxt not in opt_seen:
                             opt_seen.add(nxt)
                             opt_queue.append(nxt)
                     if "cmd_env_exe_arg" in t:
-                        nxt = (o_idx + 1, True, False, s_exp)
+                        nxt = (o_idx + 1, True, False, s_exp, True)
                         if nxt not in opt_seen:
                             opt_seen.add(nxt)
                             opt_queue.append(nxt)
                 else:
                     if "env_assign" in t:
-                        nxt = (o_idx + 1, False, True, s_exp)
+                        nxt = (o_idx + 1, False, True, s_exp, True)
                         if nxt not in opt_seen:
                             opt_seen.add(nxt)
                             opt_queue.append(nxt)
                     if "env_exe" in t:
-                        nxt = (o_idx + 1, False, False, s_exp)
+                        nxt = (o_idx + 1, False, False, s_exp, True)
                         if nxt not in opt_seen:
                             opt_seen.add(nxt)
                             opt_queue.append(nxt)
@@ -2787,39 +2814,39 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
 
             # 2. Consume env options / assigns / nested env / '--' (strictly monotone).
             if is_star:
-                if (
-                    "cmd_empty" in t
-                    or "cmd_env_opts" in t
-                    or "cmd_env_prefix" in t
-                    or "cmd_env_exe" in t
-                ):
-                    nxt = (o_idx + 1, False, False, s_exp)
+                if "cmd_empty" in t:
+                    nxt = (o_idx + 1, False, False, s_exp, non_empty)
+                    if nxt not in opt_seen:
+                        opt_seen.add(nxt)
+                        opt_queue.append(nxt)
+                if "cmd_env_opts" in t or "cmd_env_prefix" in t or "cmd_env_exe" in t:
+                    nxt = (o_idx + 1, False, False, s_exp, True)
                     if nxt not in opt_seen:
                         opt_seen.add(nxt)
                         opt_queue.append(nxt)
                 if "cmd_env_opts_arg" in t or "cmd_env_exe_arg" in t:
-                    nxt = (o_idx + 1, True, False, s_exp)
+                    nxt = (o_idx + 1, True, False, s_exp, True)
                     if nxt not in opt_seen:
                         opt_seen.add(nxt)
                         opt_queue.append(nxt)
                 if "cmd_env_dd" in t or "cmd_env_exe_dd" in t:
-                    nxt = (o_idx + 1, False, True, s_exp)
+                    nxt = (o_idx + 1, False, True, s_exp, True)
                     if nxt not in opt_seen:
                         opt_seen.add(nxt)
                         opt_queue.append(nxt)
                 continue
             if "double_dash" in t or "str:--" in t:
-                nxt = (o_idx + 1, False, True, s_exp)
+                nxt = (o_idx + 1, False, True, s_exp, True)
                 if nxt not in opt_seen:
                     opt_seen.add(nxt)
                     opt_queue.append(nxt)
             if "env_assign" in t or "env_opt" in t or "env_exe" in t:
-                nxt = (o_idx + 1, False, False, s_exp)
+                nxt = (o_idx + 1, False, False, s_exp, True)
                 if nxt not in opt_seen:
                     opt_seen.add(nxt)
                     opt_queue.append(nxt)
             if "env_opt_arg" in t:
-                nxt = (o_idx + 1, True, False, s_exp)
+                nxt = (o_idx + 1, True, False, s_exp, True)
                 if nxt not in opt_seen:
                     opt_seen.add(nxt)
                     opt_queue.append(nxt)
@@ -3002,10 +3029,13 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
     def _expr_tags(self, node: ast.AST, depth: int = 0) -> frozenset[str]:
         if depth > 16:
             return _EMPTY_TAGS
-        if isinstance(node, ast.Constant) and isinstance(node.value, str):
-            return _tags_for_str_value(node.value)
+        if isinstance(node, ast.Constant):
+            if isinstance(node.value, str):
+                return _tags_for_str_value(node.value)
+            return _EMPTY_TAGS
         if isinstance(node, ast.Name):
-            return self._lookup(node.id)
+            found = self._lookup_bound(node.id)
+            return _UNK_CONTAINER_TAGS if found is None else found
         if isinstance(node, ast.NamedExpr):
             return self._expr_tags(node.value, depth + 1)
         if isinstance(node, ast.IfExp):
@@ -3055,13 +3085,26 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
                 tags.add("double_dash")
             if "shell_node_eval" in left_t or "shell_node_eval" in right_t:
                 tags.add("shell_node_eval")
+            tags.discard("unknown_container")
             return frozenset(tags)
         if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mult):
             left_t = self._expr_tags(node.left, depth + 1)
             right_t = self._expr_tags(node.right, depth + 1)
             return self._eval_binop_mult(node.left, left_t, node.right, right_t, depth + 1)
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr):
+            left_t = self._expr_tags(node.left, depth + 1)
+            right_t = self._expr_tags(node.right, depth + 1)
+            if "unknown_container" in left_t or "unknown_container" in right_t:
+                return _UNK_CONTAINER_TAGS
+            return _EMPTY_TAGS
         if isinstance(node, (ast.List, ast.Tuple)):
             return self._classify_seq_items(self._seq_items_from_elts(node.elts, depth + 1))
+        if isinstance(node, ast.ListComp):
+            return frozenset(("cmd_seq",))
+        if isinstance(
+            node, (ast.Dict, ast.DictComp, ast.Subscript, ast.Await, ast.Yield, ast.YieldFrom)
+        ):
+            return _UNK_CONTAINER_TAGS
         if isinstance(node, ast.Attribute):
             base_t = self._expr_tags(node.value, depth + 1)
             tags = set()
@@ -3069,7 +3112,9 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
                 tags.add("os_shell_fn")
             if "shutil_mod" in base_t and node.attr == "which":
                 tags.add("which_fn")
-            return frozenset(tags)
+            if tags:
+                return frozenset(tags)
+            return _UNK_CONTAINER_TAGS
         if isinstance(node, ast.Call):
             fn_t = self._expr_tags(node.func, depth + 1)
             is_which = (
@@ -3086,16 +3131,20 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
                             break
                 if cmd_arg is not None and "node_exe" in self._expr_tags(cmd_arg, depth + 1):
                     return frozenset(("node_exe",))
+            return _UNK_CONTAINER_TAGS
         return _EMPTY_TAGS
 
     def _shadow_target(self, target: ast.AST) -> None:
         if isinstance(target, ast.Name):
-            self._bind(target.id, _EMPTY_TAGS)
+            self._bind(target.id, _UNK_CONTAINER_TAGS)
         elif isinstance(target, (ast.Tuple, ast.List)):
             for elt in target.elts:
                 self._shadow_target(elt)
         elif isinstance(target, ast.Starred):
-            self._shadow_target(target.value)
+            if isinstance(target.value, ast.Name):
+                self._bind(target.value.id, frozenset(("cmd_seq",)))
+            else:
+                self._shadow_target(target.value)
 
     def _snapshot_rhs(self, node: ast.AST) -> tuple[frozenset[str], tuple[Any, ...] | None]:
         tags = self._expr_tags(node)
@@ -3229,17 +3278,20 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
         return triggered, seq_t
 
     def _apply_seq_mult(self, cur_t: frozenset[str], k: int | None) -> frozenset[str]:
-        has_seq = any(t.startswith("cmd_") for t in cur_t)
-        non_seq = {t for t in cur_t if not t.startswith("cmd_")}
+        clean_t = cur_t - _UNK_CONTAINER_TAGS
+        if "unknown_container" in cur_t and any(t.startswith("cmd_") for t in clean_t):
+            clean_t = clean_t | frozenset(("cmd_seq",))
+        has_seq = any(t.startswith("cmd_") for t in clean_t)
+        non_seq = {t for t in clean_t if not t.startswith("cmd_")}
         if k is None:
-            out_dyn: set[str] = set(cur_t - _MUST_DD_TAGS)
+            out_dyn: set[str] = set(clean_t - _MUST_DD_TAGS)
             if has_seq or not non_seq:
                 out_dyn.add("cmd_empty")
             if non_seq:
                 out_dyn.add("str:")
-            if cur_t:
+            if clean_t:
                 out_dyn.update(
-                    (self._apply_seq_mult(cur_t, 2) | self._apply_seq_mult(cur_t, 3))
+                    (self._apply_seq_mult(clean_t, 2) | self._apply_seq_mult(clean_t, 3))
                     - _MUST_DD_TAGS
                 )
             return frozenset(out_dyn)
@@ -3251,13 +3303,13 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
                 tags_0.add("str:")
             return frozenset(tags_0)
         if k == 1:
-            return cur_t
+            return clean_t
         out: set[str] = set()
         if has_seq:
             reps = 2 if (k % 2 == 0) else 3
-            out.update(self._classify_seq_items([(cur_t, True)] * reps))
+            out.update(self._classify_seq_items([(clean_t, True)] * reps))
         if non_seq:
-            cur_strs = _prioritize_template_vals(_str_values_from_tags(cur_t), cur_t)
+            cur_strs = _prioritize_template_vals(_str_values_from_tags(clean_t), clean_t)
             for s in cur_strs:
                 if not s:
                     out.update(_tags_for_str_value("") - _MUST_DD_TAGS)
@@ -3279,13 +3331,15 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
         right_k = _resolve_int_const(right_node)
         if left_k is not None and right_k is not None:
             return _EMPTY_TAGS
+        left_eff = left_t - _UNK_CONTAINER_TAGS
+        right_eff = right_t - _UNK_CONTAINER_TAGS
         if right_k is not None:
             if right_k >= 2 and isinstance(left_node, (ast.List, ast.Tuple)):
                 reps = 2 if (right_k % 2 == 0) else 3
                 return self._classify_seq_items(
                     self._seq_items_from_elts(left_node.elts, depth + 1) * reps
                 )
-            if left_t or (right_k <= 0 and isinstance(left_node, (ast.List, ast.Tuple))):
+            if left_eff or (right_k <= 0 and isinstance(left_node, (ast.List, ast.Tuple))):
                 return self._apply_seq_mult(left_t, right_k)
             return _EMPTY_TAGS
         if left_k is not None:
@@ -3294,13 +3348,13 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
                 return self._classify_seq_items(
                     self._seq_items_from_elts(right_node.elts, depth + 1) * reps
                 )
-            if right_t or (left_k <= 0 and isinstance(right_node, (ast.List, ast.Tuple))):
+            if right_eff or (left_k <= 0 and isinstance(right_node, (ast.List, ast.Tuple))):
                 return self._apply_seq_mult(right_t, left_k)
             return _EMPTY_TAGS
         out_m: set[str] = set()
-        if left_t or isinstance(left_node, (ast.List, ast.Tuple)):
+        if left_eff or isinstance(left_node, (ast.List, ast.Tuple)):
             out_m.update(self._apply_seq_mult(left_t, None))
-        if right_t or isinstance(right_node, (ast.List, ast.Tuple)):
+        if right_eff or isinstance(right_node, (ast.List, ast.Tuple)):
             out_m.update(self._apply_seq_mult(right_t, None))
         return frozenset(out_m)
 
@@ -3350,7 +3404,8 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
             scope = self._scopes[target_idx]
             cur_t = scope.bindings.get(name, _EMPTY_TAGS)
             is_local = target_idx == len(self._scopes) - 1
-            has_seq = any(t.startswith("cmd_") for t in cur_t) or not cur_t
+            is_unk = (not cur_t) or ("unknown_container" in cur_t)
+            has_seq = any(t.startswith("cmd_") for t in cur_t) or is_unk
             is_ast_slice = isinstance(target.slice, ast.Slice)
             idx_k = None if is_ast_slice else _resolve_int_const(target.slice)
             may_be_slice = is_ast_slice or idx_k is None
@@ -3361,18 +3416,23 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
                 and target.slice.step is None
             )
             if is_full_slice:
-                empty_t = frozenset(("cmd_empty",)) if has_seq else _EMPTY_TAGS
+                if is_unk:
+                    empty_t = frozenset(("cmd_empty", "unknown_container"))
+                elif has_seq:
+                    empty_t = frozenset(("cmd_empty",))
+                else:
+                    empty_t = _EMPTY_TAGS
                 scope.bindings[name] = (
                     empty_t if is_local else _join_node_tags(cur_t, empty_t)
                 )
             else:
                 has_multi_or_unknown = (
-                    "cmd_multi_arg" in cur_t or "cmd_seq" in cur_t or not cur_t
+                    "cmd_multi_arg" in cur_t or "cmd_seq" in cur_t or is_unk
                 )
                 if may_be_slice:
                     mod = set(cur_t - _MUST_DD_TAGS)
-                    if not cur_t:
-                        mod.update(("cmd_seq", "cmd_unknown_container"))
+                    if is_unk:
+                        mod.update(("cmd_seq", "unknown_container"))
                     if has_seq:
                         mod.add("cmd_empty")
                     if has_multi_or_unknown:
@@ -3401,11 +3461,10 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
                         )
                     )
                     mod = set(cur_t - drop_tags)
-                    if not cur_t:
-                        mod.update(("cmd_seq", "cmd_unknown_container"))
+                    if is_unk:
+                        mod.update(("cmd_seq", "unknown_container"))
                     if has_seq and (
-                        not cur_t
-                        or "cmd_unknown_container" in cur_t
+                        is_unk
                         or (
                             idx_k in (0, -1)
                             and ("cmd_single_arg" in cur_t or "cmd_seq" in cur_t)
@@ -3526,8 +3585,12 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
                     self._record(getattr(node, "lineno", 1))
                 seq_tags = set(seq_next)
 
-            cur_non_seq = {t for t in cur_t if not t.startswith("cmd_")}
-            rhs_non_seq = {t for t in rhs_t if not t.startswith("cmd_")}
+            cur_non_seq = {
+                t for t in cur_t if not t.startswith("cmd_") and t != "unknown_container"
+            }
+            rhs_non_seq = {
+                t for t in rhs_t if not t.startswith("cmd_") and t != "unknown_container"
+            }
             if rhs_const == "":
                 str_tags = set(cur_non_seq)
             else:
@@ -3546,6 +3609,7 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
                     str_tags.add("shell_node_eval")
 
             next_t = seq_tags | str_tags
+            next_t.discard("unknown_container")
             if next_t != set(cur_t) or (rhs_const != "" and is_cross_scope):
                 self._bind(node.target.id, frozenset(next_t))
         elif isinstance(node.op, ast.Mult):
@@ -3559,6 +3623,10 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
             stripped = cur_t - _MUST_DD_TAGS - frozenset(
                 ("str:--", "cmd_single_arg", "cmd_env_dd", "cmd_env_opts_arg", "cmd_env_exe_arg")
             )
+            if isinstance(node.op, ast.BitOr):
+                rhs_t = self._expr_tags(node.value)
+                if "unknown_container" in rhs_t:
+                    stripped = stripped | _UNK_CONTAINER_TAGS
             if stripped != cur_t or is_cross_scope:
                 self._bind(node.target.id, stripped)
 
@@ -3902,13 +3970,12 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
             top.bindings = merged
 
     def _bind_args(self, args: ast.arguments) -> None:
-        all_args = list(args.posonlyargs) + list(args.args) + list(args.kwonlyargs)
+        for arg in list(args.posonlyargs) + list(args.args) + list(args.kwonlyargs):
+            self._scopes[-1].bindings[arg.arg] = _UNK_CONTAINER_TAGS
         if args.vararg is not None:
-            all_args.append(args.vararg)
+            self._scopes[-1].bindings[args.vararg.arg] = frozenset(("cmd_seq",))
         if args.kwarg is not None:
-            all_args.append(args.kwarg)
-        for arg in all_args:
-            self._scopes[-1].bindings[arg.arg] = _EMPTY_TAGS
+            self._scopes[-1].bindings[args.kwarg.arg] = _UNK_CONTAINER_TAGS
 
     def _visit_args_enclosing(self, args: ast.arguments) -> None:
         for default in args.defaults:
