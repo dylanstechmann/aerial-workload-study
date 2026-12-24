@@ -2555,6 +2555,110 @@ class RepoIntegrityAdversarialTests(unittest.TestCase):
         nonlocal_del_hits = ria.audit_cli_hygiene_ast_source(nonlocal_del_src, "mod.py")
         self.assertEqual(nonlocal_del_hits, [], nonlocal_del_hits)
 
+        # I-R5-1: O(N) state worklist in _classify_seq_items + non-exclusive append/extend/+=.
+        for label, src in (
+            ("dual-node-or-env-with-s", 'exe = "node" if cond else "env"\nsubprocess.run([exe, "-S", "node -e 1"])\n'),
+            ("dual-starred-node-or-env-s-shell", 'prefix = ["node"] if cond else ["env", "-S"]\nsubprocess.run([*prefix, "node -e 1"])\n'),
+            ("dual-starred-node-or-env-s-flag", 'prefix = ["node"] if cond else ["env", "-S"]\nsubprocess.run([*prefix, "-e", "1"])\n'),
+            ("dual-node-or-s-under-env", 'x = "node" if cond else "-S"\nsubprocess.run(["env", x, "node -e 1"])\n'),
+            ("dual-u-or-i-direct-node", 'flag = "-u" if cond else "-i"\nsubprocess.run(["env", flag, "node", "-e", "1"])\n'),
+            ("dual-u-or-i-with-arg-node", 'flag = "-u" if cond else "-i"\nsubprocess.run(["env", flag, "HOME", "node", "-e", "1"])\n'),
+            ("starred-dd-under-env", 'dd = ["--"]\nsubprocess.run(["env", *dd, "node", "-e", "1"])\n'),
+            ("dual-cmd-append-dd-keeps-env", 'cmd = ["node"] if cond else ["env", "-S"]\ncmd.append("--")\ncmd.append("node -e 1")\n'),
+            ("dual-cmd-extend-dd-keeps-env", 'cmd = ["node"] if cond else ["env", "-S"]\ncmd.extend(["--"])\ncmd.append("node -e 1")\n'),
+            ("append-node-or-env-non-exclusive", 'cmd = ["env"]\ncmd.append("node" if cond else "env")\ncmd.append("node -e 1")\n'),
+            ("iadd-node-or-env-s-non-exclusive", 'cmd = ["env"]\ncmd += (["node"] if cond else ["env", "-S"])\ncmd.append("node -e 1")\n'),
+        ):
+            with self.subTest(i_r5_1_bad=label):
+                hits = ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py")
+                self.assertGreaterEqual(len(hits), 1, f"{label}: expected violation")
+                self.assertTrue(all(h["kind"] == "node_eval" for h in hits), hits)
+
+        # I-R5-2: cmd_empty, cmd_env_dd, cmd_env_expect_arg, (-u|-C, arg) pairing.
+        for label, src in (
+            ("empty-var-extend", 'empty = []\ncmd = ["env", "-S"]\ncmd.extend(empty)\ncmd.append("node -e 1")\n'),
+            ("empty-var-iadd", 'empty = []\ncmd = ["env", "-S"]\ncmd += empty\ncmd.append("node -e 1")\n'),
+            ("empty-var-binop-add", 'empty = []\ncmd = ["env", "-S"] + empty\ncmd.append("node -e 1")\n'),
+            ("env-append-u-home-node-e", 'cmd = ["env"]\ncmd.append("-u")\ncmd.append("HOME")\ncmd.append("node")\ncmd.append("-e")\n'),
+            ("env-u-list-append-home-node-e", 'cmd = ["env", "-u"]\ncmd.append("HOME")\ncmd.append("node")\ncmd.append("-e")\n'),
+            ("env-extend-u-foo-pair", 'cmd = ["env"]\ncmd.extend(["-u", "FOO"])\ncmd.append("node")\ncmd.append("-e")\n'),
+            ("env-iadd-dd", 'cmd = ["env"]\ncmd += ["--"]\ncmd.append("node")\ncmd.append("-e")\n'),
+            ("env-append-maybe-dd", 'def f(x):\n    cmd = ["env"]\n    cmd.append("--" if cond else x)\n    cmd.append("node")\n    cmd.append("-e")\n'),
+            ("env-plus-u-plus-arg-vars", 'e = ["env"]\nu = ["-u"]\na = ["HOME"]\nc = e + u + a\nc.append("node")\nc.append("-e")\n'),
+        ):
+            with self.subTest(i_r5_2_bad=label):
+                hits = ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py")
+                self.assertGreaterEqual(len(hits), 1, f"{label}: expected violation")
+                self.assertTrue(all(h["kind"] == "node_eval" for h in hits), hits)
+
+        for label, src in (
+            ("env-extend-node-dd-safe", 'cmd = ["/usr/bin/env"]\ncmd.extend(["node", "--"])\ncmd.append("node -e 1")\n'),
+            ("env-extend-python3-dd-safe", 'cmd = ["/usr/bin/env"]\ncmd.extend(["python3", "--"])\ncmd.append("node -e 1")\n'),
+            ("env-extend-dd-python3-safe", 'cmd = ["/usr/bin/env"]\ncmd.extend(["--", "python3"])\ncmd.append("node -e 1")\n'),
+            ("env-add-node-dd-safe", 'cmd = ["/usr/bin/env"] + ["node", "--"]\ncmd.append("node -e 1")\n'),
+        ):
+            with self.subTest(i_r5_2_safe=label):
+                hits = ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py")
+                self.assertEqual(hits, [], f"{label}: unexpected {hits}")
+
+        # I-R5-3: Deferred lookup strips _MUST_DD_TAGS; outer-scope masking; AugAssign += / *=.
+        for label, src in (
+            ("deferred-fn-lookup-strips-dd", 'sep = "--"\ndef f():\n    subprocess.run(["node", sep, "-e", "1"])\nsep = "safe.js"\nf()\n'),
+            ("deferred-nested-fn-strips-dd", 'def outer():\n    sep = "--"\n    def inner():\n        subprocess.run(["node", sep, "-e", "1"])\n    sep = "safe.js"\n    inner()\n'),
+            ("deferred-genexp-strips-dd", 'sep = "--"\ng = (["node", sep, "-e", "1"] for _ in range(1))\nsep = "safe.js"\n'),
+            ("deferred-lambda-strips-dd", 'sep = "--"\nfn = lambda: subprocess.run(["node", sep, "-e", "1"])\nsep = "safe.js"\n'),
+            ("class-branch-masks-outer-must-dd", 'rest = ["a", "--"]\nclass C:\n    if cond:\n        rest = unknown_var\n    cmd = ["node", *rest, "-e", "1"]\n'),
+            ("class-comp-walrus-masks-outer-dd", 'sep = "--"\nclass C:\n    _ = [(sep := unknown_var) for _ in items]\n    cmd = ["node", sep, "-e", "1"]\n'),
+            ("augassign-str-add-clears-dd", 'sep = "--"\nsep += "x"\nsubprocess.run(["node", sep, "-e", "1"])\n'),
+            ("augassign-list-mult-zero-clears-dd", 'rest = ["--"]\nrest *= 0\nsubprocess.run(["node", *rest, "-e", "1"])\n'),
+            ("augassign-str-mult-two-clears-dd", 'sep = "--"\nsep *= 2\nsubprocess.run(["node", sep, "-e", "1"])\n'),
+            ("augassign-str-builds-shell-eval", 'cmd = "node"\ncmd += " -e 1"\nos.system(cmd)\n'),
+        ):
+            with self.subTest(i_r5_3_bad=label):
+                hits = ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py")
+                self.assertGreaterEqual(len(hits), 1, f"{label}: expected violation")
+                self.assertTrue(all(h["kind"] == "node_eval" for h in hits), hits)
+
+        for label, src in (
+            ("augassign-str-add-empty-keeps-dd", 'sep = "--"\nsep += ""\nsubprocess.run(["node", sep, "-e", "1"])\n'),
+        ):
+            with self.subTest(i_r5_3_safe=label):
+                hits = ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py")
+                self.assertEqual(hits, [], f"{label}: unexpected {hits}")
+
+        # M-R5-2: env_exe bucket prioritized in _prioritize_template_vals.
+        ten_branch_env = (
+            "if c0:\n    e = 'a0'\n"
+            + "".join(f"elif c{i}:\n    e = 'a{i}'\n" for i in range(1, 10))
+            + "else:\n    e = '/usr/bin/env'\n"
+            + 'os.system(f"{e} node -e 1")\n'
+        )
+        env_pri_hits = ria.audit_no_node_eval_calls_source(ten_branch_env, "tests/test_sample.py")
+        self.assertEqual(len(env_pri_hits), 1, env_pri_hits)
+        self.assertEqual(env_pri_hits[0]["kind"], "node_eval")
+
+        # M-R5-3: function-local del keeps local shadowing (0 FP); class-body del restores builtin.
+        fn_local_del_src = (
+            "import argparse\n"
+            "def outer(cond):\n"
+            "    getattr = custom\n"
+            "    if cond:\n"
+            "        del getattr\n"
+            '    getattr(argparse, "ArgumentParser")\n'
+        )
+        self.assertEqual(ria.audit_cli_hygiene_ast_source(fn_local_del_src, "mod.py"), [])
+
+        cls_del_src = (
+            "import argparse\n"
+            "class C:\n"
+            "    getattr = custom\n"
+            "    del getattr\n"
+            '    x = getattr(argparse, "ArgumentParser")\n'
+        )
+        cls_del_hits = ria.audit_cli_hygiene_ast_source(cls_del_src, "mod.py")
+        self.assertEqual(len(cls_del_hits), 1, cls_del_hits)
+        self.assertEqual(cls_del_hits[0]["kind"], "raw_argparser")
+
 
 if __name__ == "__main__":
     unittest.main()
