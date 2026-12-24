@@ -3372,7 +3372,7 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
                 if may_be_slice:
                     mod = set(cur_t - _MUST_DD_TAGS)
                     if not cur_t:
-                        mod.add("cmd_seq")
+                        mod.update(("cmd_seq", "cmd_unknown_container"))
                     if has_seq:
                         mod.add("cmd_empty")
                     if has_multi_or_unknown:
@@ -3390,6 +3390,7 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
                 else:
                     drop_tags = _MUST_DD_TAGS | frozenset(
                         (
+                            "cmd_empty",
                             "cmd_single_arg",
                             "cmd_has_env_opt_arg",
                             "cmd_env_dd",
@@ -3401,9 +3402,10 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
                     )
                     mod = set(cur_t - drop_tags)
                     if not cur_t:
-                        mod.add("cmd_seq")
+                        mod.update(("cmd_seq", "cmd_unknown_container"))
                     if has_seq and (
                         not cur_t
+                        or "cmd_unknown_container" in cur_t
                         or (
                             idx_k in (0, -1)
                             and ("cmd_single_arg" in cur_t or "cmd_seq" in cur_t)

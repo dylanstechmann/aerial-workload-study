@@ -3264,6 +3264,28 @@ class RepoIntegrityAdversarialTests(unittest.TestCase):
                 hits = ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py")
                 self.assertEqual(hits, [], f"{label}: unexpected {hits}")
 
+        # I-R14-1: Drop stale cmd_empty on constant-index deletion while preserving unknown-container dicts.
+        for label, src in (
+            ("i-r14-1-f1-if-rest-del-idx0-safe", 'def f1(cond):\n    rest = []\n    if cond:\n        rest = ["python3", "script.py"]\n    if rest:\n        del rest[0]\n        subprocess.run(["env", *rest, "node -e 1"])\n'),
+            ("i-r14-1-f2-empty-or-multi-del-idx1-safe", 'def f2(cond):\n    rest = [] if cond else ["python3", "script.py"]\n    del rest[1]\n    subprocess.run(["env", *rest, "node -e 1"])\n'),
+            ("i-r14-1-f3-empty-or-arg-multi-del-idx1-safe", 'def f3(cond):\n    arg = [] if cond else ["HOME", "extra"]\n    del arg[1]\n    subprocess.run(["env", "-u", *arg, "python3", "node -e 1"])\n'),
+            ("i-r14-1-f4-multi-mult-n-del-idx0-safe", 'def f4(n):\n    rest = ["python3", "script.py"] * n\n    del rest[0]\n    subprocess.run(["env", *rest, "node -e 1"])\n'),
+            ("i-r14-1-f5-empty-or-unknown-seq-del-idx1-safe", 'def f5(cond, unknown):\n    rest = [] if cond else ["python3", *unknown]\n    del rest[1]\n    subprocess.run(["env", *rest, "node -e 1"])\n'),
+        ):
+            with self.subTest(r14_safe=label):
+                hits = ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py")
+                self.assertEqual(hits, [], f"{label}: unexpected {hits}")
+
+        for label, src in (
+            ("i-r14-1-dict-param-del-1-del-2", 'def f_dict(d):\n    del d[1]\n    del d[2]\n    subprocess.run(["env", *d, "node", "-e", "1"])\n'),
+            ("i-r14-1-dict-param-del-k-del-2", 'def f_dict_dyn(d, k):\n    del d[k]\n    del d[2]\n    subprocess.run(["env", *d, "node", "-e", "1"])\n'),
+            ("i-r14-1-dict-literal-del-1-del-2", 'd = {1: "a", 2: "b"}\ndel d[1]\ndel d[2]\nsubprocess.run(["env", *d, "node", "-e", "1"])\n'),
+        ):
+            with self.subTest(r14_bad=label):
+                hits = ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py")
+                self.assertGreaterEqual(len(hits), 1, f"{label}: expected violation")
+                self.assertTrue(all(h["kind"] == "node_eval" for h in hits), hits)
+
 
 if __name__ == "__main__":
     unittest.main()
