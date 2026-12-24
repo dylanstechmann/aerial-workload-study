@@ -2640,9 +2640,11 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
         can_0 = True
         can_1 = False
         can_ge2 = False
+        non_star_count = 0
         for t, is_star in items:
             if not is_star:
-                can_ge2 = can_ge2 or can_1
+                non_star_count += 1
+                can_ge2 = can_ge2 or can_1 or non_star_count >= 2
                 can_1 = can_0
                 can_0 = False
             else:
@@ -3338,9 +3340,11 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
             cur_t = scope.bindings.get(name, _EMPTY_TAGS)
             is_local = target_idx == len(self._scopes) - 1
             has_seq = any(t.startswith("cmd_") for t in cur_t) or not cur_t
-            is_slice = isinstance(target.slice, ast.Slice)
+            is_ast_slice = isinstance(target.slice, ast.Slice)
+            idx_k = None if is_ast_slice else _resolve_int_const(target.slice)
+            may_be_slice = is_ast_slice or idx_k is None
             is_full_slice = (
-                is_slice
+                is_ast_slice
                 and target.slice.lower is None
                 and target.slice.upper is None
                 and target.slice.step is None
@@ -3351,7 +3355,8 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
                     empty_t if is_local else _join_node_tags(cur_t, empty_t)
                 )
             else:
-                if is_slice:
+                has_multi_or_unknown = "cmd_multi_arg" in cur_t or "cmd_seq" in cur_t
+                if may_be_slice:
                     mod = set(cur_t - _MUST_DD_TAGS)
                     if has_seq:
                         mod.add("cmd_empty")
@@ -3382,8 +3387,6 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
                         mod.add("cmd_empty")
                     if "cmd_multi_arg" in cur_t:
                         mod.add("cmd_single_arg")
-                        if "cmd_has_env_opt_arg" in cur_t:
-                            mod.add("cmd_has_env_opt_arg")
                         if "cmd_env_opts_arg" in cur_t:
                             mod.update(("cmd_env_opts", "cmd_env_opts_arg"))
                         if "cmd_env_dd" in cur_t:
@@ -3392,14 +3395,16 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
                             mod.update(("cmd_env_arg_opts", "cmd_env_arg_opts_arg"))
                         if "cmd_env_arg_opts" in cur_t:
                             mod.add("cmd_env_arg_opts")
+                    if "cmd_has_env_opt_arg" in cur_t and has_multi_or_unknown:
+                        mod.add("cmd_has_env_opt_arg")
                     if "cmd_env_arg_dd" in cur_t:
                         mod.add("cmd_env_arg_opts")
                     if "cmd_env_exe_arg" in cur_t or "cmd_env_exe_dd" in cur_t:
                         mod.add("cmd_env_exe")
 
                 # Deleting the argument of -u/-C leaves the option expecting an arg.
-                if "cmd_has_env_opt_arg" in cur_t and "cmd_multi_arg" in cur_t:
-                    src_t = mod if is_slice else cur_t
+                if "cmd_has_env_opt_arg" in cur_t and has_multi_or_unknown:
+                    src_t = mod if may_be_slice else cur_t
                     if "cmd_env_opts" in src_t:
                         mod.add("cmd_env_opts_arg")
                     if "cmd_env_arg_opts" in src_t:
@@ -3407,8 +3412,8 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
                     if "cmd_env_exe" in src_t:
                         mod.add("cmd_env_exe_arg")
 
-                # Deleting index 0 promotes cmd_env_arg_* sequences to their post-arg forms.
-                if is_slice:
+                # Deleting index 0 promotes between cmd_env_arg_* and cmd_env_* forms.
+                if is_ast_slice:
                     assert isinstance(target.slice, ast.Slice)
                     lower_k = (
                         _resolve_int_const(target.slice.lower)
@@ -3423,23 +3428,40 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
                     step_pos = step_is_none or (step_k is not None and step_k > 0)
                     may_del_idx0 = not (lower_k is not None and lower_k > 0 and step_pos)
                 else:
-                    idx_k = _resolve_int_const(target.slice)
                     may_del_idx0 = not (idx_k is not None and idx_k > 0)
 
                 if may_del_idx0:
-                    if "cmd_multi_arg" in cur_t:
+                    if has_multi_or_unknown:
                         if "cmd_env_arg_opts" in cur_t:
                             mod.add("cmd_env_opts")
                         if "cmd_env_arg_opts_arg" in cur_t or (
-                            is_slice and "cmd_env_arg_opts_arg" in mod
+                            may_be_slice and "cmd_env_arg_opts_arg" in mod
                         ):
                             mod.add("cmd_env_opts_arg")
                     if "cmd_env_arg_dd" in cur_t:
-                        mod.update(("cmd_env_dd", "cmd_env_opts"))
+                        mod.add("cmd_env_dd")
+                        if may_be_slice:
+                            mod.add("cmd_env_opts")
                     if "cmd_env_arg_tail_node" in cur_t:
                         mod.add("cmd_env_tail_node")
                     if "cmd_env_arg_tail_eval" in cur_t:
                         mod.add("cmd_env_tail_eval")
+                    if "cmd_has_env_opt_arg" in cur_t:
+                        if has_multi_or_unknown:
+                            if "cmd_env_opts" in cur_t:
+                                mod.add("cmd_env_arg_opts")
+                            if "cmd_env_opts_arg" in cur_t or (
+                                may_be_slice and "cmd_env_opts_arg" in mod
+                            ):
+                                mod.add("cmd_env_arg_opts_arg")
+                        if "cmd_env_dd" in cur_t:
+                            mod.add("cmd_env_arg_dd")
+                            if may_be_slice:
+                                mod.add("cmd_env_arg_opts")
+                        if "cmd_env_tail_node" in cur_t:
+                            mod.add("cmd_env_arg_tail_node")
+                        if "cmd_env_tail_eval" in cur_t:
+                            mod.add("cmd_env_arg_tail_eval")
 
                 mod_f = frozenset(mod)
                 scope.bindings[name] = (

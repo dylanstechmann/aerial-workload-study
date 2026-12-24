@@ -3136,7 +3136,7 @@ class RepoIntegrityAdversarialTests(unittest.TestCase):
             ("del-tail-home-u-idx0", 'tail = ["HOME", "-u"]\ndel tail[0]\nsubprocess.run(["env", *tail, "PATH", "node", "-e", "1"])\n'),
             ("del-tail-home-node-e-idx0", 'tail = ["HOME", "node", "-e", "1"]\ndel tail[0]\nsubprocess.run(["env", *tail])\n'),
             ("del-slice-step2-tail-home-u-path", 'tail = ["HOME", "-u", "PATH"]\ndel tail[::2]\nsubprocess.run(["env", *tail, "USER", "node", "-e", "1"])\n'),
-            ("del-slice-dyn-neg-step-tail", 's = -1\ntail = ["HOME", "node", "-e", "1"]\ndel tail[1::s]\nsubprocess.run(["env", *tail])\n'),
+            ("del-slice-dyn-neg-step-tail", 's = -1\ntail = ["HOME", "-i", "node", "-e", "1"]\ndel tail[1::s]\nsubprocess.run(["env", *tail])\n'),
             ("del-slice-cmd-env-u-home-dd", 'cmd = ["env", "-u", "HOME", "--"]\ndel cmd[2:]\ncmd.append("PATH")\ncmd.append("node")\ncmd.append("-e")\ncmd.append("1")\n'),
         ):
             with self.subTest(i_r10_3_bad=label):
@@ -3172,6 +3172,42 @@ class RepoIntegrityAdversarialTests(unittest.TestCase):
             ("bound-starred-unknown-no-del-safe", 'def f(unknown):\n    cmd = ["python3", *unknown]\n    subprocess.run(["env", *cmd, "node -e 1"])\n'),
         ):
             with self.subTest(m_r10_1_safe=label):
+                hits = ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py")
+                self.assertEqual(hits, [], f"{label}: unexpected {hits}")
+
+        # I-R11-1: Dynamic / slice(...) subscript deletions use the slice-safe path.
+        for label, src in (
+            ("del-slice-call-1elem-arg", 'arg = ["HOME"]\ndel arg[slice(1, None)]\nsubprocess.run(["env", "-u", *arg, "node", "-e", "1"])\n'),
+            ("del-slice-var-full-rest", 's = slice(None)\nrest = ["python3", "script.py"]\ndel rest[s]\nsubprocess.run(["env", *rest, "node", "-e", "1"])\n'),
+            ("del-slice-call-cmd-env-u-home-dd", 'cmd = ["env", "-u", "HOME", "--"]\ndel cmd[slice(2, None)]\ncmd.append("PATH")\ncmd.append("node")\ncmd.append("-e")\ncmd.append("1")\n'),
+            ("del-slice-call-step2-tail-home-u-path", 'tail = ["HOME", "-u", "PATH"]\ndel tail[slice(0, None, 2)]\nsubprocess.run(["env", *tail, "USER", "node", "-e", "1"])\n'),
+        ):
+            with self.subTest(i_r11_1_bad=label):
+                hits = ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py")
+                self.assertGreaterEqual(len(hits), 1, f"{label}: expected violation")
+                self.assertTrue(all(h["kind"] == "node_eval" for h in hits), hits)
+
+        # I-R11-2: Deleting leading -u/-C promotes cmd_env_* -> cmd_env_arg_* and preserves cmd_has_env_opt_arg on cmd_seq.
+        for label, src in (
+            ("del-leading-u-tail-node-e", 'tail = ["-u", "HOME", "node", "-e", "1"]\ndel tail[0]\nsubprocess.run(["env", "-u", *tail])\n'),
+            ("del-leading-u-tail-node-then-e", 'tail = ["-u", "HOME", "node"]\ndel tail[0]\nsubprocess.run(["env", "-u", *tail, "-e", "1"])\n'),
+            ("del-leading-u-tail-opts-arg", 'tail = ["-u", "HOME", "-u"]\ndel tail[0]\nsubprocess.run(["env", "-u", *tail, "PATH", "node", "-e", "1"])\n'),
+            ("del-slice-step3-leading-u-tail", 'tail = ["-u", "HOME", "-u", "PATH"]\ndel tail[0::3]\nsubprocess.run(["env", "-u", *tail, "USER", "node", "-e", "1"])\n'),
+            ("del-cmd-seq-outer-preserves-env-opt-arg", 'def f(unknown):\n    inner = ["node", *unknown]\n    tail = ["HOME", *inner]\n    outer = ["-u", *tail]\n    del outer[3]\n    del outer[0]\n    subprocess.run(["env", "-u", *outer, "-e", "1"])\n'),
+            ("del-idx0-tail-home-dd-still-caught-on-node-e", 'tail = ["HOME", "--"]\ndel tail[0]\nsubprocess.run(["env", *tail, "node", "-e", "1"])\n'),
+        ):
+            with self.subTest(i_r11_2_bad=label):
+                hits = ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py")
+                self.assertGreaterEqual(len(hits), 1, f"{label}: expected violation")
+                self.assertTrue(all(h["kind"] == "node_eval" for h in hits), hits)
+
+        # M-R11-1 & M-R11-2: Zero false positives on single-element del tail[0] for ["HOME", "--"]
+        # and Pass A non_star_count >= 2 across *unknown.
+        for label, src in (
+            ("m-r11-1-del-idx0-home-dd-shell-str-safe", 'tail = ["HOME", "--"]\ndel tail[0]\ncmd = ["/usr/bin/env"]\ncmd.extend(tail)\ncmd.append("node -e 1")\n'),
+            ("m-r11-2-bracketed-starred-unknown-del-idx0-safe", 'def f(unknown):\n    rest = ["python3", *unknown, "script.py"]\n    del rest[0]\n    subprocess.run(["env", *rest, "node -e 1"])\n'),
+        ):
+            with self.subTest(m_r11_safe=label):
                 hits = ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py")
                 self.assertEqual(hits, [], f"{label}: unexpected {hits}")
 
