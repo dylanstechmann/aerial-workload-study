@@ -3700,6 +3700,42 @@ class RepoIntegrityAdversarialTests(unittest.TestCase):
                 self.assertGreaterEqual(len(hits), 1, f"{label}: expected violation")
                 self.assertTrue(all(h["kind"] == "node_eval" for h in hits), hits)
 
+        # I-R26-1, I-R26-2, M-R26-1..3: defer benign __LONG__ behind non_long in
+        # _prioritize_template_vals, route Add/JoinedStr products through it, unify
+        # _placeholders_for_tags / _template_vals_from_tags, and test AugAssign(Add) Hunk 4.
+        r26_four_a = (
+            '    if c1:\n        a = "11"\n'
+            '    elif c2:\n        a = "22"\n'
+            '    elif c3:\n        a = "33"\n'
+            '    elif c4:\n        a = "44"\n'
+        )
+        for label, src in (
+            ("i-r26-1-1a-add-product-long-deferred", f'def f_add(c1, c2, c3, c4, c5, x, y):\n{r26_four_a}    else:\n        a = f"{{x}}"\n    b = f"{{y}}" if c5 else ("w" * 260)\n    subprocess.run(["env", "-u", *(a + b), "node", "-e", "1"])\n'),
+            ("i-r26-1-1b-fstr-product-long-deferred", f'def f_fstr(c1, c2, c3, c4, c5, x):\n{r26_four_a}    else:\n        a = "h"\n    s = f"{{a}}{{x if c5 else (\'w\' * 260)}}"\n    subprocess.run(["env", "-u", *s, "node", "-e", "1"])\n'),
+            ("i-r26-1-1c-shell-add-prioritized", 'def f_shell_add(c1, c2, c3, c4, c5, x):\n    if c1:\n        a = "11"\n    elif c2:\n        a = "22"\n    elif c3:\n        a = "33"\n    else:\n        a = "nod"\n    if c4:\n        b = "e -e 1"\n    elif c5:\n        b = f"{x}"\n    else:\n        b = "w" * 260\n    os.system(a + b)\n'),
+            ("i-r26-1-1d-iadd-chain-long-deferred", 'def f_iadd_chain(c1, c2, c3, c4, c5, x):\n    if c1:\n        s = "11"\n    elif c2:\n        s = "22"\n    elif c3:\n        s = "33"\n    else:\n        s = "no"\n    if c4:\n        b = "d"\n    elif c5:\n        b = f"{x}"\n    else:\n        b = "w" * 260\n    s += b\n    s += "e -e 1"\n    os.system(s)\n'),
+            ("i-r26-2-2a-branch-name-unk-or-long", 'def f_branch_name(c1, c2, x, y):\n    s = x if c1 else ("a" * 260)\n    t = f"{f\'{y}\' if c2 else s}"\n    x_set = {"a", *t}\n    subprocess.run(["env", "-u", *x_set, "node", "-e", "1"])\n'),
+            ("i-r26-2-2b-branch-or-unk-or-long", 'def f_branch_or(c1, x, y):\n    t = f"{f\'{y}\' or (x if c1 else (\'a\' * 260))}"\n    x_set = {"a", *t}\n    subprocess.run(["env", "-u", *x_set, "node", "-e", "1"])\n'),
+            ("i-r26-2-2c-branch-int-or-long", 'def f_branch_int(c1, c2, y):\n    s = 1 if c1 else ("a" * 260)\n    t = f"{f\'{y}\' if c2 else s}"\n    x_set = {"a", *t}\n    subprocess.run(["env", "-u", *x_set, "node", "-e", "1"])\n'),
+            ("i-r26-2-2d-add-in-fstr-unk-or-long", 'def f_add_in_fstr(cond, x, y):\n    s = x if cond else ("a" * 260)\n    t = f"{f\'{y}\' + s}"\n    x_set = {"a", *t}\n    subprocess.run(["env", "-u", *x_set, "node", "-e", "1"])\n'),
+            ("i-r26-2-2e-mult-in-fstr-fstr-or-long", 'def f_mult_in_fstr(cond, x):\n    s = f"{x}" if cond else ("a" * 260)\n    t = f"{s * 2}"\n    x_set = {"a", *t}\n    subprocess.run(["env", "-u", *x_set, "node", "-e", "1"])\n'),
+            ("m-r26-2-format-spec-s-preserves-long", 's = "a" * 260\nt = f"{s:s}"\nx_set = {"a", *t}\nsubprocess.run(["env", "-u", *x_set, "node", "-e", "1"])\n'),
+            ("m-r26-3-iadd-cur-unk-or-long-keeps-both", 'def f_iadd_cur(cond, x, y):\n    s = x if cond else ("a" * 260)\n    s += f"{y}"\n    t = f"{s}"\n    x_set = {"a", *t}\n    subprocess.run(["env", "-u", *x_set, "node", "-e", "1"])\n'),
+            ("m-r26-3-iadd-rhs-unk-or-long-keeps-both", 'def f_iadd_rhs(cond, x, y):\n    s = f"{y}"\n    s += (x if cond else ("a" * 260))\n    t = f"{s}"\n    x_set = {"a", *t}\n    subprocess.run(["env", "-u", *x_set, "node", "-e", "1"])\n'),
+        ):
+            with self.subTest(r26_bad=label):
+                hits = ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py")
+                self.assertGreaterEqual(len(hits), 1, f"{label}: expected violation")
+                self.assertTrue(all(h["kind"] == "node_eval" for h in hits), hits)
+
+        # R26 benign 0-FP guard.
+        for label, src in (
+            ("m-r26-2-format-spec-s-env-star-safe", 's = "a" * 260\nsubprocess.run(["env", *f"{s:s}", "node -e 1"])\n'),
+        ):
+            with self.subTest(r26_safe=label):
+                hits = ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py")
+                self.assertEqual(hits, [], f"{label}: unexpected {hits}")
+
 
 if __name__ == "__main__":
     unittest.main()

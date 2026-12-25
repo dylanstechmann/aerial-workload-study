@@ -2387,6 +2387,14 @@ def _placeholder_for_tags(tags: frozenset[str]) -> str:
     return "__EXPR__"
 
 
+def _placeholders_for_tags(tags: frozenset[str]) -> list[str]:
+    ph = _placeholder_for_tags(tags)
+    out = [ph]
+    if ph != "__LONG__" and "str_long" in tags:
+        out.append("__LONG__")
+    return out
+
+
 def _join_node_tags(a: frozenset[str], b: frozenset[str]) -> frozenset[str]:
     """Join two ``_NoNodeEvalVisitor`` tag sets: union may-tags, intersect must-'--' tags."""
     return ((a | b) - _MUST_DD_TAGS) | (a & b & _MUST_DD_TAGS)
@@ -2401,6 +2409,8 @@ def _prioritize_template_vals(
     pri_exe = [v for v in vals if _is_node_exe_str(v)]
     pri_flag = [v for v in vals if _is_node_eval_flag(v)]
     pri_env = [v for v in vals if _is_env_exe_str(v)]
+    non_long = [v for v in vals if "__LONG__" not in v]
+    with_long = [v for v in vals if "__LONG__" in v]
     priority: list[str] = []
     for bucket, tag, fallback in (
         (pri_shell, "shell_node_eval", "node -e 1"),
@@ -2411,12 +2421,26 @@ def _prioritize_template_vals(
         rep = bucket[0] if bucket else (fallback if tag in tags else None)
         if rep is not None and rep not in priority:
             priority.append(rep)
-    for v in pri_shell + pri_exe + pri_flag + pri_env + list(vals):
+    for v in pri_shell + pri_exe + pri_flag + pri_env + non_long + with_long:
         if v not in priority:
             priority.append(v)
         if len(priority) >= _MAX_TEMPLATE_COMBOS:
             break
     return priority[:_MAX_TEMPLATE_COMBOS]
+
+
+def _template_vals_from_tags(tags: frozenset[str]) -> list[str]:
+    vals = _prioritize_template_vals(_str_values_from_tags(tags), tags)
+    if vals:
+        if tags & _UNK_TAGS and "__EXPR__" not in vals:
+            vals = [*vals[: _MAX_TEMPLATE_COMBOS - 1], "__EXPR__"]
+        if (
+            "str_long" in tags
+            and len(vals) < _MAX_TEMPLATE_COMBOS
+            and "__LONG__" not in vals
+        ):
+            vals = [*vals, "__LONG__"]
+    return vals
 
 
 class _NoNodeEvalVisitor(ast.NodeVisitor):
@@ -2631,16 +2655,7 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
         if isinstance(node, ast.Constant) and isinstance(node.value, str):
             return [node.value]
         if isinstance(node, ast.Name):
-            tags = self._lookup(node.id)
-            vals = _prioritize_template_vals(_str_values_from_tags(tags), tags)
-            if vals:
-                if tags & _UNK_TAGS:
-                    if "__EXPR__" not in vals:
-                        vals = [*vals[: _MAX_TEMPLATE_COMBOS - 1], "__EXPR__"]
-                if "str_long" in tags:
-                    if len(vals) < _MAX_TEMPLATE_COMBOS and "__LONG__" not in vals:
-                        vals = [*vals, "__LONG__"]
-            return vals
+            return _template_vals_from_tags(self._lookup(node.id))
         if isinstance(node, ast.Call):
             c_tags = self._expr_tags(node, depth + 1)
             out_c: list[str] = []
@@ -2672,19 +2687,14 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
             if not lefts and not rights:
                 return []
             if not lefts:
-                lefts = [self._placeholder_for_expr(node.left, depth + 1)]
+                lefts = _placeholders_for_tags(self._expr_tags(node.left, depth + 1))
             elif not rights:
-                rights = [self._placeholder_for_expr(node.right, depth + 1)]
-            combos: list[str] = []
-            for l_val in lefts:
-                for r_val in rights:
-                    combos.append(l_val + r_val)
-                    if len(combos) >= _MAX_TEMPLATE_COMBOS:
-                        return combos
-            return combos
+                rights = _placeholders_for_tags(self._expr_tags(node.right, depth + 1))
+            return _prioritize_template_vals(
+                [l_val + r_val for l_val in lefts for r_val in rights]
+            )
         if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Mult, ast.Mod)):
-            m_tags = self._expr_tags(node, depth + 1)
-            return _prioritize_template_vals(_str_values_from_tags(m_tags), m_tags)
+            return _template_vals_from_tags(self._expr_tags(node, depth + 1))
         if isinstance(node, ast.JoinedStr):
             acc: list[str] = [""]
             for part in node.values:
@@ -2696,33 +2706,26 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
                         choices = list(resolved) if resolved else []
                         if "__EXPR__" not in choices:
                             choices = [*choices[: _MAX_TEMPLATE_COMBOS - 1], "__EXPR__"]
+                        if (
+                            len(choices) < _MAX_TEMPLATE_COMBOS
+                            and "__LONG__" not in choices
+                            and "str_long" in self._expr_tags(part.value, depth + 1)
+                        ):
+                            choices = [*choices, "__LONG__"]
+                    elif resolved:
+                        choices = list(resolved)
+                        if (
+                            "__EXPR__" not in choices
+                            and (self._expr_tags(part.value, depth + 1) & _MAYBE_INT_TAGS)
+                        ):
+                            choices = [*choices[: _MAX_TEMPLATE_COMBOS - 1], "__EXPR__"]
                     else:
-                        if resolved:
-                            choices = list(resolved)
-                            if (
-                                "__EXPR__" not in choices
-                                and (self._expr_tags(part.value, depth + 1) & _MAYBE_INT_TAGS)
-                            ):
-                                choices = [*choices[: _MAX_TEMPLATE_COMBOS - 1], "__EXPR__"]
-                        else:
-                            pt = self._expr_tags(part.value, depth + 1)
-                            ph = _placeholder_for_tags(pt)
-                            choices = [ph]
-                            if ph != "__LONG__" and "str_long" in pt:
-                                choices.append("__LONG__")
-                            if "__EXPR__" not in choices and (pt & _MAYBE_INT_TAGS):
-                                choices = [*choices[: _MAX_TEMPLATE_COMBOS - 1], "__EXPR__"]
+                        choices = _placeholders_for_tags(self._expr_tags(part.value, depth + 1))
                 else:
                     choices = ["__EXPR__"]
-                next_acc: list[str] = []
-                for prefix in acc:
-                    for ch in choices:
-                        next_acc.append(prefix + ch)
-                        if len(next_acc) >= _MAX_TEMPLATE_COMBOS:
-                            break
-                    if len(next_acc) >= _MAX_TEMPLATE_COMBOS:
-                        break
-                acc = next_acc
+                acc = _prioritize_template_vals(
+                    [prefix + ch for prefix in acc for ch in choices]
+                )
             return acc
         return []
 
@@ -2742,9 +2745,9 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
             else:
                 bt = self._expr_tags(b, depth + 1)
                 if bt & (_UNK_TAGS | frozenset(("str_long",))):
-                    ph = _placeholder_for_tags(bt)
-                    if ph not in placeholders:
-                        placeholders.append(ph)
+                    for ph in _placeholders_for_tags(bt):
+                        if ph not in placeholders:
+                            placeholders.append(ph)
         result = _prioritize_template_vals(candidates)
         if "__EXPR__" in placeholders:
             if "__EXPR__" not in result:
@@ -2753,9 +2756,6 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
             if len(result) < _MAX_TEMPLATE_COMBOS and "__LONG__" not in result:
                 result = [*result, "__LONG__"]
         return result
-
-    def _placeholder_for_expr(self, node: ast.AST, depth: int) -> str:
-        return _placeholder_for_tags(self._expr_tags(node, depth + 1))
 
     def _classify_seq_items(self, items: Sequence[tuple[frozenset[str], bool]]) -> frozenset[str]:
         """Classify a sequence of ``(tags, is_starred)`` items into abstract command tags."""
