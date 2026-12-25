@@ -1,3 +1,7 @@
+from __future__ import annotations
+
+import contextlib
+import io
 import json
 import os
 from pathlib import Path
@@ -13,6 +17,14 @@ import repo_integrity_audit as ria
 
 ROOT = Path(__file__).resolve().parent.parent
 HOST_MARKER = "/" + "workspace/"
+_LIVE_STATIC_REPORT_CACHE: dict | None = None
+
+
+def _get_live_static_report() -> dict:
+    global _LIVE_STATIC_REPORT_CACHE
+    if _LIVE_STATIC_REPORT_CACHE is None:
+        _LIVE_STATIC_REPORT_CACHE = ria.evaluate(ROOT, run_cli_gates=False)
+    return _LIVE_STATIC_REPORT_CACHE
 
 
 def _copy_repo_for_isolation(dest: Path) -> Path:
@@ -27,6 +39,11 @@ def _copy_repo_for_isolation(dest: Path) -> Path:
 
 
 class RepoIntegrityStaticTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        super().setUpClass()
+        cls._live_static_report = _get_live_static_report()
+
     def test_registry_counts_and_static_check_passes_deterministically(self):
         self.assertEqual(len(ria.FROZEN_FILES), 83)
         self.assertEqual(len(ria.IMMUTABLE_FILE_PATHS), 82)
@@ -40,7 +57,7 @@ class RepoIntegrityStaticTests(unittest.TestCase):
         self.assertIn("explorer-report-verify", [g[0] for g in ria.CLI_GATES])
         self.assertTrue(all("_" not in g[0] for g in ria.CLI_GATES))
 
-        first = ria.evaluate(ROOT, run_cli_gates=False)
+        first = self._live_static_report
         second = ria.evaluate(ROOT, run_cli_gates=False)
         self.assertEqual(ria.canonical_json_bytes(first), ria.canonical_json_bytes(second))
 
@@ -1310,93 +1327,11 @@ class RepoIntegrityAdversarialTests(unittest.TestCase):
             base = Path(directory)
             repo = _copy_repo_for_isolation(base)
 
-            # Baseline isolated copy passes with anchored=False
-            clean = ria.evaluate(repo, run_cli_gates=False)
-            self.assertIs(clean["valid"], True, clean["errors"])
-            self.assertIs(clean["repo_root"]["anchored"], False)
-
-            # 1. Tampered immutable file fails immutable_pins
-            handoffs = repo / "handoffs.json"
-            orig_handoffs = handoffs.read_bytes()
-            handoffs.write_bytes(orig_handoffs + b"\n")
-            rep = ria.evaluate(repo, run_cli_gates=False)
-            self.assertIs(rep["valid"], False)
-            self.assertEqual(rep["checks"]["immutable_pins"], ria.CHECK_FAIL)
-            self.assertEqual(rep["summary"]["immutable_verified_count"], 81)
-            handoffs.write_bytes(orig_handoffs)
-
-            # 2. Stray uncatalogued JSON (including uppercase .JSON & directory *.json) fails closed
-            stray = repo / "STRAY-EXTRA.JSON"
-            stray.write_text('{"lat": 28.5, "lon": -81.3}\n', encoding="utf-8")
-            dir_json = repo / "dir-shadow.json"
-            dir_json.mkdir()
-            rep_stray = ria.evaluate(repo, run_cli_gates=False)
-            self.assertIs(rep_stray["valid"], False)
-            self.assertEqual(rep_stray["checks"]["json_inventory_complete"], ria.CHECK_FAIL)
-            self.assertEqual(rep_stray["checks"]["hygiene_and_privacy"], ria.CHECK_FAIL)
-            self.assertTrue(any("STRAY-EXTRA.JSON" in e for e in rep_stray["errors"]))
-            self.assertTrue(any("dir-shadow.json" in e for e in rep_stray["errors"]))
-            self.assertTrue(any("privacy/coordinate key" in e for e in rep_stray["errors"]))
-            stray.unlink()
-            dir_json.rmdir()
-
-            # 3. Nested .git, symlinked .git, and non-.pyc inside __pycache__ fail closed (real .pyc OK)
-            nested_git = repo / "examples" / ".git"
-            nested_git.mkdir()
-            (nested_git / "hidden.json").write_text('{"lat": 1}\n', encoding="utf-8")
-            os.symlink(base, repo / ".git")
+            # 1. Consolidated positive baseline: isolated repo (anchored=False), real __pycache__
+            #    holding only a regular .pyc, and cross-module private access inside tests/.
             pc_dir = repo / "__pycache__"
             pc_dir.mkdir()
-            (pc_dir / "hidden-in-pycache.json").write_text('{"synthetic": true}\n', encoding="utf-8")
             (pc_dir / "ok.cpython-312.pyc").write_bytes(b"\x00\x00")
-            rep_evade = ria.evaluate(repo, run_cli_gates=False)
-            self.assertIs(rep_evade["valid"], False)
-            self.assertIs(rep_evade["unsafe_io"], True)
-            self.assertEqual(rep_evade["checks"]["no_symlink_parent"], ria.CHECK_FAIL)
-            self.assertEqual(rep_evade["checks"]["json_inventory_complete"], ria.CHECK_FAIL)
-            self.assertTrue(any("examples/.git/hidden.json" in e for e in rep_evade["errors"]))
-            self.assertTrue(any("__pycache__/hidden-in-pycache.json" in e for e in rep_evade["errors"]))
-            shutil.rmtree(nested_git)
-            (repo / ".git").unlink()
-            (pc_dir / "hidden-in-pycache.json").unlink()
-            # Real __pycache__ holding only a regular .pyc must pass.
-            rep_pyc_ok = ria.evaluate(repo, run_cli_gates=False)
-            self.assertIs(rep_pyc_ok["valid"], True, rep_pyc_ok["errors"])
-            shutil.rmtree(pc_dir)
-
-            # 4. Python 3.10+ construct in a .py file fails python39_ast_portability
-            bad_py = repo / "bad_py310_sample.py"
-            bad_py.write_text("from datetime import UTC\nX = UTC\n", encoding="utf-8")
-            rep_py = ria.evaluate(repo, run_cli_gates=False)
-            self.assertIs(rep_py["valid"], False)
-            self.assertEqual(rep_py["checks"]["python39_ast_portability"], ria.CHECK_FAIL)
-            bad_py.unlink()
-
-            # 5. Host workspace path leak in Markdown fails hygiene_and_privacy
-            leak_md = repo / "docs" / "leak-test.md"
-            leak_md.write_text(f"leaked {HOST_MARKER}secret\n", encoding="utf-8")
-            rep_leak = ria.evaluate(repo, run_cli_gates=False)
-            self.assertIs(rep_leak["valid"], False)
-            self.assertEqual(rep_leak["checks"]["hygiene_and_privacy"], ria.CHECK_FAIL)
-            self.assertTrue(any("host workspace path leaked" in e for e in rep_leak["errors"]))
-            leak_md.unlink()
-
-            # 5b. Cross-module private access in unpinned non-test module fails hygiene_and_privacy,
-            # while the exact same pattern in tests/ is allowed.
-            priv_py = repo / "unpinned_private_caller.py"
-            priv_py.write_text(
-                "from __future__ import annotations\n"
-                "import cli_hygiene as ch\n"
-                "VAL = ch._escape_json_pointer_token('a')\n",
-                encoding="utf-8",
-            )
-            rep_priv = ria.evaluate(repo, run_cli_gates=False)
-            self.assertIs(rep_priv["valid"], False)
-            self.assertEqual(rep_priv["checks"]["hygiene_and_privacy"], ria.CHECK_FAIL)
-            self.assertEqual(rep_priv["summary"]["cross_module_private_import_count"], 1)
-            self.assertTrue(any("cross-module private access" in e for e in rep_priv["errors"]))
-            priv_py.unlink()
-
             test_priv_py = repo / "tests" / "test_temp_private_access_allowed.py"
             test_priv_py.write_text(
                 "from __future__ import annotations\n"
@@ -1404,36 +1339,104 @@ class RepoIntegrityAdversarialTests(unittest.TestCase):
                 "VAL = ch._escape_json_pointer_token('a')\n",
                 encoding="utf-8",
             )
-            rep_test_priv = ria.evaluate(repo, run_cli_gates=False)
-            self.assertIs(rep_test_priv["valid"], True, rep_test_priv["errors"])
-            self.assertEqual(rep_test_priv["summary"]["cross_module_private_import_count"], 0)
+            clean = ria.evaluate(repo, run_cli_gates=False)
+            self.assertIs(clean["valid"], True, clean["errors"])
+            self.assertIs(clean["repo_root"]["anchored"], False)
+            self.assertEqual(clean["summary"]["cross_module_private_import_count"], 0)
             test_priv_py.unlink()
 
-            # 6. External URL injected into docs/index.html fails hygiene_and_privacy
+            # 2. Consolidated non-masking negative batch (all independent, distinct files/error kinds,
+            #    well below MAX_ERRORS so errors_truncated stays False):
+            #    - Tampered immutable file (handoffs.json -> immutable_pins fail, 81/82)
+            #    - Stray uncatalogued uppercase JSON with privacy keys + directory *.json
+            #    - Python 3.10+ construct (bad_py310_sample.py -> python39_ast_portability fail)
+            #    - Host workspace path leak in Markdown (docs/leak-test.md -> hygiene_and_privacy fail)
+            #    - Cross-module private access in unpinned module (unpinned_private_caller.py)
+            #    - External URL injected into docs/index.html
+            handoffs = repo / "handoffs.json"
+            orig_handoffs = handoffs.read_bytes()
+            handoffs.write_bytes(orig_handoffs + b"\n")
+
+            stray = repo / "STRAY-EXTRA.JSON"
+            stray.write_text('{"lat": 28.5, "lon": -81.3}\n', encoding="utf-8")
+
+            bad_py = repo / "bad_py310_sample.py"
+            bad_py.write_text("from datetime import UTC\nX = UTC\n", encoding="utf-8")
+
+            leak_md = repo / "docs" / "leak-test.md"
+            leak_md.write_text(f"leaked {HOST_MARKER}secret\n", encoding="utf-8")
+
+            priv_py = repo / "unpinned_private_caller.py"
+            priv_py.write_text(
+                "from __future__ import annotations\n"
+                "import cli_hygiene as ch\n"
+                "VAL = ch._escape_json_pointer_token('a')\n",
+                encoding="utf-8",
+            )
+
             html_path = repo / "docs" / "index.html"
             orig_html = html_path.read_bytes()
             html_path.write_text(
                 orig_html.decode("utf-8") + "<!-- https://cdn.example.invalid/x.js -->\n",
                 encoding="utf-8",
             )
-            rep_html = ria.evaluate(repo, run_cli_gates=False)
-            self.assertIs(rep_html["valid"], False)
-            self.assertEqual(rep_html["checks"]["hygiene_and_privacy"], ria.CHECK_FAIL)
-            self.assertTrue(any("unexpected external URLs" in e for e in rep_html["errors"]))
+
+            rep_batch = ria.evaluate(repo, run_cli_gates=False)
+            self.assertIs(rep_batch["valid"], False)
+            self.assertIs(rep_batch["unsafe_io"], False)
+            self.assertIs(rep_batch["errors_truncated"], False)
+            self.assertEqual(rep_batch["checks"]["immutable_pins"], ria.CHECK_FAIL)
+            self.assertEqual(rep_batch["summary"]["immutable_verified_count"], 81)
+            self.assertEqual(rep_batch["checks"]["json_inventory_complete"], ria.CHECK_FAIL)
+            self.assertEqual(rep_batch["checks"]["python39_ast_portability"], ria.CHECK_FAIL)
+            self.assertEqual(rep_batch["checks"]["hygiene_and_privacy"], ria.CHECK_FAIL)
+            self.assertEqual(rep_batch["summary"]["cross_module_private_import_count"], 1)
+            self.assertTrue(any("handoffs.json" in e for e in rep_batch["errors"]))
+            self.assertTrue(any("STRAY-EXTRA.JSON" in e for e in rep_batch["errors"]))
+            self.assertTrue(any("privacy/coordinate key" in e for e in rep_batch["errors"]))
+            self.assertTrue(any("bad_py310_sample.py" in e for e in rep_batch["errors"]))
+            self.assertTrue(any("host workspace path leaked" in e for e in rep_batch["errors"]))
+            self.assertTrue(any("cross-module private access" in e for e in rep_batch["errors"]))
+            self.assertTrue(any("unexpected external URLs" in e for e in rep_batch["errors"]))
+
+            handoffs.write_bytes(orig_handoffs)
+            stray.unlink()
+            bad_py.unlink()
+            leak_md.unlink()
+            priv_py.unlink()
             html_path.write_bytes(orig_html)
 
-            # 7. Symlinked directory inside repo fails no_symlink_parent & unsafe_io
+            # 3. Directory *.json, symlinked directory & .git / __pycache__ evasion checks fail closed.
+            dir_json = repo / "dir-shadow.json"
+            dir_json.mkdir()
+            nested_git = repo / "examples" / ".git"
+            nested_git.mkdir()
+            (nested_git / "hidden.json").write_text('{"lat": 1}\n', encoding="utf-8")
+            os.symlink(base, repo / ".git")
+            (pc_dir / "hidden-in-pycache.json").write_text('{"synthetic": true}\n', encoding="utf-8")
             outside = base / "outside-dir"
             outside.mkdir()
             sym_dir = repo / "evil-link-dir"
             os.symlink(outside, sym_dir)
-            rep_sym = ria.evaluate(repo, run_cli_gates=False)
-            self.assertIs(rep_sym["valid"], False)
-            self.assertIs(rep_sym["unsafe_io"], True)
-            self.assertEqual(rep_sym["checks"]["no_symlink_parent"], ria.CHECK_FAIL)
+
+            rep_evade = ria.evaluate(repo, run_cli_gates=False)
+            self.assertIs(rep_evade["valid"], False)
+            self.assertIs(rep_evade["unsafe_io"], True)
+            self.assertEqual(rep_evade["checks"]["no_symlink_parent"], ria.CHECK_FAIL)
+            self.assertEqual(rep_evade["checks"]["strict_regular_file"], ria.CHECK_FAIL)
+            self.assertEqual(rep_evade["checks"]["json_inventory_complete"], ria.CHECK_FAIL)
+            self.assertTrue(any("dir-shadow.json" in e for e in rep_evade["errors"]))
+            self.assertTrue(any("examples/.git/hidden.json" in e for e in rep_evade["errors"]))
+            self.assertTrue(any("__pycache__/hidden-in-pycache.json" in e for e in rep_evade["errors"]))
+            self.assertTrue(any("symlinked directory inside repository: .git" in e for e in rep_evade["errors"]))
+            self.assertTrue(any("symlinked directory inside repository: evil-link-dir" in e for e in rep_evade["errors"]))
+            dir_json.rmdir()
+            shutil.rmtree(nested_git)
+            (repo / ".git").unlink()
+            shutil.rmtree(pc_dir)
             sym_dir.unlink()
 
-            # 8. Symlinked pinned file fails strict_regular_file, immutable_pins, json_inventory_complete, unsafe_io (exit 2)
+            # 4. Symlinked pinned file fails strict_regular_file, immutable_pins, json_inventory_complete, unsafe_io (exit 2)
             outside_file = base / "outside-handoffs.json"
             outside_file.write_bytes(orig_handoffs)
             handoffs.unlink()
@@ -1463,7 +1466,7 @@ class RepoIntegrityAdversarialTests(unittest.TestCase):
             handoffs.unlink()
             handoffs.write_bytes(orig_handoffs)
 
-            # 9. Full check detects a failing CLI gate (exit 1) without leaking host paths
+            # 5. Full check detects a failing CLI gate (exit 1) without leaking host paths
             html_path.write_bytes(orig_html + b"<!-- stale -->\n")
             rep_full_bad = ria.evaluate(repo, run_cli_gates=True)
             self.assertIs(rep_full_bad["valid"], False)
@@ -1683,7 +1686,7 @@ class RepoIntegrityAdversarialTests(unittest.TestCase):
         # 1. Live repo passes all 3 new AST ratchets with 0 violations and unchanged check keys.
         self.assertEqual(ria.audit_no_node_eval_calls(ROOT), [])
         self.assertEqual(ria.audit_cli_hygiene_ast(ROOT), [])
-        live = ria.evaluate(ROOT, run_cli_gates=False)
+        live = _get_live_static_report()
         self.assertIs(live["valid"], True, live["errors"])
         self.assertEqual(
             tuple(live["checks"].keys()),
@@ -1816,21 +1819,13 @@ class RepoIntegrityAdversarialTests(unittest.TestCase):
             base = Path(directory)
             repo = _copy_repo_for_isolation(base)
 
-            # Inject node -e inside tests/ -> caught by audit_no_node_eval_calls and evaluate().
+            # Inject node -e inside tests/, raw ArgumentParser + direct dedupe in unpinned runtime module,
+            # and raw ArgumentParser + direct dedupe inside tests/ (exempt from CLI hygiene ratchet).
             bad_test = repo / "tests" / "test_bad_node_eval_tmp.py"
             bad_test.write_text(
                 "import subprocess\nsubprocess.run(['node', '-e', '1'])\n",
                 encoding="utf-8",
             )
-            rep_node = ria.evaluate(repo, run_cli_gates=False)
-            self.assertIs(rep_node["valid"], False)
-            self.assertEqual(rep_node["checks"]["hygiene_and_privacy"], ria.CHECK_FAIL)
-            self.assertEqual(rep_node["summary"]["node_eval_violation_count"], 1)
-            self.assertEqual(rep_node["summary"]["cli_hygiene_ast_violation_count"], 0)
-            self.assertTrue(any("forbidden node -e/--eval" in e for e in rep_node["errors"]))
-            bad_test.unlink()
-
-            # Inject raw ArgumentParser + direct dedupe in unpinned runtime module -> caught!
             bad_mod = repo / "unpinned_bad_cli_tmp.py"
             bad_mod.write_text(
                 "import argparse as ap\n"
@@ -1839,16 +1834,6 @@ class RepoIntegrityAdversarialTests(unittest.TestCase):
                 "E = dbf([])\n",
                 encoding="utf-8",
             )
-            rep_cli = ria.evaluate(repo, run_cli_gates=False)
-            self.assertIs(rep_cli["valid"], False)
-            self.assertEqual(rep_cli["checks"]["hygiene_and_privacy"], ria.CHECK_FAIL)
-            self.assertEqual(rep_cli["summary"]["node_eval_violation_count"], 0)
-            self.assertEqual(rep_cli["summary"]["raw_argparser_violation_count"], 1)
-            self.assertEqual(rep_cli["summary"]["direct_dedupe_error_violation_count"], 1)
-            self.assertEqual(rep_cli["summary"]["cli_hygiene_ast_violation_count"], 2)
-            bad_mod.unlink()
-
-            # Inject raw ArgumentParser + direct dedupe in tests/ -> exempt from CLI hygiene ratchet.
             ok_test = repo / "tests" / "test_ok_cli_usage_tmp.py"
             ok_test.write_text(
                 "import argparse\n"
@@ -1857,6 +1842,20 @@ class RepoIntegrityAdversarialTests(unittest.TestCase):
                 "E = cli_hygiene.dedupe_and_bound_errors([])\n",
                 encoding="utf-8",
             )
+            rep_bad = ria.evaluate(repo, run_cli_gates=False)
+            self.assertIs(rep_bad["valid"], False)
+            self.assertEqual(rep_bad["checks"]["hygiene_and_privacy"], ria.CHECK_FAIL)
+            self.assertEqual(rep_bad["summary"]["node_eval_violation_count"], 1)
+            self.assertEqual(rep_bad["summary"]["raw_argparser_violation_count"], 1)
+            self.assertEqual(rep_bad["summary"]["direct_dedupe_error_violation_count"], 1)
+            self.assertEqual(rep_bad["summary"]["cli_hygiene_ast_violation_count"], 2)
+            self.assertTrue(any("test_bad_node_eval_tmp.py" in e and "forbidden node -e/--eval" in e for e in rep_bad["errors"]))
+            self.assertTrue(any("unpinned_bad_cli_tmp.py" in e for e in rep_bad["errors"]))
+            self.assertFalse(any("test_ok_cli_usage_tmp.py" in e for e in rep_bad["errors"]))
+            bad_test.unlink()
+            bad_mod.unlink()
+
+            # Removing the two bad injections leaves only tests/ CLI usage -> passes cleanly.
             rep_ok = ria.evaluate(repo, run_cli_gates=False)
             self.assertIs(rep_ok["valid"], True, rep_ok["errors"])
             self.assertEqual(rep_ok["summary"]["cli_hygiene_ast_violation_count"], 0)
@@ -2128,7 +2127,7 @@ class RepoIntegrityAdversarialTests(unittest.TestCase):
             self.assertEqual(rep_syn["summary"]["node_eval_violation_count"], 0)
             self.assertEqual(rep_syn["summary"]["cli_hygiene_ast_violation_count"], 0)
 
-    def test_wave22_r2_ast_ratchet_eval_order_shell_and_io_fail_closed(self):
+    def test_ast_ratchet_standalone_fail_closed_io(self):
         # I-R2-1: Standalone audit_no_node_eval_calls & audit_cli_hygiene_ast report
         #         unreadable directories and lstat failures (not dropped by .endswith('.py')).
         with tempfile.TemporaryDirectory() as directory:
@@ -2170,61 +2169,86 @@ class RepoIntegrityAdversarialTests(unittest.TestCase):
                 self.assertEqual(by_file["unstat_entry.py"]["kind"], "unsafe_io")
                 self.assertIn("lstat failed", by_file["unstat_entry.py"]["message"])
 
-        # I-R2-2: Pass 2 of 2-pass for/while loops re-evaluates list '+' concatenation.
-        for label, src in (
-            (
-                "for-pass2-binop-concat",
-                'flag = "--check"\nfor _ in items:\n    cmd = ["node"] + [flag, "1"]\n    flag = "-e"\n',
-            ),
-            (
-                "while-pass2-binop-concat",
-                'flag = "--check"\nwhile cond:\n    cmd = (["node"] + [flag]) + ["1"]\n    flag = "-p"\n',
-            ),
-        ):
-            with self.subTest(i_r2_2=label):
-                hits = ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py")
-                self.assertGreaterEqual(len(hits), 1, f"{label}: expected Pass-2 violation")
-                self.assertTrue(all(h["kind"] == "node_eval" for h in hits), hits)
+        # M-R3-2: Real colon-named directories/files with os.scandir/os.lstat permission errors
+        #         preserve ': ' in path names via sentinel split (without mocking _walk_repo).
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "repo_integrity_audit.py").write_text("# marker\n", encoding="utf-8")
+            colon_dir = root / "a: b"
+            colon_dir.mkdir()
+            (colon_dir / "inside.py").write_text("x = 1\n", encoding="utf-8")
+            colon_file = root / "c: d.py"
+            colon_file.write_text("y = 2\n", encoding="utf-8")
 
-        # I-R2-3: 5 _NoNodeEvalVisitor bypasses (long shell string > 256 B, truncated Name str vals,
-        #         f"{shutil.which('node')} -e 1", "node -e " + code, chained node = cmd = [node]).
-        long_pad = "x" * 300
-        i_r2_3_cases = [
-            (
-                "long-shell-str-over-256",
-                f'cmd = "node -e {long_pad}"\nsubprocess.run(cmd, shell=True)\n',
-            ),
-            (
-                "many-str-branches-node-not-truncated",
-                "import shutil, subprocess\n"
-                + "".join(f'if c{i}:\n    n = "a{i}"\n' for i in range(10))
-                + 'else:\n    n = shutil.which("node")\n'
-                + 'subprocess.run(f"{n} -e 1", shell=True)\n',
-            ),
-            (
-                "fstring-direct-which-call",
-                'import shutil, subprocess\nsubprocess.run(f"{shutil.which(\'node\')} -e 1", shell=True)\n',
-            ),
-            (
-                "str-binop-plus-dynamic-rhs",
-                'subprocess.run("node -e " + code, shell=True)\n',
-            ),
-            (
-                "str-binop-dynamic-lhs-plus-shell",
-                'subprocess.run(prefix + " && node -p 1", shell=True)\n',
-            ),
-            (
-                "chained-assign-node-cmd-self-rebind",
-                'import shutil\nnode = shutil.which("node")\nnode = cmd = [node]\ncmd.append("-e")\n',
-            ),
-        ]
-        for label, src in i_r2_3_cases:
-            with self.subTest(i_r2_3=label):
-                hits = ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py")
-                self.assertGreaterEqual(len(hits), 1, f"{label}: expected violation")
-                self.assertTrue(all(h["kind"] == "node_eval" for h in hits), hits)
+            orig_scandir = os.scandir
+            orig_lstat = os.lstat
 
-        # I-R2-4: Left-to-right evaluation order before tag inspection (walrus in Call/List/Tuple).
+            def mock_colon_scandir(path):
+                if Path(path).resolve() == colon_dir.resolve():
+                    raise PermissionError("Permission denied")
+                return orig_scandir(path)
+
+            def mock_colon_lstat(path, *args, **kwargs):
+                if Path(path).name == "c: d.py":
+                    raise PermissionError("Permission denied")
+                return orig_lstat(path, *args, **kwargs)
+
+            with mock.patch(
+                "repo_integrity_audit.os.scandir", side_effect=mock_colon_scandir
+            ), mock.patch("repo_integrity_audit.os.lstat", side_effect=mock_colon_lstat):
+                ne_colon = ria.audit_no_node_eval_calls(root)
+                ch_colon = ria.audit_cli_hygiene_ast(root)
+            self.assertEqual([v["file"] for v in ne_colon], ["a: b", "c: d.py"], ne_colon)
+            self.assertTrue(all(v["kind"] == "unsafe_io" for v in ne_colon), ne_colon)
+            self.assertEqual([v["file"] for v in ch_colon], ["a: b", "c: d.py"], ch_colon)
+            self.assertTrue(all(v["kind"] == "unsafe_io" for v in ch_colon), ch_colon)
+
+        # Finding #12: All 4 standalone fail-closed I/O branches in _scan_repo_python_files:
+        # (a) FIFO .py entry, (b) .py-suffixed directory, (c) StrictInputError from read_regular_file,
+        # (d) tests/ symlink .py file flagged by audit_no_node_eval_calls while excluded from audit_cli_hygiene_ast.
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            mini = base / "mini"
+            mini.mkdir()
+            (mini / "repo_integrity_audit.py").write_text("# marker\n", encoding="utf-8")
+
+            # (a) FIFO .py entry
+            if hasattr(os, "mkfifo"):
+                os.mkfifo(mini / "fifo_mod.py")
+            # (b) .py-suffixed directory
+            (mini / "bad.py").mkdir()
+            (mini / "bad.py" / "nested.py").write_text("x = 1\n", encoding="utf-8")
+            # (c) Oversized .py file triggering StrictInputError from read_regular_file
+            with open(mini / "oversize.py", "wb") as fh:
+                fh.truncate(ria.strict_inputs.MAX_PIN_BYTES + 1)
+            # (d) Symlinked .py file inside tests/
+            outside_py = base / "outside.py"
+            outside_py.write_text("x = 1\n", encoding="utf-8")
+            (mini / "tests").mkdir()
+            os.symlink(outside_py, mini / "tests" / "test_sym.py")
+
+            ne_hits = {h["file"]: h for h in ria.audit_no_node_eval_calls(mini)}
+            ch_hits = {h["file"]: h for h in ria.audit_cli_hygiene_ast(mini)}
+
+            for name, by_file in (("node", ne_hits), ("cli", ch_hits)):
+                if hasattr(os, "mkfifo"):
+                    self.assertIn("fifo_mod.py", by_file, f"{name}: {by_file!r}")
+                    self.assertEqual(by_file["fifo_mod.py"]["kind"], "unsafe_io")
+                    self.assertIn("non-regular Python entry", by_file["fifo_mod.py"]["message"])
+                self.assertIn("bad.py", by_file, f"{name}: {by_file!r}")
+                self.assertEqual(by_file["bad.py"]["kind"], "unsafe_io")
+                self.assertIn("directory has .py suffix", by_file["bad.py"]["message"])
+                self.assertIn("oversize.py", by_file, f"{name}: {by_file!r}")
+                self.assertEqual(by_file["oversize.py"]["kind"], "unsafe_io")
+                self.assertIn("limit", by_file["oversize.py"]["message"])
+
+            self.assertIn("tests/test_sym.py", ne_hits)
+            self.assertEqual(ne_hits["tests/test_sym.py"]["kind"], "unsafe_io")
+            self.assertIn("symlinked Python file", ne_hits["tests/test_sym.py"]["message"])
+            self.assertNotIn("tests/test_sym.py", ch_hits)
+
+    def test_ast_ratchet_cli_hygiene_scoping_del_and_parser_class(self):
+        # I-R2-4: Left-to-right evaluation order before tag inspection (walrus in Call).
         for label, src, exp_kind in (
             (
                 "cli-walrus-func-boolop",
@@ -2247,6 +2271,300 @@ class RepoIntegrityAdversarialTests(unittest.TestCase):
                 self.assertEqual(len(hits), 1, f"{label}: {hits!r}")
                 self.assertEqual(hits[0]["kind"], exp_kind)
 
+        # M-R2-3: del getattr / del (getattr, type) restores builtins.
+        del_src = 'import argparse\ngetattr = custom\ndel getattr\ncls = getattr(argparse, "ArgumentParser")\n'
+        del_hits = ria.audit_cli_hygiene_ast_source(del_src, "mod.py")
+        self.assertEqual(len(del_hits), 1, del_hits)
+        self.assertEqual(del_hits[0]["kind"], "raw_argparser")
+
+        del_tup_src = (
+            "import argparse\n"
+            "getattr = custom\n"
+            "type = custom\n"
+            "del (getattr, type)\n"
+            'C = type("C", (argparse.ArgumentParser,), {})\n'
+        )
+        del_tup_hits = ria.audit_cli_hygiene_ast_source(del_tup_src, "mod.py")
+        self.assertEqual(len(del_tup_hits), 1, del_tup_hits)
+        self.assertEqual(del_tup_hits[0]["kind"], "raw_argparser")
+
+        # I-R3-2: _unbind_target preserves live hazardous bindings in outer global/nonlocal scopes.
+        for label, src in (
+            (
+                "global-del-preserves-live-argparse",
+                "import argparse\ndef cleanup():\n    global argparse\n    del argparse\nargparse.ArgumentParser()\n",
+            ),
+            (
+                "nonlocal-del-preserves-live-cls",
+                "import argparse\ndef outer():\n    cls = argparse.ArgumentParser\n    def inner():\n        nonlocal cls\n        del cls\n    cls()\n",
+            ),
+            (
+                "global-del-clears-empty-builtin-shadow",
+                'import argparse\ngetattr = custom\ndef restore():\n    global getattr\n    del getattr\ngetattr(argparse, "ArgumentParser")\n',
+            ),
+        ):
+            with self.subTest(i_r3_2=label):
+                hits = ria.audit_cli_hygiene_ast_source(src, "mod.py")
+                self.assertEqual(len(hits), 1, f"{label}: {hits}")
+                self.assertEqual(hits[0]["kind"], "raw_argparser")
+
+        # M-R4-2: nonlocal del getattr inside outer function does not restore builtin (no false positive).
+        nonlocal_del_src = (
+            "import argparse\n"
+            "def outer():\n"
+            "    getattr = custom\n"
+            "    def inner():\n"
+            "        nonlocal getattr\n"
+            "        del getattr\n"
+            '    getattr(argparse, "ArgumentParser")\n'
+        )
+        nonlocal_del_hits = ria.audit_cli_hygiene_ast_source(nonlocal_del_src, "mod.py")
+        self.assertEqual(nonlocal_del_hits, [], nonlocal_del_hits)
+
+        # M-R5-3: function-local del keeps local shadowing (0 FP); class-body del restores builtin.
+        fn_local_del_src = (
+            "import argparse\n"
+            "def outer(cond):\n"
+            "    getattr = custom\n"
+            "    if cond:\n"
+            "        del getattr\n"
+            '    getattr(argparse, "ArgumentParser")\n'
+        )
+        self.assertEqual(ria.audit_cli_hygiene_ast_source(fn_local_del_src, "mod.py"), [])
+
+        cls_del_src = (
+            "import argparse\n"
+            "class C:\n"
+            "    getattr = custom\n"
+            "    del getattr\n"
+            '    x = getattr(argparse, "ArgumentParser")\n'
+        )
+        cls_del_hits = ria.audit_cli_hygiene_ast_source(cls_del_src, "mod.py")
+        self.assertEqual(len(cls_del_hits), 1, cls_del_hits)
+        self.assertEqual(cls_del_hits[0]["kind"], "raw_argparser")
+
+        # Finding #19: add_subparsers(parser_class=argparse.ArgumentParser) and **kwargs unpacking
+        # are forbidden across all unpinned non-test files (including cli_hygiene.py).
+        for label, src, rel in (
+            (
+                "kw-parser-class-ap",
+                "import argparse\nsub.add_subparsers(parser_class=argparse.ArgumentParser)\n",
+                "mod.py",
+            ),
+            (
+                "kw-dict-literal-parser-class-ap",
+                'import argparse as ap\nsub.add_subparsers(**{"parser_class": ap.ArgumentParser})\n',
+                "mod.py",
+            ),
+            (
+                "kw-dict-call-parser-class-ap",
+                "from argparse import ArgumentParser\nsub.add_subparsers(**dict(parser_class=ArgumentParser))\n",
+                "mod.py",
+            ),
+            (
+                "kw-builtins-dict-call-parser-class-ap",
+                "import argparse\nimport builtins as b\nsub.add_subparsers(**b.dict(parser_class=argparse.ArgumentParser))\n",
+                "mod.py",
+            ),
+            (
+                "kw-parser-class-ap-in-cli-hygiene",
+                "import argparse\nsub.add_subparsers(parser_class=argparse.ArgumentParser)\n",
+                "cli_hygiene.py",
+            ),
+        ):
+            with self.subTest(parser_class_bad=label):
+                hits = ria.audit_cli_hygiene_ast_source(src, rel)
+                self.assertEqual(len(hits), 1, f"{label}: {hits!r}")
+                self.assertEqual(hits[0]["kind"], "raw_argparser")
+                self.assertEqual(hits[0]["symbol"], "argparse.ArgumentParser")
+
+        for label, src, rel in (
+            (
+                "kw-parser-class-redacting",
+                "import cli_hygiene\nsub.add_subparsers(parser_class=cli_hygiene.RedactingArgumentParser)\n",
+                "mod.py",
+            ),
+            (
+                "kw-dict-literal-redacting",
+                'import cli_hygiene\nsub.add_subparsers(**{"parser_class": cli_hygiene.RedactingArgumentParser})\n',
+                "mod.py",
+            ),
+            (
+                "kw-dict-call-redacting",
+                "import cli_hygiene\nsub.add_subparsers(**dict(parser_class=cli_hygiene.RedactingArgumentParser))\n",
+                "mod.py",
+            ),
+        ):
+            with self.subTest(parser_class_ok=label):
+                self.assertEqual(ria.audit_cli_hygiene_ast_source(src, rel), [])
+
+    def test_ast_ratchet_control_flow_lambda_loop_stack_nul_and_summary(self):
+        # M-R2-3: deferred star import of os, arg annotation visited, POSIX path normalization.
+        star_os_src = 'def f():\n    system("node -e 1")\nfrom os import *\n'
+        star_hits = ria.audit_no_node_eval_calls_source(star_os_src, "tests/test_sample.py")
+        self.assertEqual(len(star_hits), 1, star_hits)
+
+        annot_src = 'def f(x: ["node", "-e", "1"]):\n    return x\n'
+        annot_hits = ria.audit_no_node_eval_calls_source(annot_src, "tests/test_sample.py")
+        self.assertEqual(len(annot_hits), 1, annot_hits)
+
+        for raw_rel in ("tests\\sub\\sample.py", "tests/./sub/sample.py"):
+            norm_hits = ria.audit_no_node_eval_calls_source(
+                'subprocess.run(["node", "-e", "1"])\n', raw_rel
+            )
+            self.assertEqual(len(norm_hits), 1, raw_rel)
+            self.assertEqual(norm_hits[0]["file"], "tests/sub/sample.py", raw_rel)
+
+        # Finding #2: visit_Lambda inside nested loops preserves outer loop break/continue stacks
+        # across both NoNodeEvalVisitor and CliHygieneAstVisitor.
+        lambda_nested_node_src = (
+            "for _ in outer_items:\n"
+            "    fn = lambda: None\n"
+            "    for _ in inner_items:\n"
+            '        flag = "-e"\n'
+            "        fn2 = lambda y: y\n"
+            "        if c1:\n"
+            "            break\n"
+            '        flag = "--check"\n'
+            "    if c2:\n"
+            "        continue\n"
+            '    subprocess.run(["node", flag, "1"])\n'
+        )
+        lambda_node_hits = ria.audit_no_node_eval_calls_source(
+            lambda_nested_node_src, "tests/test_sample.py"
+        )
+        self.assertEqual([h["line"] for h in lambda_node_hits], [11], lambda_node_hits)
+
+        lambda_nested_cli_src = (
+            "import argparse\n"
+            "cls = None\n"
+            "for _ in outer_items:\n"
+            "    for _ in inner_items:\n"
+            "        cls = argparse.ArgumentParser\n"
+            "        fn = lambda x: x\n"
+            "        if c1:\n"
+            "            break\n"
+            "        cls = None\n"
+            "    if c2:\n"
+            "        continue\n"
+            "    cls()\n"
+        )
+        lambda_cli_hits = ria.audit_cli_hygiene_ast_source(lambda_nested_cli_src, "mod.py")
+        self.assertEqual([h["line"] for h in lambda_cli_hits], [12], lambda_cli_hits)
+
+        # Finding #7: NUL-byte Python source handled cleanly across all 4 audit_*_source() functions
+        # (Python 3.9/3.10 ast.parse raises ValueError instead of SyntaxError).
+        for nul_src in ("x = '\x00'\n", "\x00"):
+            with self.subTest(nul_src=repr(nul_src)):
+                py39_hits = ria.audit_python39_ast_source(nul_src, "nul.py")
+                self.assertEqual(len(py39_hits), 1, py39_hits)
+                self.assertIn("Python 3.9 syntax error", py39_hits[0])
+
+                self.assertEqual(
+                    ria.audit_cross_module_private_imports_source(
+                        nul_src, "nul.py", frozenset({"cli_hygiene"})
+                    ),
+                    [],
+                )
+
+                self.assertEqual(
+                    ria.audit_no_node_eval_calls_source(
+                        nul_src, "nul.py", report_syntax_error=False
+                    ),
+                    [],
+                )
+                ne_err = ria.audit_no_node_eval_calls_source(
+                    nul_src, "nul.py", report_syntax_error=True
+                )
+                self.assertEqual(len(ne_err), 1, ne_err)
+                self.assertEqual(ne_err[0]["kind"], "syntax_error")
+
+                self.assertEqual(
+                    ria.audit_cli_hygiene_ast_source(
+                        nul_src, "nul.py", report_syntax_error=False
+                    ),
+                    [],
+                )
+                ch_err = ria.audit_cli_hygiene_ast_source(
+                    nul_src, "nul.py", report_syntax_error=True
+                )
+                self.assertEqual(len(ch_err), 1, ch_err)
+                self.assertEqual(ch_err[0]["kind"], "syntax_error")
+                self.assertEqual(ch_err[0]["symbol"], "")
+
+        # Finding #21: _emit_human_summary() prints node_eval=, cli_hygiene=, and errors_truncated notice.
+        base_summary = {
+            "immutable_verified_count": 82,
+            "immutable_file_count": 82,
+            "frozen_verified_count": 83,
+            "frozen_file_count": 83,
+            "discovered_json_count": 65,
+            "registered_json_count": 65,
+            "python_file_count": 79,
+            "python39_ast_violation_count": 0,
+            "cross_module_private_import_count": 0,
+            "node_eval_violation_count": 0,
+            "cli_hygiene_ast_violation_count": 0,
+            "hygiene_violation_count": 0,
+            "cli_gates_passed": 19,
+            "cli_gate_count": 19,
+        }
+        ok_rep = {
+            "valid": True,
+            "unsafe_io": False,
+            "scope": "static",
+            "summary": dict(base_summary),
+            "error_count": 0,
+            "errors_truncated": False,
+            "errors": [],
+        }
+        out_ok, err_ok = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out_ok), contextlib.redirect_stderr(err_ok):
+            ria._emit_human_summary(ok_rep)
+        self.assertIn("node_eval=0", out_ok.getvalue())
+        self.assertIn("cli_hygiene=0", out_ok.getvalue())
+        self.assertEqual(err_ok.getvalue(), "")
+
+        fail_summary = dict(base_summary)
+        fail_summary["node_eval_violation_count"] = 2
+        fail_summary["cli_hygiene_ast_violation_count"] = 3
+        fail_summary["hygiene_violation_count"] = 5
+        fail_rep = {
+            "valid": False,
+            "unsafe_io": False,
+            "scope": "full",
+            "summary": fail_summary,
+            "error_count": 64,
+            "errors_truncated": True,
+            "errors": ["sample error 1"],
+        }
+        out_fail, err_fail = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out_fail), contextlib.redirect_stderr(err_fail):
+            ria._emit_human_summary(fail_rep)
+        self.assertEqual(out_fail.getvalue(), "")
+        self.assertIn("node_eval=2", err_fail.getvalue())
+        self.assertIn("cli_hygiene=3", err_fail.getvalue())
+        self.assertIn("- sample error 1", err_fail.getvalue())
+        self.assertIn("errors truncated to first 64 entries", err_fail.getvalue())
+
+    def test_ast_ratchet_node_eval_sequences_shell_and_enclosing_mutations(self):
+        # I-R2-2: Pass 2 of 2-pass for/while loops re-evaluates list '+' concatenation.
+        for label, src in (
+            (
+                "for-pass2-binop-concat",
+                'flag = "--check"\nfor _ in items:\n    cmd = ["node"] + [flag, "1"]\n    flag = "-e"\n',
+            ),
+            (
+                "while-pass2-binop-concat",
+                'flag = "--check"\nwhile cond:\n    cmd = (["node"] + [flag]) + ["1"]\n    flag = "-p"\n',
+            ),
+        ):
+            with self.subTest(i_r2_2=label):
+                hits = ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py")
+                self.assertGreaterEqual(len(hits), 1, f"{label}: expected Pass-2 violation")
+                self.assertTrue(all(h["kind"] == "node_eval" for h in hits), hits)
+
+        # I-R2-4: Left-to-right evaluation order before tag inspection (walrus in List/Tuple/Call).
         for label, src in (
             (
                 "node-walrus-in-list",
@@ -2293,39 +2611,6 @@ class RepoIntegrityAdversarialTests(unittest.TestCase):
                 self.assertGreaterEqual(len(hits), 1, f"{label}: expected violation")
                 self.assertTrue(all(h["kind"] == "node_eval" for h in hits), hits)
 
-        # M-R2-3: del getattr / del (getattr, type) restores builtins; deferred star import of os;
-        #         arg annotation visited; POSIX path normalization in audit_no_node_eval_calls_source.
-        del_src = 'import argparse\ngetattr = custom\ndel getattr\ncls = getattr(argparse, "ArgumentParser")\n'
-        del_hits = ria.audit_cli_hygiene_ast_source(del_src, "mod.py")
-        self.assertEqual(len(del_hits), 1, del_hits)
-        self.assertEqual(del_hits[0]["kind"], "raw_argparser")
-
-        del_tup_src = (
-            "import argparse\n"
-            "getattr = custom\n"
-            "type = custom\n"
-            "del (getattr, type)\n"
-            'C = type("C", (argparse.ArgumentParser,), {})\n'
-        )
-        del_tup_hits = ria.audit_cli_hygiene_ast_source(del_tup_src, "mod.py")
-        self.assertEqual(len(del_tup_hits), 1, del_tup_hits)
-        self.assertEqual(del_tup_hits[0]["kind"], "raw_argparser")
-
-        star_os_src = 'def f():\n    system("node -e 1")\nfrom os import *\n'
-        star_hits = ria.audit_no_node_eval_calls_source(star_os_src, "tests/test_sample.py")
-        self.assertEqual(len(star_hits), 1, star_hits)
-
-        annot_src = 'def f(x: ["node", "-e", "1"]):\n    return x\n'
-        annot_hits = ria.audit_no_node_eval_calls_source(annot_src, "tests/test_sample.py")
-        self.assertEqual(len(annot_hits), 1, annot_hits)
-
-        for raw_rel in ("tests\\sub\\sample.py", "tests/./sub/sample.py"):
-            norm_hits = ria.audit_no_node_eval_calls_source(
-                'subprocess.run(["node", "-e", "1"])\n', raw_rel
-            )
-            self.assertEqual(len(norm_hits), 1, raw_rel)
-            self.assertEqual(norm_hits[0]["file"], "tests/sub/sample.py", raw_rel)
-
         # I-R3-1: Eval flags checked before '--' in _classify_seq_items.
         for label, src in (
             ("starred-eval-before-dd", 'rest = ["-e", "--"]\nsubprocess.run(["node", *rest])\n'),
@@ -2346,54 +2631,6 @@ class RepoIntegrityAdversarialTests(unittest.TestCase):
                 hits = ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py")
                 self.assertEqual(hits, [], f"{label}: unexpected {hits}")
 
-        # I-R3-2: _unbind_target preserves live hazardous bindings in outer global/nonlocal scopes.
-        for label, src in (
-            (
-                "global-del-preserves-live-argparse",
-                "import argparse\ndef cleanup():\n    global argparse\n    del argparse\nargparse.ArgumentParser()\n",
-            ),
-            (
-                "nonlocal-del-preserves-live-cls",
-                "import argparse\ndef outer():\n    cls = argparse.ArgumentParser\n    def inner():\n        nonlocal cls\n        del cls\n    cls()\n",
-            ),
-            (
-                "global-del-clears-empty-builtin-shadow",
-                'import argparse\ngetattr = custom\ndef restore():\n    global getattr\n    del getattr\ngetattr(argparse, "ArgumentParser")\n',
-            ),
-        ):
-            with self.subTest(i_r3_2=label):
-                hits = ria.audit_cli_hygiene_ast_source(src, "mod.py")
-                self.assertEqual(len(hits), 1, f"{label}: {hits}")
-                self.assertEqual(hits[0]["kind"], "raw_argparser")
-
-        # I-R3-3: _resolve_template_strings hoists hazardous representatives ahead of benign vals.
-        ten_branch_n = (
-            "if c0:\n    n = 'a0'\n"
-            + "".join(f"elif c{i}:\n    n = 'a{i}'\n" for i in range(1, 10))
-            + "else:\n    n = 'node'\n"
-            + 'os.system(f"{n} -e 1")\n'
-        )
-        four_by_four = (
-            "if c0:\n    n = 'a0'\nelif c1:\n    n = 'a1'\nelif c2:\n    n = 'a2'\nelse:\n    n = 'node'\n"
-            "if d0:\n    f = 'b0'\nelif d1:\n    f = 'b1'\nelif d2:\n    f = 'b2'\nelse:\n    f = '-e'\n"
-            'os.system(f"{n} {f} 1")\n'
-        )
-        ten_branch_shell = (
-            "if c0:\n    c = 'a0'\n"
-            + "".join(f"elif c{i}:\n    c = 'a{i}'\n" for i in range(1, 10))
-            + "else:\n    c = 'node -e 1'\n"
-            + "os.system(c)\n"
-        )
-        for label, src in (
-            ("10-branch-n-fstring", ten_branch_n),
-            ("4x4-n-f-fstring", four_by_four),
-            ("10-branch-shell-cmd", ten_branch_shell),
-        ):
-            with self.subTest(i_r3_3=label):
-                hits = ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py")
-                self.assertEqual(len(hits), 1, f"{label}: {hits}")
-                self.assertEqual(hits[0]["kind"], "node_eval")
-
         # M-R3-1: Store/Del tuple/list unpacking targets do not trigger false positives.
         for label, src in (
             ("tuple-unpack-store", 'exe = "node"\nflag = "-e"\nexe, flag = "python3", "--version"\n'),
@@ -2404,27 +2641,7 @@ class RepoIntegrityAdversarialTests(unittest.TestCase):
                 hits = ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py")
                 self.assertEqual(hits, [], f"{label}: unexpected {hits}")
 
-        # M-R3-2: Sentinel-based split preserves ': ' in path names; env -S edge cases caught.
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            fake_walk = (
-                [],
-                [],
-                [],
-                [
-                    "a: b: unreadable directory (Permission denied)",
-                    "c: d: lstat failed (Permission denied)",
-                ],
-                [],
-            )
-            with mock.patch("repo_integrity_audit._walk_repo", return_value=fake_walk):
-                ne_colon = ria.audit_no_node_eval_calls(root)
-                ch_colon = ria.audit_cli_hygiene_ast(root)
-            self.assertEqual([v["file"] for v in ne_colon], ["a: b", "c: d"], ne_colon)
-            self.assertTrue(all(v["kind"] == "unsafe_io" for v in ne_colon), ne_colon)
-            self.assertEqual([v["file"] for v in ch_colon], ["a: b", "c: d"], ch_colon)
-            self.assertTrue(all(v["kind"] == "unsafe_io" for v in ch_colon), ch_colon)
-
+        # M-R3-2: env -S edge cases caught while bare list strings remain safe.
         for label, src in (
             ("env-s-env-assign-shell", 'subprocess.run(["env", "-S", "FOO=1 node -e 1"])\n'),
             ("env-s-append-shell", 'cmd = ["env", "-S"]\ncmd.append("node -e 1")\n'),
@@ -2490,24 +2707,6 @@ class RepoIntegrityAdversarialTests(unittest.TestCase):
                 self.assertGreaterEqual(len(hits), 1, f"{label}: expected violation")
                 self.assertTrue(all(h["kind"] == "node_eval" for h in hits), hits)
 
-        # I-R4-3: Shared _prioritize_template_vals across IfExp and BoolOp(Or).
-        eight_benign_n = (
-            "if c0:\n    n = 'a0'\n"
-            + "".join(f"elif c{i}:\n    n = 'a{i}'\n" for i in range(1, 7))
-            + "else:\n    n = 'a7'\n"
-        )
-        for label, tail in (
-            ("ifexp-fstring", 'os.system(f"{n if cond else \'node\'} -e 1")\n'),
-            ("boolop-or-fstring", 'os.system(f"{n or \'node\'} -e 1")\n'),
-            ("ifexp-binop-add", 'os.system((n if cond else "node") + " -e 1")\n'),
-        ):
-            with self.subTest(i_r4_3_bad=label):
-                hits = ria.audit_no_node_eval_calls_source(
-                    eight_benign_n + tail, "tests/test_sample.py"
-                )
-                self.assertEqual(len(hits), 1, f"{label}: {hits}")
-                self.assertEqual(hits[0]["kind"], "node_eval")
-
         # M-R4-1: Clear sticky cmd_env_exe/cmd_env_prefix on transition & preserve across ["env"] + ["-S"].
         for label, src in (
             (
@@ -2541,19 +2740,6 @@ class RepoIntegrityAdversarialTests(unittest.TestCase):
                 hits = ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py")
                 self.assertGreaterEqual(len(hits), 1, f"{label}: expected violation")
                 self.assertTrue(all(h["kind"] == "node_eval" for h in hits), hits)
-
-        # M-R4-2: nonlocal del getattr inside outer function does not restore builtin (no false positive).
-        nonlocal_del_src = (
-            "import argparse\n"
-            "def outer():\n"
-            "    getattr = custom\n"
-            "    def inner():\n"
-            "        nonlocal getattr\n"
-            "        del getattr\n"
-            '    getattr(argparse, "ArgumentParser")\n'
-        )
-        nonlocal_del_hits = ria.audit_cli_hygiene_ast_source(nonlocal_del_src, "mod.py")
-        self.assertEqual(nonlocal_del_hits, [], nonlocal_del_hits)
 
         # I-R5-1: O(N) state worklist in _classify_seq_items + non-exclusive append/extend/+=.
         for label, src in (
@@ -2626,38 +2812,47 @@ class RepoIntegrityAdversarialTests(unittest.TestCase):
                 hits = ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py")
                 self.assertEqual(hits, [], f"{label}: unexpected {hits}")
 
-        # M-R5-2: env_exe bucket prioritized in _prioritize_template_vals.
-        ten_branch_env = (
-            "if c0:\n    e = 'a0'\n"
-            + "".join(f"elif c{i}:\n    e = 'a{i}'\n" for i in range(1, 10))
-            + "else:\n    e = '/usr/bin/env'\n"
-            + 'os.system(f"{e} node -e 1")\n'
-        )
-        env_pri_hits = ria.audit_no_node_eval_calls_source(ten_branch_env, "tests/test_sample.py")
-        self.assertEqual(len(env_pri_hits), 1, env_pri_hits)
-        self.assertEqual(env_pri_hits[0]["kind"], "node_eval")
+        # Finding #11: shell=True sequence calls flag head-position node -e only (0 FP on non-head).
+        for label, src in (
+            ("shell-true-list-head", 'subprocess.run(["node -e 1"], shell=True)\n'),
+            ("shell-true-var-seq-head", 'cmd = ["node -e 1"]\nsubprocess.run(cmd, shell=True)\n'),
+            ("shell-true-kw-args-seq-head", 'subprocess.run(args=["node -e 1"], shell=True)\n'),
+            ("shell-true-starred-head", 'prefix = ["node -e 1"]\nsubprocess.run([*prefix, "extra"], shell=True)\n'),
+        ):
+            with self.subTest(shell_seq_bad=label):
+                hits = ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py")
+                self.assertGreaterEqual(len(hits), 1, f"{label}: expected violation")
+                self.assertTrue(all(h["kind"] == "node_eval" for h in hits), hits)
 
-        # M-R5-3: function-local del keeps local shadowing (0 FP); class-body del restores builtin.
-        fn_local_del_src = (
-            "import argparse\n"
-            "def outer(cond):\n"
-            "    getattr = custom\n"
-            "    if cond:\n"
-            "        del getattr\n"
-            '    getattr(argparse, "ArgumentParser")\n'
-        )
-        self.assertEqual(ria.audit_cli_hygiene_ast_source(fn_local_del_src, "mod.py"), [])
+        for label, src in (
+            ("shell-true-echo-then-node-safe", 'subprocess.run(["echo ok", "node -e 1"], shell=True)\n'),
+            ("shell-true-env-assign-then-node-safe", 'subprocess.run(["FOO=1", "node -e 1"], shell=True)\n'),
+            ("shell-true-var-seq-echo-then-node-safe", 'cmd = ["echo ok", "node -e 1"]\nsubprocess.run(cmd, shell=True)\n'),
+        ):
+            with self.subTest(shell_seq_safe=label):
+                self.assertEqual(ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py"), [])
 
-        cls_del_src = (
-            "import argparse\n"
-            "class C:\n"
-            "    getattr = custom\n"
-            "    del getattr\n"
-            '    x = getattr(argparse, "ArgumentParser")\n'
-        )
-        cls_del_hits = ria.audit_cli_hygiene_ast_source(cls_del_src, "mod.py")
-        self.assertEqual(len(cls_del_hits), 1, cls_del_hits)
-        self.assertEqual(cls_del_hits[0]["kind"], "raw_argparser")
+        # Finding #20: Enclosing-scope .append() / .extend() without global/nonlocal (incl. inside for loops).
+        for label, src in (
+            ("enclosing-append-no-global", 'cmd = ["node"]\ndef f():\n    cmd.append("-e")\n'),
+            ("enclosing-extend-no-global", 'cmd = ["node"]\ndef f():\n    cmd.extend(["-e", "1"])\n'),
+            (
+                "enclosing-closure-append-no-nonlocal",
+                'def outer():\n    cmd = ["node"]\n    def inner():\n        cmd.append("-e")\n    inner()\n    subprocess.run([*cmd, "1"])\n',
+            ),
+            (
+                "enclosing-for-loop-append-triggers-pass2",
+                'cmd = ["env"]\ndef f(items):\n    for _ in items:\n        if cond:\n            subprocess.run([*cmd, "-e", "1"])\n        cmd.append("node")\n',
+            ),
+            (
+                "enclosing-for-loop-extend-triggers-pass2",
+                'cmd = ["env"]\ndef f(items):\n    for _ in items:\n        if cond:\n            subprocess.run([*cmd, "-e", "1"])\n        cmd.extend(["node"])\n',
+            ),
+        ):
+            with self.subTest(enclosing_mut_bad=label):
+                hits = ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py")
+                self.assertGreaterEqual(len(hits), 1, f"{label}: expected violation")
+                self.assertTrue(all(h["kind"] == "node_eval" for h in hits), hits)
 
         # I-R6-1: Stale sequence-shape tags cleared on .append() / .extend() / += / *=.
         for label, src in (
@@ -2811,30 +3006,6 @@ class RepoIntegrityAdversarialTests(unittest.TestCase):
                 hits = ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py")
                 self.assertEqual(hits, [], f"{label}: unexpected {hits}")
 
-        # M-R6-1: visit_AugAssign string concat prioritization & stale node_flag clearing.
-        eight_benign_plus_node = (
-            "if c0:\n    cmd = 'a0'\n"
-            + "".join(f"elif c{i}:\n    cmd = 'a{i}'\n" for i in range(1, 8))
-            + "else:\n    cmd = 'node'\n"
-            + 'cmd += " -e 1"\nos.system(cmd)\n'
-        )
-        for label, src in (
-            ("which-node-str-iadd", 'import shutil\ncmd = shutil.which("node")\ncmd += " -e 1"\nos.system(cmd)\n'),
-            ("8-benign-plus-node-str-iadd", eight_benign_plus_node),
-            ("param-str-iadd-shell-eval", 'def f(x):\n    x += " && node -e 1"\n    os.system(x)\n'),
-            ("which-node-str-iadd-empty-preserves", 'import shutil\ncmd = shutil.which("node")\ncmd += ""\nsubprocess.run([cmd, "-e", "1"])\n'),
-        ):
-            with self.subTest(m_r6_1_bad=label):
-                hits = ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py")
-                self.assertGreaterEqual(len(hits), 1, f"{label}: expected violation")
-                self.assertTrue(all(h["kind"] == "node_eval" for h in hits), hits)
-
-        stale_flag_src = 'flag = "-e"\nflag += "xperimental-modules"\nsubprocess.run(["node", flag, "script.js"])\n'
-        self.assertEqual(
-            ria.audit_no_node_eval_calls_source(stale_flag_src, "tests/test_sample.py"),
-            [],
-        )
-
         # M-R6-2: O(N) suffix array eliminates O(N^2) Pass C scan on long dual-tagged lists.
         long_dual_src = (
             'x = "node" if cond else "FOO=1"\n'
@@ -2972,17 +3143,6 @@ class RepoIntegrityAdversarialTests(unittest.TestCase):
         )
         self.assertEqual([h["line"] for h in extend_no_double_hits], [2], extend_no_double_hits)
 
-        # I-R8-1: Huge integer string multiplication never raises OverflowError.
-        for label, src in (
-            ("empty-str-huge-mult-binop", 'if False:\n    x = "" * 100000000000000000000\n'),
-            ("empty-str-huge-mult-augassign", 's = ""\ns *= 100000000000000000000\n'),
-            ("nonempty-str-huge-mult", 'x = "a" * 100000000000000000000\n'),
-            ("list-huge-mult", 'x = ["a"] * 100000000000000000000\n'),
-        ):
-            with self.subTest(i_r8_1_no_crash=label):
-                hits = ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py")
-                self.assertEqual(hits, [], f"{label}: unexpected {hits}")
-
         # I-R8-2: env_assign emitted even when value also matches shell_node_eval (0 FP preserved).
         for label, src in (
             ("env-dd-assign-semicolon-shell-node", 'subprocess.run(["env", "--", "FOO=1; node -e 1", "node", "-e", "1"])\n'),
@@ -3089,17 +3249,6 @@ class RepoIntegrityAdversarialTests(unittest.TestCase):
             with self.subTest(i_r9_2_safe=label):
                 hits = ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py")
                 self.assertEqual(hits, [], f"{label}: unexpected {hits}")
-
-        # I-R9-3: Dynamic string multiplication (* n / *= n) covers k in {2, 3}.
-        for label, src in (
-            ("dyn-str-mult-binop-eval", 'n = 2\nsubprocess.run(["node", ("-" * n) + "eval", "1"])\n'),
-            ("dyn-str-mult-augassign-eval", 'n = 2\ns = "-"\ns *= n\nsubprocess.run(["node", s + "eval", "1"])\n'),
-            ("dyn-str-mult-fstring-eval", 'n = 2\nos.system(f"node {\'-\' * n}eval 1")\n'),
-        ):
-            with self.subTest(i_r9_3_bad=label):
-                hits = ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py")
-                self.assertGreaterEqual(len(hits), 1, f"{label}: expected violation")
-                self.assertTrue(all(h["kind"] == "node_eval" for h in hits), hits)
 
         # M-R9-1: Dynamic * n on empty-tagged starred list literal [*unknown] * n.
         dyn_starred_src = 'def f(unknown, n):\n    rest = [*unknown] * n\n    subprocess.run(["env", *rest, "node", "-e", "1"])\n'
@@ -3353,13 +3502,31 @@ class RepoIntegrityAdversarialTests(unittest.TestCase):
             ("i-r16-3-importfrom-ext-dict-merged-multi", 'from ext import EXT_DICT\ndef f(cond):\n    d = EXT_DICT if cond else ["python3", "script.py"]\n    del d[1]\n    subprocess.run(["env", *d, "node", "-e", "1"])\n'),
             ("i-r16-3-importfrom-d1-bitor-d2-merged-multi", 'from ext import D1, D2\ndef f(cond):\n    d = D1 | D2\n    if cond:\n        d = ["python3", "script.py"]\n    del d[1]\n    subprocess.run(["env", *d, "node", "-e", "1"])\n'),
             ("i-r16-4-full-slice-dict-single-arg-env-u", 'd = {slice(None): "a", "HOME": "b"}\ndel d[:]\nsubprocess.run(["env", "-u", *d, "node", "-e", "1"])\n'),
-            ("i-r16-4-full-slice-dict-tail-env-u", 'd = {slice(None): "a", "HOME": "b"}\ndel d[:]\ntail = [*d, "node", "-e", "1"]\nsubprocess.run(["env", "-u", *tail])\n'),
             ("m-r16-1-star-import-bitor-augassign-merged", 'from ext import *\nEXT_DICT |= [(2, "b")]\nif cond:\n    EXT_DICT = ["python3", "script.py"]\ndel EXT_DICT[1]\nsubprocess.run(["env", *EXT_DICT, "node", "-e", "1"])\n'),
         ):
             with self.subTest(r16_bad=label):
                 hits = ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py")
                 self.assertGreaterEqual(len(hits), 1, f"{label}: expected violation")
                 self.assertTrue(all(h["kind"] == "node_eval" for h in hits), hits)
+
+        # i-r16-4-full-slice-dict-tail-env-u: assert line 4 itself fires (not only line 3),
+        # plus tail without "-e" so only the subprocess.run call triggers.
+        hits_tail_env_u = ria.audit_no_node_eval_calls_source(
+            'd = {slice(None): "a", "HOME": "b"}\n'
+            'del d[:]\n'
+            'tail = [*d, "node", "-e", "1"]\n'
+            'subprocess.run(["env", "-u", *tail])\n',
+            "tests/test_sample.py",
+        )
+        self.assertIn(4, {h["line"] for h in hits_tail_env_u}, hits_tail_env_u)
+        hits_tail_split_e = ria.audit_no_node_eval_calls_source(
+            'd = {slice(None): "a", "HOME": "b"}\n'
+            'del d[:]\n'
+            'tail = [*d, "node"]\n'
+            'subprocess.run(["env", "-u", *tail, "-e", "1"])\n',
+            "tests/test_sample.py",
+        )
+        self.assertEqual([h["line"] for h in hits_tail_split_e], [4], hits_tail_split_e)
 
         # I-R17-1 & I-R17-3: maybe_int gates dynamic mult on mixed str/list-or-int multipliers,
         # and _unbind_target falls back to module scope for star-imported / forward-defined globals.
@@ -3533,6 +3700,149 @@ class RepoIntegrityAdversarialTests(unittest.TestCase):
             with self.subTest(r21_safe=label):
                 hits = ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py")
                 self.assertEqual(hits, [], f"{label}: unexpected {hits}")
+
+    def test_ast_ratchet_node_eval_string_templates_and_sets(self):
+        # I-R2-3: _NoNodeEvalVisitor template & string bypasses (long shell string > 256 B,
+        #         truncated Name str vals, f"{shutil.which('node')} -e 1", "node -e " + code,
+        #         chained node = cmd = [node]).
+        long_pad = "x" * 300
+        i_r2_3_cases = [
+            (
+                "long-shell-str-over-256",
+                f'cmd = "node -e {long_pad}"\nsubprocess.run(cmd, shell=True)\n',
+            ),
+            (
+                "many-str-branches-node-not-truncated",
+                "import shutil, subprocess\n"
+                + "".join(f'if c{i}:\n    n = "a{i}"\n' for i in range(10))
+                + 'else:\n    n = shutil.which("node")\n'
+                + 'subprocess.run(f"{n} -e 1", shell=True)\n',
+            ),
+            (
+                "fstring-direct-which-call",
+                'import shutil, subprocess\nsubprocess.run(f"{shutil.which(\'node\')} -e 1", shell=True)\n',
+            ),
+            (
+                "str-binop-plus-dynamic-rhs",
+                'subprocess.run("node -e " + code, shell=True)\n',
+            ),
+            (
+                "str-binop-dynamic-lhs-plus-shell",
+                'subprocess.run(prefix + " && node -p 1", shell=True)\n',
+            ),
+            (
+                "chained-assign-node-cmd-self-rebind",
+                'import shutil\nnode = shutil.which("node")\nnode = cmd = [node]\ncmd.append("-e")\n',
+            ),
+        ]
+        for label, src in i_r2_3_cases:
+            with self.subTest(i_r2_3=label):
+                hits = ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py")
+                self.assertGreaterEqual(len(hits), 1, f"{label}: expected violation")
+                self.assertTrue(all(h["kind"] == "node_eval" for h in hits), hits)
+
+        # I-R3-3: _resolve_template_strings hoists hazardous representatives ahead of benign vals.
+        ten_branch_n = (
+            "if c0:\n    n = 'a0'\n"
+            + "".join(f"elif c{i}:\n    n = 'a{i}'\n" for i in range(1, 10))
+            + "else:\n    n = 'node'\n"
+            + 'os.system(f"{n} -e 1")\n'
+        )
+        four_by_four = (
+            "if c0:\n    n = 'a0'\nelif c1:\n    n = 'a1'\nelif c2:\n    n = 'a2'\nelse:\n    n = 'node'\n"
+            "if d0:\n    f = 'b0'\nelif d1:\n    f = 'b1'\nelif d2:\n    f = 'b2'\nelse:\n    f = '-e'\n"
+            'os.system(f"{n} {f} 1")\n'
+        )
+        ten_branch_shell = (
+            "if c0:\n    c = 'a0'\n"
+            + "".join(f"elif c{i}:\n    c = 'a{i}'\n" for i in range(1, 10))
+            + "else:\n    c = 'node -e 1'\n"
+            + "os.system(c)\n"
+        )
+        for label, src in (
+            ("10-branch-n-fstring", ten_branch_n),
+            ("4x4-n-f-fstring", four_by_four),
+            ("10-branch-shell-cmd", ten_branch_shell),
+        ):
+            with self.subTest(i_r3_3=label):
+                hits = ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py")
+                self.assertEqual(len(hits), 1, f"{label}: {hits}")
+                self.assertEqual(hits[0]["kind"], "node_eval")
+
+        # I-R4-3: Shared _prioritize_template_vals across IfExp and BoolOp(Or).
+        eight_benign_n = (
+            "if c0:\n    n = 'a0'\n"
+            + "".join(f"elif c{i}:\n    n = 'a{i}'\n" for i in range(1, 7))
+            + "else:\n    n = 'a7'\n"
+        )
+        for label, tail in (
+            ("ifexp-fstring", 'os.system(f"{n if cond else \'node\'} -e 1")\n'),
+            ("boolop-or-fstring", 'os.system(f"{n or \'node\'} -e 1")\n'),
+            ("ifexp-binop-add", 'os.system((n if cond else "node") + " -e 1")\n'),
+        ):
+            with self.subTest(i_r4_3_bad=label):
+                hits = ria.audit_no_node_eval_calls_source(
+                    eight_benign_n + tail, "tests/test_sample.py"
+                )
+                self.assertEqual(len(hits), 1, f"{label}: {hits}")
+                self.assertEqual(hits[0]["kind"], "node_eval")
+
+        # M-R5-2: env_exe bucket prioritized in _prioritize_template_vals.
+        ten_branch_env = (
+            "if c0:\n    e = 'a0'\n"
+            + "".join(f"elif c{i}:\n    e = 'a{i}'\n" for i in range(1, 10))
+            + "else:\n    e = '/usr/bin/env'\n"
+            + 'os.system(f"{e} node -e 1")\n'
+        )
+        env_pri_hits = ria.audit_no_node_eval_calls_source(ten_branch_env, "tests/test_sample.py")
+        self.assertEqual(len(env_pri_hits), 1, env_pri_hits)
+        self.assertEqual(env_pri_hits[0]["kind"], "node_eval")
+
+        # M-R6-1: visit_AugAssign string concat prioritization & stale node_flag clearing.
+        eight_benign_plus_node = (
+            "if c0:\n    cmd = 'a0'\n"
+            + "".join(f"elif c{i}:\n    cmd = 'a{i}'\n" for i in range(1, 8))
+            + "else:\n    cmd = 'node'\n"
+            + 'cmd += " -e 1"\nos.system(cmd)\n'
+        )
+        for label, src in (
+            ("which-node-str-iadd", 'import shutil\ncmd = shutil.which("node")\ncmd += " -e 1"\nos.system(cmd)\n'),
+            ("8-benign-plus-node-str-iadd", eight_benign_plus_node),
+            ("param-str-iadd-shell-eval", 'def f(x):\n    x += " && node -e 1"\n    os.system(x)\n'),
+            ("which-node-str-iadd-empty-preserves", 'import shutil\ncmd = shutil.which("node")\ncmd += ""\nsubprocess.run([cmd, "-e", "1"])\n'),
+        ):
+            with self.subTest(m_r6_1_bad=label):
+                hits = ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py")
+                self.assertGreaterEqual(len(hits), 1, f"{label}: expected violation")
+                self.assertTrue(all(h["kind"] == "node_eval" for h in hits), hits)
+
+        stale_flag_src = 'flag = "-e"\nflag += "xperimental-modules"\nsubprocess.run(["node", flag, "script.js"])\n'
+        self.assertEqual(
+            ria.audit_no_node_eval_calls_source(stale_flag_src, "tests/test_sample.py"),
+            [],
+        )
+
+        # I-R8-1: Huge integer string/list multiplication never raises OverflowError.
+        for label, src in (
+            ("empty-str-huge-mult-binop", 'if False:\n    x = "" * 100000000000000000000\n'),
+            ("empty-str-huge-mult-augassign", 's = ""\ns *= 100000000000000000000\n'),
+            ("nonempty-str-huge-mult", 'x = "a" * 100000000000000000000\n'),
+            ("list-huge-mult", 'x = ["a"] * 100000000000000000000\n'),
+        ):
+            with self.subTest(i_r8_1_no_crash=label):
+                hits = ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py")
+                self.assertEqual(hits, [], f"{label}: unexpected {hits}")
+
+        # I-R9-3: Dynamic string multiplication (* n / *= n) covers k in {2, 3}.
+        for label, src in (
+            ("dyn-str-mult-binop-eval", 'n = 2\nsubprocess.run(["node", ("-" * n) + "eval", "1"])\n'),
+            ("dyn-str-mult-augassign-eval", 'n = 2\ns = "-"\ns *= n\nsubprocess.run(["node", s + "eval", "1"])\n'),
+            ("dyn-str-mult-fstring-eval", 'n = 2\nos.system(f"node {\'-\' * n}eval 1")\n'),
+        ):
+            with self.subTest(i_r9_3_bad=label):
+                hits = ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py")
+                self.assertGreaterEqual(len(hits), 1, f"{label}: expected violation")
+                self.assertTrue(all(h["kind"] == "node_eval" for h in hits), hits)
 
         # I-R22-1..I-R22-4 & M-R22-1: __LONG__ vs __EXPR__ concrete lengths, _MOD_PRESERVED_STR_TAGS,
         # symmetric AugAssign(Add) unknown/str_long LHS, Set/SetComp & set ops, and all-dash *"-"/--".

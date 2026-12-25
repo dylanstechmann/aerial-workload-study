@@ -16,10 +16,10 @@ Usage:
 from __future__ import annotations
 
 import argparse
-import copy
 from decimal import Decimal
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import stat
@@ -1354,15 +1354,52 @@ _COL_PACK_SPECS: tuple[tuple[str, tuple[str, ...]], ...] = (
 )
 
 
-def _assert_no_dangerous_keys(node: Any, path: str = "$") -> None:
+def _clone_plain_json(
+    node: Any,
+    path: str = "$",
+    active_ids: set[int] | None = None,
+) -> Any:
+    """Recursively deep-clone plain JSON containers, breaking all shared identity aliasing.
+
+    Rejects cyclic references, non-string or dangerous dict keys
+    (``__proto__``, ``constructor``, ``prototype``), non-finite floats, and
+    unsupported non-JSON objects in a single pass with ``ValueError``.
+    """
+    if node is None or isinstance(node, (bool, int, str)):
+        return node
+    if isinstance(node, float):
+        if not math.isfinite(node):
+            raise ValueError(f"non-finite float at {path}")
+        return node
+    if active_ids is None:
+        active_ids = set()
     if isinstance(node, dict):
-        for key, value in node.items():
-            if not isinstance(key, str) or key in _PACK_DANGEROUS_KEYS:
-                raise ValueError(f"forbidden object key {key!r} at {path}")
-            _assert_no_dangerous_keys(value, f"{path}.{key}")
-    elif isinstance(node, (list, tuple)):
-        for idx, item in enumerate(node):
-            _assert_no_dangerous_keys(item, f"{path}[{idx}]")
+        obj_id = id(node)
+        if obj_id in active_ids:
+            raise ValueError(f"cyclic reference detected at {path}")
+        active_ids.add(obj_id)
+        try:
+            cloned: dict[str, Any] = {}
+            for key, value in node.items():
+                if not isinstance(key, str) or key in _PACK_DANGEROUS_KEYS:
+                    raise ValueError(f"forbidden object key {key!r} at {path}")
+                cloned[key] = _clone_plain_json(value, f"{path}.{key}", active_ids)
+            return cloned
+        finally:
+            active_ids.remove(obj_id)
+    if isinstance(node, (list, tuple)):
+        obj_id = id(node)
+        if obj_id in active_ids:
+            raise ValueError(f"cyclic reference detected at {path}")
+        active_ids.add(obj_id)
+        try:
+            return [
+                _clone_plain_json(item, f"{path}[{idx}]", active_ids)
+                for idx, item in enumerate(node)
+            ]
+        finally:
+            active_ids.remove(obj_id)
+    raise ValueError(f"unsupported non-JSON value of type {type(node).__name__} at {path}")
 
 
 def _validate_pack_columns(cols: Any, label: str) -> list[str]:
@@ -1422,22 +1459,44 @@ def _pack_col_table(value: Any, label: str) -> dict[str, Any]:
     if isinstance(value, dict) and set(value.keys()) == {"cols", "rows"}:
         cols = _validate_pack_columns(value["cols"], label)
         _validate_packed_rows(value["rows"], len(cols), label)
-        return {"cols": cols, "rows": value["rows"]}
+        return {"cols": cols, "rows": list(value["rows"])}
     if isinstance(value, list):
         cols = _discover_uniform_columns([value], label)
         return {"cols": cols, "rows": _pack_rows_with_columns(value, cols, label)}
     raise ValueError(f"{label} must be a list of dicts or a packed {{cols, rows}} table")
 
 
+def _expand_rows_with_columns(
+    rows: Any, cols: Sequence[str], label: str
+) -> list[dict[str, Any]]:
+    if not isinstance(rows, list):
+        raise ValueError(f"explorer unpack: rows {label} must be a list")
+    expected_len = len(cols)
+    expanded: list[dict[str, Any]] = []
+    for row in rows:
+        if not isinstance(row, list) or len(row) != expected_len:
+            raise ValueError(f"explorer unpack: row len {label} (expected {expected_len})")
+        expanded.append({cols[idx]: row[idx] for idx in range(expected_len)})
+    return expanded
+
+
+def _unpack_col_table(value: Any, label: str) -> list[Any]:
+    if isinstance(value, list):
+        return value
+    if isinstance(value, dict) and set(value.keys()) == {"cols", "rows"}:
+        cols = _validate_pack_columns(value["cols"], label)
+        return _expand_rows_with_columns(value["rows"], cols, label)
+    raise ValueError(f"explorer unpack: invalid table shape for {label}")
+
+
 def pack_explorer_payload(payload: dict[str, Any]) -> dict[str, Any]:
     """Deterministically pack repetitive Explorer tables & duplicate policy copies (100% lossless).
 
-    Returns a fresh deep-copied dictionary without mutating ``payload``.
+    Returns a fresh unaliased dictionary without mutating ``payload``.
     """
     if not isinstance(payload, dict):
         raise ValueError("explorer payload must be a dict")
-    _assert_no_dangerous_keys(payload)
-    packed = copy.deepcopy(payload)
+    packed = _clone_plain_json(payload)
 
     # 1. review_triage: deduplicate verbatim-identical by_policy entries via canonical
     #    policy key aliases (preferring "audit_queue_order" as full object) and pack
@@ -1504,8 +1563,18 @@ def pack_explorer_payload(payload: dict[str, Any]) -> dict[str, Any]:
                 for pol, entry in case["by_policy"].items():
                     if not isinstance(entry, dict):
                         raise ValueError(f"review_triage policy {pol!r} must be a dict")
-                    all_ts.append(entry.get("triage_schedule"))
-                    all_sr.append(entry.get("shift_reports"))
+                    if "triage_schedule" not in entry or "shift_reports" not in entry:
+                        raise ValueError(
+                            f"review_triage policy {pol!r} missing required tables"
+                        )
+                    ts_val = entry["triage_schedule"]
+                    sr_val = entry["shift_reports"]
+                    if not isinstance(ts_val, list) or not isinstance(sr_val, list):
+                        raise ValueError(
+                            f"review_triage policy {pol!r} tables must be lists"
+                        )
+                    all_ts.append(ts_val)
+                    all_sr.append(sr_val)
             ts_cols = _discover_uniform_columns(all_ts, "review_triage.triage_schedule")
             sr_cols = _discover_uniform_columns(all_sr, "review_triage.shift_reports")
             declared_policies = rt.get("policies", [])
@@ -1532,13 +1601,14 @@ def pack_explorer_payload(payload: dict[str, Any]) -> dict[str, Any]:
                         packed_bp[pol_name] = seen_sigs[sig]
                     else:
                         seen_sigs[sig] = pol_name
-                        entry["triage_schedule"] = _pack_rows_with_columns(
+                        packed_entry = dict(entry)
+                        packed_entry["triage_schedule"] = _pack_rows_with_columns(
                             entry["triage_schedule"], ts_cols, "review_triage.triage_schedule"
                         )
-                        entry["shift_reports"] = _pack_rows_with_columns(
+                        packed_entry["shift_reports"] = _pack_rows_with_columns(
                             entry["shift_reports"], sr_cols, "review_triage.shift_reports"
                         )
-                        packed_bp[pol_name] = entry
+                        packed_bp[pol_name] = packed_entry
                 case["by_policy"] = packed_bp
             rt["triage_schedule_columns"] = ts_cols
             rt["shift_report_columns"] = sr_cols
@@ -1640,16 +1710,180 @@ def pack_explorer_payload(payload: dict[str, Any]) -> dict[str, Any]:
     return packed
 
 
+def unpack_explorer_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    """Pure-Python lossless unpacker mirroring JS ``unpackExplorerData()``.
+
+    Accepts both packed and already-unpacked Explorer payloads (idempotent and
+    non-mutating), isolates every unaliased ``review_triage`` policy copy via
+    :func:`_clone_plain_json`, and fails closed with ``ValueError`` on cycles,
+    dangerous keys, incomplete column metadata, row length mismatches, bad table
+    shapes, or invalid/cyclic policy aliases.
+    """
+    if not isinstance(payload, dict):
+        raise ValueError("explorer unpack: root must be a dict")
+    out = _clone_plain_json(payload)
+
+    rt = out.get("review_triage")
+    if isinstance(rt, dict):
+        has_ts = "triage_schedule_columns" in rt
+        has_sr = "shift_report_columns" in rt
+        if has_ts != has_sr:
+            raise ValueError("explorer unpack: review_triage has incomplete column metadata")
+        ts_cols: list[str] | None = None
+        sr_cols: list[str] | None = None
+        if has_ts:
+            ts_cols = _validate_pack_columns(
+                rt.pop("triage_schedule_columns"), "review_triage.triage_schedule"
+            )
+            sr_cols = _validate_pack_columns(
+                rt.pop("shift_report_columns"), "review_triage.shift_reports"
+            )
+        if "cases" in rt:
+            cases = rt["cases"]
+            if not isinstance(cases, list):
+                raise ValueError("explorer unpack: review_triage.cases must be a list")
+            for case in cases:
+                if not isinstance(case, dict) or not isinstance(case.get("by_policy"), dict):
+                    raise ValueError(
+                        "explorer unpack: review_triage case must contain by_policy dict"
+                    )
+                bp = case["by_policy"]
+                pol_keys = list(bp.keys())
+                for pol in pol_keys:
+                    entry = bp[pol]
+                    if isinstance(entry, str):
+                        continue
+                    if not isinstance(entry, dict):
+                        raise ValueError(
+                            f"explorer unpack: review_triage policy {pol!r} must be a dict or alias"
+                        )
+                    if has_ts:
+                        assert ts_cols is not None and sr_cols is not None
+                        if "triage_schedule" not in entry or "shift_reports" not in entry:
+                            raise ValueError(
+                                f"explorer unpack: review_triage policy {pol!r} missing packed tables"
+                            )
+                        entry["triage_schedule"] = _expand_rows_with_columns(
+                            entry["triage_schedule"], ts_cols, "review_triage.triage_schedule"
+                        )
+                        entry["shift_reports"] = _expand_rows_with_columns(
+                            entry["shift_reports"], sr_cols, "review_triage.shift_reports"
+                        )
+                for pol in pol_keys:
+                    val = bp[pol]
+                    if not isinstance(val, str):
+                        continue
+                    tgt: Any = val
+                    seen_chain: set[str] = {pol}
+                    while isinstance(tgt, str):
+                        if tgt in _PACK_DANGEROUS_KEYS or tgt not in bp:
+                            raise ValueError(
+                                f"explorer unpack: review_triage alias {pol!r} references missing policy {tgt!r}"
+                            )
+                        if tgt in seen_chain:
+                            raise ValueError(
+                                f"explorer unpack: review_triage alias cycle detected at {tgt!r}"
+                            )
+                        seen_chain.add(tgt)
+                        tv = bp[tgt]
+                        if isinstance(tv, str):
+                            tgt = tv
+                        elif isinstance(tv, dict):
+                            bp[pol] = _clone_plain_json(tv)
+                            tgt = None
+                        else:
+                            raise ValueError(
+                                f"explorer unpack: review_triage alias {pol!r} target {tgt!r} must be a dict"
+                            )
+
+    ql = out.get("queue_lifecycle")
+    if isinstance(ql, dict):
+        has_jl = "job_lifecycle_columns" in ql
+        has_ds = "depth_step_columns" in ql
+        has_sw = "sweep_row_columns" in ql
+        if has_jl or has_ds or has_sw:
+            if not (has_jl and has_ds and has_sw):
+                raise ValueError(
+                    "explorer unpack: queue_lifecycle has incomplete column metadata"
+                )
+            jl_cols = _validate_pack_columns(
+                ql.pop("job_lifecycle_columns"), "queue_lifecycle.job_lifecycles"
+            )
+            ds_cols = _validate_pack_columns(
+                ql.pop("depth_step_columns"), "queue_lifecycle.depth_steps"
+            )
+            sw_cols = _validate_pack_columns(
+                ql.pop("sweep_row_columns"), "queue_lifecycle.sweeps"
+            )
+            if "fixtures" in ql:
+                fixtures_ql = ql["fixtures"]
+                if not isinstance(fixtures_ql, list):
+                    raise ValueError("explorer unpack: queue_lifecycle.fixtures must be a list")
+                for fx in fixtures_ql:
+                    if (
+                        not isinstance(fx, dict)
+                        or not isinstance(fx.get("scenarios"), list)
+                        or not isinstance(fx.get("sweeps"), dict)
+                    ):
+                        raise ValueError("explorer unpack: queue_lifecycle fixture shape is invalid")
+                    for sc in fx["scenarios"]:
+                        if (
+                            not isinstance(sc, dict)
+                            or "job_lifecycles" not in sc
+                            or "depth_steps" not in sc
+                        ):
+                            raise ValueError(
+                                "explorer unpack: queue_lifecycle scenario shape is invalid"
+                            )
+                        sc["job_lifecycles"] = _expand_rows_with_columns(
+                            sc["job_lifecycles"], jl_cols, "queue_lifecycle.job_lifecycles"
+                        )
+                        sc["depth_steps"] = _expand_rows_with_columns(
+                            sc["depth_steps"], ds_cols, "queue_lifecycle.depth_steps"
+                        )
+                    for sw_name, sw in fx["sweeps"].items():
+                        if not isinstance(sw, dict) or "rows" not in sw:
+                            raise ValueError(
+                                f"explorer unpack: queue_lifecycle sweep {sw_name!r} shape is invalid"
+                            )
+                        sw["rows"] = _expand_rows_with_columns(
+                            sw["rows"], sw_cols, f"queue_lifecycle.sweeps.{sw_name}"
+                        )
+
+    for sec_key, tbl_keys in _COL_PACK_SPECS:
+        sec = out.get(sec_key)
+        if isinstance(sec, dict):
+            for tk in tbl_keys:
+                if tk in sec:
+                    sec[tk] = _unpack_col_table(sec[tk], f"{sec_key}.{tk}")
+
+    return out
+
+
 def collect_explorer_payload(
     repo_root: Path | str | None = None,
     *,
     packed: bool = False,
 ) -> dict[str, Any]:
-    """Collect deterministic, validated synthetic data to embed into ``docs/index.html``."""
-    if repo_root is not None:
-        resolved = Path(repo_root).resolve()
-        if resolved != REPO_ROOT.resolve():
-            raise ValueError("collect_explorer_payload only supports the local repository root")
+    """Collect deterministic, validated synthetic data to embed into ``docs/index.html``.
+
+    Parameters
+    ----------
+    repo_root:
+        Optional repository root path (``None`` defaults to local ``REPO_ROOT``).
+        Validated via :func:`cli_hygiene.resolve_repo_root` so symlinked roots,
+        symlinked parent directories, NUL bytes, non-directories, and any path
+        other than the local ``REPO_ROOT`` are rejected with ``ValueError``.
+    packed:
+        When ``False`` (default), returns the unpacked dictionary payload.
+        When ``True``, returns :func:`pack_explorer_payload` applied to the
+        collected payload for compact lossless embedding.
+    """
+    resolved = cli_hygiene.resolve_repo_root(
+        repo_root, default_root=REPO_ROOT, error_cls=ValueError
+    )
+    if resolved != REPO_ROOT.resolve():
+        raise ValueError("collect_explorer_payload only supports the local repository root")
     fixtures: list[dict[str, Any]] = []
     loaded_fixtures: dict[str, tuple[dict[str, Any], bytes, str]] = {}
     for fid, title, rel_path, presets in FIXTURE_SPECS:
@@ -2997,7 +3231,6 @@ _AUDIT_ENGINE_JS = (
 
       // Pure lossless unpacker for packed embedded Explorer DATA payload.
       function unpackExplorerData(data) {
-        const own = Object.prototype.hasOwnProperty;
         const bad = new Set(["__proto__", "constructor", "prototype"]);
         const fail = m => { throw new Error("explorer unpack: " + m); };
         const isObj = v => v !== null && typeof v === "object" && !Array.isArray(v);
@@ -3033,29 +3266,29 @@ _AUDIT_ENGINE_JS = (
           if (Array.isArray(tbl)) return tbl;
           if (!isObj(tbl)) fail("table " + lbl);
           const ks = Object.keys(tbl);
-          if (ks.length !== 2 || !own.call(tbl, "cols") || !own.call(tbl, "rows")) fail("shape " + lbl);
+          if (ks.length !== 2 || !_hasOwn(tbl, "cols") || !_hasOwn(tbl, "rows")) fail("shape " + lbl);
           return expandRows(checkCols(tbl.cols, lbl), tbl.rows, lbl);
         }
         if (!isObj(data)) fail("root must be object");
         const out = clone(data);
-        if (own.call(out, "review_triage") && isObj(out.review_triage)) {
+        if (_hasOwn(out, "review_triage") && isObj(out.review_triage)) {
           const rt = out.review_triage;
-          const hasTs = own.call(rt, "triage_schedule_columns"), hasSr = own.call(rt, "shift_report_columns");
+          const hasTs = _hasOwn(rt, "triage_schedule_columns"), hasSr = _hasOwn(rt, "shift_report_columns");
           if (hasTs !== hasSr) fail("rt cols");
           const tsCols = hasTs ? checkCols(rt.triage_schedule_columns, "rt.ts") : null;
           const srCols = hasSr ? checkCols(rt.shift_report_columns, "rt.sr") : null;
           if (hasTs) { delete rt.triage_schedule_columns; delete rt.shift_report_columns; }
-          if (own.call(rt, "cases")) {
+          if (_hasOwn(rt, "cases")) {
             if (!Array.isArray(rt.cases)) fail("rt.cases");
             for (const c of rt.cases) {
-              if (!isObj(c) || !own.call(c, "by_policy") || !isObj(c.by_policy)) fail("rt.case");
+              if (!isObj(c) || !_hasOwn(c, "by_policy") || !isObj(c.by_policy)) fail("rt.case");
               const bp = c.by_policy, pKeys = Object.keys(bp);
               for (const pk of pKeys) {
                 const pv = bp[pk];
                 if (typeof pv === "string") continue;
                 if (!isObj(pv)) fail("rt.pol " + pk);
                 if (hasTs) {
-                  if (!own.call(pv, "triage_schedule") || !own.call(pv, "shift_reports")) fail("rt.tbl " + pk);
+                  if (!_hasOwn(pv, "triage_schedule") || !_hasOwn(pv, "shift_reports")) fail("rt.tbl " + pk);
                   pv.triage_schedule = expandRows(tsCols, pv.triage_schedule, "rt.ts");
                   pv.shift_reports = expandRows(srCols, pv.shift_reports, "rt.sr");
                 }
@@ -3065,7 +3298,7 @@ _AUDIT_ENGINE_JS = (
                 let tgt = bp[pk];
                 const seen = new Set([pk]);
                 while (typeof tgt === "string") {
-                  if (bad.has(tgt) || !own.call(bp, tgt)) fail("missing alias " + tgt);
+                  if (bad.has(tgt) || !_hasOwn(bp, tgt)) fail("missing alias " + tgt);
                   if (seen.has(tgt)) fail("cyclic alias " + tgt);
                   seen.add(tgt);
                   const tv = bp[tgt];
@@ -3077,43 +3310,43 @@ _AUDIT_ENGINE_JS = (
             }
           }
         }
-        if (own.call(out, "queue_lifecycle") && isObj(out.queue_lifecycle)) {
+        if (_hasOwn(out, "queue_lifecycle") && isObj(out.queue_lifecycle)) {
           const ql = out.queue_lifecycle;
-          const hJ = own.call(ql, "job_lifecycle_columns"), hD = own.call(ql, "depth_step_columns"), hS = own.call(ql, "sweep_row_columns");
+          const hJ = _hasOwn(ql, "job_lifecycle_columns"), hD = _hasOwn(ql, "depth_step_columns"), hS = _hasOwn(ql, "sweep_row_columns");
           if (hJ || hD || hS) {
             if (!(hJ && hD && hS)) fail("ql cols");
             const jCols = checkCols(ql.job_lifecycle_columns, "ql.jl"), dCols = checkCols(ql.depth_step_columns, "ql.ds"), sCols = checkCols(ql.sweep_row_columns, "ql.sw");
             delete ql.job_lifecycle_columns; delete ql.depth_step_columns; delete ql.sweep_row_columns;
-            if (own.call(ql, "fixtures")) {
+            if (_hasOwn(ql, "fixtures")) {
               if (!Array.isArray(ql.fixtures)) fail("ql.fixtures");
               for (const fx of ql.fixtures) {
-                if (!isObj(fx) || !own.call(fx, "scenarios") || !Array.isArray(fx.scenarios) || !own.call(fx, "sweeps") || !isObj(fx.sweeps)) fail("ql.fx");
+                if (!isObj(fx) || !_hasOwn(fx, "scenarios") || !Array.isArray(fx.scenarios) || !_hasOwn(fx, "sweeps") || !isObj(fx.sweeps)) fail("ql.fx");
                 for (const sc of fx.scenarios) {
-                  if (!isObj(sc) || !own.call(sc, "job_lifecycles") || !own.call(sc, "depth_steps")) fail("ql.sc");
+                  if (!isObj(sc) || !_hasOwn(sc, "job_lifecycles") || !_hasOwn(sc, "depth_steps")) fail("ql.sc");
                   sc.job_lifecycles = expandRows(jCols, sc.job_lifecycles, "ql.jl");
                   sc.depth_steps = expandRows(dCols, sc.depth_steps, "ql.ds");
                 }
                 for (const sk of Object.keys(fx.sweeps)) {
                   const sw = fx.sweeps[sk];
-                  if (!isObj(sw) || !own.call(sw, "rows")) fail("ql.sw " + sk);
+                  if (!isObj(sw) || !_hasOwn(sw, "rows")) fail("ql.sw " + sk);
                   sw.rows = expandRows(sCols, sw.rows, "ql.sw." + sk);
                 }
               }
             }
           }
         }
-        for (const pair of [
-          ["sensitivity", ["leo_eclipse_matrix", "continuous_outage_matrix", "s007_three_day_carryover_sweep"]],
-          ["leo_16orbit", ["downlinks", "eclipse_windows", "sunlit_windows"]],
-          ["storm_72h", ["checkpoints", "day_by_day_recovery"]]
-        ]) {
-          if (own.call(out, pair[0]) && isObj(out[pair[0]])) {
+        for (const pair of __COL_PACK_SPECS_JSON__) {
+          if (_hasOwn(out, pair[0]) && isObj(out[pair[0]])) {
             const sec = out[pair[0]];
-            for (const tk of pair[1]) if (own.call(sec, tk)) sec[tk] = expandTbl(sec[tk], pair[0] + "." + tk);
+            for (const tk of pair[1]) if (_hasOwn(sec, tk)) sec[tk] = expandTbl(sec[tk], pair[0] + "." + tk);
           }
         }
         return out;
       }"""
+        .replace(
+            "__COL_PACK_SPECS_JSON__",
+            json.dumps(_COL_PACK_SPECS, separators=(",", ":")),
+        )
     )
     + explorer_report_inspector.REPORT_VERIFY_JS
     + r"""      // END_AUDIT_ENGINE"""
