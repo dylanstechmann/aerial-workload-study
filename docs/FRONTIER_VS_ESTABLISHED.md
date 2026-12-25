@@ -1775,7 +1775,10 @@ files + `strict_inputs.py`), all **65/65 canonical JSON files**,
     `audit_cli_hygiene_ast()` (scanning unpinned non-test `.py` files with
     branch-safe `frozenset` scope/alias/`global`/`nonlocal`/walrus/`builtins`/
     starred-base tracking to forbid raw `argparse.ArgumentParser`
-    instantiations/subclasses outside `cli_hygiene.py` and direct
+    instantiations, dynamic `getattr(argparse, "ArgumentParser")`, and
+    `add_subparsers(parser_class=argparse.ArgumentParser)` calls across all
+    unpinned non-test `.py` files (including `cli_hygiene.py`, where only
+    subclassing `argparse.ArgumentParser` is exempt) and direct
     `dedupe_and_bound_errors*` calls outside `cli_hygiene.py` and untouched
     `explorer_bundle_oracle.py`, failing closed standalone on unsafe I/O and
     parse errors), wired into step `5e` of `hygiene_and_privacy` with
@@ -1800,6 +1803,51 @@ neither lossless Explorer payload packing, Section 10 inspector refinements,
 uniform CLI stderr redaction, nor static AST hygiene ratchets fly hardware,
 establish survey control, authorize sites or staffing, or resolve any
 `BG-001..015` gate; owner review remains pending.
+
+## Update 2026-12-25 (Wave 23): `repo_ast_ratchets.py` extraction, single-pass AST cache & AST ratchet hardening
+
+On wave branch `agy/ast-ratchets-pack-polish-001` (stacked on
+`agy/explorer-lossless-pack-ast-ratchets-001` `68f4200`; `origin/main`
+untouched), agent-run offline checks established the following AST ratchet and
+auditor improvements while preserving all **83 frozen files** (82 immutable
+files + `strict_inputs.py`), all **65/65 canonical JSON files**,
+`explorer_bundle_oracle.py`, and all **19/19 CLI check gates**:
+
+- Extracted pure-stdlib Python 3.9–3.13 `repo_ast_ratchets.py` (with all-public
+  cross-module symbols, zero dependency on `repo_integrity_audit.py`, typed
+  `Final` tag constants, shared `ScopedAstVisitorBase` with uniform
+  `visit_Lambda` loop-stack save/restore, `_scope_version` +
+  `_non_top_scope_version` counters, and unified `_scan_repo_python_files` in
+  `repo_integrity_audit.py` preserving `os.scandir`/`os.lstat` seams).
+- Added single-pass `py_ast_cache` across `evaluate()` Steps 4/5d/5e,
+  `parse_python39_ast()` catching `(SyntaxError, ValueError)` for Python
+  3.9/3.10 NUL-byte safety across all four `audit_*_source()` functions,
+  `NoNodeEvalVisitor` single-version expression caches / fast-paths /
+  memoization / `visit_Call` shell gating, `TAG_CMD_HEAD_SHELL_NODE_EVAL` for
+  `shell=True` head-position sequences, enclosing-scope `.append()`/`.extend()`
+  mutation tracking, `CliHygieneAstVisitor` `parser_class=` checks (including
+  `**{"parser_class": ...}` and `**dict(parser_class=...)`), and
+  `_emit_human_summary()` `node_eval=`/`cli_hygiene=`/`errors_truncated` output.
+- Updated `build_explorer.py` (`unpack_explorer_payload()`,
+  `_clone_plain_json()`, `cli_hygiene.resolve_repo_root()` enforcement in
+  `collect_explorer_payload()`, and single-sourced `__COL_PACK_SPECS_JSON__`
+  plus `_hasOwn` guards in JS `unpackExplorerData()`),
+  `explorer_report_inspector.py` (`renderBundleView()` `linVerified` gating on
+  `bundleRes.valid === true` and distinct `"Lineage Checked (Bundle Invalid): "`
+  vs `"Lineage Not Evaluated: "` status states), and regenerated offline
+  `docs/index.html` (`491,663` bytes `< 500,000` B,
+  `sha256=a5fcc36ce32776d5879c6985a5f09fe9d2f46725adbe6db5ab107ad0c30a622c`).
+- Verified across the Wave 23 test matrix: `build_explorer.py --check`,
+  `repo_integrity_audit.py static-check` (`immutable=82/82 | frozen=83/83 | jsons=65/65 | py39_ast=79 files (0 violations) | private_imports=0 | node_eval=0 | cli_hygiene=0 | hygiene=0 violations`),
+  `repo_integrity_audit.py check` (`cli_gates=19/19`), full 4-Python suite
+  (`unittest discover -v` across Python `3.9`, `3.11`, `3.12`, and `3.13`),
+  and Node-absent `test_explorer_pack_unpack_python_invariants_and_guards`
+  coverage (within this personal hobby/learning repository; no operational or
+  deployment claims are implied).
+
+This remains synthetic offline bookkeeping. Every `BG-001..015` gate remains
+`BG-001..015 UNRESOLVED` (`resolves_human_gate: false`,
+`human_review_still_required: true`), and owner review remains pending.
 
 ## Frontier / not established
 

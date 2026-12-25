@@ -3473,9 +3473,6 @@ REPORT_INSPECTOR_UI_JS: str = r"""// Section 10: Offline Local Handoff & Multi-K
       checksGrid.appendChild(card);
     }
     const lin = bundleRes.lineage, linOk = bundleRes.checks.lineage_consistency === "pass", linFail = bundleRes.checks.lineage_consistency === "fail";
-    lineageBanner.className = "lineage-banner " + (linFail ? "lineage-danger" : (linOk ? "lineage-ok" : "lineage-warn"));
-    lineageBanner.textContent = "";
-    lineageBanner.appendChild(el("strong", null, linFail ? "Lineage Mismatch / Missing: " : (linOk ? "Cross-Artifact SHA-256 Lineage Verified: " : "Lineage Not Evaluated: ")));
     const parts = [];
     if (lin.primary_handoffs_sha256) parts.push("primary handoffs sha256=" + lin.primary_handoffs_sha256 + (lin.primary_handoffs_bytes !== null ? " (" + lin.primary_handoffs_bytes + " B)" : ""));
     if (loadedHandoffs && loadedHandoffs.length) parts.push((linOk ? "matched against loaded handoffs/1 (" : "checked against loaded handoffs/1 (") + loadedHandoffs.map(function (h) { return h.name; }).join(", ") + ")");
@@ -3489,6 +3486,16 @@ REPORT_INSPECTOR_UI_JS: str = r"""// Section 10: Offline Local Handoff & Multi-K
     if (hasExpArt && linOk) parts.push("export manifest verified");
     if (hasDiffArt && !parts.length && linOk) parts.push("bundle-diff/1 internal before/after lineage verified");
     if (hasSeriesArt && !parts.length && linOk) parts.push("bundle-series/1 internal N-bundle lineage & telescoping verified");
+    const linVerified = linOk && parts.length > 0 && bundleRes.valid === true;
+    const linCheckedInvalid = linOk && parts.length > 0 && bundleRes.valid !== true;
+    lineageBanner.className = "lineage-banner " + (linFail ? "lineage-danger" : (linVerified ? "lineage-ok" : "lineage-warn"));
+    lineageBanner.textContent = "";
+    const linPrefix = linFail
+      ? "Lineage Mismatch / Missing: "
+      : (linVerified
+        ? "Cross-Artifact SHA-256 Lineage Verified: "
+        : (linCheckedInvalid ? "Lineage Checked (Bundle Invalid): " : "Lineage Not Evaluated: "));
+    lineageBanner.appendChild(el("strong", null, linPrefix));
     lineageBanner.appendChild(document.createTextNode(parts.length ? parts.join(" | ") : "no valid source lineage extracted"));
 
     bundleTray.textContent = "";

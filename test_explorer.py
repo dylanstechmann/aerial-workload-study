@@ -5583,8 +5583,7 @@ class ExplorerTests(unittest.TestCase):
                     self.assertEqual(rep["errors"], [])
                     self.assertEqual(rep["summary"]["meta_artifact_count"], 1)
 
-    @unittest.skipUnless(shutil.which("node"), "node not available for lossless DATA packing parity")
-    def test_explorer_lossless_data_packing_deep_strict_equal_and_isolation(self):
+    def test_explorer_pack_unpack_python_invariants_and_guards(self):
         import copy
 
         raw = be.collect_explorer_payload(ROOT, packed=False)
@@ -5622,17 +5621,132 @@ class ExplorerTests(unittest.TestCase):
                     self.assertIsInstance(bp[val], dict)
         self.assertEqual(alias_count, 12)
 
-        # Python fail-closed packing guards.
+        # Pure-Python unpack_explorer_payload parity, idempotence, purity, and mutation isolation.
+        packed_snapshot = copy.deepcopy(packed)
+        unpacked = be.unpack_explorer_payload(packed)
+        self.assertEqual(unpacked, raw)
+        self.assertEqual(packed, packed_snapshot)
+        self.assertEqual(be.unpack_explorer_payload(embedded), raw)
+        self.assertEqual(be.unpack_explorer_payload(raw), raw)
+        self.assertEqual(be.unpack_explorer_payload(unpacked), raw)
+
+        isolated_checks = 0
+        for ci, case in enumerate(packed["review_triage"]["cases"]):
+            p_bp = case["by_policy"]
+            u_bp = unpacked["review_triage"]["cases"][ci]["by_policy"]
+            for pol, val in p_bp.items():
+                if not isinstance(val, str):
+                    continue
+                canon = val
+                self.assertIsNot(u_bp[pol], u_bp[canon])
+                self.assertIsNot(u_bp[pol]["summary"], u_bp[canon]["summary"])
+                self.assertIsNot(u_bp[pol]["invariants"], u_bp[canon]["invariants"])
+                self.assertIsNot(u_bp[pol]["triage_schedule"], u_bp[canon]["triage_schedule"])
+                self.assertIsNot(u_bp[pol]["shift_reports"], u_bp[canon]["shift_reports"])
+                orig_min = u_bp[canon]["summary"]["total_triage_minutes"]
+                u_bp[pol]["summary"]["total_triage_minutes"] = -999
+                self.assertEqual(u_bp[canon]["summary"]["total_triage_minutes"], orig_min)
+                if u_bp[pol]["triage_schedule"]:
+                    orig_job = u_bp[canon]["triage_schedule"][0]["job_id"]
+                    u_bp[pol]["triage_schedule"][0]["job_id"] = "MUTATED"
+                    self.assertEqual(u_bp[canon]["triage_schedule"][0]["job_id"], orig_job)
+                if u_bp[pol]["shift_reports"]:
+                    orig_lbl = u_bp[canon]["shift_reports"][0]["label"]
+                    u_bp[pol]["shift_reports"][0]["label"] = "MUTATED"
+                    self.assertEqual(u_bp[canon]["shift_reports"][0]["label"], orig_lbl)
+                isolated_checks += 1
+        self.assertEqual(isolated_checks, 12)
+
+        # Shared-dict/list aliasing isolation in pack_explorer_payload & unpack_explorer_payload.
+        shared_row = {"k": 1}
+        shared_list = [shared_row]
+        shared_pol = {
+            "summary": {"total": 10},
+            "triage_schedule": [{"job_id": "j1"}],
+            "shift_reports": [{"label": "s1"}],
+        }
+        aliased_input = {
+            "review_triage": {
+                "policies": ["audit_queue_order", "p_alias"],
+                "cases": [{"by_policy": {"audit_queue_order": shared_pol, "p_alias": shared_pol}}],
+            },
+            "sensitivity": {
+                "leo_eclipse_matrix": shared_list,
+                "continuous_outage_matrix": shared_list,
+            },
+        }
+        packed_aliased = be.pack_explorer_payload(aliased_input)
+        unpacked_aliased = be.unpack_explorer_payload(packed_aliased)
+        shared_row["k"] = 999
+        shared_pol["summary"]["total"] = -1
+        shared_pol["triage_schedule"][0]["job_id"] = "DIRTY"
+        self.assertEqual(packed_aliased["sensitivity"]["leo_eclipse_matrix"]["rows"], [[1]])
+        self.assertEqual(packed_aliased["sensitivity"]["continuous_outage_matrix"]["rows"], [[1]])
+        self.assertEqual(
+            packed_aliased["review_triage"]["cases"][0]["by_policy"]["audit_queue_order"]["summary"]["total"],
+            10,
+        )
+        u_case_bp = unpacked_aliased["review_triage"]["cases"][0]["by_policy"]
+        self.assertIsNot(u_case_bp["audit_queue_order"], u_case_bp["p_alias"])
+        self.assertIsNot(u_case_bp["audit_queue_order"]["summary"], u_case_bp["p_alias"]["summary"])
+        u_case_bp["p_alias"]["summary"]["total"] = 777
+        self.assertEqual(u_case_bp["audit_queue_order"]["summary"]["total"], 10)
+        self.assertIsNot(
+            unpacked_aliased["sensitivity"]["leo_eclipse_matrix"],
+            unpacked_aliased["sensitivity"]["continuous_outage_matrix"],
+        )
+        self.assertIsNot(
+            unpacked_aliased["sensitivity"]["leo_eclipse_matrix"][0],
+            unpacked_aliased["sensitivity"]["continuous_outage_matrix"][0],
+        )
+
+        # Cyclic-dict & cyclic-list rejection in both pack and unpack.
+        cyc_dict: dict = {}
+        cyc_dict["self"] = cyc_dict
+        cyc_list: list = []
+        cyc_list.append(cyc_list)
+        for cyc_payload in (cyc_dict, {"nested": cyc_list}):
+            with self.subTest(cyclic=type(cyc_payload).__name__):
+                with self.assertRaises(ValueError):
+                    be.pack_explorer_payload(cyc_payload)
+                with self.assertRaises(ValueError):
+                    be.unpack_explorer_payload(cyc_payload)
+
+        # Symlinked repo_root, symlinked parent, missing/non-dir, and NUL-byte rejection via cli_hygiene.resolve_repo_root.
         with self.assertRaises(ValueError):
             be.collect_explorer_payload(ROOT.parent, packed=False)
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            sym_root = td_path / "sym-repo"
+            os.symlink(ROOT, sym_root)
+            not_dir = td_path / "file.txt"
+            not_dir.write_text("x", encoding="utf-8")
+            for bad_root in (
+                sym_root,
+                f"{sym_root}/",
+                td_path / "missing-repo",
+                not_dir,
+                f"{ROOT}\x00",
+            ):
+                with self.subTest(bad_root=str(bad_root)):
+                    with self.assertRaises(ValueError):
+                        be.collect_explorer_payload(bad_root, packed=False)
+
+        # Python fail-closed packing guards.
         for bad_payload in (
             "not-a-dict",
             {"__proto__": {"x": 1}},
             {"nested": [{"constructor": 1}]},
             {"nested_tuple": ({"__proto__": 1},)},
+            {"x": float("nan")},
+            {"x": float("inf")},
+            {1: "x"},
+            {"x": {1, 2}},
             {"sensitivity": {"leo_eclipse_matrix": [{"a": 1}, {"b": 2}]}},
             {"sensitivity": {"leo_eclipse_matrix": {"cols": ["a"], "rows": [[1, 2]]}}},
             {"review_triage": {"triage_schedule_columns": ["a"]}},
+            {"review_triage": {"cases": [{"by_policy": {"a": {}}}]}},
+            {"review_triage": {"cases": [{"by_policy": {"a": {"triage_schedule": []}}}]}},
             {
                 "review_triage": {
                     "triage_schedule_columns": [],
@@ -5645,6 +5759,76 @@ class ExplorerTests(unittest.TestCase):
             with self.subTest(bad_pack=repr(bad_payload)[:60]):
                 with self.assertRaises(ValueError):
                     be.pack_explorer_payload(bad_payload)  # type: ignore[arg-type]
+
+        # Python fail-closed unpack_explorer_payload guards mirroring JS unpackExplorerData.
+        bad_unpack_cases = (
+            ("none-root", None),
+            ("list-root", []),
+            ("proto-key", {"__proto__": {"polluted": 1}}),
+            ("ctor-key", {"constructor": {"x": 1}}),
+            ("prototype-key", {"prototype": {"x": 1}}),
+            ("nan-float", {"x": float("nan")}),
+            ("inf-float", {"x": float("inf")}),
+            ("non-str-key", {1: "x"}),
+            ("set-val", {"x": {1, 2}}),
+            ("proto-col", {"sensitivity": {"leo_eclipse_matrix": {"cols": ["__proto__"], "rows": [[1]]}}}),
+            ("ctor-col", {"sensitivity": {"leo_eclipse_matrix": {"cols": ["constructor"], "rows": [[1]]}}}),
+            ("dup-col", {"sensitivity": {"leo_eclipse_matrix": {"cols": ["a", "a"], "rows": [[1, 2]]}}}),
+            ("row-len-mismatch", {"sensitivity": {"leo_eclipse_matrix": {"cols": ["a", "b"], "rows": [[1]]}}}),
+            ("extra-tbl-key", {"storm_72h": {"checkpoints": {"cols": ["a"], "rows": [[1]], "extra": 1}}}),
+            ("rt-incomplete-cols", {"review_triage": {"triage_schedule_columns": ["a"], "cases": []}}),
+            ("ql-incomplete-cols", {"queue_lifecycle": {"job_lifecycle_columns": ["a"], "fixtures": []}}),
+            ("missing-alias", {"review_triage": {"cases": [{"by_policy": {"a": "nope"}}]}}),
+            ("ctor-alias", {"review_triage": {"cases": [{"by_policy": {"a": "constructor"}}]}}),
+            ("self-cycle", {"review_triage": {"cases": [{"by_policy": {"a": "a"}}]}}),
+            ("two-cycle", {"review_triage": {"cases": [{"by_policy": {"a": "b", "b": "a"}}]}}),
+            ("lasso-cycle", {"review_triage": {"cases": [{"by_policy": {"a": "b", "b": "c", "c": "b"}}]}}),
+            ("ql-row-mismatch", {"queue_lifecycle": {"job_lifecycle_columns": ["a", "b"], "depth_step_columns": ["x"], "sweep_row_columns": ["y"], "fixtures": [{"scenarios": [{"job_lifecycles": [[1]], "depth_steps": []}], "sweeps": {}}]}}),
+            ("ql-missing-rows-prop", {"queue_lifecycle": {"job_lifecycle_columns": ["a"], "depth_step_columns": ["x"], "sweep_row_columns": ["y"], "fixtures": [{"scenarios": [], "sweeps": {"s": {}}}]}}),
+            ("ql-missing-jl-prop", {"queue_lifecycle": {"job_lifecycle_columns": ["a"], "depth_step_columns": ["x"], "sweep_row_columns": ["y"], "fixtures": [{"scenarios": [{"depth_steps": []}], "sweeps": {}}]}}),
+        )
+        for label, bad_unpack in bad_unpack_cases:
+            with self.subTest(bad_unpack=label):
+                with self.assertRaises(ValueError):
+                    be.unpack_explorer_payload(bad_unpack)  # type: ignore[arg-type]
+
+        ql_no_fx = be.unpack_explorer_payload(
+            {
+                "queue_lifecycle": {
+                    "job_lifecycle_columns": ["a"],
+                    "depth_step_columns": ["x"],
+                    "sweep_row_columns": ["y"],
+                }
+            }
+        )
+        self.assertEqual(ql_no_fx, {"queue_lifecycle": {}})
+
+        # M-1: non-string elements in review_triage.policies are safely skipped without TypeError.
+        packed_non_str_pol = be.pack_explorer_payload(
+            {
+                "review_triage": {
+                    "policies": [["unhashable"], "audit_queue_order"],
+                    "cases": [
+                        {
+                            "by_policy": {
+                                "audit_queue_order": {
+                                    "triage_schedule": [],
+                                    "shift_reports": [],
+                                }
+                            }
+                        }
+                    ],
+                }
+            }
+        )
+        self.assertIn("audit_queue_order", packed_non_str_pol["review_triage"]["cases"][0]["by_policy"])
+
+    @unittest.skipUnless(shutil.which("node"), "node not available for lossless DATA packing parity")
+    def test_explorer_lossless_data_packing_deep_strict_equal_and_isolation(self):
+        raw = be.collect_explorer_payload(ROOT, packed=False)
+        packed = be.pack_explorer_payload(raw)
+        html = INDEX_HTML.read_text(encoding="utf-8")
+        embedded = _extract_embedded_json(html)
 
         # Node proof: assert.deepStrictEqual(unpackExplorerData(packed), raw) + deep-clone isolation
         # + adversarial negative cases (prototype pollution, mismatched rows, cyclic/missing aliases).
@@ -5736,46 +5920,12 @@ class ExplorerTests(unittest.TestCase):
         self.assertEqual(res["isolatedChecks"], 12)
         self.assertEqual(res["badCount"], 21)
 
-        # M-1: non-string elements in review_triage.policies are safely skipped without TypeError.
-        packed_non_str_pol = be.pack_explorer_payload(
-            {
-                "review_triage": {
-                    "policies": [["unhashable"], "audit_queue_order"],
-                    "cases": [
-                        {
-                            "by_policy": {
-                                "audit_queue_order": {
-                                    "triage_schedule": [],
-                                    "shift_reports": [],
-                                }
-                            }
-                        }
-                    ],
-                }
-            }
-        )
-        self.assertIn("audit_queue_order", packed_non_str_pol["review_triage"]["cases"][0]["by_policy"])
-
     @unittest.skipUnless(shutil.which("node"), "node not available for Wave 21 R2 minor regressions")
     def test_explorer_wave22_r2_minors_lineage_banner_and_series_replay_hints(self):
         import shlex
 
         html = INDEX_HTML.read_text(encoding="utf-8")
         ui_src = eri.REPORT_INSPECTOR_UI_JS
-
-        # M-R2-1 source guard: hasDiffArt and hasSeriesArt must both gate on a.valid === true.
-        self.assertIn(
-            "const hasExpArt = bundleRes.artifacts.some(a => a.valid === true && a.schema === REPORT_SCHEMA_BUNDLE_EXPORT);",
-            ui_src,
-        )
-        self.assertIn(
-            "const hasDiffArt = bundleRes.artifacts.some(a => a.valid === true && a.schema === REPORT_SCHEMA_BUNDLE_DIFF);",
-            ui_src,
-        )
-        self.assertIn(
-            "const hasSeriesArt = bundleRes.artifacts.some(a => a.valid === true && a.schema === REPORT_SCHEMA_BUNDLE_SERIES);",
-            ui_src,
-        )
 
         # M-R2-1 behavioral check: execute real REPORT_INSPECTOR_UI_JS against a minimal DOM harness
         # on both valid and invalid diff/series artifacts (where primary_handoffs_sha256 is null and
@@ -5845,6 +5995,8 @@ class ExplorerTests(unittest.TestCase):
             + "serValid.series.campaign_drift.lineage_change_steps = [0, 1];\n"
             + "const serInvalid = JSON.parse(JSON.stringify(serValid));\n"
             + "serInvalid.controls_flight = true;\n"
+            + "const expCheckedInvalid = JSON.parse(JSON.stringify(buildSyntheticSamplePreview('export', fx).payload));\n"
+            + "expCheckedInvalid.controls_flight = true;\n"
             + "const results = {};\n"
             + "const evalBanner = (label, obj) => {\n"
             + "  const bytes = enc.encode(JSON.stringify(obj) + '\\n');\n"
@@ -5857,6 +6009,7 @@ class ExplorerTests(unittest.TestCase):
             + "    artValid: res.artifacts[0].valid,\n"
             + "    linCheck: res.checks.lineage_consistency,\n"
             + "    primarySha: res.lineage.primary_handoffs_sha256,\n"
+            + "    bannerClass: document.getElementById('inspectorLineageBanner').className,\n"
             + "    banner: document.getElementById('inspectorLineageBanner').textContent,\n"
             + "  };\n"
             + "};\n"
@@ -5864,6 +6017,7 @@ class ExplorerTests(unittest.TestCase):
             + "evalBanner('diffInvalid', diffInvalid);\n"
             + "evalBanner('serValid', serValid);\n"
             + "evalBanner('serInvalid', serInvalid);\n"
+            + "evalBanner('expCheckedInvalid', expCheckedInvalid);\n"
             + "process.stdout.write(JSON.stringify(results));\n"
         )
         proc1 = _node_harness.run_node_script(m_r2_1_script, stdin_text=json.dumps(fx))
@@ -5872,24 +6026,43 @@ class ExplorerTests(unittest.TestCase):
         self.assertIs(b_out["diffValid"]["artValid"], True)
         self.assertEqual(b_out["diffValid"]["linCheck"], "pass")
         self.assertIsNone(b_out["diffValid"]["primarySha"])
+        self.assertIn("lineage-ok", b_out["diffValid"]["bannerClass"])
+        self.assertIn("Cross-Artifact SHA-256 Lineage Verified: ", b_out["diffValid"]["banner"])
         self.assertIn("bundle-diff/1 internal before/after lineage verified", b_out["diffValid"]["banner"])
 
         self.assertIs(b_out["diffInvalid"]["artValid"], False)
         self.assertEqual(b_out["diffInvalid"]["linCheck"], "pass")
         self.assertIsNone(b_out["diffInvalid"]["primarySha"])
+        self.assertIn("lineage-warn", b_out["diffInvalid"]["bannerClass"])
+        self.assertNotIn("lineage-ok", b_out["diffInvalid"]["bannerClass"])
+        self.assertNotIn("Verified", b_out["diffInvalid"]["banner"])
         self.assertNotIn("bundle-diff/1 internal before/after lineage verified", b_out["diffInvalid"]["banner"])
-        self.assertIn("no valid source lineage extracted", b_out["diffInvalid"]["banner"])
+        self.assertIn("Lineage Not Evaluated: no valid source lineage extracted", b_out["diffInvalid"]["banner"])
 
         self.assertIs(b_out["serValid"]["artValid"], True)
         self.assertEqual(b_out["serValid"]["linCheck"], "pass")
         self.assertIsNone(b_out["serValid"]["primarySha"])
+        self.assertIn("lineage-ok", b_out["serValid"]["bannerClass"])
+        self.assertIn("Cross-Artifact SHA-256 Lineage Verified: ", b_out["serValid"]["banner"])
         self.assertIn("bundle-series/1 internal N-bundle lineage & telescoping verified", b_out["serValid"]["banner"])
 
         self.assertIs(b_out["serInvalid"]["artValid"], False)
         self.assertEqual(b_out["serInvalid"]["linCheck"], "pass")
         self.assertIsNone(b_out["serInvalid"]["primarySha"])
+        self.assertIn("lineage-warn", b_out["serInvalid"]["bannerClass"])
+        self.assertNotIn("lineage-ok", b_out["serInvalid"]["bannerClass"])
+        self.assertNotIn("Verified", b_out["serInvalid"]["banner"])
         self.assertNotIn("bundle-series/1 internal N-bundle lineage & telescoping verified", b_out["serInvalid"]["banner"])
-        self.assertIn("no valid source lineage extracted", b_out["serInvalid"]["banner"])
+        self.assertIn("Lineage Not Evaluated: no valid source lineage extracted", b_out["serInvalid"]["banner"])
+
+        self.assertIs(b_out["expCheckedInvalid"]["valid"], False)
+        self.assertIs(b_out["expCheckedInvalid"]["artValid"], False)
+        self.assertEqual(b_out["expCheckedInvalid"]["linCheck"], "pass")
+        self.assertIsNotNone(b_out["expCheckedInvalid"]["primarySha"])
+        self.assertIn("lineage-warn", b_out["expCheckedInvalid"]["bannerClass"])
+        self.assertNotIn("lineage-ok", b_out["expCheckedInvalid"]["bannerClass"])
+        self.assertNotIn("Verified", b_out["expCheckedInvalid"]["banner"])
+        self.assertIn("Lineage Checked (Bundle Invalid): ", b_out["expCheckedInvalid"]["banner"])
 
         # M-R2-2: buildBundleReplayCliHint() valid-preferred series selection, deduplication, and >= 2 gate.
         m_r2_2_script = (
