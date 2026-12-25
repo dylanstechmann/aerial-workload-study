@@ -6130,6 +6130,337 @@ class ExplorerTests(unittest.TestCase):
                 labels = [entry.split("=", 1)[0] for entry in parsed.bundle]
                 self.assertEqual(len(labels), len(set(labels)), f"duplicate labels in {cmd}")
 
+    def test_explorer_modular_import_dag_zero_private_imports_and_reexport_parity(self):
+        import ast
+        import explorer_assets as ea
+        import explorer_payload as ep
+        import repo_ast_ratchets as rar
+
+        def _imported_roots(py_path: Path) -> set[str]:
+            parsed_tree = ast.parse(py_path.read_text(encoding="utf-8"))
+            mods: set[str] = set()
+            for node in ast.walk(parsed_tree):
+                if isinstance(node, ast.Import):
+                    for alias in node.names:
+                        mods.add(alias.name.split(".")[0])
+                elif isinstance(node, ast.ImportFrom) and node.module:
+                    mods.add(node.module.split(".")[0])
+            return mods
+
+        payload_imports = _imported_roots(ROOT / "explorer_payload.py")
+        for forbidden in (
+            "build_explorer",
+            "explorer_assets",
+            "explorer_report_inspector",
+            "explorer_bundle_oracle",
+            "safe_outputs",
+        ):
+            self.assertNotIn(forbidden, payload_imports)
+
+        assets_imports = _imported_roots(ROOT / "explorer_assets.py")
+        self.assertTrue(
+            assets_imports <= {"__future__", "json", "typing", "explorer_report_inspector"},
+            f"unexpected imports in explorer_assets.py: {sorted(assets_imports)}",
+        )
+        for forbidden in ("build_explorer", "explorer_payload", "explorer_bundle_oracle"):
+            self.assertNotIn(forbidden, assets_imports)
+
+        inspector_imports = _imported_roots(ROOT / "explorer_report_inspector.py")
+        for forbidden in ("build_explorer", "explorer_payload", "explorer_assets"):
+            self.assertNotIn(forbidden, inspector_imports)
+
+        builder_imports = _imported_roots(ROOT / "build_explorer.py")
+        for required in ("explorer_payload", "explorer_assets", "explorer_report_inspector"):
+            self.assertIn(required, builder_imports)
+
+        # Zero cross-module private imports across all three explorer modules.
+        local_modules = frozenset(p.stem for p in ROOT.glob("*.py"))
+        for rel in ("explorer_payload.py", "explorer_assets.py", "build_explorer.py"):
+            src = (ROOT / rel).read_text(encoding="utf-8")
+            violations = rar.audit_cross_module_private_imports_source(src, rel, local_modules)
+            self.assertEqual(violations, [], f"{rel} has private cross-module imports: {violations}")
+            ast_violations = rar.audit_python39_ast_source(src, rel)
+            self.assertEqual(ast_violations, [], f"{rel} has py39 AST violations: {ast_violations}")
+
+        # Public re-export and legacy local-alias parity on build_explorer.
+        self.assertEqual(be.REPO_ROOT, ep.REPO_ROOT)
+        self.assertIs(be.FIXTURE_SPECS, ep.FIXTURE_SPECS)
+        self.assertEqual(be.S007_AUDIT_PATH, ep.S007_AUDIT_PATH)
+        self.assertIs(be.STAFFING_ENVELOPE_GRIDS, ep.STAFFING_ENVELOPE_GRIDS)
+        self.assertIs(be.COL_PACK_SPECS, ep.COL_PACK_SPECS)
+        self.assertIs(be.PACK_DANGEROUS_KEYS, ep.PACK_DANGEROUS_KEYS)
+        self.assertIs(be.assert_no_floats, ep.assert_no_floats)
+        self.assertIs(be._assert_no_floats, ep.assert_no_floats)
+        self.assertIs(be.clone_plain_json, ep.clone_plain_json)
+        self.assertIs(be.pack_explorer_payload, ep.pack_explorer_payload)
+        self.assertIs(be.unpack_explorer_payload, ep.unpack_explorer_payload)
+        self.assertIs(be.collect_explorer_payload, ep.collect_explorer_payload)
+
+        self.assertIs(be._BEFORE_ENGINE_JS, ea.BEFORE_ENGINE_JS)
+        self.assertIs(be._INSPECTOR_UI_JS, ea.INSPECTOR_UI_JS)
+        self.assertIs(be._STAFFING_UI_JS, ea.STAFFING_UI_JS)
+        self.assertIs(be._EXPLORER_UI_JS, ea.EXPLORER_UI_JS)
+        self.assertIs(be._AFTER_ENGINE_JS, ea.AFTER_ENGINE_JS)
+        self.assertIs(be._BASE_CSS, ea.BASE_CSS)
+        self.assertIs(be._STAFFING_CSS, ea.STAFFING_CSS)
+        self.assertIs(be._COMPACTED_CSS, ea.COMPACTED_CSS)
+        self.assertEqual(be._AUDIT_ENGINE_JS, ea.render_audit_engine_js(ep.COL_PACK_SPECS))
+        self.assertNotIn("__COL_PACK_SPECS_JSON__", be._AUDIT_ENGINE_JS)
+        self.assertIn("__COL_PACK_SPECS_JSON__", ea.AUDIT_ENGINE_JS)
+        with self.assertRaises(ValueError):
+            ea.render_audit_engine_js((("sec", ("</script>",)),))
+
+    def test_explorer_wcag_1411_control_border_contrast_and_live_region_hygiene(self):
+        from html.parser import HTMLParser
+
+        html = INDEX_HTML.read_text(encoding="utf-8")
+        html_bytes = html.encode("utf-8")
+        self.assertLess(len(html_bytes), 500_000)
+        self.assertGreater(500_000 - len(html_bytes), 7_500)
+
+        style_match = re.search(r"<style>(.*?)</style>", html, re.S)
+        self.assertIsNotNone(style_match)
+        css = style_match.group(1)
+
+        def _extract_vars(block: str) -> dict[str, str]:
+            return {
+                m.group(1): m.group(2).lower()
+                for m in re.finditer(r"(--[a-z0-9-]+):\s*(#[0-9a-fA-F]{6})\b", block)
+            }
+
+        root_match = re.search(r":root\{([^}]*)\}", css)
+        dark_match = re.search(r'\[data-theme="dark"\]\{([^}]*)\}', css)
+        media_dark_match = re.search(
+            r'@media\s*\(prefers-color-scheme:\s*dark\)\{:root:not\(\[data-theme="light"\]\)\{([^}]*)\}\}',
+            css,
+        )
+        self.assertIsNotNone(root_match)
+        self.assertIsNotNone(dark_match)
+        self.assertIsNotNone(media_dark_match)
+
+        light_vars = _extract_vars(root_match.group(1))
+        dark_vars = _extract_vars(dark_match.group(1))
+        media_dark_vars = _extract_vars(media_dark_match.group(1))
+        self.assertEqual(dark_vars, media_dark_vars)
+
+        def _rel_luminance(hex_color: str) -> float:
+            h = hex_color.lstrip("#")
+            channels = []
+            for idx in (0, 2, 4):
+                c = int(h[idx : idx + 2], 16) / 255.0
+                channels.append(c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4)
+            return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2]
+
+        def _contrast_ratio(fg: str, bg: str) -> float:
+            l1 = _rel_luminance(fg)
+            l2 = _rel_luminance(bg)
+            hi, lo = (l1, l2) if l1 >= l2 else (l2, l1)
+            return (hi + 0.05) / (lo + 0.05)
+
+        for theme_name, tvars in (("light", light_vars), ("dark", dark_vars)):
+            for key in ("--control-border", "--surface", "--surface-alt", "--bg", "--muted"):
+                self.assertIn(key, tvars, f"{theme_name} missing {key}")
+            for bg_key in ("--surface", "--surface-alt", "--bg"):
+                ctrl_ratio = _contrast_ratio(tvars["--control-border"], tvars[bg_key])
+                self.assertGreaterEqual(
+                    ctrl_ratio,
+                    3.0,
+                    f"{theme_name} --control-border vs {bg_key} contrast {ctrl_ratio:.2f}:1 < 3.0:1",
+                )
+                muted_ratio = _contrast_ratio(tvars["--muted"], tvars[bg_key])
+                self.assertGreaterEqual(
+                    muted_ratio,
+                    4.5,
+                    f"{theme_name} --muted vs {bg_key} contrast {muted_ratio:.2f}:1 < 4.5:1",
+                )
+
+        # Verify interactive controls use var(--control-border), placeholder uses var(--muted),
+        # focus-visible covers .control input, and disabled hover exemption is preserved.
+        for css_needle in (
+            "::placeholder{color:var(--muted);opacity:1}",
+            ".theme-btn{border:1px solid var(--control-border);",
+            "nav.toc a{text-decoration:none;color:var(--text);background:var(--surface);border:1px solid var(--control-border);",
+            ".control select{padding:6px 8px;border-radius:6px;border:1px solid var(--control-border);",
+            ".preset-btn{border:1px solid var(--control-border);",
+            ".dropzone{border:2px dashed var(--control-border);",
+            ".inspector-file-input::file-selector-button{border:1px solid var(--control-border);",
+            ".inspector-textarea{width:100%;min-height:150px;font-family:var(--mono);font-size:0.82rem;padding:10px;border-radius:8px;border:1px solid var(--control-border);",
+            ".bundle-tab{border:1px solid var(--control-border);",
+            ".control input:focus-visible{outline:2px solid var(--accent);outline-offset:2px}",
+            ".preset-btn:disabled:hover{border-color:var(--border);background:var(--surface-alt);color:var(--text)}",
+        ):
+            with self.subTest(css_needle=css_needle):
+                self.assertIn(css_needle, css)
+
+        # Parse HTML elements and verify live-region hygiene.
+        class _AriaAuditParser(HTMLParser):
+            def __init__(self) -> None:
+                super().__init__()
+                self.live_nodes: list[dict[str, str]] = []
+                self.by_id: dict[str, dict[str, str]] = {}
+                self.delta_grids: list[dict[str, str]] = []
+                self.inspector_diags: list[dict[str, str]] = []
+
+            def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+                amap = {k: ("" if v is None else v) for k, v in attrs}
+                classes = set(amap.get("class", "").split())
+                if "aria-live" in amap:
+                    self.live_nodes.append(amap)
+                if "id" in amap:
+                    self.by_id[amap["id"]] = amap
+                if "delta-grid" in classes:
+                    self.delta_grids.append(amap)
+                if "inspector-diag" in classes:
+                    self.inspector_diags.append(amap)
+
+        parser = _AriaAuditParser()
+        parser.feed(html)
+        parser.close()
+
+        self.assertGreaterEqual(len(parser.delta_grids), 3)
+        for dg in parser.delta_grids:
+            self.assertNotIn("aria-live", dg, f".delta-grid must not carry aria-live: {dg}")
+        self.assertEqual(len(parser.inspector_diags), 1)
+        self.assertNotIn("aria-live", parser.inspector_diags[0])
+        self.assertNotIn("aria-live", parser.by_id["preflightChecksDetail"])
+        self.assertNotIn("aria-live", parser.by_id["staffingGrahamHost"])
+
+        self.assertEqual(parser.by_id["inspectorPreviewBanner"].get("role"), "status")
+        self.assertEqual(parser.by_id["inspectorPreviewBanner"].get("aria-live"), "polite")
+        self.assertEqual(parser.by_id["inspectorLineageBanner"].get("aria-live"), "polite")
+        self.assertEqual(parser.by_id["inspectorErrorBox"].get("role"), "alert")
+        self.assertEqual(
+            {n.get("id") for n in parser.live_nodes},
+            {"inspectorPreviewBanner", "inspectorLineageBanner"},
+        )
+
+    @unittest.skipUnless(shutil.which("node"), "node not available for Clear Local Data focus retention test")
+    def test_explorer_inspector_clear_btn_focus_retention(self):
+        html = INDEX_HTML.read_text(encoding="utf-8")
+        engine_js = _extract_audit_engine_js(html)
+        ui_src = eri.REPORT_INSPECTOR_UI_JS
+        raw = be.collect_explorer_payload(ROOT, packed=False)
+        fx = next((f for f in raw["fixtures"] if f["id"] == "handoffs-deps"), raw["fixtures"][0])
+
+        focus_script = (
+            engine_js
+            + "\nconst fx = JSON.parse(require('fs').readFileSync(0, 'utf8'));\n"
+            + "const DATA = { fixtures: [fx] };\n"
+            + "const nodes = new Map();\n"
+            + "const body = { tagName: 'BODY', id: 'body', isConnected: true };\n"
+            + "const docEl = { tagName: 'HTML', id: 'html', isConnected: true };\n"
+            + "const document = {\n"
+            + "  body,\n"
+            + "  documentElement: docEl,\n"
+            + "  activeElement: body,\n"
+            + "  getElementById: id => nodes.get(id) || makeNode('div', id),\n"
+            + "  createElement: tag => makeNode(tag, ''),\n"
+            + "  createElementNS: (_ns, tag) => makeNode(tag, ''),\n"
+            + "  createTextNode: txt => String(txt),\n"
+            + "};\n"
+            + "function makeNode(tag, id) {\n"
+            + "  const cls = new Set();\n"
+            + "  const node = {\n"
+            + "    tagName: String(tag || 'div').toUpperCase(), id: id || '', parentNode: body, children: [], value: '',\n"
+            + "    disabled: false, hidden: false, tabIndex: 0, className: '', style: {}, attrs: {}, listeners: {},\n"
+            + "    get isConnected() { let cur = node; while (cur) { if (cur === body) return true; cur = cur.parentNode; } return false; },\n"
+            + "    classList: {\n"
+            + "      add: c => cls.add(c),\n"
+            + "      remove: c => cls.delete(c),\n"
+            + "      contains: c => cls.has(c),\n"
+            + "      toggle: (c, f) => (f === undefined ? (cls.has(c) ? cls.delete(c) : cls.add(c)) : (f ? cls.add(c) : cls.delete(c))),\n"
+            + "    },\n"
+            + "    setAttribute: (k, v) => { node.attrs[k] = String(v); if (k === 'id') { node.id = String(v); nodes.set(node.id, node); } },\n"
+            + "    removeAttribute: k => { delete node.attrs[k]; },\n"
+            + "    getAttribute: k => node.attrs[k] || null,\n"
+            + "    addEventListener: (ev, fn) => { (node.listeners[ev] = node.listeners[ev] || []).push(fn); },\n"
+            + "    focus: () => { document.activeElement = node; },\n"
+            + "    contains: target => { let cur = target; while (cur) { if (cur === node) return true; cur = cur.parentNode; } return false; },\n"
+            + "    closest: sel => {\n"
+            + "      let cur = node;\n"
+            + "      while (cur && cur !== body) {\n"
+            + "        if (sel.includes('.hidden') && cur.classList && cur.classList.contains('hidden')) return cur;\n"
+            + "        if (sel.includes('[hidden]') && cur.hidden) return cur;\n"
+            + "        cur = cur.parentNode;\n"
+            + "      }\n"
+            + "      return null;\n"
+            + "    },\n"
+            + "    querySelectorAll: () => [],\n"
+            + "    appendChild: ch => { if (ch && typeof ch === 'object') ch.parentNode = node; node.children.push(ch); return ch; },\n"
+            + "    get textContent() { return node.children.map(c => typeof c === 'string' ? c : c.textContent).join(''); },\n"
+            + "    set textContent(v) {\n"
+            + "      for (const ch of node.children) if (ch && typeof ch === 'object') ch.parentNode = null;\n"
+            + "      node.children = v === '' ? [] : [String(v)];\n"
+            + "    },\n"
+            + "  };\n"
+            + "  if (id) nodes.set(id, node);\n"
+            + "  return node;\n"
+            + "}\n"
+            + "// Wire DOM hierarchy for Section 10 panels.\n"
+            + "const bundlePanel = makeNode('div', 'inspectorBundlePanel');\n"
+            + "const bundleTray = makeNode('div', 'inspectorBundleTray');\n"
+            + "const bDlBtn = makeNode('button', 'inspectorBundleDownloadBtn');\n"
+            + "bundlePanel.appendChild(bundleTray); bundlePanel.appendChild(bDlBtn);\n"
+            + "const resultsWrap = makeNode('div', 'inspectorResults');\n"
+            + "const dlRcptBtn = makeNode('button', 'inspectorDownloadReceiptBtn');\n"
+            + "const copyBtn = makeNode('button', 'inspectorCopyBtn');\n"
+            + "resultsWrap.appendChild(dlRcptBtn); resultsWrap.appendChild(copyBtn);\n"
+            + "const clearBtn = makeNode('button', 'inspectorClearBtn');\n"
+            + "const jsonArea = makeNode('textarea', 'inspector-json');\n"
+            + "function el(tag, attrs, text) {\n"
+            + "  const n = document.createElement(tag);\n"
+            + "  if (attrs) for (const k of Object.keys(attrs)) n.setAttribute(k, attrs[k]);\n"
+            + "  if (text !== undefined) n.textContent = String(text);\n"
+            + "  return n;\n"
+            + "}\n"
+            + "function svgEl(tag, attrs, text) { return el(tag, attrs, text); }\n"
+            + "function renderChips() {}\n"
+            + "function statusBadgeClass() { return ''; }\n"
+            + ui_src
+            + "\nconst click = n => { for (const fn of (n.listeners.click || [])) fn(); };\n"
+            + "const out = {};\n"
+            + "// 1. Focus inside bundleTray tab (detached on clear) -> retains focus on clearBtn.\n"
+            + "click(document.getElementById('inspectorPreviewSeriesBtn'));\n"
+            + "const tab0 = document.getElementById('inspectorBundleTab-0');\n"
+            + "tab0.focus();\n"
+            + "click(clearBtn);\n"
+            + "out.fromDetachedTab = document.activeElement.id;\n"
+            + "// 2. Focus on hidden/disabled bundle download button -> retains focus on clearBtn.\n"
+            + "click(document.getElementById('inspectorPreviewExportBtn'));\n"
+            + "bDlBtn.focus();\n"
+            + "click(clearBtn);\n"
+            + "out.fromBundleDlBtn = document.activeElement.id;\n"
+            + "// 3. Focus inside inspectorResults download receipt button -> retains focus on clearBtn.\n"
+            + "const tplSel = document.getElementById('inspector-template');\n"
+            + "tplSel.value = fx.id;\n"
+            + "for (const fn of (tplSel.listeners.change || [])) fn();\n"
+            + "dlRcptBtn.focus();\n"
+            + "click(clearBtn);\n"
+            + "out.fromReceiptDlBtn = document.activeElement.id;\n"
+            + "// 4. Focus dropped to document.body -> retains focus on clearBtn.\n"
+            + "document.activeElement = body;\n"
+            + "click(clearBtn);\n"
+            + "out.fromBody = document.activeElement.id;\n"
+            + "// 5. Focus already on clearBtn -> stays on clearBtn.\n"
+            + "clearBtn.focus();\n"
+            + "click(clearBtn);\n"
+            + "out.fromClearBtn = document.activeElement.id;\n"
+            + "// 6. Focus on visible enabled textarea -> stays on textarea (never falls to body).\n"
+            + "jsonArea.focus();\n"
+            + "click(clearBtn);\n"
+            + "out.fromVisibleTextarea = document.activeElement.id;\n"
+            + "process.stdout.write(JSON.stringify(out));\n"
+        )
+        proc = _node_harness.run_node_script(focus_script, stdin_text=json.dumps(fx))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        res = json.loads(proc.stdout)
+        self.assertEqual(res["fromDetachedTab"], "inspectorClearBtn")
+        self.assertEqual(res["fromBundleDlBtn"], "inspectorClearBtn")
+        self.assertEqual(res["fromReceiptDlBtn"], "inspectorClearBtn")
+        self.assertEqual(res["fromBody"], "inspectorClearBtn")
+        self.assertEqual(res["fromClearBtn"], "inspectorClearBtn")
+        self.assertEqual(res["fromVisibleTextarea"], "inspector-json")
+
 
 if __name__ == "__main__":
     unittest.main()

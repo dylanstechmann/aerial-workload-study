@@ -2702,7 +2702,7 @@ REPORT_INSPECTOR_CSS: str = r"""    .bundle-panel { margin-top: 14px; padding-to
     .lineage-banner.lineage-warn { border-color: var(--warn); background: var(--warn-soft); }
     .lineage-banner.lineage-danger { border-color: var(--danger); background: var(--danger-soft); }
     .bundle-tray { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
-    .bundle-tab { border: 1px solid var(--border); background: var(--surface-alt); color: var(--text); border-radius: 8px; padding: 6px 10px; font-size: 0.8rem; cursor: pointer; display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; text-align: left; max-width: 100%; }
+    .bundle-tab { border: 1px solid var(--control-border); background: var(--surface-alt); color: var(--text); border-radius: 8px; padding: 6px 10px; font-size: 0.8rem; cursor: pointer; display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; text-align: left; max-width: 100%; }
     .bundle-tab:hover { border-color: var(--accent); }
     .bundle-tab:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
     .bundle-tab[aria-selected="true"] { border-color: var(--accent); background: var(--accent-soft); font-weight: 600; }
@@ -3830,9 +3830,15 @@ REPORT_INSPECTOR_UI_JS: str = r"""// Section 10: Offline Local Handoff & Multi-K
     inspectSingleBytes(new TextEncoder().encode(text), fx.path, { isTemplateClone: true });
   });
   validateBtn.addEventListener("click", function () { readSeq += 1; setPreviewBanner(null); inspectSingleBytes(new TextEncoder().encode(jsonArea.value), "local-editor.json"); });
+  function retainClearFocus() {
+    const ae = document.activeElement;
+    const lost = !ae || ae === document.body || ae === document.documentElement || ae.isConnected === false || ae.disabled || ae.hidden || (typeof ae.closest === "function" && ae.closest(".hidden,[hidden]")) || [resultsWrap, bundlePanel, errorBox, previewBanner].some(p => p && typeof p.contains === "function" && p.contains(ae));
+    if (lost && typeof clearBtn.focus === "function") clearBtn.focus();
+  }
   clearBtn.addEventListener("click", function () {
     readSeq += 1; fileInput.value = ""; templateSelect.value = ""; jsonArea.value = "";
     resetInspectorResults(); setDiagnostic("IDLE", "info", null, AUDIT_MAX_LOG_BYTES, null, "schema: \u2014", null);
+    retainClearFocus();
   });
   fileInput.addEventListener("change", function () { if (fileInput.files && fileInput.files.length) readLocalFiles(fileInput.files); });
   dropzone.addEventListener("dragover", function (ev) { ev.preventDefault(); dropzone.classList.add("drag-over"); });
