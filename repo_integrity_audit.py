@@ -2379,6 +2379,14 @@ def _has_all_dash_str(tags: frozenset[str]) -> bool:
     )
 
 
+def _placeholder_for_tags(tags: frozenset[str]) -> str:
+    if "str_long" in tags and not (
+        tags - (frozenset(("str_long", "all_dash_str")) | _MOD_PRESERVED_STR_TAGS)
+    ):
+        return "__LONG__"
+    return "__EXPR__"
+
+
 def _join_node_tags(a: frozenset[str], b: frozenset[str]) -> frozenset[str]:
     """Join two ``_NoNodeEvalVisitor`` tag sets: union may-tags, intersect must-'--' tags."""
     return ((a | b) - _MUST_DD_TAGS) | (a & b & _MUST_DD_TAGS)
@@ -2634,12 +2642,12 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
                             else [*vals[: _MAX_TEMPLATE_COMBOS - 1], "__EXPR__"]
                         )
                 elif "str_long" in tags:
-                    if "__LONG__" not in vals:
-                        vals = (
-                            [*vals, "__LONG__"]
-                            if len(vals) < _MAX_TEMPLATE_COMBOS
-                            else [*vals[: _MAX_TEMPLATE_COMBOS - 1], "__LONG__"]
-                        )
+                    if (
+                        len(vals) < _MAX_TEMPLATE_COMBOS
+                        and "__EXPR__" not in vals
+                        and "__LONG__" not in vals
+                    ):
+                        vals = [*vals, "__LONG__"]
             return vals
         if isinstance(node, ast.Call):
             c_tags = self._expr_tags(node, depth + 1)
@@ -2703,8 +2711,8 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
                             else [self._placeholder_for_expr(part.value, depth + 1)]
                         )
                         if (
-                            (self._expr_tags(part.value, depth + 1) & _MAYBE_INT_TAGS)
-                            and "__EXPR__" not in choices
+                            "__EXPR__" not in choices
+                            and (self._expr_tags(part.value, depth + 1) & _MAYBE_INT_TAGS)
                         ):
                             choices = [*choices[: _MAX_TEMPLATE_COMBOS - 1], "__EXPR__"]
                 else:
@@ -2737,26 +2745,24 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
             else:
                 bt = self._expr_tags(b, depth + 1)
                 if bt & (_UNK_TAGS | frozenset(("str_long",))):
-                    ph = self._placeholder_for_expr(b, depth + 1)
+                    ph = _placeholder_for_tags(bt)
                     if ph not in placeholders:
                         placeholders.append(ph)
         result = _prioritize_template_vals(candidates)
-        for ph in placeholders:
-            if ph not in result:
-                result = (
-                    [*result, ph]
-                    if len(result) < _MAX_TEMPLATE_COMBOS
-                    else [*result[: _MAX_TEMPLATE_COMBOS - 1], ph]
-                )
+        if "__EXPR__" in placeholders:
+            if "__EXPR__" not in result:
+                result = [*result[: _MAX_TEMPLATE_COMBOS - 1], "__EXPR__"]
+        elif "__LONG__" in placeholders:
+            if (
+                len(result) < _MAX_TEMPLATE_COMBOS
+                and "__EXPR__" not in result
+                and "__LONG__" not in result
+            ):
+                result = [*result, "__LONG__"]
         return result
 
     def _placeholder_for_expr(self, node: ast.AST, depth: int) -> str:
-        t = self._expr_tags(node, depth + 1)
-        if "str_long" in t and not (
-            t - (frozenset(("str_long", "all_dash_str")) | _MOD_PRESERVED_STR_TAGS)
-        ):
-            return "__LONG__"
-        return "__EXPR__"
+        return _placeholder_for_tags(self._expr_tags(node, depth + 1))
 
     def _classify_seq_items(self, items: Sequence[tuple[frozenset[str], bool]]) -> frozenset[str]:
         """Classify a sequence of ``(tags, is_starred)`` items into abstract command tags."""
@@ -3303,7 +3309,7 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
                     tags_or.update(("cmd_empty", "cmd_single_arg", "cmd_seq"))
                 else:
                     tags_or.update(("cmd_single_arg", "cmd_multi_arg"))
-            elif (
+            if (
                 (bool(left_t & _SET_OP_TAGS) and bool(right_t & _UNK_TAGS))
                 or (bool(right_t & _SET_OP_TAGS) and bool(left_t & _UNK_TAGS))
                 or (bool(left_t & _UNK_SEQ_TAGS) and bool(right_t & _UNK_SEQ_TAGS))
@@ -3994,12 +4000,12 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
                             else [*cur_vals[: _MAX_TEMPLATE_COMBOS - 1], "__EXPR__"]
                         )
                 elif "str_long" in cur_non_seq:
-                    if "__LONG__" not in cur_vals:
-                        cur_vals = (
-                            [*cur_vals, "__LONG__"]
-                            if len(cur_vals) < _MAX_TEMPLATE_COMBOS
-                            else [*cur_vals[: _MAX_TEMPLATE_COMBOS - 1], "__LONG__"]
-                        )
+                    if (
+                        len(cur_vals) < _MAX_TEMPLATE_COMBOS
+                        and "__EXPR__" not in cur_vals
+                        and "__LONG__" not in cur_vals
+                    ):
+                        cur_vals = [*cur_vals, "__LONG__"]
                 rhs_vals = list(rhs_strs)
                 if rhs_t & _UNK_TAGS:
                     if "__EXPR__" not in rhs_vals:
@@ -4009,12 +4015,12 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
                             else [*rhs_vals[: _MAX_TEMPLATE_COMBOS - 1], "__EXPR__"]
                         )
                 elif "str_long" in rhs_non_seq:
-                    if "__LONG__" not in rhs_vals:
-                        rhs_vals = (
-                            [*rhs_vals, "__LONG__"]
-                            if len(rhs_vals) < _MAX_TEMPLATE_COMBOS
-                            else [*rhs_vals[: _MAX_TEMPLATE_COMBOS - 1], "__LONG__"]
-                        )
+                    if (
+                        len(rhs_vals) < _MAX_TEMPLATE_COMBOS
+                        and "__EXPR__" not in rhs_vals
+                        and "__LONG__" not in rhs_vals
+                    ):
+                        rhs_vals = [*rhs_vals, "__LONG__"]
                 if (
                     (
                         cur_strs
@@ -4117,7 +4123,7 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
                     tags_ior.update(("cmd_empty", "cmd_single_arg", "cmd_seq"))
                 else:
                     tags_ior.update(("cmd_single_arg", "cmd_multi_arg"))
-            elif (
+            if (
                 (bool(cur_t & _SET_OP_TAGS) and bool(rhs_t & _UNK_TAGS))
                 or (bool(rhs_t & _SET_OP_TAGS) and bool(cur_t & _UNK_TAGS))
                 or (bool(cur_t & _UNK_SEQ_TAGS) and bool(rhs_t & _UNK_SEQ_TAGS))

@@ -3658,6 +3658,43 @@ class RepoIntegrityAdversarialTests(unittest.TestCase):
                 hits = ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py")
                 self.assertEqual(hits, [], f"{label}: unexpected {hits}")
 
+        # I-R24-1 & I-R24-2: never let __LONG__ evict __EXPR__ at _MAX_TEMPLATE_COMBOS, and
+        # preserve unknown_seq on BitOr / AugAssign(BitOr) when both operands also have _SET_OP_TAGS.
+        r24_seven_branches = (
+            '    if c1:\n        s = "11"\n'
+            '    elif c2:\n        s = "22"\n'
+            '    elif c3:\n        s = "33"\n'
+            '    elif c4:\n        s = "44"\n'
+            '    elif c5:\n        s = "55"\n'
+            '    elif c6:\n        s = "66"\n'
+            '    elif c7:\n        s = "77"\n'
+            '    elif c8:\n        s = f"{x}"\n'
+            '    else:\n        s = "z" * 260\n'
+        )
+        r24_seven_a = (
+            '    if c1:\n        a = "11"\n'
+            '    elif c2:\n        a = "22"\n'
+            '    elif c3:\n        a = "33"\n'
+            '    elif c4:\n        a = "44"\n'
+            '    elif c5:\n        a = "55"\n'
+            '    elif c6:\n        a = "66"\n'
+            '    elif c7:\n        a = "77"\n'
+            '    else:\n        a = f"{x}"\n'
+        )
+        for label, src in (
+            ("i-r24-1-name-add-long-no-evict-expr", f'def f(c1, c2, c3, c4, c5, c6, c7, c8, x):\n{r24_seven_branches}    subprocess.run(["env", "-u", *(s + "b"), "node", "-e", "1"])\n'),
+            ("i-r24-1-augassign-cur-long-no-evict-expr", f'def f(c1, c2, c3, c4, c5, c6, c7, c8, x):\n{r24_seven_branches}    s += "b"\n    subprocess.run(["env", "-u", *s, "node", "-e", "1"])\n'),
+            ("i-r24-1-augassign-rhs-long-no-evict-expr", f'def f(c1, c2, c3, c4, c5, c6, c7, c8, x):\n{r24_seven_branches}    t = "b"\n    t += s\n    subprocess.run(["env", "-u", *t, "node", "-e", "1"])\n'),
+            ("i-r24-1-ifexp-long-no-evict-expr", f'def f(c1, c2, c3, c4, c5, c6, c7, c8, x):\n{r24_seven_a}    subprocess.run(["env", "-u", *((a if c8 else ("z" * 260)) + "b"), "node", "-e", "1"])\n'),
+            ("i-r24-1-boolop-or-unk-and-long-no-evict-expr", 'def f(x):\n    s = ("11" or "22" or "33" or "44" or "55" or "66" or "77" or x or ("z" * 260))\n    subprocess.run(["env", "-u", *(s + "b"), "node", "-e", "1"])\n'),
+            ("i-r24-2-bitor-set-and-unknown-seq", 'def f(cond, s1, s2):\n    u = s1 - s2\n    a = {1} if cond else u\n    b = {2} if cond else u\n    s = a | b\n    rest = s and ["python3", "script.py"]\n    subprocess.run(["env", *rest, "node", "-e", "1"])\n'),
+            ("i-r24-2-ibitor-set-and-unknown-seq", 'def g(cond, s1, s2):\n    u = s1 - s2\n    s = {1} if cond else u\n    s |= ({2} if cond else u)\n    rest = s and ["python3", "script.py"]\n    subprocess.run(["env", *rest, "node", "-e", "1"])\n'),
+        ):
+            with self.subTest(r24_bad=label):
+                hits = ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py")
+                self.assertGreaterEqual(len(hits), 1, f"{label}: expected violation")
+                self.assertTrue(all(h["kind"] == "node_eval" for h in hits), hits)
+
 
 if __name__ == "__main__":
     unittest.main()
