@@ -3686,11 +3686,16 @@ class RepoIntegrityAdversarialTests(unittest.TestCase):
             ("i-r24-1-augassign-cur-long-no-evict-expr", f'def f(c1, c2, c3, c4, c5, c6, c7, c8, x):\n{r24_seven_branches}    s += "b"\n    subprocess.run(["env", "-u", *s, "node", "-e", "1"])\n'),
             ("i-r24-1-augassign-rhs-long-no-evict-expr", f'def f(c1, c2, c3, c4, c5, c6, c7, c8, x):\n{r24_seven_branches}    t = "b"\n    t += s\n    subprocess.run(["env", "-u", *t, "node", "-e", "1"])\n'),
             ("i-r24-1-ifexp-long-no-evict-expr", f'def f(c1, c2, c3, c4, c5, c6, c7, c8, x):\n{r24_seven_a}    subprocess.run(["env", "-u", *((a if c8 else ("z" * 260)) + "b"), "node", "-e", "1"])\n'),
-            ("i-r24-1-boolop-or-unk-and-long-no-evict-expr", 'def f(x):\n    s = ("11" or "22" or "33" or "44" or "55" or "66" or "77" or x or ("z" * 260))\n    subprocess.run(["env", "-u", *(s + "b"), "node", "-e", "1"])\n'),
+            ("i-r24-1-boolop-or-unk-and-long-no-evict-expr", 'def f(x):\n    subprocess.run(["env", "-u", *(("11" or "22" or "33" or "44" or "55" or "66" or "77" or x or ("z" * 260)) + "b"), "node", "-e", "1"])\n'),
             ("i-r24-2-bitor-set-and-unknown-seq", 'def f(cond, s1, s2):\n    u = s1 - s2\n    a = {1} if cond else u\n    b = {2} if cond else u\n    s = a | b\n    rest = s and ["python3", "script.py"]\n    subprocess.run(["env", *rest, "node", "-e", "1"])\n'),
             ("i-r24-2-ibitor-set-and-unknown-seq", 'def g(cond, s1, s2):\n    u = s1 - s2\n    s = {1} if cond else u\n    s |= ({2} if cond else u)\n    rest = s and ["python3", "script.py"]\n    subprocess.run(["env", *rest, "node", "-e", "1"])\n'),
+            ("i-r25-1-name-fstring-or-long-in-set", 'def f(cond, x):\n    s = f"{x}" if cond else ("a" * 260)\n    t = f"{s}"\n    x_set = {"a", *t}\n    subprocess.run(["env", "-u", *x_set, "node", "-e", "1"])\n'),
+            ("i-r25-1-name-unk-or-long-in-set", 'def f2(cond, x):\n    s = x if cond else ("a" * 260)\n    t = f"{s}"\n    x_set = {"a", *t}\n    subprocess.run(["env", "-u", *x_set, "node", "-e", "1"])\n'),
+            ("i-r25-1-inline-unk-or-long-in-set", 'def f2b(cond, x):\n    t = f"{x if cond else (\'a\' * 260)}"\n    x_set = {"a", *t}\n    subprocess.run(["env", "-u", *x_set, "node", "-e", "1"])\n'),
+            ("i-r25-1-ifexp-fstring-or-long-in-set", 'def g(cond, x):\n    t = f"{f\'{x}\' if cond else (\'a\' * 260)}"\n    x_set = {"a", *t}\n    subprocess.run(["env", "-u", *x_set, "node", "-e", "1"])\n'),
+            ("i-r25-1-boolop-or-fstring-unk-long-in-set", 'def h(x, y):\n    t = f"{f\'{y}\' or x or (\'a\' * 260)}"\n    x_set = {"a", *t}\n    subprocess.run(["env", "-u", *x_set, "node", "-e", "1"])\n'),
         ):
-            with self.subTest(r24_bad=label):
+            with self.subTest(r24_r25_bad=label):
                 hits = ria.audit_no_node_eval_calls_source(src, "tests/test_sample.py")
                 self.assertGreaterEqual(len(hits), 1, f"{label}: expected violation")
                 self.assertTrue(all(h["kind"] == "node_eval" for h in hits), hits)

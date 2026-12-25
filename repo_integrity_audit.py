@@ -2636,17 +2636,9 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
             if vals:
                 if tags & _UNK_TAGS:
                     if "__EXPR__" not in vals:
-                        vals = (
-                            [*vals, "__EXPR__"]
-                            if len(vals) < _MAX_TEMPLATE_COMBOS
-                            else [*vals[: _MAX_TEMPLATE_COMBOS - 1], "__EXPR__"]
-                        )
-                elif "str_long" in tags:
-                    if (
-                        len(vals) < _MAX_TEMPLATE_COMBOS
-                        and "__EXPR__" not in vals
-                        and "__LONG__" not in vals
-                    ):
+                        vals = [*vals[: _MAX_TEMPLATE_COMBOS - 1], "__EXPR__"]
+                if "str_long" in tags:
+                    if len(vals) < _MAX_TEMPLATE_COMBOS and "__LONG__" not in vals:
                         vals = [*vals, "__LONG__"]
             return vals
         if isinstance(node, ast.Call):
@@ -2705,16 +2697,21 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
                         if "__EXPR__" not in choices:
                             choices = [*choices[: _MAX_TEMPLATE_COMBOS - 1], "__EXPR__"]
                     else:
-                        choices = (
-                            list(resolved)
-                            if resolved
-                            else [self._placeholder_for_expr(part.value, depth + 1)]
-                        )
-                        if (
-                            "__EXPR__" not in choices
-                            and (self._expr_tags(part.value, depth + 1) & _MAYBE_INT_TAGS)
-                        ):
-                            choices = [*choices[: _MAX_TEMPLATE_COMBOS - 1], "__EXPR__"]
+                        if resolved:
+                            choices = list(resolved)
+                            if (
+                                "__EXPR__" not in choices
+                                and (self._expr_tags(part.value, depth + 1) & _MAYBE_INT_TAGS)
+                            ):
+                                choices = [*choices[: _MAX_TEMPLATE_COMBOS - 1], "__EXPR__"]
+                        else:
+                            pt = self._expr_tags(part.value, depth + 1)
+                            ph = _placeholder_for_tags(pt)
+                            choices = [ph]
+                            if ph != "__LONG__" and "str_long" in pt:
+                                choices.append("__LONG__")
+                            if "__EXPR__" not in choices and (pt & _MAYBE_INT_TAGS):
+                                choices = [*choices[: _MAX_TEMPLATE_COMBOS - 1], "__EXPR__"]
                 else:
                     choices = ["__EXPR__"]
                 next_acc: list[str] = []
@@ -2752,12 +2749,8 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
         if "__EXPR__" in placeholders:
             if "__EXPR__" not in result:
                 result = [*result[: _MAX_TEMPLATE_COMBOS - 1], "__EXPR__"]
-        elif "__LONG__" in placeholders:
-            if (
-                len(result) < _MAX_TEMPLATE_COMBOS
-                and "__EXPR__" not in result
-                and "__LONG__" not in result
-            ):
+        if "__LONG__" in placeholders:
+            if len(result) < _MAX_TEMPLATE_COMBOS and "__LONG__" not in result:
                 result = [*result, "__LONG__"]
         return result
 
@@ -3994,32 +3987,16 @@ class _NoNodeEvalVisitor(ast.NodeVisitor):
                 cur_vals = list(cur_strs)
                 if cur_t & _UNK_TAGS:
                     if "__EXPR__" not in cur_vals:
-                        cur_vals = (
-                            [*cur_vals, "__EXPR__"]
-                            if len(cur_vals) < _MAX_TEMPLATE_COMBOS
-                            else [*cur_vals[: _MAX_TEMPLATE_COMBOS - 1], "__EXPR__"]
-                        )
-                elif "str_long" in cur_non_seq:
-                    if (
-                        len(cur_vals) < _MAX_TEMPLATE_COMBOS
-                        and "__EXPR__" not in cur_vals
-                        and "__LONG__" not in cur_vals
-                    ):
+                        cur_vals = [*cur_vals[: _MAX_TEMPLATE_COMBOS - 1], "__EXPR__"]
+                if "str_long" in cur_non_seq:
+                    if len(cur_vals) < _MAX_TEMPLATE_COMBOS and "__LONG__" not in cur_vals:
                         cur_vals = [*cur_vals, "__LONG__"]
                 rhs_vals = list(rhs_strs)
                 if rhs_t & _UNK_TAGS:
                     if "__EXPR__" not in rhs_vals:
-                        rhs_vals = (
-                            [*rhs_vals, "__EXPR__"]
-                            if len(rhs_vals) < _MAX_TEMPLATE_COMBOS
-                            else [*rhs_vals[: _MAX_TEMPLATE_COMBOS - 1], "__EXPR__"]
-                        )
-                elif "str_long" in rhs_non_seq:
-                    if (
-                        len(rhs_vals) < _MAX_TEMPLATE_COMBOS
-                        and "__EXPR__" not in rhs_vals
-                        and "__LONG__" not in rhs_vals
-                    ):
+                        rhs_vals = [*rhs_vals[: _MAX_TEMPLATE_COMBOS - 1], "__EXPR__"]
+                if "str_long" in rhs_non_seq:
+                    if len(rhs_vals) < _MAX_TEMPLATE_COMBOS and "__LONG__" not in rhs_vals:
                         rhs_vals = [*rhs_vals, "__LONG__"]
                 if (
                     (
