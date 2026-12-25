@@ -5101,8 +5101,8 @@ class ExplorerTests(unittest.TestCase):
         self.assertIn("REPORT_INSPECTOR_PREVIEW_HTML", eri.__all__)
         html = INDEX_HTML.read_text(encoding="utf-8")
         html_bytes = html.encode("utf-8")
-        # Net size comfortably under 572,000 B Wave 21 budget and hard 575,000 B cap.
-        self.assertLess(len(html_bytes), 572_000)
+        # Net size comfortably under 500,000 B Wave 22 budget and hard 575,000 B cap.
+        self.assertLess(len(html_bytes), 500_000)
         self.assertLess(len(html_bytes), 575_000)
 
         for marker in (
@@ -5582,6 +5582,380 @@ class ExplorerTests(unittest.TestCase):
                     self.assertIs(rep["valid"], True, rep["errors"])
                     self.assertEqual(rep["errors"], [])
                     self.assertEqual(rep["summary"]["meta_artifact_count"], 1)
+
+    @unittest.skipUnless(shutil.which("node"), "node not available for lossless DATA packing parity")
+    def test_explorer_lossless_data_packing_deep_strict_equal_and_isolation(self):
+        import copy
+
+        raw = be.collect_explorer_payload(ROOT, packed=False)
+        self.assertEqual(raw, be.collect_explorer_payload())
+        raw_snapshot = copy.deepcopy(raw)
+        packed = be.pack_explorer_payload(raw)
+        # Purity: pack_explorer_payload must not mutate its input.
+        self.assertEqual(raw, raw_snapshot)
+        # Determinism & idempotence.
+        self.assertEqual(packed, be.collect_explorer_payload(ROOT, packed=True))
+        self.assertEqual(be.pack_explorer_payload(packed), packed)
+
+        # Verify embedded JSON in committed docs/index.html matches packed payload exactly
+        # and reclaims >= 80 KB losslessly under the < 500,000 B HTML budget.
+        html = INDEX_HTML.read_text(encoding="utf-8")
+        self.assertLess(len(html.encode("utf-8")), 500_000)
+        self.assertIn("function unpackExplorerData(", html)
+        self.assertIn("unpackExplorerData(JSON.parse(", html)
+        embedded = _extract_embedded_json(html)
+        self.assertEqual(embedded, packed)
+
+        raw_json_bytes = json.dumps(raw, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
+        packed_json_bytes = json.dumps(packed, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
+        self.assertGreaterEqual(len(raw_json_bytes) - len(packed_json_bytes), 80_000)
+
+        # Verify review_triage keeps audit_queue_order as full object and aliases 12 identical copies.
+        alias_count = 0
+        for case in packed["review_triage"]["cases"]:
+            bp = case["by_policy"]
+            self.assertIsInstance(bp["audit_queue_order"], dict)
+            for pol, val in bp.items():
+                if isinstance(val, str):
+                    alias_count += 1
+                    self.assertIn(val, bp)
+                    self.assertIsInstance(bp[val], dict)
+        self.assertEqual(alias_count, 12)
+
+        # Python fail-closed packing guards.
+        with self.assertRaises(ValueError):
+            be.collect_explorer_payload(ROOT.parent, packed=False)
+        for bad_payload in (
+            "not-a-dict",
+            {"__proto__": {"x": 1}},
+            {"nested": [{"constructor": 1}]},
+            {"nested_tuple": ({"__proto__": 1},)},
+            {"sensitivity": {"leo_eclipse_matrix": [{"a": 1}, {"b": 2}]}},
+            {"sensitivity": {"leo_eclipse_matrix": {"cols": ["a"], "rows": [[1, 2]]}}},
+            {"review_triage": {"triage_schedule_columns": ["a"]}},
+            {
+                "review_triage": {
+                    "triage_schedule_columns": [],
+                    "shift_report_columns": [],
+                    "cases": [{"by_policy": {"a": "b", "b": "a"}}],
+                }
+            },
+            {"queue_lifecycle": {"job_lifecycle_columns": ["a"]}},
+        ):
+            with self.subTest(bad_pack=repr(bad_payload)[:60]):
+                with self.assertRaises(ValueError):
+                    be.pack_explorer_payload(bad_payload)  # type: ignore[arg-type]
+
+        # Node proof: assert.deepStrictEqual(unpackExplorerData(packed), raw) + deep-clone isolation
+        # + adversarial negative cases (prototype pollution, mismatched rows, cyclic/missing aliases).
+        engine_js = _extract_audit_engine_js(html)
+        js_harness = (
+            "const assert = require('assert');\n"
+            + engine_js
+            + "\nconst inp = JSON.parse(require('fs').readFileSync(0, 'utf8'));\n"
+            + "const packedBefore = JSON.parse(JSON.stringify(inp.packed));\n"
+            + "const unpacked = unpackExplorerData(inp.packed);\n"
+            + "assert.deepStrictEqual(unpacked, inp.raw);\n"
+            + "assert.deepStrictEqual(inp.packed, packedBefore);\n"
+            + "const unpackedEmb = unpackExplorerData(inp.embedded);\n"
+            + "assert.deepStrictEqual(unpackedEmb, inp.raw);\n"
+            + "const unpackedAlready = unpackExplorerData(inp.raw);\n"
+            + "assert.deepStrictEqual(unpackedAlready, inp.raw);\n"
+            + "\n"
+            + "// Deep-clone mutation isolation on every aliased policy in review_triage.\n"
+            + "let isolatedChecks = 0;\n"
+            + "for (let ci = 0; ci < inp.packed.review_triage.cases.length; ci++) {\n"
+            + "  const pBp = inp.packed.review_triage.cases[ci].by_policy;\n"
+            + "  const uBp = unpacked.review_triage.cases[ci].by_policy;\n"
+            + "  for (const pol of Object.keys(pBp)) {\n"
+            + "    if (typeof pBp[pol] !== 'string') continue;\n"
+            + "    const canon = pBp[pol];\n"
+            + "    assert.notStrictEqual(uBp[pol], uBp[canon]);\n"
+            + "    assert.notStrictEqual(uBp[pol].summary, uBp[canon].summary);\n"
+            + "    assert.notStrictEqual(uBp[pol].invariants, uBp[canon].invariants);\n"
+            + "    assert.notStrictEqual(uBp[pol].triage_schedule, uBp[canon].triage_schedule);\n"
+            + "    assert.notStrictEqual(uBp[pol].shift_reports, uBp[canon].shift_reports);\n"
+            + "    const origMin = uBp[canon].summary.total_triage_minutes;\n"
+            + "    uBp[pol].summary.total_triage_minutes = -999;\n"
+            + "    assert.strictEqual(uBp[canon].summary.total_triage_minutes, origMin);\n"
+            + "    if (uBp[pol].triage_schedule.length) {\n"
+            + "      const origJob = uBp[canon].triage_schedule[0].job_id;\n"
+            + "      uBp[pol].triage_schedule[0].job_id = 'MUTATED';\n"
+            + "      assert.strictEqual(uBp[canon].triage_schedule[0].job_id, origJob);\n"
+            + "    }\n"
+            + "    if (uBp[pol].shift_reports.length) {\n"
+            + "      const origLbl = uBp[canon].shift_reports[0].label;\n"
+            + "      uBp[pol].shift_reports[0].label = 'MUTATED';\n"
+            + "      assert.strictEqual(uBp[canon].shift_reports[0].label, origLbl);\n"
+            + "    }\n"
+            + "    isolatedChecks += 1;\n"
+            + "  }\n"
+            + "}\n"
+            + "assert.strictEqual(isolatedChecks, 12);\n"
+            + "\n"
+            + "// Negative fail-closed tests.\n"
+            + "const badCases = [\n"
+            + "  ['null-root', null],\n"
+            + "  ['array-root', []],\n"
+            + "  ['proto-key', JSON.parse('{\"__proto__\":{\"polluted\":1}}')],\n"
+            + "  ['ctor-key', { constructor: { x: 1 } }],\n"
+            + "  ['prototype-key', { prototype: { x: 1 } }],\n"
+            + "  ['proto-col', { sensitivity: { leo_eclipse_matrix: { cols: ['__proto__'], rows: [[{ polluted: 1 }]] } } }],\n"
+            + "  ['ctor-col', { sensitivity: { leo_eclipse_matrix: { cols: ['constructor'], rows: [[1]] } } }],\n"
+            + "  ['dup-col', { sensitivity: { leo_eclipse_matrix: { cols: ['a', 'a'], rows: [[1, 2]] } } }],\n"
+            + "  ['row-len-mismatch', { sensitivity: { leo_eclipse_matrix: { cols: ['a', 'b'], rows: [[1]] } } }],\n"
+            + "  ['extra-tbl-key', { storm_72h: { checkpoints: { cols: ['a'], rows: [[1]], extra: 1 } } }],\n"
+            + "  ['rt-incomplete-cols', { review_triage: { triage_schedule_columns: ['a'], cases: [] } }],\n"
+            + "  ['ql-incomplete-cols', { queue_lifecycle: { job_lifecycle_columns: ['a'], fixtures: [] } }],\n"
+            + "  ['missing-alias', { review_triage: { cases: [{ by_policy: { a: 'nope' } }] } }],\n"
+            + "  ['proto-chain-alias', { review_triage: { cases: [{ by_policy: { a: 'toString' } }] } }],\n"
+            + "  ['ctor-alias', { review_triage: { cases: [{ by_policy: { a: 'constructor' } }] } }],\n"
+            + "  ['self-cycle', { review_triage: { cases: [{ by_policy: { a: 'a' } }] } }],\n"
+            + "  ['two-cycle', { review_triage: { cases: [{ by_policy: { a: 'b', b: 'a' } }] } }],\n"
+            + "  ['lasso-cycle', { review_triage: { cases: [{ by_policy: { a: 'b', b: 'c', c: 'b' } }] } }],\n"
+            + "  ['ql-row-mismatch', { queue_lifecycle: { job_lifecycle_columns: ['a', 'b'], depth_step_columns: ['x'], sweep_row_columns: ['y'], fixtures: [{ scenarios: [{ job_lifecycles: [[1]], depth_steps: [] }], sweeps: {} }] } }],\n"
+            + "  ['ql-missing-rows-prop', { queue_lifecycle: { job_lifecycle_columns: ['a'], depth_step_columns: ['x'], sweep_row_columns: ['y'], fixtures: [{ scenarios: [], sweeps: { s: {} } }] } }],\n"
+            + "  ['ql-missing-jl-prop', { queue_lifecycle: { job_lifecycle_columns: ['a'], depth_step_columns: ['x'], sweep_row_columns: ['y'], fixtures: [{ scenarios: [{ depth_steps: [] }], sweeps: {} }] } }],\n"
+            + "];\n"
+            + "for (const [label, payload] of badCases) {\n"
+            + "  assert.throws(() => unpackExplorerData(payload), /explorer unpack:/, label);\n"
+            + "}\n"
+            + "// M-1 symmetry: queue_lifecycle with column metadata and omitted fixtures succeeds like review_triage.\n"
+            + "const qlNoFx = unpackExplorerData({ queue_lifecycle: { job_lifecycle_columns: ['a'], depth_step_columns: ['x'], sweep_row_columns: ['y'] } });\n"
+            + "assert.deepStrictEqual(qlNoFx, { queue_lifecycle: {} });\n"
+            + "assert.strictEqual(({}).polluted, undefined);\n"
+            + "process.stdout.write(JSON.stringify({ ok: true, isolatedChecks, badCount: badCases.length }));\n"
+        )
+        proc = _node_harness.run_node_script(
+            js_harness,
+            stdin_text=json.dumps({"raw": raw, "packed": packed, "embedded": embedded}),
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        res = json.loads(proc.stdout)
+        self.assertIs(res["ok"], True)
+        self.assertEqual(res["isolatedChecks"], 12)
+        self.assertEqual(res["badCount"], 21)
+
+        # M-1: non-string elements in review_triage.policies are safely skipped without TypeError.
+        packed_non_str_pol = be.pack_explorer_payload(
+            {
+                "review_triage": {
+                    "policies": [["unhashable"], "audit_queue_order"],
+                    "cases": [
+                        {
+                            "by_policy": {
+                                "audit_queue_order": {
+                                    "triage_schedule": [],
+                                    "shift_reports": [],
+                                }
+                            }
+                        }
+                    ],
+                }
+            }
+        )
+        self.assertIn("audit_queue_order", packed_non_str_pol["review_triage"]["cases"][0]["by_policy"])
+
+    @unittest.skipUnless(shutil.which("node"), "node not available for Wave 21 R2 minor regressions")
+    def test_explorer_wave22_r2_minors_lineage_banner_and_series_replay_hints(self):
+        import shlex
+
+        html = INDEX_HTML.read_text(encoding="utf-8")
+        ui_src = eri.REPORT_INSPECTOR_UI_JS
+
+        # M-R2-1 source guard: hasDiffArt and hasSeriesArt must both gate on a.valid === true.
+        self.assertIn(
+            "const hasExpArt = bundleRes.artifacts.some(a => a.valid === true && a.schema === REPORT_SCHEMA_BUNDLE_EXPORT);",
+            ui_src,
+        )
+        self.assertIn(
+            "const hasDiffArt = bundleRes.artifacts.some(a => a.valid === true && a.schema === REPORT_SCHEMA_BUNDLE_DIFF);",
+            ui_src,
+        )
+        self.assertIn(
+            "const hasSeriesArt = bundleRes.artifacts.some(a => a.valid === true && a.schema === REPORT_SCHEMA_BUNDLE_SERIES);",
+            ui_src,
+        )
+
+        # M-R2-1 behavioral check: execute real REPORT_INSPECTOR_UI_JS against a minimal DOM harness
+        # on both valid and invalid diff/series artifacts (where primary_handoffs_sha256 is null and
+        # checks.lineage_consistency === "pass"), verifying the banner suppresses "verified" copy on invalid artifacts.
+        engine_js = _extract_audit_engine_js(html)
+        raw = be.collect_explorer_payload(ROOT, packed=False)
+        fx = next((f for f in raw["fixtures"] if f["id"] == "handoffs-deps"), raw["fixtures"][0])
+        m_r2_1_script = (
+            engine_js
+            + "\nconst fx = JSON.parse(require('fs').readFileSync(0, 'utf8'));\n"
+            + "const DATA = { fixtures: [fx] };\n"
+            + "const nodes = new Map();\n"
+            + "function makeNode(tag, id) {\n"
+            + "  const cls = new Set();\n"
+            + "  const node = {\n"
+            + "    tagName: String(tag || 'div').toUpperCase(), id: id || '', children: [], value: '',\n"
+            + "    disabled: false, hidden: false, tabIndex: 0, className: '', style: {}, attrs: {}, listeners: {},\n"
+            + "    classList: {\n"
+            + "      add: c => cls.add(c),\n"
+            + "      remove: c => cls.delete(c),\n"
+            + "      contains: c => cls.has(c),\n"
+            + "      toggle: (c, f) => (f === undefined ? (cls.has(c) ? cls.delete(c) : cls.add(c)) : (f ? cls.add(c) : cls.delete(c))),\n"
+            + "    },\n"
+            + "    setAttribute: (k, v) => { node.attrs[k] = String(v); },\n"
+            + "    removeAttribute: k => { delete node.attrs[k]; },\n"
+            + "    getAttribute: k => node.attrs[k] || null,\n"
+            + "    addEventListener: (ev, fn) => { (node.listeners[ev] = node.listeners[ev] || []).push(fn); },\n"
+            + "    focus: () => {},\n"
+            + "    querySelectorAll: () => [],\n"
+            + "    appendChild: ch => { node.children.push(ch); return ch; },\n"
+            + "    get textContent() { return node.children.map(c => typeof c === 'string' ? c : c.textContent).join(''); },\n"
+            + "    set textContent(v) { node.children = v === '' ? [] : [String(v)]; },\n"
+            + "  };\n"
+            + "  if (id) nodes.set(id, node);\n"
+            + "  return node;\n"
+            + "}\n"
+            + "const document = {\n"
+            + "  getElementById: id => nodes.get(id) || makeNode('div', id),\n"
+            + "  createElement: tag => makeNode(tag, ''),\n"
+            + "  createElementNS: (_ns, tag) => makeNode(tag, ''),\n"
+            + "  createTextNode: txt => String(txt),\n"
+            + "};\n"
+            + "function el(tag, attrs, text) {\n"
+            + "  const n = document.createElement(tag);\n"
+            + "  if (attrs) for (const k of Object.keys(attrs)) n.setAttribute(k, attrs[k]);\n"
+            + "  if (text !== undefined) n.textContent = String(text);\n"
+            + "  return n;\n"
+            + "}\n"
+            + "function svgEl(tag, attrs, text) { return el(tag, attrs, text); }\n"
+            + "function renderChips() {}\n"
+            + "function statusBadgeClass() { return ''; }\n"
+            + ui_src
+            + "\nconst enc = new TextEncoder();\n"
+            + "const diffValid = buildSyntheticSamplePreview('diff', fx).payload;\n"
+            + "const altSha1 = '1'.repeat(64), altSha2 = '2'.repeat(64);\n"
+            + "diffValid.bundles.after.lineage.primary_handoffs_sha256 = altSha1;\n"
+            + "diffValid.diff.handoffs_lineage_diff.primary.after_sha256 = altSha1;\n"
+            + "diffValid.diff.handoffs_lineage_diff.primary.changed = true;\n"
+            + "const diffInvalid = JSON.parse(JSON.stringify(diffValid));\n"
+            + "diffInvalid.controls_flight = true;\n"
+            + "const serValid = JSON.parse(JSON.stringify(buildSyntheticSamplePreview('series', fx).payload));\n"
+            + "serValid.bundles[1].lineage.primary_handoffs_sha256 = altSha2;\n"
+            + "serValid.series.steps[0].handoffs_lineage_diff.primary.after_sha256 = altSha2;\n"
+            + "serValid.series.steps[0].handoffs_lineage_diff.primary.changed = true;\n"
+            + "serValid.series.steps[1].handoffs_lineage_diff.primary.before_sha256 = altSha2;\n"
+            + "serValid.series.steps[1].handoffs_lineage_diff.primary.changed = true;\n"
+            + "serValid.series.campaign_drift.lineage_change_steps = [0, 1];\n"
+            + "const serInvalid = JSON.parse(JSON.stringify(serValid));\n"
+            + "serInvalid.controls_flight = true;\n"
+            + "const results = {};\n"
+            + "const evalBanner = (label, obj) => {\n"
+            + "  const bytes = enc.encode(JSON.stringify(obj) + '\\n');\n"
+            + "  const res = verifyReportBundle([{ name: label + '.json', bytes }], {});\n"
+            + "  const ta = document.getElementById('inspector-json');\n"
+            + "  ta.value = JSON.stringify(obj) + '\\n';\n"
+            + "  for (const fn of (document.getElementById('inspectorValidateBtn').listeners.click || [])) fn();\n"
+            + "  results[label] = {\n"
+            + "    valid: res.valid,\n"
+            + "    artValid: res.artifacts[0].valid,\n"
+            + "    linCheck: res.checks.lineage_consistency,\n"
+            + "    primarySha: res.lineage.primary_handoffs_sha256,\n"
+            + "    banner: document.getElementById('inspectorLineageBanner').textContent,\n"
+            + "  };\n"
+            + "};\n"
+            + "evalBanner('diffValid', diffValid);\n"
+            + "evalBanner('diffInvalid', diffInvalid);\n"
+            + "evalBanner('serValid', serValid);\n"
+            + "evalBanner('serInvalid', serInvalid);\n"
+            + "process.stdout.write(JSON.stringify(results));\n"
+        )
+        proc1 = _node_harness.run_node_script(m_r2_1_script, stdin_text=json.dumps(fx))
+        self.assertEqual(proc1.returncode, 0, proc1.stderr)
+        b_out = json.loads(proc1.stdout)
+        self.assertIs(b_out["diffValid"]["artValid"], True)
+        self.assertEqual(b_out["diffValid"]["linCheck"], "pass")
+        self.assertIsNone(b_out["diffValid"]["primarySha"])
+        self.assertIn("bundle-diff/1 internal before/after lineage verified", b_out["diffValid"]["banner"])
+
+        self.assertIs(b_out["diffInvalid"]["artValid"], False)
+        self.assertEqual(b_out["diffInvalid"]["linCheck"], "pass")
+        self.assertIsNone(b_out["diffInvalid"]["primarySha"])
+        self.assertNotIn("bundle-diff/1 internal before/after lineage verified", b_out["diffInvalid"]["banner"])
+        self.assertIn("no valid source lineage extracted", b_out["diffInvalid"]["banner"])
+
+        self.assertIs(b_out["serValid"]["artValid"], True)
+        self.assertEqual(b_out["serValid"]["linCheck"], "pass")
+        self.assertIsNone(b_out["serValid"]["primarySha"])
+        self.assertIn("bundle-series/1 internal N-bundle lineage & telescoping verified", b_out["serValid"]["banner"])
+
+        self.assertIs(b_out["serInvalid"]["artValid"], False)
+        self.assertEqual(b_out["serInvalid"]["linCheck"], "pass")
+        self.assertIsNone(b_out["serInvalid"]["primarySha"])
+        self.assertNotIn("bundle-series/1 internal N-bundle lineage & telescoping verified", b_out["serInvalid"]["banner"])
+        self.assertIn("no valid source lineage extracted", b_out["serInvalid"]["banner"])
+
+        # M-R2-2: buildBundleReplayCliHint() valid-preferred series selection, deduplication, and >= 2 gate.
+        m_r2_2_script = (
+            engine_js
+            + "\nconst mkSer = (valid, labels) => ({\n"
+            + "  name: valid ? 'valid-ser.json' : 'invalid-ser.json',\n"
+            + "  valid,\n"
+            + "  schema: REPORT_SCHEMA_BUNDLE_SERIES,\n"
+            + "  parsed: labels === null ? null : { bundles: labels.map(l => ({ label: l })) },\n"
+            + "});\n"
+            + "const manyLabels = ['b0', 'b0', 'b1', 'b1'];\n"
+            + "for (let i = 2; i < 20; i++) manyLabels.push('b' + i);\n"
+            + "const cases = {\n"
+            + "  oneLabel: buildBundleReplayCliHint({ artifacts: [mkSer(true, ['solo'])], lineage: {} }, [], {}),\n"
+            + "  dupOnly: buildBundleReplayCliHint({ artifacts: [mkSer(true, ['dup', 'dup', 'dup'])], lineage: {} }, [], {}),\n"
+            + "  invalidPlusOne: buildBundleReplayCliHint({ artifacts: [mkSer(true, ['.', '..', 'bad lbl!', 'only'])], lineage: {} }, [], {}),\n"
+            + "  mixedDup: buildBundleReplayCliHint({ artifacts: [mkSer(true, ['s0', 's0', '..', 's1', 's0', 's2', 's1'])], lineage: {} }, [], {}),\n"
+            + "  capAfterDedup: buildBundleReplayCliHint({ artifacts: [mkSer(true, manyLabels)], lineage: {} }, [], {}),\n"
+            + "  validPreferred: buildBundleReplayCliHint({ artifacts: [mkSer(false, ['bad0', 'bad1']), mkSer(true, ['good0', 'good1', 'good2'])], lineage: {} }, [], {}),\n"
+            + "  invalidOnlyFallback: buildBundleReplayCliHint({ artifacts: [mkSer(false, ['fb0', 'fb1'])], lineage: {} }, [], {}),\n"
+            + "  nullParsedFallback: buildBundleReplayCliHint({ artifacts: [mkSer(false, null)], lineage: {} }, [], {}),\n"
+            + "};\n"
+            + "process.stdout.write(JSON.stringify(cases));\n"
+        )
+        proc2 = _node_harness.run_node_script(m_r2_2_script)
+        self.assertEqual(proc2.returncode, 0, proc2.stderr)
+        hints = json.loads(proc2.stdout)
+
+        expected_fallback = "python3 -B artifact_bundle_series.py analyze --bundle=s0=<dir-0> --bundle=s1=<dir-1> --replay --check-generator-sha256"
+        self.assertEqual(hints["oneLabel"], expected_fallback)
+        self.assertEqual(hints["dupOnly"], expected_fallback)
+        self.assertEqual(hints["invalidPlusOne"], expected_fallback)
+        self.assertEqual(hints["nullParsedFallback"], expected_fallback)
+        self.assertEqual(
+            hints["mixedDup"],
+            "python3 -B artifact_bundle_series.py analyze --bundle=s0=<dir-0> --bundle=s1=<dir-1> --bundle=s2=<dir-2> --replay --check-generator-sha256",
+        )
+        self.assertEqual(
+            hints["validPreferred"],
+            "python3 -B artifact_bundle_series.py analyze --bundle=good0=<dir-0> --bundle=good1=<dir-1> --bundle=good2=<dir-2> --replay --check-generator-sha256",
+        )
+        self.assertEqual(
+            hints["invalidOnlyFallback"],
+            "python3 -B artifact_bundle_series.py analyze --bundle=fb0=<dir-0> --bundle=fb1=<dir-1> --replay --check-generator-sha256",
+        )
+        expected_16 = " ".join(f"--bundle=b{i}=<dir-{i}>" for i in range(16))
+        self.assertEqual(
+            hints["capAfterDedup"],
+            f"python3 -B artifact_bundle_series.py analyze {expected_16} --replay --check-generator-sha256",
+        )
+
+        # Verify every emitted series replay hint parses cleanly under artifact_bundle_series.build_parser()
+        # with >= 2 unique valid labels and <= 16 entries.
+        ser_parser = abs_mod.build_parser()
+        for cname, cmd in hints.items():
+            with self.subTest(series_hint=cname):
+                toks = shlex.split(cmd)
+                self.assertEqual(toks[:4], ["python3", "-B", "artifact_bundle_series.py", "analyze"])
+                parsed = ser_parser.parse_args(toks[3:])
+                self.assertEqual(parsed.command, "analyze")
+                self.assertTrue(parsed.replay)
+                self.assertTrue(parsed.check_generator_sha256)
+                self.assertGreaterEqual(len(parsed.bundle), 2)
+                self.assertLessEqual(len(parsed.bundle), 16)
+                labels = [entry.split("=", 1)[0] for entry in parsed.bundle]
+                self.assertEqual(len(labels), len(set(labels)), f"duplicate labels in {cmd}")
 
 
 if __name__ == "__main__":

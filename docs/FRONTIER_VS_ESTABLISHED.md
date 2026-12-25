@@ -1714,6 +1714,93 @@ nor uniform two-pass CLI error redaction flies hardware, establishes survey
 control, authorizes sites or staffing, or resolves any `BG-001..015` gate;
 owner review remains pending.
 
+## Update 2026-12-24 (Wave 22 Part B): Lossless embedded Explorer `DATA` packing (`< 500 KB`), Wave 21 R2 minors, uniform `artifact_bundle_series.py` redaction & 3 permanent static AST hygiene ratchets
+
+On wave branch `agy/explorer-lossless-pack-ast-ratchets-001` (stacked on
+`agy/explorer-blob-download-safe-outputs-001` `1e22e9e`; `origin/main`
+untouched), agent-run offline checks reproduced the following across Python
+`3.9.18`, `3.11.18`, `3.12.16`, and `3.13.18`, Node `v24.18.1`, and offline
+headless Chromium `1247` while preserving all **83 frozen files** (82 immutable
+files + `strict_inputs.py`), all **65/65 canonical JSON files**,
+`explorer_bundle_oracle.py`, and all **19/19 CLI check gates** 100% untouched:
+
+- **100%-lossless embedded Explorer `DATA` packing (`build_explorer.py` -> `docs/index.html`):**
+  - Added pure, deterministic, idempotent `pack_explorer_payload(payload)` and
+    `collect_explorer_payload(repo_root=None, *, packed=False)` (defaulting to
+    `False` so Python callers retain the unmodified dict, while
+    `render_explorer_html()` embeds `pack_explorer_payload(...)`): aliases the
+    12 verbatim-identical sibling policies in `review_triage.cases[*].by_policy`
+    to canonical policy keys (keeping `"audit_queue_order"` as a full object),
+    packs `review_triage.{triage_schedule, shift_reports}` and
+    `queue_lifecycle.{job_lifecycles, depth_steps, sweeps[*].rows}` via shared
+    top-level column lists, and packs tabular arrays across `sensitivity`,
+    `leo_16orbit`, and `storm_72h` into `{cols, rows}` columnar objects —
+    reclaiming `84,709` bytes of raw JSON (`204,642 B -> 119,933 B`).
+  - Added pure, defensive, prototype-safe JS `unpackExplorerData(data)` inside
+    `BEGIN_AUDIT_ENGINE..END_AUDIT_ENGINE` (expanding packed tables, deep-cloning
+    policy aliases into independent objects, rejecting `__proto__`/
+    `constructor`/`prototype` keys and columns, mismatched row lengths, and
+    missing/cyclic aliases) wired at boot (`const DATA = unpackExplorerData(JSON.parse(...))`).
+  - Regenerated deterministic `docs/index.html` at **`491,496` bytes**
+    (`sha256=55b8ce1aae1138f43a7965e2228c8023d3b9962f85e260614b48027a53979f14`,
+    net `-80,350` B below Wave 21's `571,846` B, tightened `< 500,000` B ratchet
+    in `test_explorer.py`, `0` `_audit_offline_html` / CSP violations), verified
+    bit-for-bit identical in Node (`assert.deepStrictEqual(unpackExplorerData(packed), raw)`),
+    with deep-clone mutation isolation across all 12 aliased policies and 21
+    adversarial fail-closed cases.
+- **Banked Wave 21 R2 minors (`M-R2-1`, `M-R2-2`) in `explorer_report_inspector.py`:**
+  - Gated `hasDiffArt` and `hasSeriesArt` on `a.valid === true` (matching
+    `hasExpArt`) so invalid `bundle-diff/1` and `bundle-series/1` artifacts never
+    emit false `"verified"` lineage banner copy even when
+    `checks.lineage_consistency === "pass"`.
+  - Hardened `buildBundleReplayCliHint()` to prefer a `valid === true` series
+    artifact when present (falling back to the first series artifact with parsed
+    `bundles`), deduplicate valid labels in first-seen order (`<= 16` after
+    dedup), and require `>= 2` unique valid labels before emitting
+    `--bundle=<label>=<dir-i>` (falling back cleanly to
+    `--bundle=s0=<dir-0> --bundle=s1=<dir-1>`), verified against
+    `artifact_bundle_series.build_parser()`.
+- **Uniform `artifact_bundle_series.py` stderr redaction & 3 permanent static AST ratchets (`repo_integrity_audit.py`):**
+  - Added `_redact_cli_error()` -> `cli_hygiene.redact_cli_text()` across all
+    stderr summary bullets and exception paths in `artifact_bundle_series.py`,
+    bringing 100% of all 19 unpinned CLIs onto uniform host-path + ANSI/control +
+    surrogate stderr sanitization (`tests/test_cli_hygiene.py` `22/22`,
+    `tests/test_artifact_bundle_series.py` `15/15`).
+  - Added public stdlib AST auditors `audit_no_node_eval_calls()` (scanning all
+    `.py` files including `tests/`, failing closed standalone on symlinked/
+    unreadable/non-UTF-8/`SyntaxError` files, with lexical/branch tracking across
+    `-e`/`--eval`/`-p`/`--print`/`-pe`/`-ep`, `env`/`KEY=VAL` prefixes,
+    `shutil.which("node")`, list builders, `args=`/`shell=True`, `f`-strings,
+    and `os.system`/`os.popen` to block `E2BIG` regressions) and
+    `audit_cli_hygiene_ast()` (scanning unpinned non-test `.py` files with
+    branch-safe `frozenset` scope/alias/`global`/`nonlocal`/walrus/`builtins`/
+    starred-base tracking to forbid raw `argparse.ArgumentParser`
+    instantiations/subclasses outside `cli_hygiene.py` and direct
+    `dedupe_and_bound_errors*` calls outside `cli_hygiene.py` and untouched
+    `explorer_bundle_oracle.py`, failing closed standalone on unsafe I/O and
+    parse errors), wired into step `5e` of `hygiene_and_privacy` with
+    `STATIC_CHECK_KEYS` / `FULL_CHECK_KEYS` unchanged and granular summary
+    counters (`node_eval_violation_count`, `raw_argparser_violation_count`,
+    `direct_dedupe_error_violation_count`, `cli_hygiene_ast_violation_count`
+    all `0`, `tests/test_repo_integrity_audit.py` `14/14`).
+- **Verified offline checks:** `py_compile`, `build_explorer.py --check`,
+  `artifact_bundle_{verify,export,diff,series}.py check`,
+  `explorer_report_verify.py check`, `repo_integrity_audit.py static-check`
+  (`immutable=82/82 | frozen=83/83 | jsons=65/65 | py39_ast=78 files (0 violations) | private_imports=0 | hygiene=0 violations`),
+  and **677/677 unit tests** (`unittest discover -q`, `2` Windows-only skips on
+  Linux) across Python `3.9.18`, `3.11.18`, `3.12.16`, and `3.13.18`, plus
+  `repo_integrity_audit.py check` (`cli_gates=19/19`), targeted verbose suite
+  (`89/89`) on Python `3.12.16`, and offline headless Playwright Chromium `1247`
+  E2E across all 11 sections × desktop (`1280x900`) & mobile (`390x844`) × light
+  & dark (`0 px` overflow, `0` console/page/CSP/network errors, `M-R2-1`
+  invalid-diff/series banner suppression verified live).
+
+This remains synthetic offline bookkeeping. The frontier below is unchanged:
+neither lossless Explorer payload packing, Section 10 inspector refinements,
+uniform CLI stderr redaction, nor static AST hygiene ratchets fly hardware,
+establish survey control, authorize sites or staffing, or resolve any
+`BG-001..015` gate; owner review remains pending.
+
 ## Frontier / not established
 
 - **Flight, hardware, and physical operations:** No aircraft, drone, free-flyer, battery pack, ground control station, or robot is controlled, built, flown, or physically validated (`controls_flight: false`, `controls_robot: false`, `physical_flight_ready: false`, `physical_operation_authorized: false`).

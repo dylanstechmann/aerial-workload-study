@@ -1696,8 +1696,8 @@ class ArtifactBundleSeriesTests(unittest.TestCase):
             self.assertNotIn("\x1b", eb_ctl.getvalue())
             self.assertNotIn("\x07", eb_ctl.getvalue())
             self.assertIn("\\x1b", eb_ctl.getvalue())
-            # C1 control characters (0x80..0x9F) escaped in _sanitize_terminal_text and USAGE_ERROR
-            self.assertEqual(abs_mod._sanitize_terminal_text("ok\x9b[31m\x80"), "ok\\x9b[31m\\x80")
+            # C1 control characters (0x80..0x9F) escaped in _redact_cli_error and USAGE_ERROR
+            self.assertEqual(abs_mod._redact_cli_error("ok\x9b[31m\x80"), "ok\\x9b[31m\\x80")
             eb_c1 = io.StringIO()
             with contextlib.redirect_stderr(eb_c1):
                 rc_c1 = abs_mod.main(
@@ -2294,6 +2294,105 @@ class ArtifactBundleSeriesTests(unittest.TestCase):
             raw_src_out = cli_hygiene.canonical_json_bytes(rep_src).decode("utf-8")
             self.assertFalse(cli_hygiene.has_surrogates(raw_src_out))
             self.assertIsNone(cli_hygiene.find_host_path_leak(raw_src_out))
+
+    def test_uniform_redact_cli_error_stderr_bullets_and_error_paths(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            tmp = Path(directory).resolve()
+            dirty_err = "leak at /" + "home/\udcffalice/secret.json and " + str(tmp) + "/x\x1b[31m\x9b\x7f"
+
+            # Direct helper check matches cli_hygiene.redact_cli_text contract.
+            cleaned = abs_mod._redact_cli_error(dirty_err, tmp)
+            self.assertNotIn("alice", cleaned)
+            self.assertNotIn(str(tmp), cleaned)
+            self.assertNotIn("\x1b", cleaned)
+            self.assertNotIn("\x9b", cleaned)
+            self.assertNotIn("\x7f", cleaned)
+            self.assertFalse(cli_hygiene.has_surrogates(cleaned))
+            self.assertIsNone(cli_hygiene.find_host_path_leak(cleaned))
+            self.assertIn("\\x1b", cleaned)
+            self.assertIn("\\x9b", cleaned)
+            self.assertIn("\\x7f", cleaned)
+            self.assertIn("<host>/secret.json", cleaned)
+
+            # _emit_series_summary and _emit_check_summary both redact report["errors"] bullets.
+            fake_series_report = {
+                "valid": False,
+                "unsafe_io": False,
+                "series": None,
+                "summary": {
+                    "bundle_count": 2,
+                    "step_count": 1,
+                    "all_identical": False,
+                    "total_step_regressions": 0,
+                    "total_step_improvements": 0,
+                    "net_regression_count": 0,
+                    "net_improvement_count": 0,
+                    "non_monotonic_metric_count": 0,
+                    "non_monotonic_boolean_metric_count": 0,
+                    "telescoping_exact": False,
+                },
+                "errors": [dirty_err],
+            }
+            eb_s = io.StringIO()
+            with contextlib.redirect_stderr(eb_s):
+                abs_mod._emit_series_summary(
+                    fake_series_report,
+                    fail_on_step_regression=False,
+                    fail_on_net_regression=False,
+                    repo_root=tmp,
+                )
+            txt_s = eb_s.getvalue()
+            self.assertNotIn("alice", txt_s)
+            self.assertNotIn("\x1b", txt_s)
+            self.assertNotIn("\x9b", txt_s)
+            self.assertFalse(cli_hygiene.has_surrogates(txt_s))
+            self.assertIsNone(cli_hygiene.find_host_path_leak(txt_s))
+            self.assertIn("<host>/secret.json", txt_s)
+
+            fake_check_report = {
+                "valid": False,
+                "unsafe_io": False,
+                "summary": {
+                    "pin_verified_count": 7,
+                    "pin_count": 7,
+                    "adversarial_passed_count": 4,
+                    "adversarial_total_count": 4,
+                },
+                "checks": {
+                    "pairwise_parity_telescoping_and_antisymmetry": "pass",
+                    "non_monotonic_and_replay_gate": "pass",
+                    "determinism_and_hygiene": "fail",
+                },
+                "errors": [dirty_err],
+            }
+            eb_c = io.StringIO()
+            with contextlib.redirect_stderr(eb_c):
+                abs_mod._emit_check_summary(fake_check_report, repo_root=tmp)
+            txt_c = eb_c.getvalue()
+            self.assertNotIn("alice", txt_c)
+            self.assertNotIn("\x1b", txt_c)
+            self.assertNotIn("\x9b", txt_c)
+            self.assertFalse(cli_hygiene.has_surrogates(txt_c))
+            self.assertIsNone(cli_hygiene.find_host_path_leak(txt_c))
+            self.assertIn("<host>/secret.json", txt_c)
+
+            # analyze --out and check --out with lone UTF-16 surrogates fail closed (exit 2) cleanly.
+            bad_out = f"{tmp}/series\udcff.json"
+            for label, argv in (
+                ("check-surrogate-out", ["check", "--out", bad_out]),
+                ("analyze-surrogate-out", ["analyze", str(tmp / "a"), str(tmp / "b"), "--out", bad_out]),
+            ):
+                with self.subTest(case=label):
+                    eb_o = io.StringIO()
+                    with contextlib.redirect_stderr(eb_o):
+                        rc = abs_mod.main(argv)
+                    self.assertEqual(rc, 2)
+                    txt_o = eb_o.getvalue()
+                    self.assertIn("REPORT_WRITE_FAILED:", txt_o)
+                    self.assertIn("surrogate", txt_o)
+                    self.assertFalse(cli_hygiene.has_surrogates(txt_o))
+                    self.assertIsNone(cli_hygiene.find_host_path_leak(txt_o))
+                    self.assertEqual(list(tmp.iterdir()), [])
 
 
 if __name__ == "__main__":

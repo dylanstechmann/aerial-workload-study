@@ -955,6 +955,7 @@ class SurrogateSafetyAndFinalizeErrorsTests(unittest.TestCase):
     def test_final_five_unpinned_clis_uniform_two_pass_surrogate_redaction_and_stderr(self) -> None:
         import artifact_bundle_diff
         import artifact_bundle_export
+        import artifact_bundle_series
         import artifact_bundle_verify
         import build_explorer
         import queue_lifecycle
@@ -972,6 +973,7 @@ class SurrogateSafetyAndFinalizeErrorsTests(unittest.TestCase):
         stderr_mods = mods + (
             ("artifact_bundle_verify", artifact_bundle_verify),
             ("artifact_bundle_diff", artifact_bundle_diff),
+            ("artifact_bundle_series", artifact_bundle_series),
         )
 
         # 1. All 5 newly migrated CLIs share two-pass surrogate-safe error finalization (host paths with
@@ -1001,6 +1003,7 @@ class SurrogateSafetyAndFinalizeErrorsTests(unittest.TestCase):
                 ("artifact_bundle_export", artifact_bundle_export, ["check", "--out", bad_out]),
                 ("artifact_bundle_verify", artifact_bundle_verify, ["check", "--out", bad_out]),
                 ("artifact_bundle_diff", artifact_bundle_diff, ["check", "--out", bad_out]),
+                ("artifact_bundle_series", artifact_bundle_series, ["check", "--out", bad_out]),
                 ("queue_lifecycle", queue_lifecycle, ["analyze", handoffs, "--out", bad_out]),
                 ("review_triage", review_triage, ["simulate", handoffs, "--zero-capacity", "--out", bad_out]),
                 (
