@@ -3,8 +3,10 @@
 
 Pure Python standard library (Python 3.9-3.13 compatible). Supplies read-only
 browser verification JS (embedded inside ``BEGIN_AUDIT_ENGINE..END_AUDIT_ENGINE``),
-Section 10 bundle/report inspector CSS, HTML markup, and DOM-only UI JS imported
-by ``build_explorer.py`` to produce Offline Audit Explorer v8 at ``docs/index.html``,
+Section 10 bundle/report inspector CSS, DOM-only UI JS, and JS/CSS compactors
+imported by ``explorer_assets.py`` (which defines ``--control-border`` and base
+tokens), while Section 10 HTML snippets and ``compact_html()`` are imported by
+``build_explorer.py`` to produce Offline Audit Explorer v8 at ``docs/index.html``,
 and re-exports the pure-stdlib Python v8 reference oracle
 (:func:`verify_v8_bundle_bytes`, aliased as :func:`verify_v7_bundle_bytes` and
 :func:`verify_v6_bundle_bytes`) from :mod:`explorer_bundle_oracle` (zero circular
@@ -2702,7 +2704,7 @@ REPORT_INSPECTOR_CSS: str = r"""    .bundle-panel { margin-top: 14px; padding-to
     .lineage-banner.lineage-warn { border-color: var(--warn); background: var(--warn-soft); }
     .lineage-banner.lineage-danger { border-color: var(--danger); background: var(--danger-soft); }
     .bundle-tray { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
-    .bundle-tab { border: 1px solid var(--control-border); background: var(--surface-alt); color: var(--text); border-radius: 8px; padding: 6px 10px; font-size: 0.8rem; cursor: pointer; display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; text-align: left; max-width: 100%; }
+    .bundle-tab { border: 1px solid var(--control-border, var(--border)); background: var(--surface-alt); color: var(--text); border-radius: 8px; padding: 6px 10px; font-size: 0.8rem; cursor: pointer; display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; text-align: left; max-width: 100%; }
     .bundle-tab:hover { border-color: var(--accent); }
     .bundle-tab:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
     .bundle-tab[aria-selected="true"] { border-color: var(--accent); background: var(--accent-soft); font-weight: 600; }
@@ -2755,7 +2757,7 @@ REPORT_INSPECTOR_UI_JS: str = r"""// Section 10: Offline Local Handoff & Multi-K
   const $ = function (id) { return document.getElementById(id); };
   const fileInput = $("inspector-file"), dropzone = $("inspectorDropzone"), templateSelect = $("inspector-template");
   const jsonArea = $("inspector-json"), validateBtn = $("inspectorValidateBtn"), clearBtn = $("inspectorClearBtn");
-  const statusBadge = $("inspectorStatusBadge"), schemaBadge = $("inspectorSchemaBadge"), bytesEl = $("inspectorBytes"), shaEl = $("inspectorSha256"), errorBox = $("inspectorErrorBox");
+  const statusBadge = $("inspectorStatusBadge"), statusLive = $("inspectorStatusLive"), schemaBadge = $("inspectorSchemaBadge"), bytesEl = $("inspectorBytes"), shaEl = $("inspectorSha256"), errorBox = $("inspectorErrorBox");
   const resultsWrap = $("inspectorResults"), scenarioSelect = $("inspectorScenarioSelect"), compareSlider = $("inspectorCompareSlider"), asOfSlider = $("inspectorAsOfSlider");
   const compareVal = $("inspectorCompareVal"), asOfVal = $("inspectorAsOfVal"), steadyBtn = $("inspectorSteadyBtn"), kpiHost = $("inspectorKpis");
   const qCur = $("inspectorQueueCurrent"), qEnt = $("inspectorQueueEntered"), qClr = $("inspectorQueueCleared"), qStl = $("inspectorQueueStill");
@@ -2818,7 +2820,7 @@ REPORT_INSPECTOR_UI_JS: str = r"""// Section 10: Offline Local Handoff & Multi-K
   }
   function resetInspectorResults() { setPreviewBanner(null); resetHandoffResults(); resetBundleResults(); }
 
-  function setDiagnostic(statusText, badgeCls, byteLen, byteCap, shaHex, schemaText, errMsg, fileCount) {
+  function setDiagnostic(statusText, badgeCls, byteLen, byteCap, shaHex, schemaText, errMsg, fileCount, liveText) {
     statusBadge.className = "badge " + badgeCls;
     statusBadge.textContent = statusText;
     const cap = byteCap || AUDIT_MAX_LOG_BYTES;
@@ -2831,6 +2833,18 @@ REPORT_INSPECTOR_UI_JS: str = r"""// Section 10: Offline Local Handoff & Multi-K
     if (schemaBadge) schemaBadge.textContent = schemaText || "schema: \u2014";
     errorBox.textContent = errMsg || "";
     errorBox.classList.toggle("hidden", !errMsg);
+    if (statusLive) {
+      if (errMsg || statusText === "REJECTED" || statusText === "INVALID") {
+        statusLive.textContent = "";
+      } else if (typeof liveText === "string") {
+        statusLive.textContent = liveText;
+      } else if (statusText === "VALID") {
+        const desc = schemaText ? String(schemaText).replace(/^schema:\s*/, "") : "";
+        statusLive.textContent = desc ? ("VALID \u2014 " + desc) : "VALID";
+      } else {
+        statusLive.textContent = "";
+      }
+    }
   }
 
   function drawInspectorDepthSvg(lifecycle, asOf, compareFrom) {
@@ -3833,11 +3847,11 @@ REPORT_INSPECTOR_UI_JS: str = r"""// Section 10: Offline Local Handoff & Multi-K
   function retainClearFocus() {
     const ae = document.activeElement;
     const lost = !ae || ae === document.body || ae === document.documentElement || ae.isConnected === false || ae.disabled || ae.hidden || (typeof ae.closest === "function" && ae.closest(".hidden,[hidden]")) || [resultsWrap, bundlePanel, errorBox, previewBanner].some(p => p && typeof p.contains === "function" && p.contains(ae));
-    if (lost && typeof clearBtn.focus === "function") clearBtn.focus();
+    if (lost && clearBtn && typeof clearBtn.focus === "function") clearBtn.focus();
   }
   clearBtn.addEventListener("click", function () {
     readSeq += 1; fileInput.value = ""; templateSelect.value = ""; jsonArea.value = "";
-    resetInspectorResults(); setDiagnostic("IDLE", "info", null, AUDIT_MAX_LOG_BYTES, null, "schema: \u2014", null);
+    resetInspectorResults(); setDiagnostic("IDLE", "info", null, AUDIT_MAX_LOG_BYTES, null, "schema: \u2014", null, undefined, "IDLE \u2014 local data cleared");
     retainClearFocus();
   });
   fileInput.addEventListener("change", function () { if (fileInput.files && fileInput.files.length) readLocalFiles(fileInput.files); });

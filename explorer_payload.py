@@ -54,7 +54,6 @@ __all__ = [
     "HABITAT_TARGET_PATH",
     "MAX_STAFFING_SECTION_BYTES",
     "OCE_TARGET_PATH",
-    "PACK_DANGEROUS_KEYS",
     "PREFLIGHT_RECEIPT_DIRS",
     "PROVENANCE_DOC_PATH",
     "REPO_ROOT",
@@ -63,7 +62,6 @@ __all__ = [
     "STAFFING_ENVELOPE_GRIDS",
     "SURVEY_EVIDENCE_PATH",
     "assert_no_floats",
-    "clone_plain_json",
     "collect_explorer_payload",
     "pack_explorer_payload",
     "unpack_explorer_payload",
@@ -1364,7 +1362,7 @@ def _build_staffing_envelope_section(
     return section
 
 
-PACK_DANGEROUS_KEYS: frozenset[str] = frozenset({"__proto__", "constructor", "prototype"})
+_PACK_DANGEROUS_KEYS: frozenset[str] = frozenset({"__proto__", "constructor", "prototype"})
 COL_PACK_SPECS: tuple[tuple[str, tuple[str, ...]], ...] = (
     (
         "sensitivity",
@@ -1379,7 +1377,7 @@ COL_PACK_SPECS: tuple[tuple[str, tuple[str, ...]], ...] = (
 )
 
 
-def clone_plain_json(
+def _clone_plain_json(
     node: Any,
     path: str = "$",
     active_ids: set[int] | None = None,
@@ -1406,9 +1404,9 @@ def clone_plain_json(
         try:
             cloned: dict[str, Any] = {}
             for key, value in node.items():
-                if not isinstance(key, str) or key in PACK_DANGEROUS_KEYS:
+                if not isinstance(key, str) or key in _PACK_DANGEROUS_KEYS:
                     raise ValueError(f"forbidden object key {key!r} at {path}")
-                cloned[key] = clone_plain_json(value, f"{path}.{key}", active_ids)
+                cloned[key] = _clone_plain_json(value, f"{path}.{key}", active_ids)
             return cloned
         finally:
             active_ids.remove(obj_id)
@@ -1419,7 +1417,7 @@ def clone_plain_json(
         active_ids.add(obj_id)
         try:
             return [
-                clone_plain_json(item, f"{path}[{idx}]", active_ids)
+                _clone_plain_json(item, f"{path}[{idx}]", active_ids)
                 for idx, item in enumerate(node)
             ]
         finally:
@@ -1433,7 +1431,7 @@ def _validate_pack_columns(cols: Any, label: str) -> list[str]:
     seen: set[str] = set()
     cleaned: list[str] = []
     for col in cols:
-        if not isinstance(col, str) or not col or col in PACK_DANGEROUS_KEYS or col in seen:
+        if not isinstance(col, str) or not col or col in _PACK_DANGEROUS_KEYS or col in seen:
             raise ValueError(f"{label} contains invalid or duplicate column name {col!r}")
         seen.add(col)
         cleaned.append(col)
@@ -1521,7 +1519,7 @@ def pack_explorer_payload(payload: dict[str, Any]) -> dict[str, Any]:
     """
     if not isinstance(payload, dict):
         raise ValueError("explorer payload must be a dict")
-    packed = clone_plain_json(payload)
+    packed = _clone_plain_json(payload)
 
     # 1. review_triage: deduplicate verbatim-identical by_policy entries via canonical
     #    policy key aliases (preferring "audit_queue_order" as full object) and pack
@@ -1740,13 +1738,13 @@ def unpack_explorer_payload(payload: dict[str, Any]) -> dict[str, Any]:
 
     Accepts both packed and already-unpacked Explorer payloads (idempotent and
     non-mutating), isolates every unaliased ``review_triage`` policy copy via
-    :func:`clone_plain_json`, and fails closed with ``ValueError`` on cycles,
+    :func:`_clone_plain_json`, and fails closed with ``ValueError`` on cycles,
     dangerous keys, incomplete column metadata, row length mismatches, bad table
     shapes, or invalid/cyclic policy aliases.
     """
     if not isinstance(payload, dict):
         raise ValueError("explorer unpack: root must be a dict")
-    out = clone_plain_json(payload)
+    out = _clone_plain_json(payload)
 
     rt = out.get("review_triage")
     if isinstance(rt, dict):
@@ -1801,7 +1799,7 @@ def unpack_explorer_payload(payload: dict[str, Any]) -> dict[str, Any]:
                     tgt: Any = val
                     seen_chain: set[str] = {pol}
                     while isinstance(tgt, str):
-                        if tgt in PACK_DANGEROUS_KEYS or tgt not in bp:
+                        if tgt in _PACK_DANGEROUS_KEYS or tgt not in bp:
                             raise ValueError(
                                 f"explorer unpack: review_triage alias {pol!r} references missing policy {tgt!r}"
                             )
@@ -1814,7 +1812,7 @@ def unpack_explorer_payload(payload: dict[str, Any]) -> dict[str, Any]:
                         if isinstance(tv, str):
                             tgt = tv
                         elif isinstance(tv, dict):
-                            bp[pol] = clone_plain_json(tv)
+                            bp[pol] = _clone_plain_json(tv)
                             tgt = None
                         else:
                             raise ValueError(

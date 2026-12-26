@@ -21,7 +21,7 @@ import explorer_report_inspector
 
 __all__ = [
     "AFTER_ENGINE_JS",
-    "AUDIT_ENGINE_JS",
+    "AUDIT_ENGINE_JS_TEMPLATE",
     "BASE_CSS",
     "BEFORE_ENGINE_JS",
     "COMPACTED_CSS",
@@ -33,9 +33,7 @@ __all__ = [
 ]
 
 
-AUDIT_ENGINE_JS = (
-    explorer_report_inspector.compact_base_engine_js(
-        r"""      // BEGIN_AUDIT_ENGINE
+AUDIT_ENGINE_JS_TEMPLATE = r"""      // BEGIN_AUDIT_ENGINE
       const AUDIT_SCHEMA_ID = "synthetic-aerial-handoffs/1";
       const AUDIT_MAX_MINUTE = 10080;
       const AUDIT_MAX_LOG_BYTES = 1000000;
@@ -1356,10 +1354,6 @@ AUDIT_ENGINE_JS = (
         }
         return out;
       }"""
-    )
-    + explorer_report_inspector.REPORT_VERIFY_JS
-    + r"""      // END_AUDIT_ENGINE"""
-)
 
 
 INSPECTOR_UI_JS = explorer_report_inspector.REPORT_INSPECTOR_UI_JS
@@ -3322,9 +3316,8 @@ AFTER_ENGINE_JS = explorer_report_inspector.compact_js(
 )
 
 
-STAFFING_CSS = r"""    .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
-    .svg-frame:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-    .preset-btn:disabled { opacity: 0.55; cursor: not-allowed; }
+STAFFING_CSS = r"""    .svg-frame:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    .preset-btn:disabled { opacity: 0.55; cursor: not-allowed; border-color: var(--border); }
     .preset-btn:disabled:hover { border-color: var(--border); background: var(--surface-alt); color: var(--text); }
     .swatch.hatch { background: repeating-linear-gradient(45deg, var(--text) 0 2px, transparent 2px 6px); border: 1.5px dashed var(--text); }
     .callout-list { margin: 6px 0 0; padding-left: 18px; font-size: 0.82rem; }
@@ -3407,7 +3400,8 @@ BASE_CSS = r"""    :root {
     ::placeholder { color: var(--muted); opacity: 1; }
     html, body { margin: 0; padding: 0; background: var(--bg); color: var(--text); font-family: var(--sans); line-height: 1.5; }
     .wrap { max-width: 1220px; margin: 0 auto; padding: 16px; }
-    .skip-link { position: absolute; left: -9999px; top: 8px; background: var(--accent); color: #fff; padding: 8px 12px; border-radius: 6px; z-index: 100; }
+    .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+    .skip-link { position: absolute; left: -9999px; top: 8px; background: var(--accent); color: var(--surface); padding: 8px 12px; border-radius: 6px; z-index: 100; }
     .skip-link:focus { left: 16px; }
     header.hero { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 18px 20px; box-shadow: var(--shadow); margin-bottom: 16px; }
     .hero-top { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: 12px; }
@@ -3502,13 +3496,19 @@ COMPACTED_CSS = explorer_report_inspector.compact_css(
 
 
 def render_audit_engine_js(col_pack_specs: Sequence[tuple[str, Sequence[str]]]) -> str:
-    """Return ``AUDIT_ENGINE_JS`` with ``__COL_PACK_SPECS_JSON__`` injected."""
+    """Return compacted audit-engine JS with ``__COL_PACK_SPECS_JSON__`` injected."""
     placeholder = "__COL_PACK_SPECS_JSON__"
-    if AUDIT_ENGINE_JS.count(placeholder) != 1:
-        raise ValueError("AUDIT_ENGINE_JS must contain exactly one __COL_PACK_SPECS_JSON__ placeholder")
-    specs_json = json.dumps(col_pack_specs, separators=(",", ":"), allow_nan=False)
-    if "</" in specs_json:
+    if AUDIT_ENGINE_JS_TEMPLATE.count(placeholder) != 1:
+        raise ValueError(
+            "AUDIT_ENGINE_JS_TEMPLATE must contain exactly one __COL_PACK_SPECS_JSON__ placeholder"
+        )
+    raw_specs_json = json.dumps(col_pack_specs, separators=(",", ":"), allow_nan=False)
+    if "</" in raw_specs_json:
         raise ValueError("col_pack_specs must not contain closing tag sequences")
-    return AUDIT_ENGINE_JS.replace(f"of {placeholder}", f"of{specs_json}", 1).replace(
-        placeholder, specs_json, 1
+    specs_json = raw_specs_json.replace("<", "\\u003c")
+    rendered_raw = AUDIT_ENGINE_JS_TEMPLATE.replace(placeholder, specs_json, 1)
+    return (
+        explorer_report_inspector.compact_base_engine_js(rendered_raw)
+        + explorer_report_inspector.REPORT_VERIFY_JS
+        + r"""      // END_AUDIT_ENGINE"""
     )

@@ -10,9 +10,9 @@ CLI ([explorer_report_verify.py](../explorer_report_verify.py), Python
 `explorer_bundle_oracle.py` 100% byte-identical, with
 `cross_module_private_import_count == 0` and zero circular imports, and pairs
 directly with Offline Audit Explorer v8 Section 10's local-only `Blob` JSON
-downloads (`docs/index.html`, `492,479` bytes `< 500,000` B via lossless
+downloads (`docs/index.html`, `493,098` bytes `< 500,000` B via lossless
 `DATA` packing + `unpackExplorerData()`,
-`sha256=d003c2b54911d83ecc61278db577f49eec3d48026015a3ceb80f064317c84bb9`).
+`sha256=9afe3f1b39f25027208cd3c635e6dbcaaafae799d0e3bcde6ee8fa62376fdc65`).
 
 ## Purpose & architecture
 

@@ -41,13 +41,23 @@ DEFAULT_OUT_PATH = REPO_ROOT / "docs" / "index.html"
 MAX_HTML_BYTES = 1_048_576
 
 FIXTURE_SPECS = explorer_payload.FIXTURE_SPECS
-S007_AUDIT_PATH = explorer_payload.S007_AUDIT_PATH
 STAFFING_ENVELOPE_GRIDS = explorer_payload.STAFFING_ENVELOPE_GRIDS
-COL_PACK_SPECS = explorer_payload.COL_PACK_SPECS
-PACK_DANGEROUS_KEYS = explorer_payload.PACK_DANGEROUS_KEYS
+MAX_STAFFING_SECTION_BYTES = explorer_payload.MAX_STAFFING_SECTION_BYTES
+S007_AUDIT_PATH = explorer_payload.S007_AUDIT_PATH
+FARM_EVIDENCE_PATH = explorer_payload.FARM_EVIDENCE_PATH
+FARM_COVERAGE_PATH = explorer_payload.FARM_COVERAGE_PATH
+AG_TARGET_PATH = explorer_payload.AG_TARGET_PATH
+SURVEY_EVIDENCE_PATH = explorer_payload.SURVEY_EVIDENCE_PATH
+HABITAT_TARGET_PATH = explorer_payload.HABITAT_TARGET_PATH
+OCE_TARGET_PATH = explorer_payload.OCE_TARGET_PATH
+GAP_CLUSTER_EVIDENCE_PATH = explorer_payload.GAP_CLUSTER_EVIDENCE_PATH
+GAP_CLUSTER_COVERAGE_PATH = explorer_payload.GAP_CLUSTER_COVERAGE_PATH
+GAP_SPREAD_EVIDENCE_PATH = explorer_payload.GAP_SPREAD_EVIDENCE_PATH
+GAP_SPREAD_COVERAGE_PATH = explorer_payload.GAP_SPREAD_COVERAGE_PATH
+PROVENANCE_DOC_PATH = explorer_payload.PROVENANCE_DOC_PATH
+PREFLIGHT_RECEIPT_DIRS = explorer_payload.PREFLIGHT_RECEIPT_DIRS
+SETTLEMENT_LEDGER_SPECS = explorer_payload.SETTLEMENT_LEDGER_SPECS
 
-assert_no_floats = explorer_payload.assert_no_floats
-clone_plain_json = explorer_payload.clone_plain_json
 pack_explorer_payload = explorer_payload.pack_explorer_payload
 unpack_explorer_payload = explorer_payload.unpack_explorer_payload
 collect_explorer_payload = explorer_payload.collect_explorer_payload
@@ -56,12 +66,11 @@ collect_explorer_payload = explorer_payload.collect_explorer_payload
 # strictly public symbols on explorer_payload and explorer_assets).
 _assert_no_floats = explorer_payload.assert_no_floats
 _BEFORE_ENGINE_JS = explorer_assets.BEFORE_ENGINE_JS
-_AUDIT_ENGINE_JS = explorer_assets.render_audit_engine_js(COL_PACK_SPECS)
+_AUDIT_ENGINE_JS = explorer_assets.render_audit_engine_js(explorer_payload.COL_PACK_SPECS)
 _INSPECTOR_UI_JS = explorer_assets.INSPECTOR_UI_JS
 _STAFFING_UI_JS = explorer_assets.STAFFING_UI_JS
 _EXPLORER_UI_JS = explorer_assets.EXPLORER_UI_JS
 _AFTER_ENGINE_JS = explorer_assets.AFTER_ENGINE_JS
-_BASE_CSS = explorer_assets.BASE_CSS
 _STAFFING_CSS = explorer_assets.STAFFING_CSS
 _COMPACTED_CSS = explorer_assets.COMPACTED_CSS
 
@@ -73,10 +82,10 @@ def render_explorer_html(payload: dict[str, Any] | None = None) -> str:
         if payload is None
         else pack_explorer_payload(payload)
     )
-    # Escape closing tags so embedded JSON can never prematurely terminate <script>.
+    # Escape '<' so embedded JSON can never close <script> or enter HTML5 script-data escape states.
     embedded_json = json.dumps(
         data, sort_keys=True, separators=(",", ":"), allow_nan=False
-    ).replace("</", "<\\/")
+    ).replace("<", "\\u003c")
 
     host_leak = cli_hygiene.find_host_path_leak(embedded_json)
     if host_leak is not None:
@@ -622,6 +631,7 @@ def render_explorer_html(payload: dict[str, Any] | None = None) -> str:
           <span id="inspectorBytes" class="badge">0 / 1,000,000 bytes</span>
           <span id="inspectorSha256" class="badge">sha256: —</span>
         </div>
+        <div id="inspectorStatusLive" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
         <div id="inspectorErrorBox" class="inspector-error hidden" role="alert"></div>
 {explorer_report_inspector.REPORT_INSPECTOR_HTML}
 
