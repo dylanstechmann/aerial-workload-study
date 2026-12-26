@@ -10,9 +10,9 @@ CLI ([explorer_report_verify.py](../explorer_report_verify.py), Python
 `explorer_bundle_oracle.py` 100% byte-identical, with
 `cross_module_private_import_count == 0` and zero circular imports, and pairs
 directly with Offline Audit Explorer v8 Section 10's local-only `Blob` JSON
-downloads (`docs/index.html`, `493,098` bytes `< 500,000` B via lossless
+downloads (`docs/index.html`, `496,380` bytes `< 500,000` B via lossless
 `DATA` packing + `unpackExplorerData()`,
-`sha256=9afe3f1b39f25027208cd3c635e6dbcaaafae799d0e3bcde6ee8fa62376fdc65`).
+`sha256=0e4e3d819b1852044db4c9fcb1e3f6103ff279376438212aea6d64610cb03c1c`).
 
 ## Purpose & architecture
 
@@ -76,11 +76,12 @@ depth**:
      `bundle-diff/1`) for cryptographic recomputation.
    - Section 10 (`#inspectorReceiptHint` and `#inspectorReplayHint`) emits
      matching `python3 -B explorer_report_verify.py verify <safe-file> [--handoffs <safe-handoffs>] --json`
-     CLI commands alongside offline `Blob` JSON downloads (`#inspectorDownloadReceiptBtn`
-     and fail-closed `#inspectorBundleDownloadBtn`) so downloaded
-     `local-inspector-receipt.json` receipts and `synthetic-preview-{export,diff,series}.json`
-     artifacts round-trip cleanly into `explorer_report_verify.py verify --json`
-     and back into Section 10.
+     CLI commands (with DOM-only 1-click `Copy CLI` buttons) alongside offline
+     `Blob` JSON downloads (`#inspectorDownloadReceiptBtn` and fail-closed
+     `#inspectorBundleDownloadBtn`) so downloaded `local-inspector-receipt.json`
+     receipts and `synthetic-preview-{export,diff,series}.json` artifacts
+     round-trip cleanly into `explorer_report_verify.py verify --json` and back
+     into Section 10.
 
 ## Schemas, checks & exit codes
 

@@ -52,7 +52,11 @@ def _inspector_ui_mock_dom_js() -> str:
     """Return a shared minimal Node.js mock DOM harness for Section 10 UI tests."""
     return (
         "const nodes = new Map();\n"
-        "const body = { tagName: 'BODY', id: 'body', isConnected: true };\n"
+        "const body = {\n"
+        "  tagName: 'BODY', id: 'body', isConnected: true, children: [],\n"
+        "  appendChild: ch => { if (ch && typeof ch === 'object') ch.parentNode = body; body.children.push(ch); return ch; },\n"
+        "  removeChild: ch => { const idx = body.children.indexOf(ch); if (idx !== -1) body.children.splice(idx, 1); if (ch && typeof ch === 'object') ch.parentNode = null; return ch; },\n"
+        "};\n"
         "const docEl = { tagName: 'HTML', id: 'html', isConnected: true };\n"
         "const document = {\n"
         "  body,\n"
@@ -80,6 +84,7 @@ def _inspector_ui_mock_dom_js() -> str:
         "    getAttribute: k => node.attrs[k] || null,\n"
         "    addEventListener: (ev, fn) => { (node.listeners[ev] = node.listeners[ev] || []).push(fn); },\n"
         "    focus: () => { document.activeElement = node; },\n"
+        "    select: () => {},\n"
         "    contains: target => { let cur = target; while (cur) { if (cur === node) return true; cur = cur.parentNode; } return false; },\n"
         "    closest: sel => {\n"
         "      let cur = node;\n"
@@ -92,6 +97,7 @@ def _inspector_ui_mock_dom_js() -> str:
         "    },\n"
         "    querySelectorAll: () => [],\n"
         "    appendChild: ch => { if (ch && typeof ch === 'object') ch.parentNode = node; node.children.push(ch); return ch; },\n"
+        "    removeChild: ch => { const idx = node.children.indexOf(ch); if (idx !== -1) node.children.splice(idx, 1); if (ch && typeof ch === 'object') ch.parentNode = null; return ch; },\n"
         "    get textContent() { return node.children.map(c => typeof c === 'string' ? c : c.textContent).join(''); },\n"
         "    set textContent(v) {\n"
         "      for (const ch of node.children) if (ch && typeof ch === 'object') ch.parentNode = null;\n"
@@ -104,10 +110,13 @@ def _inspector_ui_mock_dom_js() -> str:
         "(function wireSection10Dom() {\n"
         "  const bp = makeNode('div', 'inspectorBundlePanel');\n"
         "  bp.appendChild(makeNode('div', 'inspectorBundleTray'));\n"
+        "  bp.appendChild(makeNode('div', 'inspectorReportDetail'));\n"
+        "  bp.appendChild(makeNode('div', 'inspectorReplayHint'));\n"
         "  bp.appendChild(makeNode('button', 'inspectorBundleDownloadBtn'));\n"
         "  const rw = makeNode('div', 'inspectorResults');\n"
         "  rw.appendChild(makeNode('button', 'inspectorDownloadReceiptBtn'));\n"
         "  rw.appendChild(makeNode('button', 'inspectorCopyBtn'));\n"
+        "  rw.appendChild(makeNode('div', 'inspectorReceiptHint'));\n"
         "  makeNode('button', 'inspectorClearBtn');\n"
         "  makeNode('textarea', 'inspector-json');\n"
         "  makeNode('div', 'inspectorStatusLive');\n"
@@ -4466,7 +4475,7 @@ class ExplorerTests(unittest.TestCase):
         self.assertEqual(abv._audit_offline_html(built_html, "docs/index.html"), [])
         style_m = re.search(r"<style>(.*?)</style>", built_html, re.DOTALL)
         self.assertIsNotNone(style_m)
-        self.assertLess(len(style_m.group(1).encode("utf-8")), 14_500)
+        self.assertLess(len(style_m.group(1).encode("utf-8")), 15_000)
         self.assertEqual(style_m.group(1), eri.compact_css(style_m.group(1)))
 
     @unittest.skipUnless(shutil.which("node"), "node not available for full-script syntax check")
@@ -6171,6 +6180,8 @@ class ExplorerTests(unittest.TestCase):
     def test_explorer_modular_import_dag_zero_private_imports_and_reexport_parity(self):
         import ast
         import explorer_assets as ea
+        import explorer_compaction as ec
+        import explorer_inspector_engine as eie
         import explorer_payload as ep
         import repo_ast_ratchets as rar
 
@@ -6185,10 +6196,24 @@ class ExplorerTests(unittest.TestCase):
                     mods.add(node.module.split(".")[0])
             return mods
 
+        compaction_imports = _imported_roots(ROOT / "explorer_compaction.py")
+        self.assertTrue(
+            compaction_imports <= {"__future__", "re"},
+            f"unexpected imports in explorer_compaction.py: {sorted(compaction_imports)}",
+        )
+
+        engine_imports = _imported_roots(ROOT / "explorer_inspector_engine.py")
+        self.assertTrue(
+            engine_imports <= {"__future__", "explorer_compaction"},
+            f"unexpected imports in explorer_inspector_engine.py: {sorted(engine_imports)}",
+        )
+
         payload_imports = _imported_roots(ROOT / "explorer_payload.py")
         for forbidden in (
             "build_explorer",
             "explorer_assets",
+            "explorer_compaction",
+            "explorer_inspector_engine",
             "explorer_report_inspector",
             "explorer_bundle_oracle",
             "safe_outputs",
@@ -6197,28 +6222,125 @@ class ExplorerTests(unittest.TestCase):
 
         assets_imports = _imported_roots(ROOT / "explorer_assets.py")
         self.assertTrue(
-            assets_imports <= {"__future__", "json", "typing", "explorer_report_inspector"},
+            assets_imports
+            <= {
+                "__future__",
+                "json",
+                "typing",
+                "explorer_compaction",
+                "explorer_inspector_engine",
+                "explorer_report_inspector",
+            },
             f"unexpected imports in explorer_assets.py: {sorted(assets_imports)}",
         )
         for forbidden in ("build_explorer", "explorer_payload", "explorer_bundle_oracle"):
             self.assertNotIn(forbidden, assets_imports)
 
         inspector_imports = _imported_roots(ROOT / "explorer_report_inspector.py")
-        for forbidden in ("build_explorer", "explorer_payload", "explorer_assets"):
+        self.assertTrue(
+            inspector_imports
+            <= {
+                "__future__",
+                "explorer_bundle_oracle",
+                "explorer_compaction",
+                "explorer_inspector_engine",
+            },
+            f"unexpected imports in explorer_report_inspector.py: {sorted(inspector_imports)}",
+        )
+        for forbidden in (
+            "artifact_bundle_verify",
+            "artifact_bundle_export",
+            "artifact_bundle_diff",
+            "artifact_bundle_series",
+            "build_explorer",
+            "explorer_payload",
+            "explorer_assets",
+        ):
             self.assertNotIn(forbidden, inspector_imports)
 
         builder_imports = _imported_roots(ROOT / "build_explorer.py")
-        for required in ("explorer_payload", "explorer_assets", "explorer_report_inspector"):
+        for required in (
+            "explorer_payload",
+            "explorer_assets",
+            "explorer_compaction",
+            "explorer_report_inspector",
+        ):
             self.assertIn(required, builder_imports)
 
-        # Zero cross-module private imports across all three explorer modules.
+        # Zero cross-module private imports & Python 3.9 AST clean across all 6 Explorer modules.
         local_modules = frozenset(p.stem for p in ROOT.glob("*.py"))
-        for rel in ("explorer_payload.py", "explorer_assets.py", "build_explorer.py"):
+        explorer_modules = (
+            "explorer_compaction.py",
+            "explorer_inspector_engine.py",
+            "explorer_report_inspector.py",
+            "explorer_payload.py",
+            "explorer_assets.py",
+            "build_explorer.py",
+        )
+        for rel in explorer_modules:
             src = (ROOT / rel).read_text(encoding="utf-8")
             violations = rar.audit_cross_module_private_imports_source(src, rel, local_modules)
             self.assertEqual(violations, [], f"{rel} has private cross-module imports: {violations}")
             ast_violations = rar.audit_python39_ast_source(src, rel)
             self.assertEqual(ast_violations, [], f"{rel} has py39 AST violations: {ast_violations}")
+
+        # Exact __all__ parity & identity re-exports across split inspector modules.
+        self.assertEqual(
+            ec.__all__,
+            ["compact_base_engine_js", "compact_css", "compact_html", "compact_js"],
+        )
+        self.assertEqual(eie.__all__, ["REPORT_VERIFY_JS"])
+        expected_eri_all = (
+            "ANALYTICAL_SCHEMAS",
+            "MAX_ARTIFACTS",
+            "MAX_ARTIFACT_BYTES",
+            "MAX_BUNDLE_BYTES",
+            "MAX_FILENAME_UTF8_BYTES",
+            "MAX_GRID_CELLS",
+            "MAX_HANDOFFS_BYTES",
+            "MAX_HANDOFFS_SOURCES",
+            "MAX_LATENCY_DELTAS",
+            "MAX_MINUTE",
+            "MAX_REVIEW_MINUTES_ENVELOPE",
+            "MAX_REVIEW_MINUTES_TRIAGE",
+            "MAX_SCENARIO_CELLS",
+            "MAX_SERIES_BUNDLES",
+            "MAX_SHIFTS",
+            "MIN_REVIEW_MINUTES_ENVELOPE",
+            "MIN_SERIES_BUNDLES",
+            "REPORT_INSPECTOR_CSS",
+            "REPORT_INSPECTOR_HTML",
+            "REPORT_INSPECTOR_PREVIEW_HTML",
+            "REPORT_INSPECTOR_UI_JS",
+            "REPORT_VERIFY_JS",
+            "SCHEMA_BUNDLE_DIFF",
+            "SCHEMA_BUNDLE_EXPORT",
+            "SCHEMA_BUNDLE_SERIES",
+            "SCHEMA_HANDOFFS",
+            "SCHEMA_LIFECYCLE_COMPARISON",
+            "SCHEMA_LOCAL_INSPECTOR_RECEIPT",
+            "SCHEMA_QUEUE_LIFECYCLE",
+            "SCHEMA_REVIEW_DECISION",
+            "SCHEMA_REVIEW_TRIAGE",
+            "SCHEMA_STAFFING_ENVELOPE",
+            "SCHEMA_STRICT_AUDIT",
+            "SUPPORTED_REPORT_SCHEMAS",
+            "compact_base_engine_js",
+            "compact_css",
+            "compact_html",
+            "compact_js",
+            "verify_v6_bundle_bytes",
+            "verify_v7_bundle_bytes",
+            "verify_v8_bundle_bytes",
+        )
+        self.assertEqual(len(eri.__all__), 41)
+        self.assertEqual(tuple(eri.__all__), expected_eri_all)
+        self.assertIs(eri.compact_js, ec.compact_js)
+        self.assertIs(eri.compact_base_engine_js, ec.compact_base_engine_js)
+        self.assertIs(eri.compact_css, ec.compact_css)
+        self.assertIs(eri.compact_html, ec.compact_html)
+        self.assertIs(eri.REPORT_VERIFY_JS, eie.REPORT_VERIFY_JS)
+        self.assertIs(eri._compact_js, eri.compact_js)
 
         # Public re-export and legacy local-alias parity on build_explorer.
         self.assertEqual(be.REPO_ROOT, ep.REPO_ROOT)
@@ -6535,15 +6657,25 @@ class ExplorerTests(unittest.TestCase):
         self.assertEqual(dis_hover_decls.get("background"), "var(--surface-alt)")
         self.assertEqual(dis_hover_decls.get("color"), "var(--text)")
 
-        inp_focus_decls = _decls_for(".control input:focus-visible")
-        self.assertEqual(inp_focus_decls.get("outline"), "2px solid var(--accent)")
-        self.assertEqual(inp_focus_decls.get("outline-offset"), "2px")
+        for focus_sel in (
+            ".control input:focus-visible",
+            ".skip-link:focus-visible",
+            ".inspector-file-input:focus-visible",
+            ".receipt-pre:focus-visible",
+        ):
+            focus_decls = _decls_for(focus_sel)
+            self.assertEqual(focus_decls.get("outline"), "2px solid var(--accent)", focus_sel)
+            self.assertEqual(focus_decls.get("outline-offset"), "2px", focus_sel)
+
+        self.assertIn(".svg-frame:focus-visible{outline:2px solid var(--accent);outline-offset:2px}", css)
+        self.assertIn("@media (max-width:720px){.svg-frame svg{min-width:760px}}", css)
 
         sr_decls = _decls_for(".sr-only")
         self.assertEqual(sr_decls.get("position"), "absolute")
         self.assertEqual(sr_decls.get("overflow"), "hidden")
 
-        # Parse HTML elements and verify both explicit aria-live and implicit live-region roles.
+        # Parse HTML elements and verify both explicit aria-live, implicit live-region roles,
+        # 8/8 .svg-frame + #inspectorReceiptPre keyboard regions, and 22/22 static <table> captions.
         implicit_live_roles = frozenset({"status", "alert", "log", "marquee", "timer"})
 
         class _AriaAuditParser(HTMLParser):
@@ -6554,6 +6686,10 @@ class ExplorerTests(unittest.TestCase):
                 self.by_id: dict[str, dict[str, str]] = {}
                 self.delta_grids: list[dict[str, str]] = []
                 self.inspector_diags: list[dict[str, str]] = []
+                self.svg_frames: list[dict[str, str]] = []
+                self.tables: list[dict[str, object]] = []
+                self._table_stack: list[dict[str, object]] = []
+                self._capturing_caption_for: dict[str, object] | None = None
 
             def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
                 amap = {k: ("" if v is None else v) for k, v in attrs}
@@ -6568,6 +6704,36 @@ class ExplorerTests(unittest.TestCase):
                     self.delta_grids.append(amap)
                 if "inspector-diag" in classes:
                     self.inspector_diags.append(amap)
+                if "svg-frame" in classes:
+                    self.svg_frames.append(amap)
+                if tag == "table":
+                    entry: dict[str, object] = {
+                        "attrs": amap,
+                        "first_child_tag": None,
+                        "first_child_attrs": None,
+                        "caption_text": "",
+                    }
+                    self._table_stack.append(entry)
+                elif self._table_stack:
+                    top = self._table_stack[-1]
+                    if top["first_child_tag"] is None:
+                        top["first_child_tag"] = tag
+                        top["first_child_attrs"] = amap
+                        if tag == "caption":
+                            self._capturing_caption_for = top
+
+            def handle_data(self, data: str) -> None:
+                if self._capturing_caption_for is not None:
+                    self._capturing_caption_for["caption_text"] = (
+                        str(self._capturing_caption_for["caption_text"]) + data
+                    )
+
+            def handle_endtag(self, tag: str) -> None:
+                if tag == "caption":
+                    self._capturing_caption_for = None
+                elif tag == "table" and self._table_stack:
+                    self._capturing_caption_for = None
+                    self.tables.append(self._table_stack.pop())
 
         parser = _AriaAuditParser()
         parser.feed(html)
@@ -6580,6 +6746,30 @@ class ExplorerTests(unittest.TestCase):
         self.assertNotIn("aria-live", parser.inspector_diags[0])
         self.assertNotIn("aria-live", parser.by_id["preflightChecksDetail"])
         self.assertNotIn("aria-live", parser.by_id["staffingGrahamHost"])
+
+        self.assertEqual(len(parser.svg_frames), 8)
+        for frame in parser.svg_frames:
+            with self.subTest(svg_frame_id=frame.get("id")):
+                self.assertEqual(frame.get("tabindex"), "0")
+                self.assertEqual(frame.get("role"), "region")
+                self.assertTrue(bool((frame.get("aria-label") or "").strip()))
+
+        receipt_pre = parser.by_id["inspectorReceiptPre"]
+        self.assertEqual(receipt_pre.get("tabindex"), "0")
+        self.assertEqual(receipt_pre.get("role"), "region")
+        self.assertTrue(bool((receipt_pre.get("aria-label") or "").strip()))
+
+        self.assertEqual(len(parser.tables), 22)
+        for idx, tbl in enumerate(parser.tables):
+            with self.subTest(table_index=idx):
+                self.assertEqual(tbl["first_child_tag"], "caption")
+                first_attrs = tbl["first_child_attrs"]
+                self.assertIsInstance(first_attrs, dict)
+                self.assertIn("sr-only", str(first_attrs.get("class", "")).split())
+                self.assertTrue(bool(str(tbl["caption_text"]).strip()))
+
+        self.assertIn('id: "seriesSvgFrame", class: "svg-frame", tabindex: "0", role: "region", "aria-label": "Multi-step metric trajectory plot"', eri.REPORT_INSPECTOR_UI_JS)
+        self.assertIn('tbl.appendChild(el("caption", { class: "sr-only" }, ariaLabel));', eri.REPORT_INSPECTOR_UI_JS)
 
         self.assertEqual(parser.by_id["inspectorPreviewBanner"].get("role"), "status")
         self.assertEqual(parser.by_id["inspectorPreviewBanner"].get("aria-live"), "polite")
@@ -6691,6 +6881,160 @@ class ExplorerTests(unittest.TestCase):
         self.assertEqual(res["fromDocEl"], "inspectorClearBtn")
         self.assertEqual(res["fromClearBtn"], "inspectorClearBtn")
         self.assertEqual(res["fromVisibleTextarea"], "inspector-json")
+
+    @unittest.skipUnless(shutil.which("node"), "node not available for CLI copy buttons and dynamic table caption test")
+    def test_explorer_inspector_cli_copy_buttons_dynamic_a11y_and_clear_focus(self):
+        html = INDEX_HTML.read_text(encoding="utf-8")
+        engine_js = _extract_audit_engine_js(html)
+        ui_src = eri.compact_js(eri.REPORT_INSPECTOR_UI_JS)
+        raw = be.collect_explorer_payload(ROOT, packed=False)
+        fx = next((f for f in raw["fixtures"] if f["id"] == "handoffs-deps"), raw["fixtures"][0])
+
+        cli_script = (
+            engine_js
+            + "\nconst fx = JSON.parse(require('fs').readFileSync(0, 'utf8'));\n"
+            + "const DATA = { fixtures: [fx] };\n"
+            + _inspector_ui_mock_dom_js()
+            + ui_src
+            + "\nconst click = n => { for (const fn of (n.listeners.click || [])) fn(); };\n"
+            + "const findByClass = (root, clsName) => {\n"
+            + "  const found = [];\n"
+            + "  const walk = n => {\n"
+            + "    if (!n || typeof n !== 'object') return;\n"
+            + "    const c = (n.attrs && n.attrs.class) ? n.attrs.class.split(/\\s+/) : [];\n"
+            + "    if (c.includes(clsName) || (n.classList && n.classList.contains(clsName))) found.push(n);\n"
+            + "    for (const ch of (n.children || [])) walk(ch);\n"
+            + "  };\n"
+            + "  walk(root);\n"
+            + "  return found;\n"
+            + "};\n"
+            + "const findFirstTag = (root, tagUpper) => {\n"
+            + "  const found = [];\n"
+            + "  const walk = n => {\n"
+            + "    if (!n || typeof n !== 'object') return;\n"
+            + "    if (n.tagName === tagUpper) found.push(n);\n"
+            + "    for (const ch of (n.children || [])) walk(ch);\n"
+            + "  };\n"
+            + "  walk(root);\n"
+            + "  return found;\n"
+            + "};\n"
+            + "async function run() {\n"
+            + "  const tplSel = document.getElementById('inspector-template');\n"
+            + "  tplSel.value = fx.id;\n"
+            + "  for (const fn of (tplSel.listeners.change || [])) fn();\n"
+            + "  const rcptHint = document.getElementById('inspectorReceiptHint');\n"
+            + "  const rcptBtns = findByClass(rcptHint, 'cli-copy-btn');\n"
+            + "  const rcptCodes = findFirstTag(rcptHint, 'CODE').map(n => n.textContent);\n"
+            + "  const expRcpt = buildReceiptVerifyCliHints(fx.path, 'local-inspector-receipt.json');\n"
+            + "  const copiedLog = [];\n"
+            + "  Object.defineProperty(globalThis, 'navigator', {\n"
+            + "    value: { clipboard: { writeText: async t => { copiedLog.push(t); } } },\n"
+            + "    configurable: true, writable: true,\n"
+            + "  });\n"
+            + "  click(rcptBtns[0]);\n"
+            + "  await Promise.resolve();\n"
+            + "  await Promise.resolve();\n"
+            + "  const rcptBtn0Label = rcptBtns[0].textContent;\n"
+            + "  // Verify Clear focus retention when focus was on a CLI copy button inside #inspectorReceiptHint.\n"
+            + "  const clearBtn = document.getElementById('inspectorClearBtn');\n"
+            + "  rcptBtns[0].focus();\n"
+            + "  click(clearBtn);\n"
+            + "  const clearFocusFromRcptHint = document.activeElement.id;\n"
+            + "  // Preview Series: verify #seriesSvgFrame region, appendTable <caption class='sr-only'>, and #inspectorReplayHint CLI copy buttons.\n"
+            + "  click(document.getElementById('inspectorPreviewSeriesBtn'));\n"
+            + "  const seriesFrame = document.getElementById('seriesSvgFrame');\n"
+            + "  const reportDetail = document.getElementById('inspectorReportDetail');\n"
+            + "  const dynTables = findFirstTag(reportDetail, 'TABLE');\n"
+            + "  const dynCaptionsOk = dynTables.length > 0 && dynTables.every(t => {\n"
+            + "    const first = t.children[0];\n"
+            + "    return first && first.tagName === 'CAPTION' && first.getAttribute('class') === 'sr-only' && first.textContent.trim().length > 0;\n"
+            + "  });\n"
+            + "  const replayHint = document.getElementById('inspectorReplayHint');\n"
+            + "  const replayBtns = findByClass(replayHint, 'cli-copy-btn');\n"
+            + "  const replayCodes = findFirstTag(replayHint, 'CODE').map(n => n.textContent);\n"
+            + "  const replayIntro = typeof replayHint.children[0] === 'string' ? replayHint.children[0] : '';\n"
+            + "  const samplePrev = buildSyntheticSamplePreview('series', fx);\n"
+            + "  const expVerifyCmd = buildBundleVerifyCliHint(samplePrev.filename, null);\n"
+            + "  const expReplayCmd = buildBundleReplayCliHint({ artifacts: [{ name: samplePrev.filename, valid: true, schema: REPORT_SCHEMA_BUNDLE_SERIES, parsed: samplePrev.payload }], lineage: {} }, [], {});\n"
+            + "  // Fallback copy with execCommand succeeding, then failing, then missing body.appendChild.\n"
+            + "  Object.defineProperty(globalThis, 'navigator', {\n"
+            + "    value: { clipboard: { writeText: async () => { throw new Error('blocked'); } } },\n"
+            + "    configurable: true, writable: true,\n"
+            + "  });\n"
+            + "  let execCalls = 0;\n"
+            + "  document.execCommand = cmd => { execCalls += 1; return cmd === 'copy'; };\n"
+            + "  click(replayBtns[0]);\n"
+            + "  await new Promise(r => setTimeout(r, 10));\n"
+            + "  const fbOkLabel = replayBtns[0].textContent;\n"
+            + "  document.execCommand = () => false;\n"
+            + "  click(replayBtns[1]);\n"
+            + "  await new Promise(r => setTimeout(r, 10));\n"
+            + "  const fbFailLabel = replayBtns[1].textContent;\n"
+            + "  const savedAppend = document.body.appendChild;\n"
+            + "  document.body.appendChild = null;\n"
+            + "  click(replayBtns[1]);\n"
+            + "  await new Promise(r => setTimeout(r, 10));\n"
+            + "  const fbNoBodyLabel = replayBtns[1].textContent;\n"
+            + "  document.body.appendChild = savedAppend;\n"
+            + "  // Verify Clear focus retention when focus was on a CLI copy button inside #inspectorReplayHint.\n"
+            + "  replayBtns[0].focus();\n"
+            + "  click(clearBtn);\n"
+            + "  const clearFocusFromReplayHint = document.activeElement.id;\n"
+            + "  process.stdout.write(JSON.stringify({\n"
+            + "    rcptCodes,\n"
+            + "    expRcpt: [expRcpt.withHandoffs, expRcpt.standalone],\n"
+            + "    rcptAria: rcptBtns.map(b => b.getAttribute('aria-label')),\n"
+            + "    copiedLog,\n"
+            + "    rcptBtn0Label,\n"
+            + "    clearFocusFromRcptHint,\n"
+            + "    seriesRole: seriesFrame.getAttribute('role'),\n"
+            + "    seriesTabIndex: seriesFrame.getAttribute('tabindex'),\n"
+            + "    seriesAria: seriesFrame.getAttribute('aria-label'),\n"
+            + "    dynTableCount: dynTables.length,\n"
+            + "    dynCaptionsOk,\n"
+            + "    replayCodes,\n"
+            + "    expReplay: [expVerifyCmd, expReplayCmd],\n"
+            + "    replayAria: replayBtns.map(b => b.getAttribute('aria-label')),\n"
+            + "    replayIntro,\n"
+            + "    execCalls,\n"
+            + "    fbOkLabel,\n"
+            + "    fbFailLabel,\n"
+            + "    fbNoBodyLabel,\n"
+            + "    clearFocusFromReplayHint,\n"
+            + "  }));\n"
+            + "}\n"
+            + "run();\n"
+        )
+        proc = _node_harness.run_node_script(cli_script, stdin_text=json.dumps(fx))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        res = json.loads(proc.stdout)
+        self.assertEqual(res["rcptCodes"], res["expRcpt"])
+        self.assertEqual(
+            res["rcptAria"],
+            ["Copy CLI verify command with handoffs", "Copy CLI standalone verify command"],
+        )
+        self.assertEqual(res["copiedLog"], [res["expRcpt"][0]])
+        self.assertEqual(res["rcptBtn0Label"], "Copied CLI")
+        self.assertEqual(res["clearFocusFromRcptHint"], "inspectorClearBtn")
+        self.assertEqual(res["seriesRole"], "region")
+        self.assertEqual(res["seriesTabIndex"], "0")
+        self.assertEqual(res["seriesAria"], "Multi-step metric trajectory plot")
+        self.assertGreaterEqual(res["dynTableCount"], 3)
+        self.assertIs(res["dynCaptionsOk"], True)
+        self.assertEqual(res["replayCodes"], res["expReplay"])
+        self.assertEqual(
+            res["replayAria"],
+            ["Copy CLI bundle verify command", "Copy CLI replay command"],
+        )
+        self.assertIn(
+            "For cryptographic deterministic --replay verification, bundle diffing, or series analysis against unmodified Python engines, run locally:",
+            res["replayIntro"],
+        )
+        self.assertEqual(res["execCalls"], 1)
+        self.assertEqual(res["fbOkLabel"], "Copied CLI")
+        self.assertEqual(res["fbFailLabel"], "Copy unavailable")
+        self.assertEqual(res["fbNoBodyLabel"], "Copy unavailable")
+        self.assertEqual(res["clearFocusFromReplayHint"], "inspectorClearBtn")
 
 
 if __name__ == "__main__":

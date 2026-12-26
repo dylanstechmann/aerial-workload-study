@@ -2,7 +2,8 @@
 """Embedded CSS and JavaScript templates for Offline Audit Explorer v8.
 
 Pure Python standard library (Python 3.9-3.13 compatible). Depends only on the
-Python standard library and public APIs from :mod:`explorer_report_inspector`
+Python standard library and public APIs from :mod:`explorer_compaction`,
+:mod:`explorer_inspector_engine`, and :mod:`explorer_report_inspector`
 (zero dependency on :mod:`build_explorer` or :mod:`explorer_payload`).
 
 AI-assisted personal hobby and learning prototype (agent-run; owner review
@@ -16,6 +17,8 @@ from __future__ import annotations
 import json
 from typing import Sequence
 
+import explorer_compaction
+import explorer_inspector_engine
 import explorer_report_inspector
 
 
@@ -3288,7 +3291,7 @@ EXPLORER_UI_JS = r"""      const DATA = unpackExplorerData(JSON.parse(document.g
       })();"""
 
 
-BEFORE_ENGINE_JS = explorer_report_inspector.compact_js(
+BEFORE_ENGINE_JS = explorer_compaction.compact_js(
     r"""(function () {
   "use strict";
   const themeBtn = document.getElementById("themeToggle");
@@ -3311,7 +3314,7 @@ BEFORE_ENGINE_JS = explorer_report_inspector.compact_js(
 )
 
 
-AFTER_ENGINE_JS = explorer_report_inspector.compact_js(
+AFTER_ENGINE_JS = explorer_compaction.compact_js(
     EXPLORER_UI_JS + "\n" + INSPECTOR_UI_JS + "\n" + STAFFING_UI_JS
 )
 
@@ -3324,7 +3327,7 @@ STAFFING_CSS = r"""    .svg-frame:focus-visible { outline: 2px solid var(--accen
     .callout-list li { margin-bottom: 4px; overflow-wrap: anywhere; }
     .delta-box h3 .badge { margin-left: 4px; text-transform: none; letter-spacing: 0; }
     #staffingFrontierLegend b { font-size: 0.95rem; }
-    @media (max-width: 720px) { #staffingHeatmapFrame svg, #staffingFrontierFrame svg { min-width: 760px; } }"""
+    @media (max-width: 720px) { .svg-frame svg { min-width: 760px; } }"""
 
 
 BASE_CSS = r"""    :root {
@@ -3409,7 +3412,7 @@ BASE_CSS = r"""    :root {
     .hero p { margin: 0; color: var(--muted); font-size: 0.93rem; max-width: 78ch; }
     .theme-btn { border: 1px solid var(--control-border); background: var(--surface-alt); color: var(--text); border-radius: 8px; padding: 6px 12px; min-height: 32px; font-size: 0.85rem; cursor: pointer; font-weight: 600; }
     .theme-btn:hover, .inspector-file-input::file-selector-button:hover { border-color: var(--accent); }
-    .theme-btn:focus-visible, .preset-btn:focus-visible, nav.toc a:focus-visible, .control select:focus-visible, .control input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    .theme-btn:focus-visible, .preset-btn:focus-visible, nav.toc a:focus-visible, .control select:focus-visible, .control input:focus-visible, .skip-link:focus-visible, .inspector-file-input:focus-visible, .receipt-pre:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
     .boundary-banner { margin-top: 14px; padding: 12px 14px; border-radius: 8px; border: 1px solid var(--danger); background: var(--danger-soft); }
     .boundary-title { font-weight: 700; font-size: 0.86rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--danger); margin-bottom: 8px; }
     .badge-row { display: flex; flex-wrap: wrap; gap: 6px; }
@@ -3490,7 +3493,7 @@ BASE_CSS = r"""    :root {
     code { font-family: var(--mono); font-size: 0.85em; }"""
 
 
-COMPACTED_CSS = explorer_report_inspector.compact_css(
+COMPACTED_CSS = explorer_compaction.compact_css(
     BASE_CSS + "\n" + STAFFING_CSS + "\n" + explorer_report_inspector.REPORT_INSPECTOR_CSS
 )
 
@@ -3508,7 +3511,7 @@ def render_audit_engine_js(col_pack_specs: Sequence[tuple[str, Sequence[str]]]) 
     specs_json = raw_specs_json.replace("<", "\\u003c")
     rendered_raw = AUDIT_ENGINE_JS_TEMPLATE.replace(placeholder, specs_json, 1)
     return (
-        explorer_report_inspector.compact_base_engine_js(rendered_raw)
-        + explorer_report_inspector.REPORT_VERIFY_JS
+        explorer_compaction.compact_base_engine_js(rendered_raw)
+        + explorer_inspector_engine.REPORT_VERIFY_JS
         + r"""      // END_AUDIT_ENGINE"""
     )
