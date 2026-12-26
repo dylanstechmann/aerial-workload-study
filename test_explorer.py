@@ -48,6 +48,83 @@ def _extract_audit_engine_js(html_text: str) -> str:
     return _node_harness.extract_audit_engine_js(html_text)
 
 
+def _inspector_ui_mock_dom_js() -> str:
+    """Return a shared minimal Node.js mock DOM harness for Section 10 UI tests."""
+    return (
+        "const nodes = new Map();\n"
+        "const body = { tagName: 'BODY', id: 'body', isConnected: true };\n"
+        "const docEl = { tagName: 'HTML', id: 'html', isConnected: true };\n"
+        "const document = {\n"
+        "  body,\n"
+        "  documentElement: docEl,\n"
+        "  activeElement: body,\n"
+        "  getElementById: id => nodes.get(id) || makeNode('div', id),\n"
+        "  createElement: tag => makeNode(tag, ''),\n"
+        "  createElementNS: (_ns, tag) => makeNode(tag, ''),\n"
+        "  createTextNode: txt => String(txt),\n"
+        "};\n"
+        "function makeNode(tag, id) {\n"
+        "  const cls = new Set();\n"
+        "  const node = {\n"
+        "    tagName: String(tag || 'div').toUpperCase(), id: id || '', parentNode: body, children: [], value: '',\n"
+        "    disabled: false, hidden: false, tabIndex: 0, className: '', style: {}, attrs: {}, listeners: {},\n"
+        "    get isConnected() { let cur = node; while (cur) { if (cur === body) return true; cur = cur.parentNode; } return false; },\n"
+        "    classList: {\n"
+        "      add: c => cls.add(c),\n"
+        "      remove: c => cls.delete(c),\n"
+        "      contains: c => cls.has(c),\n"
+        "      toggle: (c, f) => (f === undefined ? (cls.has(c) ? cls.delete(c) : cls.add(c)) : (f ? cls.add(c) : cls.delete(c))),\n"
+        "    },\n"
+        "    setAttribute: (k, v) => { node.attrs[k] = String(v); if (k === 'id') { node.id = String(v); nodes.set(node.id, node); } },\n"
+        "    removeAttribute: k => { delete node.attrs[k]; },\n"
+        "    getAttribute: k => node.attrs[k] || null,\n"
+        "    addEventListener: (ev, fn) => { (node.listeners[ev] = node.listeners[ev] || []).push(fn); },\n"
+        "    focus: () => { document.activeElement = node; },\n"
+        "    contains: target => { let cur = target; while (cur) { if (cur === node) return true; cur = cur.parentNode; } return false; },\n"
+        "    closest: sel => {\n"
+        "      let cur = node;\n"
+        "      while (cur && cur !== body) {\n"
+        "        if (sel.includes('.hidden') && cur.classList && cur.classList.contains('hidden')) return cur;\n"
+        "        if (sel.includes('[hidden]') && cur.hidden) return cur;\n"
+        "        cur = cur.parentNode;\n"
+        "      }\n"
+        "      return null;\n"
+        "    },\n"
+        "    querySelectorAll: () => [],\n"
+        "    appendChild: ch => { if (ch && typeof ch === 'object') ch.parentNode = node; node.children.push(ch); return ch; },\n"
+        "    get textContent() { return node.children.map(c => typeof c === 'string' ? c : c.textContent).join(''); },\n"
+        "    set textContent(v) {\n"
+        "      for (const ch of node.children) if (ch && typeof ch === 'object') ch.parentNode = null;\n"
+        "      node.children = v === '' ? [] : [String(v)];\n"
+        "    },\n"
+        "  };\n"
+        "  if (id) nodes.set(id, node);\n"
+        "  return node;\n"
+        "}\n"
+        "(function wireSection10Dom() {\n"
+        "  const bp = makeNode('div', 'inspectorBundlePanel');\n"
+        "  bp.appendChild(makeNode('div', 'inspectorBundleTray'));\n"
+        "  bp.appendChild(makeNode('button', 'inspectorBundleDownloadBtn'));\n"
+        "  const rw = makeNode('div', 'inspectorResults');\n"
+        "  rw.appendChild(makeNode('button', 'inspectorDownloadReceiptBtn'));\n"
+        "  rw.appendChild(makeNode('button', 'inspectorCopyBtn'));\n"
+        "  makeNode('button', 'inspectorClearBtn');\n"
+        "  makeNode('textarea', 'inspector-json');\n"
+        "  makeNode('div', 'inspectorStatusLive');\n"
+        "  makeNode('div', 'inspectorErrorBox');\n"
+        "})();\n"
+        "function el(tag, attrs, text) {\n"
+        "  const n = document.createElement(tag);\n"
+        "  if (attrs) for (const k of Object.keys(attrs)) n.setAttribute(k, attrs[k]);\n"
+        "  if (text !== undefined) n.textContent = String(text);\n"
+        "  return n;\n"
+        "}\n"
+        "function svgEl(tag, attrs, text) { return el(tag, attrs, text); }\n"
+        "function renderChips() {}\n"
+        "function statusBadgeClass() { return ''; }\n"
+    )
+
+
 class ExplorerTests(unittest.TestCase):
     def test_rendered_html_is_deterministic_and_matches_committed_docs_index(self):
         first = be.render_explorer_html()
@@ -5937,46 +6014,7 @@ class ExplorerTests(unittest.TestCase):
             engine_js
             + "\nconst fx = JSON.parse(require('fs').readFileSync(0, 'utf8'));\n"
             + "const DATA = { fixtures: [fx] };\n"
-            + "const nodes = new Map();\n"
-            + "function makeNode(tag, id) {\n"
-            + "  const cls = new Set();\n"
-            + "  const node = {\n"
-            + "    tagName: String(tag || 'div').toUpperCase(), id: id || '', children: [], value: '',\n"
-            + "    disabled: false, hidden: false, tabIndex: 0, className: '', style: {}, attrs: {}, listeners: {},\n"
-            + "    classList: {\n"
-            + "      add: c => cls.add(c),\n"
-            + "      remove: c => cls.delete(c),\n"
-            + "      contains: c => cls.has(c),\n"
-            + "      toggle: (c, f) => (f === undefined ? (cls.has(c) ? cls.delete(c) : cls.add(c)) : (f ? cls.add(c) : cls.delete(c))),\n"
-            + "    },\n"
-            + "    setAttribute: (k, v) => { node.attrs[k] = String(v); },\n"
-            + "    removeAttribute: k => { delete node.attrs[k]; },\n"
-            + "    getAttribute: k => node.attrs[k] || null,\n"
-            + "    addEventListener: (ev, fn) => { (node.listeners[ev] = node.listeners[ev] || []).push(fn); },\n"
-            + "    focus: () => {},\n"
-            + "    querySelectorAll: () => [],\n"
-            + "    appendChild: ch => { node.children.push(ch); return ch; },\n"
-            + "    get textContent() { return node.children.map(c => typeof c === 'string' ? c : c.textContent).join(''); },\n"
-            + "    set textContent(v) { node.children = v === '' ? [] : [String(v)]; },\n"
-            + "  };\n"
-            + "  if (id) nodes.set(id, node);\n"
-            + "  return node;\n"
-            + "}\n"
-            + "const document = {\n"
-            + "  getElementById: id => nodes.get(id) || makeNode('div', id),\n"
-            + "  createElement: tag => makeNode(tag, ''),\n"
-            + "  createElementNS: (_ns, tag) => makeNode(tag, ''),\n"
-            + "  createTextNode: txt => String(txt),\n"
-            + "};\n"
-            + "function el(tag, attrs, text) {\n"
-            + "  const n = document.createElement(tag);\n"
-            + "  if (attrs) for (const k of Object.keys(attrs)) n.setAttribute(k, attrs[k]);\n"
-            + "  if (text !== undefined) n.textContent = String(text);\n"
-            + "  return n;\n"
-            + "}\n"
-            + "function svgEl(tag, attrs, text) { return el(tag, attrs, text); }\n"
-            + "function renderChips() {}\n"
-            + "function statusBadgeClass() { return ''; }\n"
+            + _inspector_ui_mock_dom_js()
             + ui_src
             + "\nconst enc = new TextEncoder();\n"
             + "const diffValid = buildSyntheticSamplePreview('diff', fx).payload;\n"
@@ -6129,6 +6167,530 @@ class ExplorerTests(unittest.TestCase):
                 self.assertLessEqual(len(parsed.bundle), 16)
                 labels = [entry.split("=", 1)[0] for entry in parsed.bundle]
                 self.assertEqual(len(labels), len(set(labels)), f"duplicate labels in {cmd}")
+
+    def test_explorer_modular_import_dag_zero_private_imports_and_reexport_parity(self):
+        import ast
+        import explorer_assets as ea
+        import explorer_payload as ep
+        import repo_ast_ratchets as rar
+
+        def _imported_roots(py_path: Path) -> set[str]:
+            parsed_tree = ast.parse(py_path.read_text(encoding="utf-8"))
+            mods: set[str] = set()
+            for node in ast.walk(parsed_tree):
+                if isinstance(node, ast.Import):
+                    for alias in node.names:
+                        mods.add(alias.name.split(".")[0])
+                elif isinstance(node, ast.ImportFrom) and node.module:
+                    mods.add(node.module.split(".")[0])
+            return mods
+
+        payload_imports = _imported_roots(ROOT / "explorer_payload.py")
+        for forbidden in (
+            "build_explorer",
+            "explorer_assets",
+            "explorer_report_inspector",
+            "explorer_bundle_oracle",
+            "safe_outputs",
+        ):
+            self.assertNotIn(forbidden, payload_imports)
+
+        assets_imports = _imported_roots(ROOT / "explorer_assets.py")
+        self.assertTrue(
+            assets_imports <= {"__future__", "json", "typing", "explorer_report_inspector"},
+            f"unexpected imports in explorer_assets.py: {sorted(assets_imports)}",
+        )
+        for forbidden in ("build_explorer", "explorer_payload", "explorer_bundle_oracle"):
+            self.assertNotIn(forbidden, assets_imports)
+
+        inspector_imports = _imported_roots(ROOT / "explorer_report_inspector.py")
+        for forbidden in ("build_explorer", "explorer_payload", "explorer_assets"):
+            self.assertNotIn(forbidden, inspector_imports)
+
+        builder_imports = _imported_roots(ROOT / "build_explorer.py")
+        for required in ("explorer_payload", "explorer_assets", "explorer_report_inspector"):
+            self.assertIn(required, builder_imports)
+
+        # Zero cross-module private imports across all three explorer modules.
+        local_modules = frozenset(p.stem for p in ROOT.glob("*.py"))
+        for rel in ("explorer_payload.py", "explorer_assets.py", "build_explorer.py"):
+            src = (ROOT / rel).read_text(encoding="utf-8")
+            violations = rar.audit_cross_module_private_imports_source(src, rel, local_modules)
+            self.assertEqual(violations, [], f"{rel} has private cross-module imports: {violations}")
+            ast_violations = rar.audit_python39_ast_source(src, rel)
+            self.assertEqual(ast_violations, [], f"{rel} has py39 AST violations: {ast_violations}")
+
+        # Public re-export and legacy local-alias parity on build_explorer.
+        self.assertEqual(be.REPO_ROOT, ep.REPO_ROOT)
+        self.assertIs(be.FIXTURE_SPECS, ep.FIXTURE_SPECS)
+        self.assertEqual(be.S007_AUDIT_PATH, ep.S007_AUDIT_PATH)
+        self.assertIs(be.STAFFING_ENVELOPE_GRIDS, ep.STAFFING_ENVELOPE_GRIDS)
+        restored_constants = (
+            "AG_TARGET_PATH",
+            "FARM_COVERAGE_PATH",
+            "FARM_EVIDENCE_PATH",
+            "GAP_CLUSTER_COVERAGE_PATH",
+            "GAP_CLUSTER_EVIDENCE_PATH",
+            "GAP_SPREAD_COVERAGE_PATH",
+            "GAP_SPREAD_EVIDENCE_PATH",
+            "HABITAT_TARGET_PATH",
+            "MAX_STAFFING_SECTION_BYTES",
+            "OCE_TARGET_PATH",
+            "PREFLIGHT_RECEIPT_DIRS",
+            "PROVENANCE_DOC_PATH",
+            "SETTLEMENT_LEDGER_SPECS",
+            "SURVEY_EVIDENCE_PATH",
+        )
+        for const_name in restored_constants:
+            with self.subTest(restored_constant=const_name):
+                self.assertIn(const_name, ep.__all__)
+                self.assertTrue(hasattr(be, const_name), f"build_explorer missing {const_name}")
+                self.assertEqual(getattr(be, const_name), getattr(ep, const_name))
+        for removed_facade_sym in (
+            "COL_PACK_SPECS",
+            "PACK_DANGEROUS_KEYS",
+            "assert_no_floats",
+            "clone_plain_json",
+            "_BASE_CSS",
+        ):
+            with self.subTest(removed_facade_symbol=removed_facade_sym):
+                self.assertFalse(hasattr(be, removed_facade_sym))
+        for private_payload_sym in ("PACK_DANGEROUS_KEYS", "clone_plain_json"):
+            self.assertNotIn(private_payload_sym, ep.__all__)
+            self.assertFalse(hasattr(ep, private_payload_sym))
+
+        self.assertIs(be._assert_no_floats, ep.assert_no_floats)
+        self.assertIs(be.pack_explorer_payload, ep.pack_explorer_payload)
+        self.assertIs(be.unpack_explorer_payload, ep.unpack_explorer_payload)
+        self.assertIs(be.collect_explorer_payload, ep.collect_explorer_payload)
+
+        self.assertIs(be._BEFORE_ENGINE_JS, ea.BEFORE_ENGINE_JS)
+        self.assertIs(be._INSPECTOR_UI_JS, ea.INSPECTOR_UI_JS)
+        self.assertIs(be._STAFFING_UI_JS, ea.STAFFING_UI_JS)
+        self.assertIs(be._EXPLORER_UI_JS, ea.EXPLORER_UI_JS)
+        self.assertIs(be._AFTER_ENGINE_JS, ea.AFTER_ENGINE_JS)
+        self.assertIs(be._STAFFING_CSS, ea.STAFFING_CSS)
+        self.assertIs(be._COMPACTED_CSS, ea.COMPACTED_CSS)
+        self.assertEqual(be._AUDIT_ENGINE_JS, ea.render_audit_engine_js(ep.COL_PACK_SPECS))
+        self.assertNotIn("__COL_PACK_SPECS_JSON__", be._AUDIT_ENGINE_JS)
+        self.assertFalse(hasattr(ea, "AUDIT_ENGINE_JS"))
+        self.assertNotIn("AUDIT_ENGINE_JS", ea.__all__)
+        self.assertIn("AUDIT_ENGINE_JS_TEMPLATE", ea.__all__)
+        self.assertIn("__COL_PACK_SPECS_JSON__", ea.AUDIT_ENGINE_JS_TEMPLATE)
+        with self.assertRaises(ValueError):
+            ea.render_audit_engine_js((("sec", ("</script>",)),))
+
+        # Single-replace injection & script-data '<' escaping invariants (pure Python).
+        rendered_placeholder = ea.render_audit_engine_js(
+            (("sec", ("__COL_PACK_SPECS_JSON__",)),)
+        )
+        self.assertIn(
+            'for(const pair of[["sec",["__COL_PACK_SPECS_JSON__"]]])',
+            rendered_placeholder,
+        )
+        self.assertEqual(rendered_placeholder.count("__COL_PACK_SPECS_JSON__"), 1)
+        rendered_comment = ea.render_audit_engine_js((("sec", ("<!--<script>",)),))
+        self.assertNotIn("<!--", rendered_comment)
+        self.assertNotIn("<script", rendered_comment)
+        self.assertIn(r"\u003c!--\u003cscript>", rendered_comment)
+        html_comment = be.render_explorer_html({"note": "<!--<script>"})
+        data_match = re.search(
+            r'<script id="explorer-data" type="application/json">(.*?)</script>',
+            html_comment,
+            re.DOTALL,
+        )
+        self.assertIsNotNone(data_match)
+        raw_embedded = data_match.group(1)
+        self.assertNotIn("<!--", raw_embedded)
+        self.assertNotIn("<script", raw_embedded)
+        self.assertIn(r"\u003c!--\u003cscript>", raw_embedded)
+        self.assertEqual(json.loads(raw_embedded), {"note": "<!--<script>"})
+
+    @unittest.skipUnless(shutil.which("node"), "node not available for render_audit_engine_js syntax check")
+    def test_explorer_render_audit_engine_js_injection_and_script_escaping_node_check(self):
+        import explorer_assets as ea
+
+        for label, specs in (
+            ("placeholder_injection", (("sec", ("__COL_PACK_SPECS_JSON__",)),)),
+            ("html_comment_script_open", (("sec", ("<!--<script>",)),)),
+        ):
+            with self.subTest(case=label):
+                rendered = ea.render_audit_engine_js(specs)
+                self.assertNotIn("<!--", rendered)
+                self.assertNotIn("<script", rendered)
+                with tempfile.TemporaryDirectory() as tmpdir:
+                    js_path = Path(tmpdir) / f"{label}.js"
+                    js_path.write_text(rendered, encoding="utf-8")
+                    proc = subprocess.run(
+                        ["node", "--check", str(js_path)],
+                        capture_output=True,
+                        text=True,
+                        encoding="utf-8",
+                        check=False,
+                        timeout=30,
+                    )
+                    self.assertEqual(proc.returncode, 0, proc.stderr)
+
+    def test_explorer_wcag_1411_control_border_contrast_and_live_region_hygiene(self):
+        from html.parser import HTMLParser
+
+        html = INDEX_HTML.read_text(encoding="utf-8")
+        html_bytes = html.encode("utf-8")
+        self.assertLess(len(html_bytes), 500_000)
+
+        style_match = re.search(r"<style>(.*?)</style>", html, re.S)
+        self.assertIsNotNone(style_match)
+        css = style_match.group(1)
+
+        def _split_selectors(header: str) -> list[str]:
+            parts: list[str] = []
+            buf: list[str] = []
+            paren = 0
+            bracket = 0
+            in_q: str | None = None
+            for ch in header:
+                if in_q is not None:
+                    buf.append(ch)
+                    if ch == in_q:
+                        in_q = None
+                elif ch in ('"', "'"):
+                    in_q = ch
+                    buf.append(ch)
+                elif ch == "(":
+                    paren += 1
+                    buf.append(ch)
+                elif ch == ")":
+                    paren = max(0, paren - 1)
+                    buf.append(ch)
+                elif ch == "[":
+                    bracket += 1
+                    buf.append(ch)
+                elif ch == "]":
+                    bracket = max(0, bracket - 1)
+                    buf.append(ch)
+                elif ch == "," and paren == 0 and bracket == 0:
+                    tok = " ".join("".join(buf).split())
+                    if tok:
+                        parts.append(tok)
+                    buf = []
+                else:
+                    buf.append(ch)
+            tok = " ".join("".join(buf).split())
+            if tok:
+                parts.append(tok)
+            return parts
+
+        def _parse_css_rules(stylesheet: str) -> list[tuple[list[str], dict[str, str]]]:
+            rules: list[tuple[list[str], dict[str, str]]] = []
+
+            def _walk(text: str) -> None:
+                i = 0
+                n = len(text)
+                while i < n:
+                    while i < n and text[i] in " \t\r\n;":
+                        i += 1
+                    if i >= n:
+                        break
+                    brace = text.find("{", i)
+                    if brace == -1:
+                        break
+                    header = text[i:brace].strip()
+                    depth = 1
+                    j = brace + 1
+                    in_q: str | None = None
+                    while j < n and depth > 0:
+                        ch = text[j]
+                        if in_q is not None:
+                            if ch == "\\":
+                                j += 2
+                                continue
+                            if ch == in_q:
+                                in_q = None
+                        elif ch in ('"', "'"):
+                            in_q = ch
+                        elif ch == "{":
+                            depth += 1
+                        elif ch == "}":
+                            depth -= 1
+                        j += 1
+                    body = text[brace + 1 : j - 1].strip()
+                    if header.startswith("@"):
+                        _walk(body)
+                    else:
+                        decls: dict[str, str] = {}
+                        for part in body.split(";"):
+                            if ":" in part:
+                                prop, val = part.split(":", 1)
+                                decls[prop.strip().lower()] = " ".join(val.split())
+                        rules.append((_split_selectors(header), decls))
+                    i = j
+
+            _walk(stylesheet)
+            return rules
+
+        css_rules = _parse_css_rules(css)
+
+        def _decls_for(selector: str) -> dict[str, str]:
+            merged: dict[str, str] = {}
+            for sels, decls in css_rules:
+                if selector in sels:
+                    merged.update(decls)
+            return merged
+
+        def _extract_hex_vars(decls: dict[str, str]) -> dict[str, str]:
+            return {
+                k: v.lower()
+                for k, v in decls.items()
+                if k.startswith("--") and re.fullmatch(r"#[0-9a-fA-F]{6}", v)
+            }
+
+        light_vars = _extract_hex_vars(_decls_for(":root"))
+        dark_vars = _extract_hex_vars(_decls_for('[data-theme="dark"]'))
+        media_dark_vars = _extract_hex_vars(_decls_for(':root:not([data-theme="light"])'))
+        self.assertTrue(light_vars)
+        self.assertEqual(dark_vars, media_dark_vars)
+
+        def _rel_luminance(hex_color: str) -> float:
+            h = hex_color.lstrip("#")
+            if len(h) == 3:
+                h = "".join(c * 2 for c in h)
+            channels = []
+            for idx in (0, 2, 4):
+                c = int(h[idx : idx + 2], 16) / 255.0
+                channels.append(c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4)
+            return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2]
+
+        def _contrast_ratio(fg: str, bg: str) -> float:
+            l1 = _rel_luminance(fg)
+            l2 = _rel_luminance(bg)
+            hi, lo = (l1, l2) if l1 >= l2 else (l2, l1)
+            return (hi + 0.05) / (lo + 0.05)
+
+        def _resolve_color(expr: str, tvars: dict[str, str]) -> str:
+            var_m = re.fullmatch(r"var\(\s*(--[a-z0-9-]+)\s*\)", expr)
+            if var_m:
+                token = var_m.group(1)
+                self.assertIn(token, tvars)
+                return tvars[token]
+            self.assertRegex(expr, r"^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$")
+            return expr.lower()
+
+        skip_decls = _decls_for(".skip-link")
+        self.assertIn("color", skip_decls)
+        self.assertIn("background", skip_decls)
+
+        for theme_name, tvars in (("light", light_vars), ("dark", dark_vars)):
+            for key in ("--control-border", "--surface", "--surface-alt", "--bg", "--muted", "--accent"):
+                self.assertIn(key, tvars, f"{theme_name} missing {key}")
+            for bg_key in ("--surface", "--surface-alt", "--bg"):
+                ctrl_ratio = _contrast_ratio(tvars["--control-border"], tvars[bg_key])
+                self.assertGreaterEqual(
+                    ctrl_ratio,
+                    3.0,
+                    f"{theme_name} --control-border vs {bg_key} contrast {ctrl_ratio:.2f}:1 < 3.0:1",
+                )
+                muted_ratio = _contrast_ratio(tvars["--muted"], tvars[bg_key])
+                self.assertGreaterEqual(
+                    muted_ratio,
+                    4.5,
+                    f"{theme_name} --muted vs {bg_key} contrast {muted_ratio:.2f}:1 < 4.5:1",
+                )
+            skip_fg = _resolve_color(skip_decls["color"], tvars)
+            skip_bg = _resolve_color(skip_decls["background"], tvars)
+            skip_ratio = _contrast_ratio(skip_fg, skip_bg)
+            self.assertGreaterEqual(
+                skip_ratio,
+                4.5,
+                f"{theme_name} .skip-link contrast {skip_ratio:.2f}:1 < 4.5:1",
+            )
+
+        # Verify parsed CSS declarations cleanly without brittle raw-substring coupling.
+        ph_decls = _decls_for("::placeholder")
+        self.assertEqual(ph_decls.get("color"), "var(--muted)")
+        self.assertEqual(ph_decls.get("opacity"), "1")
+
+        for ctrl_sel in (
+            ".theme-btn",
+            "nav.toc a",
+            ".control select",
+            ".preset-btn",
+            ".dropzone",
+            ".inspector-file-input::file-selector-button",
+            ".inspector-textarea",
+        ):
+            with self.subTest(control_selector=ctrl_sel):
+                border_val = _decls_for(ctrl_sel).get("border", "")
+                self.assertIn("var(--control-border)", border_val)
+
+        bundle_tab_border = _decls_for(".bundle-tab").get("border", "")
+        self.assertRegex(
+            bundle_tab_border,
+            r"var\(--control-border,\s*var\(--border\)\)",
+        )
+
+        dis_decls = _decls_for(".preset-btn:disabled")
+        dis_hover_decls = _decls_for(".preset-btn:disabled:hover")
+        self.assertEqual(dis_decls.get("border-color"), "var(--border)")
+        self.assertEqual(dis_hover_decls.get("border-color"), dis_decls.get("border-color"))
+        self.assertEqual(dis_hover_decls.get("background"), "var(--surface-alt)")
+        self.assertEqual(dis_hover_decls.get("color"), "var(--text)")
+
+        inp_focus_decls = _decls_for(".control input:focus-visible")
+        self.assertEqual(inp_focus_decls.get("outline"), "2px solid var(--accent)")
+        self.assertEqual(inp_focus_decls.get("outline-offset"), "2px")
+
+        sr_decls = _decls_for(".sr-only")
+        self.assertEqual(sr_decls.get("position"), "absolute")
+        self.assertEqual(sr_decls.get("overflow"), "hidden")
+
+        # Parse HTML elements and verify both explicit aria-live and implicit live-region roles.
+        implicit_live_roles = frozenset({"status", "alert", "log", "marquee", "timer"})
+
+        class _AriaAuditParser(HTMLParser):
+            def __init__(self) -> None:
+                super().__init__()
+                self.live_nodes: list[dict[str, str]] = []
+                self.implicit_live_nodes: list[dict[str, str]] = []
+                self.by_id: dict[str, dict[str, str]] = {}
+                self.delta_grids: list[dict[str, str]] = []
+                self.inspector_diags: list[dict[str, str]] = []
+
+            def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+                amap = {k: ("" if v is None else v) for k, v in attrs}
+                classes = set(amap.get("class", "").split())
+                if "aria-live" in amap:
+                    self.live_nodes.append(amap)
+                if amap.get("role") in implicit_live_roles:
+                    self.implicit_live_nodes.append(amap)
+                if "id" in amap:
+                    self.by_id[amap["id"]] = amap
+                if "delta-grid" in classes:
+                    self.delta_grids.append(amap)
+                if "inspector-diag" in classes:
+                    self.inspector_diags.append(amap)
+
+        parser = _AriaAuditParser()
+        parser.feed(html)
+        parser.close()
+
+        self.assertGreaterEqual(len(parser.delta_grids), 3)
+        for dg in parser.delta_grids:
+            self.assertNotIn("aria-live", dg, f".delta-grid must not carry aria-live: {dg}")
+        self.assertEqual(len(parser.inspector_diags), 1)
+        self.assertNotIn("aria-live", parser.inspector_diags[0])
+        self.assertNotIn("aria-live", parser.by_id["preflightChecksDetail"])
+        self.assertNotIn("aria-live", parser.by_id["staffingGrahamHost"])
+
+        self.assertEqual(parser.by_id["inspectorPreviewBanner"].get("role"), "status")
+        self.assertEqual(parser.by_id["inspectorPreviewBanner"].get("aria-live"), "polite")
+        self.assertEqual(parser.by_id["inspectorLineageBanner"].get("aria-live"), "polite")
+        self.assertEqual(parser.by_id["inspectorStatusLive"].get("role"), "status")
+        self.assertEqual(parser.by_id["inspectorStatusLive"].get("aria-live"), "polite")
+        self.assertEqual(parser.by_id["inspectorStatusLive"].get("aria-atomic"), "true")
+        self.assertIn("sr-only", parser.by_id["inspectorStatusLive"].get("class", "").split())
+        self.assertEqual(parser.by_id["inspectorErrorBox"].get("role"), "alert")
+        self.assertEqual(
+            {n.get("id") for n in parser.live_nodes},
+            {"inspectorPreviewBanner", "inspectorLineageBanner", "inspectorStatusLive"},
+        )
+        self.assertEqual(
+            {n.get("id") for n in parser.implicit_live_nodes},
+            {"inspectorPreviewBanner", "inspectorStatusLive", "inspectorErrorBox"},
+        )
+
+    @unittest.skipUnless(shutil.which("node"), "node not available for Clear Local Data focus retention test")
+    def test_explorer_inspector_clear_btn_focus_retention(self):
+        html = INDEX_HTML.read_text(encoding="utf-8")
+        engine_js = _extract_audit_engine_js(html)
+        ui_src = eri.compact_js(eri.REPORT_INSPECTOR_UI_JS)
+        raw = be.collect_explorer_payload(ROOT, packed=False)
+        fx = next((f for f in raw["fixtures"] if f["id"] == "handoffs-deps"), raw["fixtures"][0])
+
+        focus_script = (
+            engine_js
+            + "\nconst fx = JSON.parse(require('fs').readFileSync(0, 'utf8'));\n"
+            + "const DATA = { fixtures: [fx] };\n"
+            + _inspector_ui_mock_dom_js()
+            + ui_src
+            + "\nconst click = n => { for (const fn of (n.listeners.click || [])) fn(); };\n"
+            + "const bDlBtn = document.getElementById('inspectorBundleDownloadBtn');\n"
+            + "const dlRcptBtn = document.getElementById('inspectorDownloadReceiptBtn');\n"
+            + "const copyBtn = document.getElementById('inspectorCopyBtn');\n"
+            + "const clearBtn = document.getElementById('inspectorClearBtn');\n"
+            + "const jsonArea = document.getElementById('inspector-json');\n"
+            + "const statusLive = document.getElementById('inspectorStatusLive');\n"
+            + "const validateBtn = document.getElementById('inspectorValidateBtn');\n"
+            + "const out = { initialLive: statusLive.textContent };\n"
+            + "// 1. Focus inside bundleTray tab (detached on clear) -> retains focus on clearBtn.\n"
+            + "click(document.getElementById('inspectorPreviewSeriesBtn'));\n"
+            + "out.seriesValidLive = statusLive.textContent;\n"
+            + "const tab0 = document.getElementById('inspectorBundleTab-0');\n"
+            + "tab0.focus();\n"
+            + "click(clearBtn);\n"
+            + "out.fromDetachedTab = document.activeElement.id;\n"
+            + "out.clearedLive = statusLive.textContent;\n"
+            + "// 2. Focus on hidden/disabled bundle download button -> retains focus on clearBtn.\n"
+            + "click(document.getElementById('inspectorPreviewExportBtn'));\n"
+            + "bDlBtn.focus();\n"
+            + "click(clearBtn);\n"
+            + "out.fromBundleDlBtn = document.activeElement.id;\n"
+            + "// 3. Focus inside inspectorResults download receipt button -> retains focus on clearBtn.\n"
+            + "const tplSel = document.getElementById('inspector-template');\n"
+            + "tplSel.value = fx.id;\n"
+            + "for (const fn of (tplSel.listeners.change || [])) fn();\n"
+            + "out.handoffValidLive = statusLive.textContent;\n"
+            + "dlRcptBtn.focus();\n"
+            + "click(clearBtn);\n"
+            + "out.fromReceiptDlBtn = document.activeElement.id;\n"
+            + "// 4. Focus on enabled ancestor-hidden copyBtn inside inspectorResults -> retains focus on clearBtn.\n"
+            + "tplSel.value = fx.id;\n"
+            + "for (const fn of (tplSel.listeners.change || [])) fn();\n"
+            + "out.copyBtnDisabledBeforeClear = copyBtn.disabled;\n"
+            + "copyBtn.focus();\n"
+            + "click(clearBtn);\n"
+            + "out.fromCopyBtn = document.activeElement.id;\n"
+            + "// 5. Rejected/invalid JSON clears statusLive so role='alert' errorBox avoids duplication.\n"
+            + "jsonArea.value = '{bad';\n"
+            + "click(validateBtn);\n"
+            + "out.rejectedLive = statusLive.textContent;\n"
+            + "// 6. Focus dropped to document.body, null, or documentElement -> retains focus on clearBtn.\n"
+            + "document.activeElement = document.body;\n"
+            + "click(clearBtn);\n"
+            + "out.fromBody = document.activeElement.id;\n"
+            + "document.activeElement = null;\n"
+            + "click(clearBtn);\n"
+            + "out.fromNull = document.activeElement.id;\n"
+            + "document.activeElement = document.documentElement;\n"
+            + "click(clearBtn);\n"
+            + "out.fromDocEl = document.activeElement.id;\n"
+            + "// 7. Focus already on clearBtn -> stays on clearBtn.\n"
+            + "clearBtn.focus();\n"
+            + "click(clearBtn);\n"
+            + "out.fromClearBtn = document.activeElement.id;\n"
+            + "// 8. Focus on visible enabled textarea -> stays on textarea (never falls to body).\n"
+            + "jsonArea.focus();\n"
+            + "click(clearBtn);\n"
+            + "out.fromVisibleTextarea = document.activeElement.id;\n"
+            + "process.stdout.write(JSON.stringify(out));\n"
+        )
+        proc = _node_harness.run_node_script(focus_script, stdin_text=json.dumps(fx))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        res = json.loads(proc.stdout)
+        self.assertEqual(res["initialLive"], "")
+        self.assertEqual(res["seriesValidLive"], "VALID \u2014 synthetic-aerial-artifact-bundle-series/1")
+        self.assertEqual(res["clearedLive"], "IDLE \u2014 local data cleared")
+        self.assertEqual(res["handoffValidLive"], "VALID \u2014 synthetic-aerial-handoffs/1")
+        self.assertEqual(res["rejectedLive"], "")
+        self.assertIs(res["copyBtnDisabledBeforeClear"], False)
+        self.assertEqual(res["fromDetachedTab"], "inspectorClearBtn")
+        self.assertEqual(res["fromBundleDlBtn"], "inspectorClearBtn")
+        self.assertEqual(res["fromReceiptDlBtn"], "inspectorClearBtn")
+        self.assertEqual(res["fromCopyBtn"], "inspectorClearBtn")
+        self.assertEqual(res["fromBody"], "inspectorClearBtn")
+        self.assertEqual(res["fromNull"], "inspectorClearBtn")
+        self.assertEqual(res["fromDocEl"], "inspectorClearBtn")
+        self.assertEqual(res["fromClearBtn"], "inspectorClearBtn")
+        self.assertEqual(res["fromVisibleTextarea"], "inspector-json")
 
 
 if __name__ == "__main__":

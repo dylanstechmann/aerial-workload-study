@@ -1849,6 +1849,93 @@ This remains synthetic offline bookkeeping. Every `BG-001..015` gate remains
 `BG-001..015 UNRESOLVED` (`resolves_human_gate: false`,
 `human_review_still_required: true`), and owner review remains pending.
 
+## Update 2026-12-25 (Wave 24): `build_explorer.py` 3-module split & Offline Audit Explorer v8 WCAG 1.4.11 / a11y polish
+
+On wave branch `agy/explorer-modularization-wcag-a11y-001` (stacked on
+`agy/ast-ratchets-pack-polish-001` `24234e8`; `origin/main` untouched),
+agent-run offline checks established the following Explorer modularization and
+accessibility improvements within this personal hobby/learning repository while
+preserving all **83 frozen files** (82 immutable files + `strict_inputs.py`),
+all **65/65 canonical JSON files**, `explorer_bundle_oracle.py`,
+`repo_ast_ratchets.py`, `repo_integrity_audit.py`, and all **19/19 CLI check
+gates** untouched:
+
+- **Single-concern 3-module split of `build_explorer.py` (`6,374` LOC -> 3 acyclic modules):**
+  - Added pure-stdlib Python 3.9–3.13 `explorer_payload.py` (`2,043` LOC; zero
+    dependency on `build_explorer` or `explorer_assets`) holding fixture/report
+    collection (`REPO_ROOT`, `FIXTURE_SPECS`, `S007_AUDIT_PATH`,
+    `STAFFING_ENVELOPE_GRIDS`, all 14 pre-Wave-24 fixture/target/ledger
+    constants, `COL_PACK_SPECS`, `assert_no_floats`, `pack_explorer_payload`,
+    `unpack_explorer_payload`, `collect_explorer_payload`, and private helpers
+    `_PACK_DANGEROUS_KEYS` / `_clone_plain_json` plus internal section
+    builders).
+  - Added pure-stdlib Python 3.9–3.13 `explorer_assets.py` (`3,514` LOC;
+    imports only stdlib + public `explorer_report_inspector` APIs, zero
+    dependency on `build_explorer` or `explorer_payload`) holding embedded JS
+    and CSS templates (`BEFORE_ENGINE_JS`, `AUDIT_ENGINE_JS_TEMPLATE`,
+    `render_audit_engine_js` with single-pass placeholder injection + `\u003c`
+    script-data escaping before compaction, `INSPECTOR_UI_JS`,
+    `STAFFING_UI_JS`, `EXPLORER_UI_JS`, `AFTER_ENGINE_JS`, `BASE_CSS`,
+    `STAFFING_CSS`, `COMPACTED_CSS`).
+  - Reduced `build_explorer.py` to a thin HTML renderer & CLI facade (`963`
+    LOC) importing strictly public symbols from `explorer_payload` and
+    `explorer_assets` (`cross_module_private_import_count == 0`), re-exporting
+    all pre-Wave-24 public constants and APIs (with `<` -> `\u003c` embedded
+    JSON script-data escaping) and preserving local test aliases
+    (`_EXPLORER_UI_JS`, `_STAFFING_UI_JS`, `_STAFFING_CSS`, `_AFTER_ENGINE_JS`,
+    `_INSPECTOR_UI_JS`, `_assert_no_floats`, `_write_html_file`).
+- **Offline Audit Explorer v8 WCAG 1.4.11 control-border contrast, live-region hygiene & keyboard focus polish:**
+  - Defined `--control-border: #6e7781` (light: `4.55:1` on `#ffffff`,
+    `4.11:1` on `#f0f4f8`, `4.27:1` on `#f6f8fa`) and
+    `--control-border: #7d8590` (dark & `@media (prefers-color-scheme: dark)`:
+    `4.64:1` on `#161b22`, `4.34:1` on `#1c2128`, `5.07:1` on `#0d1117`),
+    explicit `::placeholder { color: var(--muted); opacity: 1; }` (`>= 5.26:1`
+    light & dark), `.skip-link { color: var(--surface); }` (`5.19:1` light /
+    `6.85:1` dark `>= 4.5:1` WCAG 2.1 AA 1.4.3), and
+    `.control input:focus-visible` focus rings across `explorer_assets.py` and
+    `explorer_report_inspector.py`, applying `var(--control-border)` (with
+    `var(--control-border, var(--border))` fallback on `.bundle-tab`) to
+    enabled interactive controls (`.theme-btn`, `nav.toc a`, `.control select`,
+    `.preset-btn`, `.dropzone`, `.inspector-file-input::file-selector-button`,
+    `.inspector-textarea`, `.bundle-tab`) while matching
+    `.preset-btn:disabled` and `.preset-btn:disabled:hover` on
+    `border-color: var(--border)` (exempt under WCAG 1.4.11, zero hover jump).
+  - Removed noisy `aria-live="polite"` attributes from 5 large multi-card/grid
+    containers (`.delta-grid` in Sections 1/10/11, `#preflightChecksDetail`,
+    `.inspector-diag`) while mounting a concise `.sr-only` WCAG 4.1.3 live
+    region `#inspectorStatusLive` (`role="status"`, `aria-live="polite"`,
+    `aria-atomic="true"`, announcing `VALID` schema and `IDLE — local data
+    cleared` transitions without SHA-256 readout and clearing on errors)
+    alongside `#inspectorPreviewBanner`, `#inspectorLineageBanner`, and
+    `#inspectorErrorBox` (`role="alert"`).
+  - Added null-guarded `retainClearFocus()` on `#inspectorClearBtn` (`Clear
+    Local Data`) in `explorer_report_inspector.py` so clearing local data never
+    drops keyboard focus to `document.body`, `document.documentElement`,
+    `null`, a detached node, a disabled button, or a newly hidden panel
+    (including enabled descendants like `#inspectorCopyBtn`).
+  - Regenerated deterministic `docs/index.html` (`493,098` bytes `< 500,000` B,
+    `6,902` B margin,
+    `sha256=9afe3f1b39f25027208cd3c635e6dbcaaafae799d0e3bcde6ee8fa62376fdc65`).
+- **Verified offline checks:** `py_compile`, `build_explorer.py --check`,
+  `repo_integrity_audit.py static-check`
+  (`immutable=82/82 | frozen=83/83 | jsons=65/65 | py39_ast=81 files (0 violations) | private_imports=0 | node_eval=0 | cli_hygiene=0 | hygiene=0 violations`),
+  `repo_integrity_audit.py check` (`cli_gates=19/19`), Node-free Python `3.9`
+  and `3.13` pure-Python explorer tests (pack/unpack + import-DAG + WCAG
+  contrast & live-region hygiene: `3/3` each), Node 24 Python `3.12` explorer
+  parity suite (`test_explorer` `43/43` plus `test_artifact_bundle_{export,diff,series}`
+  and `test_explorer_report_verify`: `111/111` total), `tests.test_repo_integrity_audit`
+  + `tests.test_cli_hygiene` + `tests.test_safe_outputs` (`68/68`), and offline
+  headless Chromium `1247` E2E (`1280x900` & `390x844`, light & dark: `0 px`
+  overflow, `0` console/page/network errors, `BG-001..015 UNRESOLVED`, computed
+  `.skip-link` contrast `5.19:1` light / `6.85:1` dark, computed
+  `--control-border` & `.preset-btn:disabled` `--border` verified, live
+  `#inspectorStatusLive` announcements, and `#inspectorClearBtn` focus
+  retention across detached tabs and enabled ancestor-hidden `#inspectorCopyBtn`).
+
+This remains synthetic offline bookkeeping. Every `BG-001..015` gate remains
+`BG-001..015 UNRESOLVED` (`resolves_human_gate: false`,
+`human_review_still_required: true`), and owner review remains pending.
+
 ## Frontier / not established
 
 - **Flight, hardware, and physical operations:** No aircraft, drone, free-flyer, battery pack, ground control station, or robot is controlled, built, flown, or physically validated (`controls_flight: false`, `controls_robot: false`, `physical_flight_ready: false`, `physical_operation_authorized: false`).

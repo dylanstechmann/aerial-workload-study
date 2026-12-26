@@ -123,10 +123,12 @@ and a pure-stdlib programmatic API:
 ## Explorer v5 Section 11 (read-only consumer)
 
 Wave 8 Explorer v5 (`docs/index.html` Section 11, `#staffing`) consumes this
-module's public API **read-only**: `build_explorer.py` calls only
-`sweep_document()` and `evaluate_settlement_007_envelope()` (plus the public
-`SCHEMA_ENVELOPE`, `NOTES`, and `S007_STORM_WINDOWS` constants) over
-`build_explorer.STAFFING_ENVELOPE_GRIDS`, and embeds a compact
+module's public API **read-only**: `explorer_payload.py` (re-exported by
+`build_explorer.py`) calls only `sweep_document()` and
+`evaluate_settlement_007_envelope()` (plus the public `SCHEMA_ENVELOPE`,
+`NOTES`, and `S007_STORM_WINDOWS` constants) over
+`explorer_payload.STAFFING_ENVELOPE_GRIDS` (also re-exported as
+`build_explorer.STAFFING_ENVELOPE_GRIDS`), and embeds a compact
 integer/boolean/string/`null` payload with no floats, no `generator` digest, no
 full input digest, and no `shift_utilization_ratio`. No Wave 7 contract,
 schema, pin, or CLI gate changes; `staffing_envelope.py` is byte-identical.
