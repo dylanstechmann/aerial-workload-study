@@ -15,19 +15,10 @@ from __future__ import annotations
 import re
 
 __all__ = [
-    "compact_base_engine_js",
     "compact_css",
     "compact_html",
     "compact_js",
 ]
-
-
-def compact_base_engine_js(code: str) -> str:
-    """Compact base audit engine JS while preserving BEGIN_AUDIT_ENGINE & staffingSlaSatisfied signature."""
-    marker = "function staffingSlaSatisfied(untriaged, maxWait, slaMaxWait)"
-    out = compact_js(code)
-    out = out.replace("function staffingSlaSatisfied(untriaged,maxWait,slaMaxWait)", marker)
-    return "      // BEGIN_AUDIT_ENGINE\n" + out
 
 
 _REGEX_PREV_KEYWORDS = frozenset(

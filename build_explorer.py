@@ -5,7 +5,8 @@ Pure Python standard library generator. Thin HTML renderer and CLI facade over
 :mod:`explorer_payload` (fixture/report collection and lossless pack/unpack),
 :mod:`explorer_assets` (embedded CSS and JavaScript templates),
 :mod:`explorer_compaction` (safe HTML/JS/CSS compaction), and
-:mod:`explorer_report_inspector` (Section 10 offline report/bundle inspector).
+:mod:`explorer_inspector_ui` (Section 10 offline report/bundle inspector HTML/UI
+templates, avoiding any transitive import of :mod:`explorer_bundle_oracle`).
 Never fetches external CDNs, fonts, scripts, or stylesheets, and never reads
 sibling repositories at runtime.
 
@@ -33,13 +34,15 @@ from typing import Any, Sequence
 import cli_hygiene
 import explorer_assets
 import explorer_compaction
+import explorer_inspector_ui
 import explorer_payload
-import explorer_report_inspector
 import safe_outputs
 
 
 REPO_ROOT = explorer_payload.REPO_ROOT
 DEFAULT_OUT_PATH = REPO_ROOT / "docs" / "index.html"
+TARGET_HTML_BYTES = 500_000
+TARGET_CSS_BYTES = 15_000
 MAX_HTML_BYTES = 1_048_576
 
 FIXTURE_SPECS = explorer_payload.FIXTURE_SPECS
@@ -94,6 +97,13 @@ def render_explorer_html(payload: dict[str, Any] | None = None) -> str:
         raise ValueError(f"explorer payload must not contain a {host_leak}")
     if "http://" in embedded_json or "https://" in embedded_json:
         raise ValueError("explorer payload must not contain external URLs")
+
+    css_bytes = len(_COMPACTED_CSS.encode("utf-8"))
+    if css_bytes >= TARGET_CSS_BYTES:
+        raise ValueError(
+            f"compacted explorer CSS is {css_bytes} bytes, must stay strictly below "
+            f"{TARGET_CSS_BYTES}-byte target"
+        )
 
     raw_html = f"""<!DOCTYPE html>
 <html lang="en">
@@ -628,7 +638,7 @@ def render_explorer_html(payload: dict[str, Any] | None = None) -> str:
               <select id="inspector-template"></select>
             </div>
           </div>
-{explorer_report_inspector.REPORT_INSPECTOR_PREVIEW_HTML}
+{explorer_inspector_ui.REPORT_INSPECTOR_PREVIEW_HTML}
         </div>
 
         <div class="control" style="margin-bottom:8px;">
@@ -649,7 +659,7 @@ def render_explorer_html(payload: dict[str, Any] | None = None) -> str:
         </div>
         <div id="inspectorStatusLive" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
         <div id="inspectorErrorBox" class="inspector-error hidden" role="alert"></div>
-{explorer_report_inspector.REPORT_INSPECTOR_HTML}
+{explorer_inspector_ui.REPORT_INSPECTOR_HTML}
 
         <div id="inspectorResults" class="hidden">
           <div class="controls">
@@ -875,7 +885,18 @@ def render_explorer_html(payload: dict[str, Any] | None = None) -> str:
 </body>
 </html>
 """
-    return explorer_compaction.compact_html(raw_html) + "\n"
+    out = explorer_compaction.compact_html(raw_html) + "\n"
+    out_bytes = len(out.encode("utf-8"))
+    if out_bytes >= TARGET_HTML_BYTES:
+        raise ValueError(
+            f"rendered explorer HTML is {out_bytes} bytes, must stay strictly below "
+            f"{TARGET_HTML_BYTES}-byte target"
+        )
+    if out_bytes >= MAX_HTML_BYTES:
+        raise ValueError(
+            f"rendered explorer HTML is {out_bytes} bytes, exceeds {MAX_HTML_BYTES}-byte limit"
+        )
+    return out
 
 
 def _write_html_file(path: Path | str, html_text: str) -> bytes:

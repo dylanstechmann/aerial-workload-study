@@ -1936,38 +1936,47 @@ This remains synthetic offline bookkeeping. Every `BG-001..015` gate remains
 `BG-001..015 UNRESOLVED` (`resolves_human_gate: false`,
 `human_review_still_required: true`), and owner review remains pending.
 
-## Update 2026-12-26 (Wave 25): 3-module `explorer_report_inspector.py` split, Sections 1–10 accessibility & Section 10 CLI copy hints
+## Update 2026-12-26–2026-12-27 (Wave 25): 4-module `explorer_report_inspector.py` split, Sections 1–10 accessibility, Section 10 CLI copy hints & `/review-team` remediation
 
 On wave branch `agy/inspector-modularization-explorer-a11y-001` (stacked on
 `agy/explorer-modularization-wcag-a11y-001` `dea396b`; `origin/main` untouched),
 agent-run offline checks established the following `explorer_report_inspector.py`
-modularization, Sections 1–10 accessibility, and Section 10 CLI copy-button
-improvements within this personal hobby/learning repository while preserving all
-**83 frozen files** (82 immutable files + `strict_inputs.py`), all **65/65
-canonical JSON files**, `explorer_bundle_oracle.py`, `repo_ast_ratchets.py`,
-`repo_integrity_audit.py`, and all **19/19 CLI check gates** untouched:
+modularization, Sections 1–10 accessibility, and Section 10 CLI copy-button /
+`/review-team` remediation improvements within this personal hobby/learning
+repository while preserving all **83 frozen files** (82 immutable files +
+`strict_inputs.py`), all **65/65 canonical JSON files**,
+`explorer_bundle_oracle.py`, `repo_ast_ratchets.py`, `repo_integrity_audit.py`,
+and all **19/19 CLI check gates** untouched:
 
-- **3-module acyclic split of `explorer_report_inspector.py` (`3,906` -> `1,369` LOC):**
-  - Added pure-stdlib Python 3.9–3.13 leaf `explorer_compaction.py` (`875` LOC;
-    imports only `re`; exports `compact_base_engine_js`, `compact_css`,
-    `compact_html`, `compact_js`).
-  - Added pure-stdlib Python 3.9–3.13 `explorer_inspector_engine.py` (`1,739`
+- **4-module acyclic split of `explorer_report_inspector.py` (`3,906` -> `142` LOC pure compatibility facade):**
+  - Added generic pure-stdlib Python 3.9–3.13 leaf `explorer_compaction.py`
+    (`866` LOC; imports only `re`; exports `compact_css`, `compact_html`,
+    `compact_js`).
+  - Added pure-stdlib Python 3.9–3.13 `explorer_inspector_engine.py` (`1,741`
     LOC; imports only `explorer_compaction.compact_js`; exports
     `REPORT_VERIFY_JS` with split/escaped host-path regex construction
     preserved so neither the module nor `docs/index.html` embeds host-path
-    substrings).
-  - Reduced `explorer_report_inspector.py` to `1,369` LOC (owning Section 10
+    substrings, bare host-path redaction before splitting in
+    `_rSafeDisplayName()` + raw pre-display name preference in
+    `selectDownloadableArtifact()` and `buildBundleReplayCliHint()`, and
+    `errors_truncated` propagation in `verifyReportArtifactBytes()`).
+  - Added zero-dependency pure-stdlib Python 3.9–3.13 leaf
+    `explorer_inspector_ui.py` (`1,341` LOC; zero repository imports; exports
     `REPORT_INSPECTOR_CSS`, `REPORT_INSPECTOR_PREVIEW_HTML`,
-    `REPORT_INSPECTOR_HTML`, and `REPORT_INSPECTOR_UI_JS`, re-exporting public
-    symbols from `explorer_bundle_oracle`, `explorer_compaction`, and
-    `explorer_inspector_engine` to keep `__all__` at 41 symbols (`32` from
-    `explorer_bundle_oracle`, `4` from `explorer_compaction`, `1` from
-    `explorer_inspector_engine`, `4` local Section 10 constants, matching
-    `test_explorer.py`) plus local
-    `_compact_js = compact_js`), and migrated `explorer_assets.py` (`3,517`
-    LOC) and `build_explorer.py` (`981` LOC) onto strictly public imports across
-    the acyclic Explorer module graph (`cross_module_private_import_count == 0`).
-- **Sections 1–10 accessibility & Section 10 copyable CLI hints (`build_explorer.py`, `explorer_assets.py`, `explorer_report_inspector.py`, `docs/index.html`):**
+    `REPORT_INSPECTOR_HTML`, and `REPORT_INSPECTOR_UI_JS`).
+  - Reduced `explorer_report_inspector.py` to a `142`-LOC pure compatibility
+    facade re-exporting from `explorer_bundle_oracle`, `explorer_compaction`,
+    `explorer_inspector_engine`, and `explorer_inspector_ui` plus
+    `compact_base_engine_js()` (keeping `__all__` unchanged at 41 symbols plus
+    legacy `_compact_js = compact_js`), and migrated `explorer_assets.py`
+    (`3,523` LOC, moving `BEGIN_AUDIT_ENGINE` + `staffingSlaSatisfied`
+    preservation into `render_audit_engine_js()`) and `build_explorer.py`
+    (`1,002` LOC, exporting and enforcing shared `TARGET_HTML_BYTES = 500_000`
+    and `TARGET_CSS_BYTES = 15_000` alongside `MAX_HTML_BYTES = 1_048_576`)
+    directly onto `explorer_inspector_ui` so static HTML/asset generation never
+    transitively imports `explorer_bundle_oracle.py`
+    (`cross_module_private_import_count == 0`).
+- **Sections 1–10 accessibility, Section 10 copyable CLI hints & bundle guards (`build_explorer.py`, `explorer_assets.py`, `explorer_inspector_engine.py`, `explorer_inspector_ui.py`, `docs/index.html`):**
   - Added `tabindex="0" role="region"` (preserving `aria-label`) on all 6 static
     `.svg-frame`s in Sections 1–10 (`#dagFrame`, `#stormSvgFrame`,
     `#leoSvgFrame`, `#lifecycleDepthSvgFrame`, `#triageSvgFrame`,
@@ -1980,33 +1989,50 @@ canonical JSON files**, `explorer_bundle_oracle.py`, `repo_ast_ratchets.py`,
   - Added `<caption class="sr-only">` as the first child of all 18 static
     `<table>` elements in Sections 1–10 (`22/22` static tables total with
     Section 11) plus dynamic `appendTable()` captions in
-    `explorer_report_inspector.py`.
+    `explorer_inspector_ui.py`.
   - Added DOM-only 1-click `Copy CLI` buttons (`appendCliHintRow()`,
-    `copyCliCommand()`, `WeakMap`-backed `copyTimers`, `clearBtnCopyTimer()`,
-    and `document.body.appendChild`-guarded `fallbackCopy()`) next to each
-    `<code>` command in `#inspectorReceiptHint` and `#inspectorReplayHint`,
-    preserving the verbatim `#inspectorReplayHint` intro text.
-  - Regenerated deterministic `docs/index.html` at **`496,380` bytes**
-    (`< 500,000` B, `3,620` B margin,
-    `sha256=0e4e3d819b1852044db4c9fcb1e3f6103ff279376438212aea6d64610cb03c1c`).
-- **Verified offline checks:** `test_explorer.py` updates (`6-module Explorer DAG`
-  + `len(eri.__all__) == 41`, `8/8` static `.svg-frame`s +
-  `#inspectorReceiptPre` regions, `22/22` static `<caption class="sr-only">` +
-  dynamic captions, `#seriesSvgFrame` region/label, CLI copy buttons, and
-  Clear focus retention), `build_explorer.py --check` (`496,380` bytes,
-  `sha256=0e4e3d819b1852044db4c9fcb1e3f6103ff279376438212aea6d64610cb03c1c`),
+    `copyCliCommand()`, iterable `Map`-backed `copyTimers` cancelled on Clear
+    and hint re-render, `readSeq`-guarded async clipboard callbacks,
+    `#inspectorStatusLive` copy announcements differentiated on repeat clicks,
+    and `try ... finally` + `ta.style.top = "0"` + `focus({ preventScroll: true })`
+    keyboard-focus-retaining `fallbackCopy()`) next to each `<code>` command in
+    `#inspectorReceiptHint` and `#inspectorReplayHint`, preserving the verbatim
+    `#inspectorReplayHint` intro text; enforced cumulative `> 16 MiB`
+    (`REPORT_MAX_BUNDLE_BYTES`) fail-closed bundle caps before and after
+    reading bytes in `readLocalFiles()` and appended
+    `"... (additional errors truncated)"` on truncated error lists.
+  - Regenerated deterministic `docs/index.html` at **`495,865` bytes**
+    (`< 500,000` B, `4,135` B margin, `<style>` `14,590` B < `15,000` B,
+    `sha256=da33160374fb2a230f3e9d92e48eba5edeeb99d04c7bd8d93355ee1c28810f07`).
+- **Verified offline checks:** `test_explorer.py` (`45/45`: `7-module Explorer
+  DAG`, isolated subprocess check confirming zero transitive
+  `explorer_bundle_oracle` import, cross-chunk JS helper contract guard,
+  `len(eri.__all__) == 41`, shared `TARGET_HTML_BYTES`/`TARGET_CSS_BYTES`
+  enforcement, parsed-CSS `.svg-frame:focus-visible`, `8/8` static
+  `.svg-frame`s + `#inspectorReceiptPre` regions, `22/22` static
+  `<caption class="sr-only">` + dynamic captions, `#seriesSvgFrame`
+  region/label, deterministic stubbed-timer CLI copy / `fallbackCopy()` focus
+  retention / `file://` sync path / `#inspectorStatusLive` announcements /
+  post-Clear no-op checks, bare host-path username redaction, cumulative
+  `> 16 MiB` rejection before and after reading bytes, and `errors_truncated`
+  propagation + UI notice), `build_explorer.py --check` (`495,865` bytes,
+  `sha256=da33160374fb2a230f3e9d92e48eba5edeeb99d04c7bd8d93355ee1c28810f07`),
   `repo_integrity_audit.py static-check` & `check`
-  (`immutable=82/82 | frozen=83/83 | jsons=65/65 | py39_ast=83 files (0 violations) | private_imports=0 | node_eval=0 | cli_hygiene=0 | hygiene=0 violations | cli_gates=19/19`),
-  4-Python matrix (`3.9.18`, `3.11.18`, `3.12.16`, `3.13.18` with Node
-  `v24.18.1` on `PATH`: `py_compile`, `static-check`, and
-  `unittest discover -q` passing `687/687` tests OK on all 4 versions), and
-  offline Chromium `1247` (`1280x900` & `390x844`, Light & Dark: `0`
+  (`immutable=82/82 | frozen=83/83 | jsons=65/65 | py39_ast=84 files (0 violations) | private_imports=0 | node_eval=0 | cli_hygiene=0 | hygiene=0 violations | cli_gates=19/19`),
+  Node-free Python `3.9` and `3.13` `py_compile` + `static-check` + pure-Python
+  explorer tests (`3/3` OK each), Node `v24.18.1` Python `3.12` combined
+  explorer parity & repo integrity suite (`131/131` OK across `test_explorer`,
+  `tests.test_artifact_bundle_{export,diff,series}`,
+  `tests.test_explorer_report_verify`, and `tests.test_repo_integrity_audit`),
+  and offline Chromium `1247` (`1280x900` & `390x844`, Light & Dark: `0`
   console/page/external errors, `0 px` overflow across all 11 sections, mobile
   `.svg-frame` scrollability, `8/8` static `.svg-frame`s +
   `#inspectorReceiptPre` + `#seriesSvgFrame` regions, `22/22` static + dynamic
-  Section 10 table captions, CLI copy buttons with `Copied CLI`, and
-  `#inspectorClearBtn` focus retention). All checks are agent-run within this
-  personal hobby/learning repository; owner review remains pending.
+  Section 10 table captions, live `file://` `fallbackCopy()` keyboard focus
+  retention + `#inspectorStatusLive` copy announcements, cumulative `5 x 4 MiB`
+  `> 16 MiB` `[too_large]` rejection, and `#inspectorClearBtn` focus
+  retention). All checks are agent-run within this personal hobby/learning
+  repository; owner review remains pending.
 
 This remains synthetic offline bookkeeping. Every `BG-001..015` gate remains
 `BG-001..015 UNRESOLVED` (`resolves_human_gate: false`,

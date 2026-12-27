@@ -159,8 +159,9 @@ const _rFindHostPathLeak = t => { if (!_ts(t)) return null; for (const p of _R_H
 function _rRedactHostPaths(t) { let o = _rSafeStr(t); for (const re of _R_HOST_GPATS) o = o.replace(re, "<host>"); return o; }
 function _rSafeDisplayName(n) {
   if (!_ts(n) || !n || n.indexOf("\x00") !== -1) return "<invalid-path>";
-  const ps = n.replace(/\\/g, "/").split("/").filter(Boolean), cl = _rRedactHostPaths(ps.length ? ps[ps.length - 1] : "<file>");
-  return _rFindHostPathLeak(cl) !== null ? "<redacted>" : cl;
+  const red = _rRedactHostPaths(n.replace(/\\/g, "/"));
+  const ps = red.split("/").filter(Boolean), cl = _rRedactHostPaths(ps.length ? ps[ps.length - 1] : "<file>");
+  return (cl.indexOf("<host>") !== -1 || _rFindHostPathLeak(cl) !== null) ? "<redacted>" : cl;
 }
 function _rFindForbiddenPrivacyKeys(obj, maxHits) {
   const lim = maxHits === undefined ? 20 : maxHits;
@@ -1304,7 +1305,7 @@ const _rBytes = b => b instanceof Uint8Array ? b : b instanceof ArrayBuffer ? ne
 
 function buildLocalInspectorReceipt(sourceName, byteLen, shaHex, scenarioId, lifecycle, asOfMin, cmpMin, curRep, delta) {
   let cleanSrc = _vn(sourceName, "src") === null ? sourceName : _rSafeDisplayName(sourceName);
-  if (_vn(cleanSrc, "src") !== null) cleanSrc = "local-handoffs.json";
+  if (cleanSrc === "<redacted>" || cleanSrc === "<invalid-path>" || cleanSrc === "<file>" || _vn(cleanSrc, "src") !== null) cleanSrc = "local-handoffs.json";
   return {
     schema: REPORT_SCHEMA_LOCAL_INSPECTOR_RECEIPT, source_name: cleanSrc, input_bytes: byteLen, input_sha256: shaHex,
     scenario: scenarioId, as_of_minute: asOfMin, compare_from_minute: cmpMin, steady_state_minute: lifecycle.steady_state_minute,
@@ -1578,7 +1579,7 @@ function verifyReportBundle(items, options) {
 function verifyReportArtifactBytes(inputBytes, sourceName) {
   const res = verifyReportBundle([{ name: sourceName || "local-report.json", bytes: inputBytes }], {});
   const a = res.artifacts[0] || null;
-  return { valid: res.valid, unsafe_io: res.unsafe_io, schema: a ? a.schema : null, sha256: a ? a.sha256 : null, bytes: a ? a.bytes : null, checks: res.checks, errors: res.errors, summary: a ? a.summary : null, lineage: res.lineage, parsed: a ? a.parsed : null };
+  return { valid: res.valid, unsafe_io: res.unsafe_io, schema: a ? a.schema : null, sha256: a ? a.sha256 : null, bytes: a ? a.bytes : null, checks: res.checks, errors: res.errors, errors_truncated: res.errors_truncated, summary: a ? a.summary : null, lineage: res.lineage, parsed: a ? a.parsed : null };
 }
 
 function buildSyntheticSamplePreview(kind, fixture) {
@@ -1679,8 +1680,8 @@ function selectDownloadableArtifact(st, i) {
   const a = st.res.artifacts[i], it = st.reportItems[i];
   if (!_o(a) || a.valid !== true || !_o(it) || !(it.bytes instanceof Uint8Array) || !it.bytes.byteLength) return null;
   if (!_sh(a.sha256) || it.bytes.byteLength > REPORT_MAX_ARTIFACT_BYTES || sha256Hex(it.bytes) !== a.sha256) return null;
-  const p = Boolean(st.isSyntheticPreview);
-  return { filename: sanitizeDownloadFilename(a.name || it.name, p ? "synthetic-preview.json" : "selected-report.json"), bytes: it.bytes, label: p ? "Download Preview JSON" : "Download Selected JSON" };
+  const p = Boolean(st.isSyntheticPreview), rawN = (_ts(it.name) && it.name) ? it.name : a.name;
+  return { filename: sanitizeDownloadFilename(rawN, p ? "synthetic-preview.json" : "selected-report.json"), bytes: it.bytes, label: p ? "Download Preview JSON" : "Download Selected JSON" };
 }
 function buildBundleVerifyCliHint(selName, hName) {
   const sf = sanitizeDownloadFilename(selName, "report.json");
@@ -1723,12 +1724,13 @@ function buildBundleReplayCliHint(res, loadedH, roles) {
     }
     cp.push("--replay --check-generator-sha256");
   } else {
+    const hN = x => _o(x) ? ((_ts(x.rawName) && x.rawName) ? x.rawName : x.name) : "";
     if (lin.single_source_artifact_count > 0 || (rl.primary && lin.compare_artifact_count === 0)) {
-      cp.push("--handoffs " + sd(_o(rl.primary) ? rl.primary.name : (_o(lh[0]) ? lh[0].name : ""), "handoffs.json"));
+      cp.push("--handoffs " + sd(hN(rl.primary) || hN(lh[0]), "handoffs.json"));
     }
     if (lin.compare_artifact_count > 0) {
-      const bRaw = _o(rl.baseline) ? rl.baseline.name : (_o(rl.primary) && rl.primary !== rl.candidate ? rl.primary.name : "");
-      cp.push("--baseline " + sd(bRaw, "baseline.json") + " --candidate " + sd(_o(rl.candidate) ? rl.candidate.name : "", "candidate.json"));
+      const bRaw = hN(rl.baseline) || (_o(rl.primary) && rl.primary !== rl.candidate ? hN(rl.primary) : "");
+      cp.push("--baseline " + sd(bRaw, "baseline.json") + " --candidate " + sd(hN(rl.candidate), "candidate.json"));
     }
     cp.push("--replay");
   }

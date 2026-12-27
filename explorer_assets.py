@@ -3,8 +3,9 @@
 
 Pure Python standard library (Python 3.9-3.13 compatible). Depends only on the
 Python standard library and public APIs from :mod:`explorer_compaction`,
-:mod:`explorer_inspector_engine`, and :mod:`explorer_report_inspector`
-(zero dependency on :mod:`build_explorer` or :mod:`explorer_payload`).
+:mod:`explorer_inspector_engine`, and :mod:`explorer_inspector_ui`
+(zero dependency on :mod:`build_explorer`, :mod:`explorer_payload`,
+:mod:`explorer_report_inspector`, or :mod:`explorer_bundle_oracle`).
 
 AI-assisted personal hobby and learning prototype (agent-run; owner review
 pending). Synthetic offline bookkeeping only — never authorizes flight,
@@ -19,7 +20,7 @@ from typing import Sequence
 
 import explorer_compaction
 import explorer_inspector_engine
-import explorer_report_inspector
+import explorer_inspector_ui
 
 
 __all__ = [
@@ -1359,7 +1360,7 @@ AUDIT_ENGINE_JS_TEMPLATE = r"""      // BEGIN_AUDIT_ENGINE
       }"""
 
 
-INSPECTOR_UI_JS = explorer_report_inspector.REPORT_INSPECTOR_UI_JS
+INSPECTOR_UI_JS = explorer_inspector_ui.REPORT_INSPECTOR_UI_JS
 
 
 STAFFING_UI_JS = r"""      // Section 11: Staffing Envelope (precomputed read-only by staffing_envelope.py; browser only filters and draws)
@@ -3494,7 +3495,7 @@ BASE_CSS = r"""    :root {
 
 
 COMPACTED_CSS = explorer_compaction.compact_css(
-    BASE_CSS + "\n" + STAFFING_CSS + "\n" + explorer_report_inspector.REPORT_INSPECTOR_CSS
+    BASE_CSS + "\n" + STAFFING_CSS + "\n" + explorer_inspector_ui.REPORT_INSPECTOR_CSS
 )
 
 
@@ -3510,8 +3511,13 @@ def render_audit_engine_js(col_pack_specs: Sequence[tuple[str, Sequence[str]]]) 
         raise ValueError("col_pack_specs must not contain closing tag sequences")
     specs_json = raw_specs_json.replace("<", "\\u003c")
     rendered_raw = AUDIT_ENGINE_JS_TEMPLATE.replace(placeholder, specs_json, 1)
+    marker = "function staffingSlaSatisfied(untriaged, maxWait, slaMaxWait)"
+    compacted_base = explorer_compaction.compact_js(rendered_raw).replace(
+        "function staffingSlaSatisfied(untriaged,maxWait,slaMaxWait)", marker
+    )
     return (
-        explorer_compaction.compact_base_engine_js(rendered_raw)
+        "      // BEGIN_AUDIT_ENGINE\n"
+        + compacted_base
         + explorer_inspector_engine.REPORT_VERIFY_JS
         + r"""      // END_AUDIT_ENGINE"""
     )

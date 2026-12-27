@@ -55,7 +55,17 @@ def _inspector_ui_mock_dom_js() -> str:
         "const body = {\n"
         "  tagName: 'BODY', id: 'body', isConnected: true, children: [],\n"
         "  appendChild: ch => { if (ch && typeof ch === 'object') ch.parentNode = body; body.children.push(ch); return ch; },\n"
-        "  removeChild: ch => { const idx = body.children.indexOf(ch); if (idx !== -1) body.children.splice(idx, 1); if (ch && typeof ch === 'object') ch.parentNode = null; return ch; },\n"
+        "  removeChild: ch => {\n"
+        "    const idx = body.children.indexOf(ch);\n"
+        "    if (idx !== -1) body.children.splice(idx, 1);\n"
+        "    if (ch && typeof ch === 'object') {\n"
+        "      if (document.activeElement && (document.activeElement === ch || (typeof ch.contains === 'function' && ch.contains(document.activeElement)))) {\n"
+        "        document.activeElement = body;\n"
+        "      }\n"
+        "      ch.parentNode = null;\n"
+        "    }\n"
+        "    return ch;\n"
+        "  },\n"
         "};\n"
         "const docEl = { tagName: 'HTML', id: 'html', isConnected: true };\n"
         "const document = {\n"
@@ -84,7 +94,7 @@ def _inspector_ui_mock_dom_js() -> str:
         "    getAttribute: k => node.attrs[k] || null,\n"
         "    addEventListener: (ev, fn) => { (node.listeners[ev] = node.listeners[ev] || []).push(fn); },\n"
         "    focus: () => { document.activeElement = node; },\n"
-        "    select: () => {},\n"
+        "    select: () => { document.activeElement = node; },\n"
         "    contains: target => { let cur = target; while (cur) { if (cur === node) return true; cur = cur.parentNode; } return false; },\n"
         "    closest: sel => {\n"
         "      let cur = node;\n"
@@ -97,7 +107,17 @@ def _inspector_ui_mock_dom_js() -> str:
         "    },\n"
         "    querySelectorAll: () => [],\n"
         "    appendChild: ch => { if (ch && typeof ch === 'object') ch.parentNode = node; node.children.push(ch); return ch; },\n"
-        "    removeChild: ch => { const idx = node.children.indexOf(ch); if (idx !== -1) node.children.splice(idx, 1); if (ch && typeof ch === 'object') ch.parentNode = null; return ch; },\n"
+        "    removeChild: ch => {\n"
+        "      const idx = node.children.indexOf(ch);\n"
+        "      if (idx !== -1) node.children.splice(idx, 1);\n"
+        "      if (ch && typeof ch === 'object') {\n"
+        "        if (document.activeElement && (document.activeElement === ch || (typeof ch.contains === 'function' && ch.contains(document.activeElement)))) {\n"
+        "          document.activeElement = body;\n"
+        "        }\n"
+        "        ch.parentNode = null;\n"
+        "      }\n"
+        "      return ch;\n"
+        "    },\n"
         "    get textContent() { return node.children.map(c => typeof c === 'string' ? c : c.textContent).join(''); },\n"
         "    set textContent(v) {\n"
         "      for (const ch of node.children) if (ch && typeof ch === 'object') ch.parentNode = null;\n"
@@ -4475,7 +4495,7 @@ class ExplorerTests(unittest.TestCase):
         self.assertEqual(abv._audit_offline_html(built_html, "docs/index.html"), [])
         style_m = re.search(r"<style>(.*?)</style>", built_html, re.DOTALL)
         self.assertIsNotNone(style_m)
-        self.assertLess(len(style_m.group(1).encode("utf-8")), 15_000)
+        self.assertLess(len(style_m.group(1).encode("utf-8")), be.TARGET_CSS_BYTES)
         self.assertEqual(style_m.group(1), eri.compact_css(style_m.group(1)))
 
     @unittest.skipUnless(shutil.which("node"), "node not available for full-script syntax check")
@@ -5187,8 +5207,8 @@ class ExplorerTests(unittest.TestCase):
         self.assertIn("REPORT_INSPECTOR_PREVIEW_HTML", eri.__all__)
         html = INDEX_HTML.read_text(encoding="utf-8")
         html_bytes = html.encode("utf-8")
-        # Net size comfortably under 500,000 B Wave 22 budget and hard 575,000 B cap.
-        self.assertLess(len(html_bytes), 500_000)
+        # Net size comfortably under be.TARGET_HTML_BYTES (500,000 B) budget and hard 575,000 B cap.
+        self.assertLess(len(html_bytes), be.TARGET_HTML_BYTES)
         self.assertLess(len(html_bytes), 575_000)
 
         for marker in (
@@ -5685,7 +5705,7 @@ class ExplorerTests(unittest.TestCase):
         # Verify embedded JSON in committed docs/index.html matches packed payload exactly
         # and reclaims >= 80 KB losslessly under the < 500,000 B HTML budget.
         html = INDEX_HTML.read_text(encoding="utf-8")
-        self.assertLess(len(html.encode("utf-8")), 500_000)
+        self.assertLess(len(html.encode("utf-8")), be.TARGET_HTML_BYTES)
         self.assertIn("function unpackExplorerData(", html)
         self.assertIn("unpackExplorerData(JSON.parse(", html)
         embedded = _extract_embedded_json(html)
@@ -6182,6 +6202,7 @@ class ExplorerTests(unittest.TestCase):
         import explorer_assets as ea
         import explorer_compaction as ec
         import explorer_inspector_engine as eie
+        import explorer_inspector_ui as eiu
         import explorer_payload as ep
         import repo_ast_ratchets as rar
 
@@ -6202,6 +6223,12 @@ class ExplorerTests(unittest.TestCase):
             f"unexpected imports in explorer_compaction.py: {sorted(compaction_imports)}",
         )
 
+        ui_imports = _imported_roots(ROOT / "explorer_inspector_ui.py")
+        self.assertTrue(
+            ui_imports <= {"__future__"},
+            f"unexpected imports in explorer_inspector_ui.py: {sorted(ui_imports)}",
+        )
+
         engine_imports = _imported_roots(ROOT / "explorer_inspector_engine.py")
         self.assertTrue(
             engine_imports <= {"__future__", "explorer_compaction"},
@@ -6214,6 +6241,7 @@ class ExplorerTests(unittest.TestCase):
             "explorer_assets",
             "explorer_compaction",
             "explorer_inspector_engine",
+            "explorer_inspector_ui",
             "explorer_report_inspector",
             "explorer_bundle_oracle",
             "safe_outputs",
@@ -6229,11 +6257,16 @@ class ExplorerTests(unittest.TestCase):
                 "typing",
                 "explorer_compaction",
                 "explorer_inspector_engine",
-                "explorer_report_inspector",
+                "explorer_inspector_ui",
             },
             f"unexpected imports in explorer_assets.py: {sorted(assets_imports)}",
         )
-        for forbidden in ("build_explorer", "explorer_payload", "explorer_bundle_oracle"):
+        for forbidden in (
+            "build_explorer",
+            "explorer_payload",
+            "explorer_report_inspector",
+            "explorer_bundle_oracle",
+        ):
             self.assertNotIn(forbidden, assets_imports)
 
         inspector_imports = _imported_roots(ROOT / "explorer_report_inspector.py")
@@ -6244,6 +6277,7 @@ class ExplorerTests(unittest.TestCase):
                 "explorer_bundle_oracle",
                 "explorer_compaction",
                 "explorer_inspector_engine",
+                "explorer_inspector_ui",
             },
             f"unexpected imports in explorer_report_inspector.py: {sorted(inspector_imports)}",
         )
@@ -6263,15 +6297,40 @@ class ExplorerTests(unittest.TestCase):
             "explorer_payload",
             "explorer_assets",
             "explorer_compaction",
-            "explorer_report_inspector",
+            "explorer_inspector_ui",
         ):
             self.assertIn(required, builder_imports)
+        for forbidden in ("explorer_report_inspector", "explorer_bundle_oracle"):
+            self.assertNotIn(forbidden, builder_imports)
 
-        # Zero cross-module private imports & Python 3.9 AST clean across all 6 Explorer modules.
+        # Isolated subprocess check: static HTML/asset generation must NOT transitively import
+        # the 3,526-LOC explorer_bundle_oracle or the explorer_report_inspector compatibility facade.
+        iso_proc = subprocess.run(
+            [
+                sys.executable,
+                "-B",
+                "-c",
+                (
+                    "import sys, explorer_assets, build_explorer; "
+                    "assert 'explorer_bundle_oracle' not in sys.modules, 'oracle imported'; "
+                    "assert 'explorer_report_inspector' not in sys.modules, 'facade imported'; "
+                    "print('OK')"
+                ),
+            ],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(iso_proc.returncode, 0, iso_proc.stderr)
+        self.assertEqual(iso_proc.stdout.strip(), "OK")
+
+        # Zero cross-module private imports & Python 3.9 AST clean across all 7 Explorer modules.
         local_modules = frozenset(p.stem for p in ROOT.glob("*.py"))
         explorer_modules = (
             "explorer_compaction.py",
             "explorer_inspector_engine.py",
+            "explorer_inspector_ui.py",
             "explorer_report_inspector.py",
             "explorer_payload.py",
             "explorer_assets.py",
@@ -6287,9 +6346,19 @@ class ExplorerTests(unittest.TestCase):
         # Exact __all__ parity & identity re-exports across split inspector modules.
         self.assertEqual(
             ec.__all__,
-            ["compact_base_engine_js", "compact_css", "compact_html", "compact_js"],
+            ["compact_css", "compact_html", "compact_js"],
         )
+        self.assertFalse(hasattr(ec, "compact_base_engine_js"))
         self.assertEqual(eie.__all__, ["REPORT_VERIFY_JS"])
+        self.assertEqual(
+            eiu.__all__,
+            [
+                "REPORT_INSPECTOR_CSS",
+                "REPORT_INSPECTOR_HTML",
+                "REPORT_INSPECTOR_PREVIEW_HTML",
+                "REPORT_INSPECTOR_UI_JS",
+            ],
+        )
         expected_eri_all = (
             "ANALYTICAL_SCHEMAS",
             "MAX_ARTIFACTS",
@@ -6336,11 +6405,229 @@ class ExplorerTests(unittest.TestCase):
         self.assertEqual(len(eri.__all__), 41)
         self.assertEqual(tuple(eri.__all__), expected_eri_all)
         self.assertIs(eri.compact_js, ec.compact_js)
-        self.assertIs(eri.compact_base_engine_js, ec.compact_base_engine_js)
         self.assertIs(eri.compact_css, ec.compact_css)
         self.assertIs(eri.compact_html, ec.compact_html)
         self.assertIs(eri.REPORT_VERIFY_JS, eie.REPORT_VERIFY_JS)
+        self.assertIs(eri.REPORT_INSPECTOR_CSS, eiu.REPORT_INSPECTOR_CSS)
+        self.assertIs(eri.REPORT_INSPECTOR_HTML, eiu.REPORT_INSPECTOR_HTML)
+        self.assertIs(eri.REPORT_INSPECTOR_PREVIEW_HTML, eiu.REPORT_INSPECTOR_PREVIEW_HTML)
+        self.assertIs(eri.REPORT_INSPECTOR_UI_JS, eiu.REPORT_INSPECTOR_UI_JS)
         self.assertIs(eri._compact_js, eri.compact_js)
+        self.assertEqual(
+            eri.compact_base_engine_js(
+                "function staffingSlaSatisfied(untriaged, maxWait, slaMaxWait) { return true; }"
+            ),
+            "      // BEGIN_AUDIT_ENGINE\nfunction staffingSlaSatisfied(untriaged, maxWait, slaMaxWait){return true;}",
+        )
+
+        # Cross-chunk JS helper contract guard across AUDIT_ENGINE_JS_TEMPLATE -> REPORT_VERIFY_JS
+        # -> EXPLORER_UI_JS -> REPORT_INSPECTOR_UI_JS so renames fail loudly at test time.
+        def _strip_js_literals(src_js: str) -> str:
+            s = ec.compact_js(src_js)
+            out: list[str] = []
+            i, n = 0, len(s)
+            prev_kw = {
+                "return", "case", "else", "throw", "typeof", "void", "in", "of",
+                "new", "delete", "yield", "await", "do", "instanceof",
+            }
+            prev_p = set("=(,[!&|?:;{}+-*%^~<>")
+            while i < n:
+                ch = s[i]
+                if ch in ('"', "'"):
+                    q = ch
+                    i += 1
+                    out.append(" ")
+                    while i < n:
+                        if s[i] == "\\":
+                            i += 2
+                            continue
+                        if s[i] == q:
+                            i += 1
+                            break
+                        i += 1
+                    continue
+                if ch == "/":
+                    j = len(out) - 1
+                    while j >= 0 and out[j] in " \t\r\n":
+                        j -= 1
+                    pc = out[j] if j >= 0 else ""
+                    inc_dec = pc in "+-" and j >= 1 and out[j - 1] == pc
+                    is_p = bool(pc) and pc in prev_p and not inc_dec
+                    is_kw = False
+                    if pc and (pc.isalnum() or pc in "_$"):
+                        k = j
+                        while k >= 0 and (out[k].isalnum() or out[k] in "_$"):
+                            k -= 1
+                        m = k
+                        while m >= 0 and out[m] in " \t\r\n":
+                            m -= 1
+                        is_kw = (m < 0 or out[m] != ".") and ("".join(out[k + 1 : j + 1]) in prev_kw)
+                    if not pc or is_p or is_kw:
+                        i += 1
+                        out.append(" ")
+                        in_cls = False
+                        while i < n:
+                            c2 = s[i]
+                            if c2 == "\\":
+                                i += 2
+                                continue
+                            if c2 == "[":
+                                in_cls = True
+                            elif c2 == "]":
+                                in_cls = False
+                            elif c2 == "/" and not in_cls:
+                                i += 1
+                                break
+                            i += 1
+                        continue
+                out.append(ch)
+                i += 1
+            return "".join(out)
+
+        def _top_level_js_decls(src_js: str) -> set[str]:
+            s = _strip_js_literals(src_js)
+            decls: set[str] = set()
+            depth = 0
+            i, n = 0, len(s)
+
+            def _read_ident(pos: int) -> tuple[str, int]:
+                j = pos
+                while j < n and (s[j].isalnum() or s[j] in "_$"):
+                    j += 1
+                return s[pos:j], j
+
+            while i < n:
+                ch = s[i]
+                if ch in "{([":
+                    depth += 1
+                    i += 1
+                    continue
+                if ch in "})]":
+                    depth = max(0, depth - 1)
+                    i += 1
+                    continue
+                if depth == 0 and (ch.isalpha() or ch in "_$"):
+                    tok, j = _read_ident(i)
+                    if tok in ("function", "class"):
+                        while j < n and s[j] in " \t\r\n":
+                            j += 1
+                        name, j2 = _read_ident(j)
+                        if name:
+                            decls.add(name)
+                        i = j2
+                        continue
+                    if tok in ("const", "let", "var"):
+                        k = j
+                        d = 0
+                        expect_name = True
+                        while k < n:
+                            ck = s[k]
+                            if ck in "{([":
+                                d += 1
+                                k += 1
+                                continue
+                            if ck in "})]":
+                                d = max(0, d - 1)
+                                k += 1
+                                continue
+                            if d == 0 and ck == ";":
+                                k += 1
+                                break
+                            if d == 0 and ck == ",":
+                                expect_name = True
+                                k += 1
+                                continue
+                            if d == 0 and ck == "=":
+                                expect_name = False
+                                k += 1
+                                continue
+                            if expect_name and (ck.isalpha() or ck in "_$"):
+                                nm, k2 = _read_ident(k)
+                                if nm:
+                                    decls.add(nm)
+                                expect_name = False
+                                k = k2
+                                continue
+                            k += 1
+                        i = k
+                        continue
+                    i = j
+                    continue
+                i += 1
+            return decls
+
+        def _js_ident_refs(src_js: str) -> set[str]:
+            s = _strip_js_literals(src_js)
+            return {m.group(1) for m in re.finditer(r"(?<!\.)\b([A-Za-z_$][A-Za-z0-9_$]*)\b", s)}
+
+        d_eng = _top_level_js_decls(ea.AUDIT_ENGINE_JS_TEMPLATE)
+        d_ver = _top_level_js_decls(eie.REPORT_VERIFY_JS)
+        d_exp = _top_level_js_decls(ea.EXPLORER_UI_JS)
+        r_ver = _js_ident_refs(eie.REPORT_VERIFY_JS)
+        r_ui = _js_ident_refs(eiu.REPORT_INSPECTOR_UI_JS)
+
+        verify_from_engine = {
+            "AUDIT_DWELL_REASONS", "AUDIT_ID_RE", "AUDIT_MAX_LOG_BYTES", "AUDIT_MAX_MINUTE",
+            "AUDIT_SCHEMA_ID", "_escapeJsonPointer", "_hasOwn", "parseStrictJsonBytes",
+            "sha256Hex", "staffingSlaSatisfied",
+        }
+        ui_from_engine = {
+            "AUDIT_MAX_LOG_BYTES", "AUDIT_SCHEMA_ID", "_hasOwn", "analyzeLifecycleScenario",
+            "auditScenario", "parseStrictJsonBytes", "reviewQueueChanges", "sha256Hex",
+            "staffingSlaSatisfied", "validateDocument",
+        }
+        ui_from_verify = {
+            "REPORT_ANALYTICAL_SCHEMAS", "REPORT_MAX_ARTIFACTS", "REPORT_MAX_ARTIFACT_BYTES",
+            "REPORT_MAX_BUNDLE_BYTES", "REPORT_MAX_SERIES_BUNDLES",
+            "REPORT_SCHEMA_BUNDLE_DIFF", "REPORT_SCHEMA_BUNDLE_EXPORT",
+            "REPORT_SCHEMA_BUNDLE_SERIES", "REPORT_SCHEMA_LIFECYCLE_COMPARISON",
+            "REPORT_SCHEMA_LOCAL_INSPECTOR_RECEIPT", "REPORT_SCHEMA_QUEUE_LIFECYCLE",
+            "REPORT_SCHEMA_REVIEW_DECISION", "REPORT_SCHEMA_REVIEW_TRIAGE",
+            "REPORT_SCHEMA_STAFFING_ENVELOPE", "REPORT_SCHEMA_STRICT_AUDIT",
+            "_R_CMP_DOC_KEYS", "_R_DCHK_KEYS", "_R_DIFF_HROLES", "_R_POLICIES",
+            "_R_SCHK_KEYS", "_R_SUPPORTED", "_R_VCHK_KEYS", "_bi", "_isBI", "_rBig",
+            "_rCanonForScan", "_rIsSha", "_rObj", "_rOwnNull", "_rRedactHostPaths",
+            "_rSafeDisplayName", "_rSafeStr", "buildBundleReplayCliHint",
+            "buildBundleVerifyCliHint", "buildLocalInspectorReceipt",
+            "buildReceiptVerifyCliHints", "buildSyntheticSamplePreview",
+            "sanitizeDownloadFilename", "selectDownloadableArtifact", "verifyReportBundle",
+        }
+        ui_from_explorer = {"DATA", "el", "renderChips", "statusBadgeClass", "svgEl"}
+
+        self.assertTrue(verify_from_engine <= d_eng, sorted(verify_from_engine - d_eng))
+        self.assertTrue(verify_from_engine <= r_ver, sorted(verify_from_engine - r_ver))
+        self.assertTrue(ui_from_engine <= d_eng, sorted(ui_from_engine - d_eng))
+        self.assertTrue(ui_from_engine <= r_ui, sorted(ui_from_engine - r_ui))
+        self.assertTrue(ui_from_verify <= d_ver, sorted(ui_from_verify - d_ver))
+        self.assertTrue(ui_from_verify <= r_ui, sorted(ui_from_verify - r_ui))
+        self.assertTrue(ui_from_explorer <= d_exp, sorted(ui_from_explorer - d_exp))
+        self.assertTrue(ui_from_explorer <= r_ui, sorted(ui_from_explorer - r_ui))
+
+        # Prefix guard: any shared-namespace identifier referenced in a downstream chunk
+        # must be declared in its upstream chunk (catches silent cross-chunk renames).
+        ver_shared_re = re.compile(r"^(?:AUDIT_|_hasOwn$|_escapeJsonPointer$)")
+        ui_shared_re = re.compile(r"^(?:_r[A-Z]|_R_|REPORT_|AUDIT_|_hasOwn$|_bi$|_isBI$)")
+        ver_unresolved = sorted(
+            ident for ident in r_ver if ver_shared_re.match(ident) and ident not in d_eng and ident not in d_ver
+        )
+        ui_unresolved = sorted(
+            ident for ident in r_ui if ui_shared_re.match(ident) and ident not in d_eng and ident not in d_ver
+        )
+        self.assertEqual(ver_unresolved, [], f"unresolved engine symbols in REPORT_VERIFY_JS: {ver_unresolved}")
+        self.assertEqual(ui_unresolved, [], f"unresolved upstream symbols in REPORT_INSPECTOR_UI_JS: {ui_unresolved}")
+
+        # Shared HTML/CSS target budget constants on build_explorer enforced in render_explorer_html().
+        self.assertEqual(be.TARGET_HTML_BYTES, 500_000)
+        self.assertEqual(be.TARGET_CSS_BYTES, 15_000)
+        self.assertLess(be.TARGET_HTML_BYTES, be.MAX_HTML_BYTES)
+        with mock.patch.object(be, "TARGET_HTML_BYTES", 1_000):
+            with self.assertRaises(ValueError) as html_cap_ctx:
+                be.render_explorer_html({"note": "small"})
+            self.assertIn("target", str(html_cap_ctx.exception))
+        with mock.patch.object(be, "TARGET_CSS_BYTES", 100):
+            with self.assertRaises(ValueError) as css_cap_ctx:
+                be.render_explorer_html({"note": "small"})
+            self.assertIn("CSS", str(css_cap_ctx.exception))
 
         # Public re-export and legacy local-alias parity on build_explorer.
         self.assertEqual(be.REPO_ROOT, ep.REPO_ROOT)
@@ -6458,7 +6745,7 @@ class ExplorerTests(unittest.TestCase):
 
         html = INDEX_HTML.read_text(encoding="utf-8")
         html_bytes = html.encode("utf-8")
-        self.assertLess(len(html_bytes), 500_000)
+        self.assertLess(len(html_bytes), be.TARGET_HTML_BYTES)
 
         style_match = re.search(r"<style>(.*?)</style>", html, re.S)
         self.assertIsNotNone(style_match)
@@ -6662,13 +6949,17 @@ class ExplorerTests(unittest.TestCase):
             ".skip-link:focus-visible",
             ".inspector-file-input:focus-visible",
             ".receipt-pre:focus-visible",
+            ".svg-frame:focus-visible",
         ):
             focus_decls = _decls_for(focus_sel)
             self.assertEqual(focus_decls.get("outline"), "2px solid var(--accent)", focus_sel)
             self.assertEqual(focus_decls.get("outline-offset"), "2px", focus_sel)
 
-        self.assertIn(".svg-frame:focus-visible{outline:2px solid var(--accent);outline-offset:2px}", css)
-        self.assertIn("@media (max-width:720px){.svg-frame svg{min-width:760px}}", css)
+        self.assertEqual(_decls_for(".svg-frame svg").get("min-width"), "760px")
+        self.assertRegex(
+            css,
+            r"@media\s*\(\s*max-width\s*:\s*720px\s*\)\s*\{[^}]*\.svg-frame\s+svg\s*\{[^}]*min-width\s*:\s*760px",
+        )
 
         sr_decls = _decls_for(".sr-only")
         self.assertEqual(sr_decls.get("position"), "absolute")
@@ -6767,9 +7058,6 @@ class ExplorerTests(unittest.TestCase):
                 self.assertIsInstance(first_attrs, dict)
                 self.assertIn("sr-only", str(first_attrs.get("class", "")).split())
                 self.assertTrue(bool(str(tbl["caption_text"]).strip()))
-
-        self.assertIn('id: "seriesSvgFrame", class: "svg-frame", tabindex: "0", role: "region", "aria-label": "Multi-step metric trajectory plot"', eri.REPORT_INSPECTOR_UI_JS)
-        self.assertIn('tbl.appendChild(el("caption", { class: "sr-only" }, ariaLabel));', eri.REPORT_INSPECTOR_UI_JS)
 
         self.assertEqual(parser.by_id["inspectorPreviewBanner"].get("role"), "status")
         self.assertEqual(parser.by_id["inspectorPreviewBanner"].get("aria-live"), "polite")
@@ -6894,6 +7182,25 @@ class ExplorerTests(unittest.TestCase):
             engine_js
             + "\nconst fx = JSON.parse(require('fs').readFileSync(0, 'utf8'));\n"
             + "const DATA = { fixtures: [fx] };\n"
+            + "let nextTimerId = 1;\n"
+            + "const activeTimers = new Map();\n"
+            + "const scheduledDelays = [];\n"
+            + "const canceledTimerIds = [];\n"
+            + "globalThis.setTimeout = (fn, delay) => {\n"
+            + "  const id = nextTimerId++;\n"
+            + "  activeTimers.set(id, { fn, delay });\n"
+            + "  scheduledDelays.push(delay);\n"
+            + "  return id;\n"
+            + "};\n"
+            + "globalThis.clearTimeout = id => {\n"
+            + "  if (activeTimers.has(id)) { activeTimers.delete(id); canceledTimerIds.push(id); }\n"
+            + "};\n"
+            + "const flushTimers = () => {\n"
+            + "  const pending = Array.from(activeTimers.entries());\n"
+            + "  activeTimers.clear();\n"
+            + "  for (const [, entry] of pending) entry.fn();\n"
+            + "};\n"
+            + "const flushMicrotasks = async () => { await Promise.resolve(); await Promise.resolve(); };\n"
             + _inspector_ui_mock_dom_js()
             + ui_src
             + "\nconst click = n => { for (const fn of (n.listeners.click || [])) fn(); };\n"
@@ -6908,7 +7215,7 @@ class ExplorerTests(unittest.TestCase):
             + "  walk(root);\n"
             + "  return found;\n"
             + "};\n"
-            + "const findFirstTag = (root, tagUpper) => {\n"
+            + "const findByTag = (root, tagUpper) => {\n"
             + "  const found = [];\n"
             + "  const walk = n => {\n"
             + "    if (!n || typeof n !== 'object') return;\n"
@@ -6919,88 +7226,191 @@ class ExplorerTests(unittest.TestCase):
             + "  return found;\n"
             + "};\n"
             + "async function run() {\n"
-            + "  const tplSel = document.getElementById('inspector-template');\n"
-            + "  tplSel.value = fx.id;\n"
-            + "  for (const fn of (tplSel.listeners.change || [])) fn();\n"
-            + "  const rcptHint = document.getElementById('inspectorReceiptHint');\n"
-            + "  const rcptBtns = findByClass(rcptHint, 'cli-copy-btn');\n"
-            + "  const rcptCodes = findFirstTag(rcptHint, 'CODE').map(n => n.textContent);\n"
-            + "  const expRcpt = buildReceiptVerifyCliHints(fx.path, 'local-inspector-receipt.json');\n"
+            + "  const statusLive = document.getElementById('inspectorStatusLive');\n"
+            + "  const copyBtn = document.getElementById('inspectorCopyBtn');\n"
+            + "  const clearBtn = document.getElementById('inspectorClearBtn');\n"
             + "  const copiedLog = [];\n"
             + "  Object.defineProperty(globalThis, 'navigator', {\n"
             + "    value: { clipboard: { writeText: async t => { copiedLog.push(t); } } },\n"
             + "    configurable: true, writable: true,\n"
             + "  });\n"
+            + "  // 1. Clicking #inspectorCopyBtn when empty is a strict no-op.\n"
+            + "  click(copyBtn);\n"
+            + "  await flushMicrotasks();\n"
+            + "  const emptyCopyCount = copiedLog.length;\n"
+            + "  const emptyCopyLabel = copyBtn.textContent;\n"
+            + "  const emptyCopyTimers = activeTimers.size;\n"
+            + "  // 2. Load template -> test #inspectorCopyBtn populated, repeat-click cancel & re-announce, 1400ms reset.\n"
+            + "  const tplSel = document.getElementById('inspector-template');\n"
+            + "  tplSel.value = fx.id;\n"
+            + "  for (const fn of (tplSel.listeners.change || [])) fn();\n"
+            + "  click(copyBtn);\n"
+            + "  await flushMicrotasks();\n"
+            + "  const copyBtnLabel1 = copyBtn.textContent;\n"
+            + "  const copyBtnLive1 = statusLive.textContent;\n"
+            + "  const firstCopyTid = Array.from(activeTimers.keys())[0];\n"
+            + "  click(copyBtn);\n"
+            + "  await flushMicrotasks();\n"
+            + "  const copyBtnLive2 = statusLive.textContent;\n"
+            + "  const repeatCanceledFirst = canceledTimerIds.includes(firstCopyTid);\n"
+            + "  flushTimers();\n"
+            + "  const copyBtnResetLabel = copyBtn.textContent;\n"
+            + "  // 3. #inspectorReceiptHint Copy CLI buttons & Clear cancelling both #inspectorCopyBtn and dynamic .cli-copy-btn timers.\n"
+            + "  const rcptHint = document.getElementById('inspectorReceiptHint');\n"
+            + "  const rcptBtns = findByClass(rcptHint, 'cli-copy-btn');\n"
+            + "  const rcptCodes = findByTag(rcptHint, 'CODE').map(n => n.textContent);\n"
+            + "  const expRcpt = buildReceiptVerifyCliHints(fx.path, 'local-inspector-receipt.json');\n"
+            + "  click(copyBtn);\n"
             + "  click(rcptBtns[0]);\n"
-            + "  await Promise.resolve();\n"
-            + "  await Promise.resolve();\n"
+            + "  await flushMicrotasks();\n"
             + "  const rcptBtn0Label = rcptBtns[0].textContent;\n"
-            + "  // Verify Clear focus retention when focus was on a CLI copy button inside #inspectorReceiptHint.\n"
-            + "  const clearBtn = document.getElementById('inspectorClearBtn');\n"
+            + "  const rcptBtn0Live = statusLive.textContent;\n"
+            + "  const timersBeforeRcptClear = activeTimers.size;\n"
             + "  rcptBtns[0].focus();\n"
             + "  click(clearBtn);\n"
+            + "  const timersAfterRcptClear = activeTimers.size;\n"
             + "  const clearFocusFromRcptHint = document.activeElement.id;\n"
-            + "  // Preview Series: verify #seriesSvgFrame region, appendTable <caption class='sr-only'>, and #inspectorReplayHint CLI copy buttons.\n"
+            + "  // 4. Preview Series: #seriesSvgFrame region, appendTable <caption class='sr-only'>, #inspectorReplayHint CLI copy buttons.\n"
             + "  click(document.getElementById('inspectorPreviewSeriesBtn'));\n"
             + "  const seriesFrame = document.getElementById('seriesSvgFrame');\n"
             + "  const reportDetail = document.getElementById('inspectorReportDetail');\n"
-            + "  const dynTables = findFirstTag(reportDetail, 'TABLE');\n"
+            + "  const dynTables = findByTag(reportDetail, 'TABLE');\n"
             + "  const dynCaptionsOk = dynTables.length > 0 && dynTables.every(t => {\n"
             + "    const first = t.children[0];\n"
             + "    return first && first.tagName === 'CAPTION' && first.getAttribute('class') === 'sr-only' && first.textContent.trim().length > 0;\n"
             + "  });\n"
             + "  const replayHint = document.getElementById('inspectorReplayHint');\n"
             + "  const replayBtns = findByClass(replayHint, 'cli-copy-btn');\n"
-            + "  const replayCodes = findFirstTag(replayHint, 'CODE').map(n => n.textContent);\n"
+            + "  const replayCodes = findByTag(replayHint, 'CODE').map(n => n.textContent);\n"
             + "  const replayIntro = typeof replayHint.children[0] === 'string' ? replayHint.children[0] : '';\n"
             + "  const samplePrev = buildSyntheticSamplePreview('series', fx);\n"
             + "  const expVerifyCmd = buildBundleVerifyCliHint(samplePrev.filename, null);\n"
             + "  const expReplayCmd = buildBundleReplayCliHint({ artifacts: [{ name: samplePrev.filename, valid: true, schema: REPORT_SCHEMA_BUNDLE_SERIES, parsed: samplePrev.payload }], lineage: {} }, [], {});\n"
-            + "  // Fallback copy with execCommand succeeding, then failing, then missing body.appendChild.\n"
+            + "  // 5. Fallback copy: rejected clipboard -> execCommand ok, focus retained, ta removed & top='0'.\n"
             + "  Object.defineProperty(globalThis, 'navigator', {\n"
             + "    value: { clipboard: { writeText: async () => { throw new Error('blocked'); } } },\n"
             + "    configurable: true, writable: true,\n"
             + "  });\n"
             + "  let execCalls = 0;\n"
-            + "  document.execCommand = cmd => { execCalls += 1; return cmd === 'copy'; };\n"
+            + "  const capturedTaValues = [];\n"
+            + "  const capturedTaTops = [];\n"
+            + "  document.execCommand = cmd => {\n"
+            + "    execCalls += 1;\n"
+            + "    const ta = document.body.children[document.body.children.length - 1];\n"
+            + "    if (ta) { capturedTaValues.push(ta.value); capturedTaTops.push(ta.style.top); }\n"
+            + "    return cmd === 'copy';\n"
+            + "  };\n"
+            + "  replayBtns[0].focus();\n"
             + "  click(replayBtns[0]);\n"
-            + "  await new Promise(r => setTimeout(r, 10));\n"
+            + "  await flushMicrotasks();\n"
             + "  const fbOkLabel = replayBtns[0].textContent;\n"
-            + "  document.execCommand = () => false;\n"
+            + "  const fbOkFocusKept = document.activeElement === replayBtns[0];\n"
+            + "  const fbOkBodyClean = document.body.children.length === 0;\n"
+            + "  const fbOkLive = statusLive.textContent;\n"
+            + "  // Verify 1400ms reset back to 'Copy CLI'.\n"
+            + "  flushTimers();\n"
+            + "  const cliResetLabel = replayBtns[0].textContent;\n"
+            + "  // 6. Fallback copy: execCommand returns false -> 'Copy unavailable', live announcement, focus kept.\n"
+            + "  document.execCommand = () => { execCalls += 1; return false; };\n"
+            + "  replayBtns[1].focus();\n"
             + "  click(replayBtns[1]);\n"
-            + "  await new Promise(r => setTimeout(r, 10));\n"
+            + "  await flushMicrotasks();\n"
             + "  const fbFailLabel = replayBtns[1].textContent;\n"
+            + "  const fbFailLive = statusLive.textContent;\n"
+            + "  const fbFailFocusKept = document.activeElement === replayBtns[1];\n"
+            + "  const fbFailBodyClean = document.body.children.length === 0;\n"
+            + "  // 7. Fallback copy: throwing execCommand STILL removes textarea from body & retains focus.\n"
+            + "  document.execCommand = () => { execCalls += 1; throw new Error('exec boom'); };\n"
+            + "  replayBtns[0].focus();\n"
+            + "  click(replayBtns[0]);\n"
+            + "  await flushMicrotasks();\n"
+            + "  const fbThrowLabel = replayBtns[0].textContent;\n"
+            + "  const fbThrowBodyClean = document.body.children.length === 0;\n"
+            + "  const fbThrowFocusKept = document.activeElement === replayBtns[0];\n"
+            + "  // 8. Non-tautological no-body fallback: reset replayBtns[0] to 'Copy CLI', then disable appendChild.\n"
+            + "  flushTimers();\n"
+            + "  const labelBeforeNoBody = replayBtns[0].textContent;\n"
+            + "  const execBeforeNoBody = execCalls;\n"
             + "  const savedAppend = document.body.appendChild;\n"
             + "  document.body.appendChild = null;\n"
-            + "  click(replayBtns[1]);\n"
-            + "  await new Promise(r => setTimeout(r, 10));\n"
-            + "  const fbNoBodyLabel = replayBtns[1].textContent;\n"
+            + "  click(replayBtns[0]);\n"
+            + "  await flushMicrotasks();\n"
+            + "  const fbNoBodyLabel = replayBtns[0].textContent;\n"
+            + "  const fbNoBodyLive = statusLive.textContent;\n"
+            + "  const execAfterNoBody = execCalls;\n"
             + "  document.body.appendChild = savedAppend;\n"
-            + "  // Verify Clear focus retention when focus was on a CLI copy button inside #inspectorReplayHint.\n"
+            + "  // 9. Synchronous file:// path (navigator.clipboard === undefined) with focus({preventScroll}) fallback.\n"
+            + "  flushTimers();\n"
+            + "  Object.defineProperty(globalThis, 'navigator', {\n"
+            + "    value: { clipboard: undefined },\n"
+            + "    configurable: true, writable: true,\n"
+            + "  });\n"
+            + "  document.execCommand = cmd => {\n"
+            + "    execCalls += 1;\n"
+            + "    const ta = document.body.children[document.body.children.length - 1];\n"
+            + "    if (ta) capturedTaValues.push(ta.value);\n"
+            + "    return cmd === 'copy';\n"
+            + "  };\n"
+            + "  let plainFocusCalls = 0;\n"
+            + "  const origFocus1 = replayBtns[1].focus;\n"
+            + "  replayBtns[1].focus = opts => {\n"
+            + "    if (opts !== undefined) throw new TypeError('options unsupported');\n"
+            + "    plainFocusCalls += 1;\n"
+            + "    origFocus1();\n"
+            + "  };\n"
+            + "  replayBtns[1].focus();\n"
+            + "  click(replayBtns[1]);\n"
+            + "  const fileSyncLabel = replayBtns[1].textContent;\n"
+            + "  const fileSyncFocusKept = document.activeElement === replayBtns[1];\n"
+            + "  const fileSyncBodyClean = document.body.children.length === 0;\n"
+            + "  replayBtns[1].focus = origFocus1;\n"
+            + "  // 10. Post-Clear rejected clipboard promise no-op (both dynamic .cli-copy-btn and static #inspectorCopyBtn).\n"
+            + "  let rejectDyn = null;\n"
+            + "  Object.defineProperty(globalThis, 'navigator', {\n"
+            + "    value: { clipboard: { writeText: () => new Promise((_, rej) => { rejectDyn = rej; }) } },\n"
+            + "    configurable: true, writable: true,\n"
+            + "  });\n"
+            + "  click(replayBtns[0]);\n"
+            + "  const execBeforeDynClear = execCalls;\n"
             + "  replayBtns[0].focus();\n"
             + "  click(clearBtn);\n"
             + "  const clearFocusFromReplayHint = document.activeElement.id;\n"
+            + "  const timersAfterReplayClear = activeTimers.size;\n"
+            + "  rejectDyn(new Error('late reject'));\n"
+            + "  await flushMicrotasks();\n"
+            + "  const postClearDynNoop = execCalls === execBeforeDynClear && activeTimers.size === 0 && statusLive.textContent === 'IDLE \\u2014 local data cleared';\n"
+            + "  // Static #inspectorCopyBtn stays connected (hidden) after Clear -> readSeq guard blocks fallbackCopy().\n"
+            + "  tplSel.value = fx.id;\n"
+            + "  for (const fn of (tplSel.listeners.change || [])) fn();\n"
+            + "  let rejectStatic = null;\n"
+            + "  Object.defineProperty(globalThis, 'navigator', {\n"
+            + "    value: { clipboard: { writeText: () => new Promise((_, rej) => { rejectStatic = rej; }) } },\n"
+            + "    configurable: true, writable: true,\n"
+            + "  });\n"
+            + "  click(copyBtn);\n"
+            + "  const execBeforeStaticClear = execCalls;\n"
+            + "  click(clearBtn);\n"
+            + "  rejectStatic(new Error('late static reject'));\n"
+            + "  await flushMicrotasks();\n"
+            + "  const postClearStaticNoop = execCalls === execBeforeStaticClear && copyBtn.textContent === 'Copy JSON Receipt' && activeTimers.size === 0 && statusLive.textContent === 'IDLE \\u2014 local data cleared';\n"
             + "  process.stdout.write(JSON.stringify({\n"
-            + "    rcptCodes,\n"
-            + "    expRcpt: [expRcpt.withHandoffs, expRcpt.standalone],\n"
+            + "    emptyCopyCount, emptyCopyLabel, emptyCopyTimers,\n"
+            + "    copyBtnLabel1, copyBtnLive1, copyBtnLive2, repeatCanceledFirst, copyBtnResetLabel,\n"
+            + "    rcptCodes, expRcpt: [expRcpt.withHandoffs, expRcpt.standalone],\n"
             + "    rcptAria: rcptBtns.map(b => b.getAttribute('aria-label')),\n"
-            + "    copiedLog,\n"
-            + "    rcptBtn0Label,\n"
-            + "    clearFocusFromRcptHint,\n"
-            + "    seriesRole: seriesFrame.getAttribute('role'),\n"
-            + "    seriesTabIndex: seriesFrame.getAttribute('tabindex'),\n"
-            + "    seriesAria: seriesFrame.getAttribute('aria-label'),\n"
-            + "    dynTableCount: dynTables.length,\n"
-            + "    dynCaptionsOk,\n"
-            + "    replayCodes,\n"
-            + "    expReplay: [expVerifyCmd, expReplayCmd],\n"
-            + "    replayAria: replayBtns.map(b => b.getAttribute('aria-label')),\n"
-            + "    replayIntro,\n"
-            + "    execCalls,\n"
-            + "    fbOkLabel,\n"
-            + "    fbFailLabel,\n"
-            + "    fbNoBodyLabel,\n"
-            + "    clearFocusFromReplayHint,\n"
+            + "    copiedLogCount: copiedLog.length, copiedRcptCli: copiedLog[copiedLog.length - 1],\n"
+            + "    rcptBtn0Label, rcptBtn0Live, timersBeforeRcptClear, timersAfterRcptClear, clearFocusFromRcptHint,\n"
+            + "    seriesRole: seriesFrame.getAttribute('role'), seriesTabIndex: seriesFrame.getAttribute('tabindex'), seriesAria: seriesFrame.getAttribute('aria-label'),\n"
+            + "    dynTableCount: dynTables.length, dynCaptionsOk,\n"
+            + "    replayCodes, expReplay: [expVerifyCmd, expReplayCmd], replayAria: replayBtns.map(b => b.getAttribute('aria-label')), replayIntro,\n"
+            + "    execCalls, capturedTaValues, capturedTaTops,\n"
+            + "    fbOkLabel, fbOkFocusKept, fbOkBodyClean, fbOkLive, cliResetLabel,\n"
+            + "    fbFailLabel, fbFailLive, fbFailFocusKept, fbFailBodyClean,\n"
+            + "    fbThrowLabel, fbThrowBodyClean, fbThrowFocusKept,\n"
+            + "    labelBeforeNoBody, fbNoBodyLabel, fbNoBodyLive, noBodySkippedExec: execAfterNoBody === execBeforeNoBody,\n"
+            + "    fileSyncLabel, fileSyncFocusKept, fileSyncBodyClean, plainFocusCalls,\n"
+            + "    clearFocusFromReplayHint, timersAfterReplayClear, postClearDynNoop, postClearStaticNoop,\n"
+            + "    allDelays1400: scheduledDelays.length > 0 && scheduledDelays.every(d => d === 1400),\n"
             + "  }));\n"
             + "}\n"
             + "run();\n"
@@ -7008,13 +7418,25 @@ class ExplorerTests(unittest.TestCase):
         proc = _node_harness.run_node_script(cli_script, stdin_text=json.dumps(fx))
         self.assertEqual(proc.returncode, 0, proc.stderr)
         res = json.loads(proc.stdout)
+        self.assertEqual(res["emptyCopyCount"], 0)
+        self.assertEqual(res["emptyCopyLabel"], "Copy JSON Receipt")
+        self.assertEqual(res["emptyCopyTimers"], 0)
+        self.assertEqual(res["copyBtnLabel1"], "Copied Receipt")
+        self.assertEqual(res["copyBtnLive1"], "Copied JSON receipt to clipboard")
+        self.assertNotEqual(res["copyBtnLive2"], res["copyBtnLive1"])
+        self.assertEqual(res["copyBtnLive2"].strip(), "Copied JSON receipt to clipboard")
+        self.assertIs(res["repeatCanceledFirst"], True)
+        self.assertEqual(res["copyBtnResetLabel"], "Copy JSON Receipt")
         self.assertEqual(res["rcptCodes"], res["expRcpt"])
         self.assertEqual(
             res["rcptAria"],
             ["Copy CLI verify command with handoffs", "Copy CLI standalone verify command"],
         )
-        self.assertEqual(res["copiedLog"], [res["expRcpt"][0]])
+        self.assertEqual(res["copiedRcptCli"], res["expRcpt"][0])
         self.assertEqual(res["rcptBtn0Label"], "Copied CLI")
+        self.assertEqual(res["rcptBtn0Live"], "Copied CLI to clipboard")
+        self.assertEqual(res["timersBeforeRcptClear"], 2)
+        self.assertEqual(res["timersAfterRcptClear"], 0)
         self.assertEqual(res["clearFocusFromRcptHint"], "inspectorClearBtn")
         self.assertEqual(res["seriesRole"], "region")
         self.assertEqual(res["seriesTabIndex"], "0")
@@ -7030,11 +7452,176 @@ class ExplorerTests(unittest.TestCase):
             "For cryptographic deterministic --replay verification, bundle diffing, or series analysis against unmodified Python engines, run locally:",
             res["replayIntro"],
         )
-        self.assertEqual(res["execCalls"], 1)
+        self.assertEqual(res["execCalls"], 4)
+        self.assertEqual(res["capturedTaValues"], [res["expReplay"][0], res["expReplay"][1]])
+        self.assertEqual(res["capturedTaTops"], ["0"])
         self.assertEqual(res["fbOkLabel"], "Copied CLI")
+        self.assertIs(res["fbOkFocusKept"], True)
+        self.assertIs(res["fbOkBodyClean"], True)
+        self.assertEqual(res["fbOkLive"], "Copied CLI to clipboard")
+        self.assertEqual(res["cliResetLabel"], "Copy CLI")
         self.assertEqual(res["fbFailLabel"], "Copy unavailable")
+        self.assertEqual(res["fbFailLive"].strip(), "Clipboard copy unavailable; select text to copy")
+        self.assertIs(res["fbFailFocusKept"], True)
+        self.assertIs(res["fbFailBodyClean"], True)
+        self.assertEqual(res["fbThrowLabel"], "Copy unavailable")
+        self.assertIs(res["fbThrowBodyClean"], True)
+        self.assertIs(res["fbThrowFocusKept"], True)
+        self.assertEqual(res["labelBeforeNoBody"], "Copy CLI")
         self.assertEqual(res["fbNoBodyLabel"], "Copy unavailable")
+        self.assertEqual(res["fbNoBodyLive"].strip(), "Clipboard copy unavailable; select text to copy")
+        self.assertIs(res["noBodySkippedExec"], True)
+        self.assertEqual(res["fileSyncLabel"], "Copied CLI")
+        self.assertIs(res["fileSyncFocusKept"], True)
+        self.assertIs(res["fileSyncBodyClean"], True)
+        self.assertGreaterEqual(res["plainFocusCalls"], 2)
         self.assertEqual(res["clearFocusFromReplayHint"], "inspectorClearBtn")
+        self.assertEqual(res["timersAfterReplayClear"], 0)
+        self.assertIs(res["postClearDynNoop"], True)
+        self.assertIs(res["postClearStaticNoop"], True)
+        self.assertIs(res["allDelays1400"], True)
+
+    @unittest.skipUnless(shutil.which("node"), "node not available for host-path, bundle-cap, and error-truncation test")
+    def test_explorer_inspector_host_path_bundle_cap_and_error_truncation(self):
+        html = INDEX_HTML.read_text(encoding="utf-8")
+        engine_js = _extract_audit_engine_js(html)
+        ui_src = eri.compact_js(eri.REPORT_INSPECTOR_UI_JS)
+        raw = be.collect_explorer_payload(ROOT, packed=False)
+        fx = next((f for f in raw["fixtures"] if f["id"] == "handoffs-deps"), raw["fixtures"][0])
+        payload_in = {
+            "fx": fx,
+            "bareHostNames": [
+                "/" + "home/alice",
+                "/" + "Users/alice",
+                "C:\\" + "Users\\alice",
+            ],
+        }
+
+        script = (
+            engine_js
+            + "\nconst inp = JSON.parse(require('fs').readFileSync(0, 'utf8'));\n"
+            + "const DATA = { fixtures: [inp.fx] };\n"
+            + _inspector_ui_mock_dom_js()
+            + ui_src
+            + "\nconst enc = new TextEncoder();\n"
+            + "const flushMicrotasks = async () => { await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); };\n"
+            + "const findByTag = (root, tagUpper) => {\n"
+            + "  const found = [];\n"
+            + "  const walk = n => {\n"
+            + "    if (!n || typeof n !== 'object') return;\n"
+            + "    if (n.tagName === tagUpper) found.push(n);\n"
+            + "    for (const ch of (n.children || [])) walk(ch);\n"
+            + "  };\n"
+            + "  walk(root);\n"
+            + "  return found;\n"
+            + "};\n"
+            + "async function run() {\n"
+            + "  const fileInput = document.getElementById('inspector-file');\n"
+            + "  const replayHint = document.getElementById('inspectorReplayHint');\n"
+            + "  const rcptHint = document.getElementById('inspectorReceiptHint');\n"
+            + "  const rcptPre = document.getElementById('inspectorReceiptPre');\n"
+            + "  const errBox = document.getElementById('inspectorErrorBox');\n"
+            + "  const statusBadge = document.getElementById('inspectorStatusBadge');\n"
+            + "  const bytesEl = document.getElementById('inspectorBytes');\n"
+            + "  const prevExport = buildSyntheticSamplePreview('export', inp.fx);\n"
+            + "  const exportBytes = enc.encode(JSON.stringify(prevExport.payload, null, 2) + '\\n');\n"
+            + "  const handoffsBytes = enc.encode(JSON.stringify({ schema: AUDIT_SCHEMA_ID, scenarios: inp.fx.scenarios }, null, 2) + '\\n');\n"
+            + "  // 1. Bare host paths (/home/alice, /Users/alice, C:\\Users\\alice) NEVER leak 'alice' into\n"
+            + "  //    #inspectorReplayHint, #inspectorReceiptHint, downloads, or local-inspector-receipt/1.\n"
+            + "  const hostChecks = [];\n"
+            + "  for (const rawHost of inp.bareHostNames) {\n"
+            + "    fileInput.files = [{ name: rawHost, size: exportBytes.byteLength, arrayBuffer: async () => exportBytes.buffer.slice(exportBytes.byteOffset, exportBytes.byteOffset + exportBytes.byteLength) }];\n"
+            + "    for (const fn of (fileInput.listeners.change || [])) fn();\n"
+            + "    await flushMicrotasks();\n"
+            + "    const replayCodes = findByTag(replayHint, 'CODE').map(n => n.textContent);\n"
+            + "    const vRes = verifyReportBundle([{ name: rawHost, bytes: exportBytes }], {});\n"
+            + "    const sel = selectDownloadableArtifact({ res: vRes, reportItems: [{ name: rawHost, bytes: exportBytes }], isSyntheticPreview: false }, 0);\n"
+            + "    // Also test bare host path as handoffs/1 file.\n"
+            + "    fileInput.files = [{ name: rawHost, size: handoffsBytes.byteLength, arrayBuffer: async () => handoffsBytes.buffer.slice(handoffsBytes.byteOffset, handoffsBytes.byteOffset + handoffsBytes.byteLength) }];\n"
+            + "    for (const fn of (fileInput.listeners.change || [])) fn();\n"
+            + "    await flushMicrotasks();\n"
+            + "    const rcptCodes = findByTag(rcptHint, 'CODE').map(n => n.textContent);\n"
+            + "    const rcptParsed = JSON.parse(rcptPre.textContent);\n"
+            + "    hostChecks.push({\n"
+            + "      rawHost,\n"
+            + "      dispName: vRes.artifacts[0].name,\n"
+            + "      dlFilename: sel ? sel.filename : null,\n"
+            + "      replayCodes,\n"
+            + "      rcptCodes,\n"
+            + "      rcptSourceName: rcptParsed.source_name,\n"
+            + "    });\n"
+            + "  }\n"
+            + "  // 2. Cumulative > 16 MiB (5 x 4 MiB = 20 MiB) rejects fail-closed BEFORE reading bytes.\n"
+            + "  let readCalled = 0;\n"
+            + "  const fourMiB = 4 * 1024 * 1024;\n"
+            + "  fileInput.files = Array.from({ length: 5 }, (_, i) => ({\n"
+            + "    name: 'part-' + i + '.json',\n"
+            + "    size: fourMiB,\n"
+            + "    arrayBuffer: async () => { readCalled += 1; return new ArrayBuffer(fourMiB); },\n"
+            + "  }));\n"
+            + "  for (const fn of (fileInput.listeners.change || [])) fn();\n"
+            + "  await flushMicrotasks();\n"
+            + "  const preCapStatus = statusBadge.textContent;\n"
+            + "  const preCapErr = errBox.textContent;\n"
+            + "  const preCapBytes = bytesEl.textContent;\n"
+            + "  const preCapReadCalled = readCalled;\n"
+            + "  // Also test post-Promise.all cumulative > 16 MiB rejection when file.size is absent.\n"
+            + "  const postBuf = new ArrayBuffer(fourMiB);\n"
+            + "  fileInput.files = Array.from({ length: 5 }, (_, i) => ({\n"
+            + "    name: 'nosize-' + i + '.json',\n"
+            + "    arrayBuffer: async () => postBuf,\n"
+            + "  }));\n"
+            + "  for (const fn of (fileInput.listeners.change || [])) fn();\n"
+            + "  await flushMicrotasks();\n"
+            + "  const postCapStatus = statusBadge.textContent;\n"
+            + "  const postCapErr = errBox.textContent;\n"
+            + "  // 3. verifyReportArtifactBytes propagates errors_truncated and UI appends truncation notice.\n"
+            + "  const badJobs = [];\n"
+            + "  for (let i = 0; i < 65; i++) badJobs.push({ job_id: 'BAD_' + i });\n"
+            + "  const manyErrObj = {\n"
+            + "    schema: REPORT_SCHEMA_STRICT_AUDIT,\n"
+            + "    audits: [{ scenario: 's0', job_count: 65, jobs: badJobs, summary: {}, review_queue: [], dependency_issues: [] }],\n"
+            + "  };\n"
+            + "  const manyErrText = JSON.stringify(manyErrObj) + '\\n';\n"
+            + "  const manyErrBytes = enc.encode(manyErrText);\n"
+            + "  const artRes = verifyReportArtifactBytes(manyErrBytes, 'many-errs.json');\n"
+            + "  const jsonArea = document.getElementById('inspector-json');\n"
+            + "  jsonArea.value = manyErrText;\n"
+            + "  for (const fn of (document.getElementById('inspectorValidateBtn').listeners.click || [])) fn();\n"
+            + "  const uiTruncErrText = errBox.textContent;\n"
+            + "  process.stdout.write(JSON.stringify({\n"
+            + "    hostChecks,\n"
+            + "    preCapStatus, preCapErr, preCapBytes, preCapReadCalled,\n"
+            + "    postCapStatus, postCapErr,\n"
+            + "    artErrorsTruncated: artRes.errors_truncated,\n"
+            + "    artErrCount: artRes.errors.length,\n"
+            + "    uiTruncErrText,\n"
+            + "  }));\n"
+            + "}\n"
+            + "run();\n"
+        )
+        proc = _node_harness.run_node_script(script, stdin_text=json.dumps(payload_in))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        res = json.loads(proc.stdout)
+
+        for hc in res["hostChecks"]:
+            with self.subTest(bare_host_name=hc["rawHost"]):
+                self.assertEqual(hc["dispName"], "<redacted>")
+                self.assertEqual(hc["dlFilename"], "selected-report.json")
+                self.assertEqual(hc["rcptSourceName"], "local-handoffs.json")
+                for cmd in hc["replayCodes"] + hc["rcptCodes"]:
+                    self.assertNotIn("alice", cmd.lower(), cmd)
+
+        self.assertEqual(res["preCapStatus"], "REJECTED")
+        self.assertIn("[too_large]", res["preCapErr"])
+        self.assertIn("16777216", res["preCapErr"])
+        self.assertIn("B total)", res["preCapBytes"])
+        self.assertEqual(res["preCapReadCalled"], 0)
+        self.assertEqual(res["postCapStatus"], "REJECTED")
+        self.assertIn("[too_large]", res["postCapErr"])
+        self.assertIs(res["artErrorsTruncated"], True)
+        self.assertEqual(res["artErrCount"], 50)
+        self.assertIn("... (additional errors truncated)", res["uiTruncErrText"])
 
 
 if __name__ == "__main__":
