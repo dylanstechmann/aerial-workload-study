@@ -1936,6 +1936,119 @@ This remains synthetic offline bookkeeping. Every `BG-001..015` gate remains
 `BG-001..015 UNRESOLVED` (`resolves_human_gate: false`,
 `human_review_still_required: true`), and owner review remains pending.
 
+## Update 2026-12-26–2026-12-27 (Wave 25): 4-module `explorer_report_inspector.py` split, Sections 1–10 accessibility, Section 10 CLI copy hints & `/review-team` remediation
+
+On wave branch `agy/inspector-modularization-explorer-a11y-001` (stacked on
+`agy/explorer-modularization-wcag-a11y-001` `dea396b`; `origin/main` untouched),
+agent-run offline checks established the following `explorer_report_inspector.py`
+modularization, Sections 1–10 accessibility, and Section 10 CLI copy-button /
+`/review-team` remediation improvements within this personal hobby/learning
+repository while preserving all **83 frozen files** (82 immutable files +
+`strict_inputs.py`), all **65/65 canonical JSON files**,
+`explorer_bundle_oracle.py`, `repo_ast_ratchets.py`, `repo_integrity_audit.py`,
+and all **19/19 CLI check gates** untouched:
+
+- **4-module acyclic split of `explorer_report_inspector.py` (`3,906` -> `144` LOC pure compatibility facade):**
+  - Added generic pure-stdlib Python 3.9–3.13 leaf `explorer_compaction.py`
+    (`866` LOC; imports only `re`; exports `compact_css`, `compact_html`,
+    `compact_js`).
+  - Added pure-stdlib Python 3.9–3.13 `explorer_inspector_engine.py` (`1,742`
+    LOC; imports only `explorer_compaction.compact_js`; exports
+    `REPORT_VERIFY_JS` with split/escaped host-path regex construction
+    preserved so neither the module nor `docs/index.html` embeds host-path
+    substrings, bare host-path redaction before splitting in
+    `_rSafeDisplayName()` + backslash/UNC/WSL normalization and
+    `<invalid-path>`/`<file>` sentinel rejection in `_cleanDl()` + raw
+    pre-display name preference in `selectDownloadableArtifact()` and
+    `buildBundleReplayCliHint()`, and `errors_truncated` propagation in
+    `verifyReportArtifactBytes()`).
+  - Added zero-dependency pure-stdlib Python 3.9–3.13 leaf
+    `explorer_inspector_ui.py` (`1,358` LOC; zero repository imports; exports
+    `REPORT_INSPECTOR_CSS`, `REPORT_INSPECTOR_PREVIEW_HTML`,
+    `REPORT_INSPECTOR_HTML`, and `REPORT_INSPECTOR_UI_JS`).
+  - Reduced `explorer_report_inspector.py` to a `144`-LOC pure compatibility
+    facade exposing all 41 `__all__` symbols (40 re-exports from
+    `explorer_bundle_oracle`, `explorer_compaction`,
+    `explorer_inspector_engine`, and `explorer_inspector_ui` +
+    `compact_base_engine_js()` lazily delegating to
+    `explorer_assets.compact_base_engine_js`, plus non-`__all__` legacy
+    `_compact_js = compact_js`), and migrated `explorer_assets.py` (`3,527`
+    LOC, defining single-source `compact_base_engine_js()` called by
+    `render_audit_engine_js()`) and `build_explorer.py` (`1,002` LOC, exporting
+    and enforcing shared `TARGET_HTML_BYTES = 500_000` and
+    `TARGET_CSS_BYTES = 15_000` alongside `MAX_HTML_BYTES = 1_048_576`)
+    directly onto `explorer_inspector_ui` so static HTML/asset generation never
+    transitively imports `explorer_report_inspector.py` or
+    `explorer_bundle_oracle.py` (`cross_module_private_import_count == 0`).
+- **Sections 1–10 accessibility, Section 10 copyable CLI hints & bundle guards (`build_explorer.py`, `explorer_assets.py`, `explorer_inspector_engine.py`, `explorer_inspector_ui.py`, `docs/index.html`):**
+  - Added `tabindex="0" role="region"` (preserving `aria-label`) on all 6 static
+    `.svg-frame`s in Sections 1–10 (`#dagFrame`, `#stormSvgFrame`,
+    `#leoSvgFrame`, `#lifecycleDepthSvgFrame`, `#triageSvgFrame`,
+    `#inspectorDepthSvgFrame`, making `8/8` static `.svg-frame` regions with
+    Section 11), `#inspectorReceiptPre`, and dynamic `#seriesSvgFrame`.
+  - Preserved `.svg-frame:focus-visible`, broadened
+    `@media (max-width: 720px) { .svg-frame svg { min-width: 760px; } }`
+    across all `.svg-frame`s, and added `:focus-visible` outlines on
+    `.skip-link`, `.inspector-file-input`, and `.receipt-pre` in `BASE_CSS`.
+  - Added `<caption class="sr-only">` as the first child of all 18 static
+    `<table>` elements in Sections 1–10 (`22/22` static tables total with
+    Section 11) plus dynamic `appendTable()` captions in
+    `explorer_inspector_ui.py`.
+  - Added DOM-only 1-click `Copy CLI` buttons (`appendCliHintRow()`,
+    `copyCliCommand()`, iterable `Map`-backed `{ tid, idleLabel }` `copyTimers`
+    cancelled and restored to idle labels on Clear/reset/activation and
+    scoped-cancelled on hint re-render, `readSeq`/`copySeq`/hidden-ancestor-guarded
+    async clipboard callbacks, `#inspectorStatusLive` copy announcements
+    differentiated on repeat clicks, and `try ... finally` +
+    `ta.style.top = "0"` + `focus({ preventScroll: true })`
+    keyboard-focus-retaining `fallbackCopy()`) next to each `<code>` command in
+    `#inspectorReceiptHint` and `#inspectorReplayHint`, preserving the verbatim
+    `#inspectorReplayHint` intro text; enforced cumulative `> 16 MiB`
+    (`REPORT_MAX_BUNDLE_BYTES`) fail-closed bundle caps before reading bytes,
+    after reading bytes, and across sequential `inspectSingleBytes()` linking,
+    and appended `"... (additional errors truncated)"` on truncated error lists.
+  - Regenerated deterministic `docs/index.html` at **`497,000` bytes**
+    (`< 500,000` B, `3,000` B margin, `<style>` `14,590` B < `15,000` B,
+    `sha256=6bcd23f21cac57e443ee61de7040e01022a5c07c1bcf61acfed8b7fd148f5c0f`).
+- **Verified offline checks:** `test_explorer.py` (`45/45`: `7-module Explorer
+  DAG`, lazy `explorer_assets` delegation check, isolated subprocess check
+  confirming zero transitive `explorer_report_inspector` /
+  `explorer_bundle_oracle` import, exact cross-chunk JS helper contract
+  intersection equality, `len(eri.__all__) == 41`, shared
+  `TARGET_HTML_BYTES`/`TARGET_CSS_BYTES` enforcement, strict top-level /
+  `@media`-aware parsed CSS checks, `8/8` static `.svg-frame`s +
+  `#inspectorReceiptPre` regions, `22/22` static `<caption class="sr-only">` +
+  dynamic captions, `#seriesSvgFrame` class/region/label, deterministic
+  stubbed-timer CLI copy / `#inspectorCopyBtn` receipt payload / immediate
+  idle-label restoration on `activateHandoffDoc()` / independent `copySeq`
+  stale-`.then()` guard / scoped `clearCopyTimersIn()` / `fallbackCopy()`
+  focus retention / `file://` sync path / `#inspectorStatusLive` announcements /
+  post-Clear no-op checks, Unix/macOS/Windows/UNC/WSL/backslash bare host-path
+  & NUL/`/` sentinel redaction including non-export `strict-audit/1` co-drop,
+  cumulative `> 16 MiB` pre-read / post-read / sequential `inspectSingleBytes()`
+  rejection + `#inspectorBundlePanel` hide assertion, and `errors_truncated`
+  propagation + UI notice),
+  `build_explorer.py --check` (`497,000` bytes,
+  `sha256=6bcd23f21cac57e443ee61de7040e01022a5c07c1bcf61acfed8b7fd148f5c0f`),
+  `repo_integrity_audit.py static-check` & `check`
+  (`immutable=82/82 | frozen=83/83 | jsons=65/65 | py39_ast=84 files (0 violations) | private_imports=0 | node_eval=0 | cli_hygiene=0 | hygiene=0 violations | cli_gates=19/19`),
+  Node-free Python `3.9` and `3.13` `py_compile` + `static-check` + pure-Python
+  explorer tests (`3/3` OK each), Node `v24.18.1` Python `3.12` `test_explorer`
+  (`45/45` OK) + `tests.test_explorer_report_verify` (`25/25` OK), and offline
+  Chromium `1247` (`1280x900` & `390x844`, Light & Dark: `0`
+  console/page/external errors, `0 px` overflow across all 11 sections, mobile
+  `.svg-frame` scrollability, `8/8` static `.svg-frame`s +
+  `#inspectorReceiptPre` + `#seriesSvgFrame` regions, `22/22` static + dynamic
+  Section 10 table captions, live `file://` `fallbackCopy()` keyboard focus
+  retention + `#inspectorStatusLive` copy announcements, cumulative `5 x 4 MiB`
+  `> 16 MiB` `[too_large]` rejection, and `#inspectorClearBtn` focus
+  retention). All checks are agent-run within this personal hobby/learning
+  repository; owner review remains pending.
+
+This remains synthetic offline bookkeeping. Every `BG-001..015` gate remains
+`BG-001..015 UNRESOLVED` (`resolves_human_gate: false`,
+`human_review_still_required: true`), and owner review remains pending.
+
 ## Frontier / not established
 
 - **Flight, hardware, and physical operations:** No aircraft, drone, free-flyer, battery pack, ground control station, or robot is controlled, built, flown, or physically validated (`controls_flight: false`, `controls_robot: false`, `physical_flight_ready: false`, `physical_operation_authorized: false`).

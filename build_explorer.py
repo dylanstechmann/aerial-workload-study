@@ -3,10 +3,12 @@
 
 Pure Python standard library generator. Thin HTML renderer and CLI facade over
 :mod:`explorer_payload` (fixture/report collection and lossless pack/unpack),
-:mod:`explorer_assets` (embedded CSS and JavaScript templates), and
-:mod:`explorer_report_inspector` (Section 10 offline report/bundle inspector and
-safe HTML/JS/CSS compaction). Never fetches external CDNs, fonts, scripts, or
-stylesheets, and never reads sibling repositories at runtime.
+:mod:`explorer_assets` (embedded CSS and JavaScript templates),
+:mod:`explorer_compaction` (safe HTML/JS/CSS compaction), and
+:mod:`explorer_inspector_ui` (Section 10 offline report/bundle inspector HTML/UI
+templates, avoiding any transitive import of :mod:`explorer_bundle_oracle`).
+Never fetches external CDNs, fonts, scripts, or stylesheets, and never reads
+sibling repositories at runtime.
 
 AI-assisted personal hobby and learning prototype (agent-run; owner review
 pending). Synthetic offline bookkeeping only — never authorizes flight,
@@ -31,13 +33,16 @@ from typing import Any, Sequence
 
 import cli_hygiene
 import explorer_assets
+import explorer_compaction
+import explorer_inspector_ui
 import explorer_payload
-import explorer_report_inspector
 import safe_outputs
 
 
 REPO_ROOT = explorer_payload.REPO_ROOT
 DEFAULT_OUT_PATH = REPO_ROOT / "docs" / "index.html"
+TARGET_HTML_BYTES = 500_000
+TARGET_CSS_BYTES = 15_000
 MAX_HTML_BYTES = 1_048_576
 
 FIXTURE_SPECS = explorer_payload.FIXTURE_SPECS
@@ -92,6 +97,13 @@ def render_explorer_html(payload: dict[str, Any] | None = None) -> str:
         raise ValueError(f"explorer payload must not contain a {host_leak}")
     if "http://" in embedded_json or "https://" in embedded_json:
         raise ValueError("explorer payload must not contain external URLs")
+
+    css_bytes = len(_COMPACTED_CSS.encode("utf-8"))
+    if css_bytes >= TARGET_CSS_BYTES:
+        raise ValueError(
+            f"compacted explorer CSS is {css_bytes} bytes, must stay strictly below "
+            f"{TARGET_CSS_BYTES}-byte target"
+        )
 
     raw_html = f"""<!DOCTYPE html>
 <html lang="en">
@@ -197,10 +209,11 @@ def render_explorer_html(payload: dict[str, Any] | None = None) -> str:
           <span><i class="swatch" style="background:var(--accent)"></i>--as-of</span>
         </div>
 
-        <div class="svg-frame" id="dagFrame" aria-label="Prerequisite DAG and handoff timeline"></div>
+        <div class="svg-frame" id="dagFrame" tabindex="0" role="region" aria-label="Prerequisite DAG and handoff timeline"></div>
 
         <div class="table-wrap" tabindex="0" role="region" aria-label="Audited job statuses">
           <table>
+            <caption class="sr-only">Audited job statuses at --as-of and --compare-from</caption>
             <thead>
               <tr>
                 <th scope="col">Job ID</th>
@@ -235,10 +248,11 @@ def render_explorer_html(payload: dict[str, Any] | None = None) -> str:
           </div>
         </div>
 
-        <div class="svg-frame" id="stormSvgFrame" aria-label="72-hour storm and review schedule"></div>
+        <div class="svg-frame" id="stormSvgFrame" tabindex="0" role="region" aria-label="72-hour storm and review schedule"></div>
 
         <div class="table-wrap" tabindex="0" role="region" aria-label="72-hour day-by-day recovery schedule">
           <table>
+            <caption class="sr-only">settlement-007 72-hour day-by-day recovery schedule</caption>
             <thead>
               <tr>
                 <th scope="col">Day</th>
@@ -275,7 +289,7 @@ def render_explorer_html(payload: dict[str, Any] | None = None) -> str:
           <span><i class="swatch" style="background:var(--danger)"></i>Legacy coarse-aliased window (4 collisions)</span>
         </div>
 
-        <div class="svg-frame" id="leoSvgFrame" aria-label="16-orbit LEO sunlit and eclipse schedule"></div>
+        <div class="svg-frame" id="leoSvgFrame" tabindex="0" role="region" aria-label="16-orbit LEO sunlit and eclipse schedule"></div>
       </section>
 
       <section id="sensitivity" class="card" aria-labelledby="h-sens">
@@ -287,14 +301,14 @@ def render_explorer_html(payload: dict[str, Any] | None = None) -> str:
             <h3 style="margin:0 0 6px; font-size:0.98rem;">A. Continuous Storm Outage (24–96 h) x Crew Review Rate</h3>
             <p class="sub" style="margin-bottom:8px;">Daily post-storm crew S3 review budget: <code>60 min/day</code>. Cells show required minutes, 24h recovery margin, and days to drain.</p>
             <div class="table-wrap" tabindex="0" role="region" aria-label="Continuous storm outage sensitivity matrix">
-              <table id="outageMatrixTable"></table>
+              <table id="outageMatrixTable"><caption class="sr-only">Continuous storm outage duration versus crew review rate matrix</caption></table>
             </div>
           </div>
           <div>
             <h3 style="margin:0 0 6px; font-size:0.98rem;">B. LEO Cadence (12–18 orbits/d) x Eclipse Fraction</h3>
             <p class="sub" style="margin-bottom:8px;">Fixed <code>settlement-007</code> baseline schedule collision count &amp; per-orbit sunlit margin (<code>>= 0</code> = zero-collision reschedulable). Blue outline = baseline (16 orbits, 40% eclipse).</p>
             <div class="table-wrap" tabindex="0" role="region" aria-label="LEO cadence and eclipse sensitivity matrix">
-              <table id="leoMatrixTable"></table>
+              <table id="leoMatrixTable"><caption class="sr-only">LEO orbit cadence versus eclipse fraction collision sensitivity matrix</caption></table>
             </div>
           </div>
         </div>
@@ -302,6 +316,7 @@ def render_explorer_html(payload: dict[str, Any] | None = None) -> str:
         <h3 style="margin:18px 0 6px; font-size:0.98rem;">C. Exact <code>settlement-007</code> 3-Day Carryover Sensitivity vs Review Minutes/Item</h3>
         <div class="table-wrap" tabindex="0" role="region" aria-label="Settlement-007 3-day carryover sensitivity table">
           <table>
+            <caption class="sr-only">Exact settlement-007 3-day carryover sensitivity by review minutes per item</caption>
             <thead>
               <tr>
                 <th scope="col">Review min/item</th>
@@ -323,6 +338,7 @@ def render_explorer_html(payload: dict[str, Any] | None = None) -> str:
         <div class="kpi-grid" id="rollupKpis"></div>
         <div class="table-wrap" tabindex="0" role="region" aria-label="Offline multi-mode domain rollup v2 receipts">
           <table>
+            <caption class="sr-only">Offline multi-mode domain rollup v2 receipts</caption>
             <thead>
               <tr>
                 <th scope="col">Target Mode</th>
@@ -342,6 +358,7 @@ def render_explorer_html(payload: dict[str, Any] | None = None) -> str:
         <p class="sub">Identical aggregate counts (<code>fixes=10</code>, <code>skipped=2</code>, <code>gap_threshold_s=2.0</code>, <code>gap_count_over_threshold=1</code>, <code>max_inter_fix_gap_s=3.0</code>) with distinct durations and SHA-256 provenance digests. Both remain fail-closed (<code>has_unlocated_skips: true</code>, <code>status: unconfirmed</code>, <code>in_review_queue: true</code>, <code>resolves_human_gate: false</code>).</p>
         <div class="table-wrap" tabindex="0" role="region" aria-label="Skipped-point gap-cluster versus gap-spread contrast">
           <table>
+            <caption class="sr-only">Skipped-point gap-cluster versus gap-spread contrast</caption>
             <thead>
               <tr>
                 <th scope="col">Metric / Boundary</th>
@@ -365,6 +382,7 @@ def render_explorer_html(payload: dict[str, Any] | None = None) -> str:
         <div class="preset-row" id="preflightFamilyFilters" role="group" aria-label="Filter canonical preflight receipts by family"></div>
         <div class="table-wrap" tabindex="0" role="region" aria-label="Canonical preflight receipts matrix">
           <table>
+            <caption class="sr-only">Canonical strict preflight receipts matrix</caption>
             <thead>
               <tr>
                 <th scope="col">Family</th>
@@ -395,6 +413,7 @@ def render_explorer_html(payload: dict[str, Any] | None = None) -> str:
         <div class="preset-row" id="provenanceFilters" role="group" aria-label="Filter PROVENANCE.md file inventory"></div>
         <div class="table-wrap" tabindex="0" role="region" aria-label="PROVENANCE.md verified file inventory">
           <table>
+            <caption class="sr-only">examples/PROVENANCE.md verified file inventory</caption>
             <thead>
               <tr>
                 <th scope="col">Category</th>
@@ -418,6 +437,7 @@ def render_explorer_html(payload: dict[str, Any] | None = None) -> str:
         <div class="preset-row" id="settlementFilters" role="group" aria-label="Filter settlement generations"></div>
         <div class="table-wrap" tabindex="0" role="region" aria-label="Settlement-001 through settlement-007 cross-generation ledger">
           <table>
+            <caption class="sr-only">settlement-001 through settlement-007 cross-generation ledger</caption>
             <thead>
               <tr>
                 <th scope="col">Gen</th>
@@ -455,11 +475,12 @@ def render_explorer_html(payload: dict[str, Any] | None = None) -> str:
         </div>
 
         <div class="kpi-grid" id="lifecycleKpis"></div>
-        <div class="svg-frame" id="lifecycleDepthSvgFrame" aria-label="Review queue depth step function over steady-state horizon"></div>
+        <div class="svg-frame" id="lifecycleDepthSvgFrame" tabindex="0" role="region" aria-label="Review queue depth step function over steady-state horizon"></div>
 
         <h3 class="sub-heading">A. Per-Job 5-Cause Overlap-Aware Dwell Breakdown</h3>
         <div class="table-wrap" tabindex="0" role="region" aria-label="Per-job queue dwell breakdown across all 5 review-queue causes">
           <table>
+            <caption class="sr-only">Per-job 5-cause overlap-aware queue dwell breakdown</caption>
             <thead>
               <tr>
                 <th scope="col">Job ID</th>
@@ -481,6 +502,7 @@ def render_explorer_html(payload: dict[str, Any] | None = None) -> str:
         <h3 class="sub-heading">B. Root-Cause Prerequisite Edge Attribution</h3>
         <div class="table-wrap" tabindex="0" role="region" aria-label="Root-cause prerequisite downstream edge attribution">
           <table>
+            <caption class="sr-only">Root-cause prerequisite downstream edge attribution</caption>
             <thead>
               <tr>
                 <th scope="col">Prerequisite ID</th>
@@ -499,6 +521,7 @@ def render_explorer_html(payload: dict[str, Any] | None = None) -> str:
         <div class="badge-row" id="lifecycleSweepBadges" style="margin-bottom:10px;"></div>
         <div class="table-wrap" tabindex="0" role="region" aria-label="Receipt-latency sensitivity sweep matrix">
           <table>
+            <caption class="sr-only">Document-wide receipt-latency sensitivity sweep</caption>
             <thead>
               <tr>
                 <th scope="col">Latency Delta</th>
@@ -537,11 +560,12 @@ def render_explorer_html(payload: dict[str, Any] | None = None) -> str:
           <span><i class="swatch" style="background:var(--ok)"></i>Triaged persistent exception (stays queued in audit.py)</span>
           <span><i class="swatch" style="background:var(--warn)"></i>Triaged transient churn (clears organically later)</span>
         </div>
-        <div class="svg-frame" id="triageSvgFrame" aria-label="Shift windows and simulated S3 crew triage timeline"></div>
+        <div class="svg-frame" id="triageSvgFrame" tabindex="0" role="region" aria-label="Shift windows and simulated S3 crew triage timeline"></div>
 
         <h3 class="sub-heading">A. 4-Policy Causal Comparison Matrix</h3>
         <div class="table-wrap" tabindex="0" role="region" aria-label="Comparison across all four causal triage policies">
           <table>
+            <caption class="sr-only">Four-policy causal triage comparison matrix</caption>
             <thead>
               <tr>
                 <th scope="col">Policy</th>
@@ -560,6 +584,7 @@ def render_explorer_html(payload: dict[str, Any] | None = None) -> str:
         <h3 class="sub-heading">B. Simulated Triage Assignments &amp; Non-Auto-Clear Proof</h3>
         <div class="table-wrap" tabindex="0" role="region" aria-label="Simulated crew triage slot schedule">
           <table>
+            <caption class="sr-only">Simulated S3 crew triage slot schedule</caption>
             <thead>
               <tr>
                 <th scope="col">Shift</th>
@@ -579,6 +604,7 @@ def render_explorer_html(payload: dict[str, Any] | None = None) -> str:
         <p class="sub" id="compareDiffSummary"></p>
         <div class="table-wrap" tabindex="0" role="region" aria-label="Per-job differential lifecycle comparison between baseline and dependency handoff logs">
           <table>
+            <caption class="sr-only">Per-job differential lifecycle comparison</caption>
             <thead>
               <tr>
                 <th scope="col">Scenario / Job</th>
@@ -612,7 +638,7 @@ def render_explorer_html(payload: dict[str, Any] | None = None) -> str:
               <select id="inspector-template"></select>
             </div>
           </div>
-{explorer_report_inspector.REPORT_INSPECTOR_PREVIEW_HTML}
+{explorer_inspector_ui.REPORT_INSPECTOR_PREVIEW_HTML}
         </div>
 
         <div class="control" style="margin-bottom:8px;">
@@ -633,7 +659,7 @@ def render_explorer_html(payload: dict[str, Any] | None = None) -> str:
         </div>
         <div id="inspectorStatusLive" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
         <div id="inspectorErrorBox" class="inspector-error hidden" role="alert"></div>
-{explorer_report_inspector.REPORT_INSPECTOR_HTML}
+{explorer_inspector_ui.REPORT_INSPECTOR_HTML}
 
         <div id="inspectorResults" class="hidden">
           <div class="controls">
@@ -675,11 +701,12 @@ def render_explorer_html(payload: dict[str, Any] | None = None) -> str:
             </div>
           </div>
 
-          <div class="svg-frame" id="inspectorDepthSvgFrame" aria-label="Local handoff review queue depth step function"></div>
+          <div class="svg-frame" id="inspectorDepthSvgFrame" tabindex="0" role="region" aria-label="Local handoff review queue depth step function"></div>
 
           <h3 class="sub-heading">A. 5-Cause Overlap-Aware Dwell Breakdown</h3>
           <div class="table-wrap" tabindex="0" role="region" aria-label="Local handoff per-job 5-cause dwell breakdown">
             <table>
+              <caption class="sr-only">Local handoff per-job 5-cause dwell breakdown</caption>
               <thead>
                 <tr>
                   <th scope="col">Job ID</th>
@@ -700,6 +727,7 @@ def render_explorer_html(payload: dict[str, Any] | None = None) -> str:
           <h3 class="sub-heading">B. Visible Dependency Issues @ <code>--as-of</code></h3>
           <div class="table-wrap" tabindex="0" role="region" aria-label="Local handoff visible dependency issues">
             <table>
+              <caption class="sr-only">Local handoff visible dependency issues at --as-of</caption>
               <thead>
                 <tr>
                   <th scope="col">Job ID</th>
@@ -718,7 +746,7 @@ def render_explorer_html(payload: dict[str, Any] | None = None) -> str:
               <button id="inspectorDownloadReceiptBtn" class="preset-btn" type="button" disabled>Download JSON Receipt</button>
             </div>
           </div>
-          <pre id="inspectorReceiptPre" class="receipt-pre"></pre>
+          <pre id="inspectorReceiptPre" class="receipt-pre" tabindex="0" role="region" aria-label="Local canonical read-only JSON receipt"></pre>
           <div id="inspectorReceiptHint" class="replay-hint hidden"></div>
         </div>
       </section>
@@ -857,7 +885,18 @@ def render_explorer_html(payload: dict[str, Any] | None = None) -> str:
 </body>
 </html>
 """
-    return explorer_report_inspector.compact_html(raw_html) + "\n"
+    out = explorer_compaction.compact_html(raw_html) + "\n"
+    out_bytes = len(out.encode("utf-8"))
+    if out_bytes >= TARGET_HTML_BYTES:
+        raise ValueError(
+            f"rendered explorer HTML is {out_bytes} bytes, must stay strictly below "
+            f"{TARGET_HTML_BYTES}-byte target"
+        )
+    if out_bytes >= MAX_HTML_BYTES:
+        raise ValueError(
+            f"rendered explorer HTML is {out_bytes} bytes, exceeds {MAX_HTML_BYTES}-byte limit"
+        )
+    return out
 
 
 def _write_html_file(path: Path | str, html_text: str) -> bytes:
