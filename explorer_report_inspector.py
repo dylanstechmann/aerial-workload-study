@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Compatibility facade for Explorer v8 multi-kind report inspector modules.
 
-Pure Python standard library (Python 3.9-3.13 compatible). Re-exports the full
-public Explorer v8 inspector surface (41 symbols in ``__all__``) from four
-single-concern acyclic modules without circular imports:
+Pure Python standard library (Python 3.9-3.13 compatible). Exposes all 41
+public Explorer v8 inspector symbols in ``__all__`` — 40 re-exports from four
+single-concern acyclic modules plus :func:`compact_base_engine_js` lazily
+delegating to :func:`explorer_assets.compact_base_engine_js` (plus non-``__all__``
+legacy alias ``_compact_js``) — without circular imports:
 
 - :mod:`explorer_compaction`: generic pure-stdlib JS, CSS, and HTML compactors
   (``compact_js``, ``compact_css``, ``compact_html``; leaf importing ``re`` only).
@@ -87,11 +89,10 @@ from explorer_inspector_ui import (
 
 
 def compact_base_engine_js(code: str) -> str:
-    """Compatibility wrapper preserving BEGIN_AUDIT_ENGINE & staffingSlaSatisfied signature."""
-    marker = "function staffingSlaSatisfied(untriaged, maxWait, slaMaxWait)"
-    out = compact_js(code)
-    out = out.replace("function staffingSlaSatisfied(untriaged,maxWait,slaMaxWait)", marker)
-    return "      // BEGIN_AUDIT_ENGINE\n" + out
+    """Compatibility wrapper delegating lazily to :func:`explorer_assets.compact_base_engine_js`."""
+    import explorer_assets
+
+    return explorer_assets.compact_base_engine_js(code)
 
 
 # Legacy alias preserved for existing test_explorer.py compaction identity checks.

@@ -1667,10 +1667,10 @@ function buildSyntheticSamplePreview(kind, fixture) {
 const _R_WIN_RES = /^(?:CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9])$/i, _R_ERV = "python3 -B explorer_report_verify.py verify ";
 function _cleanDl(r) {
   if (!_ts(r)) return "";
-  const s = _rRedactHostPaths(r.replace(/[\x00-\x1f\x7f-\x9f]/g, "")).trim();
+  const s = _rRedactHostPaths(r.replace(/[\x00-\x1f\x7f-\x9f]/g, "").replace(/\\/g, "/")).trim();
   if (!s) return "";
   const g = s.split(/[/\\]+/).filter(Boolean), l = g[g.length - 1];
-  if (!l || l.indexOf("<host>") !== -1 || l.indexOf("<repo>") !== -1 || l.indexOf("<redacted>") !== -1) return "";
+  if (!l || l.indexOf("<host>") !== -1 || l.indexOf("<repo>") !== -1 || l.indexOf("<redacted>") !== -1 || l.indexOf("<invalid-path>") !== -1 || l.indexOf("<file>") !== -1) return "";
   const t = l.replace(/^[A-Za-z]:/, "").replace(/\.json$/i, "").replace(/[^A-Za-z0-9._-]+/g, "-").replace(/\.{2,}/g, ".").replace(/-{2,}/g, "-").replace(/^[._-]+|[._-]+$/g, "").slice(0, 75).replace(/[._-]+$/g, "");
   return (!t || _R_WIN_RES.test(t.split(".")[0])) ? "" : t + ".json";
 }
@@ -1680,7 +1680,8 @@ function selectDownloadableArtifact(st, i) {
   const a = st.res.artifacts[i], it = st.reportItems[i];
   if (!_o(a) || a.valid !== true || !_o(it) || !(it.bytes instanceof Uint8Array) || !it.bytes.byteLength) return null;
   if (!_sh(a.sha256) || it.bytes.byteLength > REPORT_MAX_ARTIFACT_BYTES || sha256Hex(it.bytes) !== a.sha256) return null;
-  const p = Boolean(st.isSyntheticPreview), rawN = (_ts(it.name) && it.name) ? it.name : a.name;
+  const p = Boolean(st.isSyntheticPreview), isSent = a.name === "<invalid-path>" || a.name === "<redacted>" || a.name === "<file>";
+  const rawN = isSent ? a.name : ((_ts(it.name) && it.name) ? it.name : a.name);
   return { filename: sanitizeDownloadFilename(rawN, p ? "synthetic-preview.json" : "selected-report.json"), bytes: it.bytes, label: p ? "Download Preview JSON" : "Download Selected JSON" };
 }
 function buildBundleVerifyCliHint(selName, hName) {

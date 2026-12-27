@@ -6274,6 +6274,7 @@ class ExplorerTests(unittest.TestCase):
             inspector_imports
             <= {
                 "__future__",
+                "explorer_assets",
                 "explorer_bundle_oracle",
                 "explorer_compaction",
                 "explorer_inspector_engine",
@@ -6281,6 +6282,16 @@ class ExplorerTests(unittest.TestCase):
             },
             f"unexpected imports in explorer_report_inspector.py: {sorted(inspector_imports)}",
         )
+        # explorer_assets is imported lazily inside compact_base_engine_js(), never at module top level.
+        inspector_tree = ast.parse((ROOT / "explorer_report_inspector.py").read_text(encoding="utf-8"))
+        top_level_inspector_imports: set[str] = set()
+        for stmt in inspector_tree.body:
+            if isinstance(stmt, ast.Import):
+                for alias in stmt.names:
+                    top_level_inspector_imports.add(alias.name.split(".")[0])
+            elif isinstance(stmt, ast.ImportFrom) and stmt.module:
+                top_level_inspector_imports.add(stmt.module.split(".")[0])
+        self.assertNotIn("explorer_assets", top_level_inspector_imports)
         for forbidden in (
             "artifact_bundle_verify",
             "artifact_bundle_export",
@@ -6288,7 +6299,6 @@ class ExplorerTests(unittest.TestCase):
             "artifact_bundle_series",
             "build_explorer",
             "explorer_payload",
-            "explorer_assets",
         ):
             self.assertNotIn(forbidden, inspector_imports)
 
@@ -6413,10 +6423,16 @@ class ExplorerTests(unittest.TestCase):
         self.assertIs(eri.REPORT_INSPECTOR_PREVIEW_HTML, eiu.REPORT_INSPECTOR_PREVIEW_HTML)
         self.assertIs(eri.REPORT_INSPECTOR_UI_JS, eiu.REPORT_INSPECTOR_UI_JS)
         self.assertIs(eri._compact_js, eri.compact_js)
+        self.assertIn("compact_base_engine_js", ea.__all__)
+        sample_engine_snippet = (
+            "function staffingSlaSatisfied(untriaged, maxWait, slaMaxWait) { return true; }"
+        )
         self.assertEqual(
-            eri.compact_base_engine_js(
-                "function staffingSlaSatisfied(untriaged, maxWait, slaMaxWait) { return true; }"
-            ),
+            eri.compact_base_engine_js(sample_engine_snippet),
+            ea.compact_base_engine_js(sample_engine_snippet),
+        )
+        self.assertEqual(
+            ea.compact_base_engine_js(sample_engine_snippet),
             "      // BEGIN_AUDIT_ENGINE\nfunction staffingSlaSatisfied(untriaged, maxWait, slaMaxWait){return true;}",
         )
 
@@ -6594,12 +6610,9 @@ class ExplorerTests(unittest.TestCase):
         }
         ui_from_explorer = {"DATA", "el", "renderChips", "statusBadgeClass", "svgEl"}
 
-        self.assertTrue(verify_from_engine <= d_eng, sorted(verify_from_engine - d_eng))
-        self.assertTrue(verify_from_engine <= r_ver, sorted(verify_from_engine - r_ver))
-        self.assertTrue(ui_from_engine <= d_eng, sorted(ui_from_engine - d_eng))
-        self.assertTrue(ui_from_engine <= r_ui, sorted(ui_from_engine - r_ui))
-        self.assertTrue(ui_from_verify <= d_ver, sorted(ui_from_verify - d_ver))
-        self.assertTrue(ui_from_verify <= r_ui, sorted(ui_from_verify - r_ui))
+        self.assertEqual((r_ver & d_eng) - d_ver, verify_from_engine)
+        self.assertEqual(r_ui & d_eng, ui_from_engine)
+        self.assertEqual(r_ui & d_ver, ui_from_verify)
         self.assertTrue(ui_from_explorer <= d_exp, sorted(ui_from_explorer - d_exp))
         self.assertTrue(ui_from_explorer <= r_ui, sorted(ui_from_explorer - r_ui))
 
@@ -6789,10 +6802,13 @@ class ExplorerTests(unittest.TestCase):
                 parts.append(tok)
             return parts
 
-        def _parse_css_rules(stylesheet: str) -> list[tuple[list[str], dict[str, str]]]:
-            rules: list[tuple[list[str], dict[str, str]]] = []
+        def _norm_media(header: str) -> str:
+            return re.sub(r"\s*:\s*", ":", " ".join(header.split()))
 
-            def _walk(text: str) -> None:
+        def _parse_css_rules(stylesheet: str) -> list[tuple[list[str], dict[str, str], str | None]]:
+            rules: list[tuple[list[str], dict[str, str], str | None]] = []
+
+            def _walk(text: str, current_media: str | None = None) -> None:
                 i = 0
                 n = len(text)
                 while i < n:
@@ -6824,14 +6840,15 @@ class ExplorerTests(unittest.TestCase):
                         j += 1
                     body = text[brace + 1 : j - 1].strip()
                     if header.startswith("@"):
-                        _walk(body)
+                        next_media = _norm_media(header) if header.startswith("@media") else current_media
+                        _walk(body, next_media)
                     else:
                         decls: dict[str, str] = {}
                         for part in body.split(";"):
                             if ":" in part:
                                 prop, val = part.split(":", 1)
                                 decls[prop.strip().lower()] = " ".join(val.split())
-                        rules.append((_split_selectors(header), decls))
+                        rules.append((_split_selectors(header), decls, current_media))
                     i = j
 
             _walk(stylesheet)
@@ -6839,10 +6856,11 @@ class ExplorerTests(unittest.TestCase):
 
         css_rules = _parse_css_rules(css)
 
-        def _decls_for(selector: str) -> dict[str, str]:
+        def _decls_for(selector: str, media: str | None = None) -> dict[str, str]:
             merged: dict[str, str] = {}
-            for sels, decls in css_rules:
-                if selector in sels:
+            target_media = _norm_media(media) if media is not None else None
+            for sels, decls, rule_media in css_rules:
+                if selector in sels and (target_media is None or rule_media == target_media):
                     merged.update(decls)
             return merged
 
@@ -6955,10 +6973,9 @@ class ExplorerTests(unittest.TestCase):
             self.assertEqual(focus_decls.get("outline"), "2px solid var(--accent)", focus_sel)
             self.assertEqual(focus_decls.get("outline-offset"), "2px", focus_sel)
 
-        self.assertEqual(_decls_for(".svg-frame svg").get("min-width"), "760px")
-        self.assertRegex(
-            css,
-            r"@media\s*\(\s*max-width\s*:\s*720px\s*\)\s*\{[^}]*\.svg-frame\s+svg\s*\{[^}]*min-width\s*:\s*760px",
+        self.assertEqual(
+            _decls_for(".svg-frame svg", media="@media (max-width:720px)").get("min-width"),
+            "760px",
         )
 
         sr_decls = _decls_for(".sr-only")
@@ -7242,10 +7259,14 @@ class ExplorerTests(unittest.TestCase):
             + "  const emptyCopyTimers = activeTimers.size;\n"
             + "  // 2. Load template -> test #inspectorCopyBtn populated, repeat-click cancel & re-announce, 1400ms reset.\n"
             + "  const tplSel = document.getElementById('inspector-template');\n"
+            + "  const receiptPre = document.getElementById('inspectorReceiptPre');\n"
+            + "  const compareSlider = document.getElementById('inspectorCompareSlider');\n"
             + "  tplSel.value = fx.id;\n"
             + "  for (const fn of (tplSel.listeners.change || [])) fn();\n"
+            + "  const receiptPreText = receiptPre.textContent;\n"
             + "  click(copyBtn);\n"
             + "  await flushMicrotasks();\n"
+            + "  const copiedReceiptText = copiedLog[0];\n"
             + "  const copyBtnLabel1 = copyBtn.textContent;\n"
             + "  const copyBtnLive1 = statusLive.textContent;\n"
             + "  const firstCopyTid = Array.from(activeTimers.keys())[0];\n"
@@ -7255,12 +7276,23 @@ class ExplorerTests(unittest.TestCase):
             + "  const repeatCanceledFirst = canceledTimerIds.includes(firstCopyTid);\n"
             + "  flushTimers();\n"
             + "  const copyBtnResetLabel = copyBtn.textContent;\n"
-            + "  // 3. #inspectorReceiptHint Copy CLI buttons & Clear cancelling both #inspectorCopyBtn and dynamic .cli-copy-btn timers.\n"
+            + "  // 3a. Scoped clearCopyTimersIn(rcptHint): slider input cancels only rcptBtns[0]'s timer, keeping copyBtn's timer active.\n"
             + "  const rcptHint = document.getElementById('inspectorReceiptHint');\n"
+            + "  const rcptBtnsInit = findByClass(rcptHint, 'cli-copy-btn');\n"
+            + "  click(copyBtn);\n"
+            + "  await flushMicrotasks();\n"
+            + "  const copyTidScoped = Array.from(activeTimers.keys())[0];\n"
+            + "  click(rcptBtnsInit[0]);\n"
+            + "  await flushMicrotasks();\n"
+            + "  const rcptBtnInitLive = statusLive.textContent;\n"
+            + "  const cliTidScoped = Array.from(activeTimers.keys()).find(id => id !== copyTidScoped);\n"
+            + "  compareSlider.value = '1';\n"
+            + "  for (const fn of (compareSlider.listeners.input || [])) fn();\n"
+            + "  const scopedCanceledCliOnly = canceledTimerIds.includes(cliTidScoped) && activeTimers.has(copyTidScoped) && activeTimers.size === 1;\n"
+            + "  // 3b. #inspectorReceiptHint Copy CLI buttons & Clear cancelling both #inspectorCopyBtn and dynamic .cli-copy-btn timers.\n"
             + "  const rcptBtns = findByClass(rcptHint, 'cli-copy-btn');\n"
             + "  const rcptCodes = findByTag(rcptHint, 'CODE').map(n => n.textContent);\n"
             + "  const expRcpt = buildReceiptVerifyCliHints(fx.path, 'local-inspector-receipt.json');\n"
-            + "  click(copyBtn);\n"
             + "  click(rcptBtns[0]);\n"
             + "  await flushMicrotasks();\n"
             + "  const rcptBtn0Label = rcptBtns[0].textContent;\n"
@@ -7330,6 +7362,7 @@ class ExplorerTests(unittest.TestCase):
             + "  // 8. Non-tautological no-body fallback: reset replayBtns[0] to 'Copy CLI', then disable appendChild.\n"
             + "  flushTimers();\n"
             + "  const labelBeforeNoBody = replayBtns[0].textContent;\n"
+            + "  const liveBeforeNoBody = statusLive.textContent;\n"
             + "  const execBeforeNoBody = execCalls;\n"
             + "  const savedAppend = document.body.appendChild;\n"
             + "  document.body.appendChild = null;\n"
@@ -7395,19 +7428,20 @@ class ExplorerTests(unittest.TestCase):
             + "  const postClearStaticNoop = execCalls === execBeforeStaticClear && copyBtn.textContent === 'Copy JSON Receipt' && activeTimers.size === 0 && statusLive.textContent === 'IDLE \\u2014 local data cleared';\n"
             + "  process.stdout.write(JSON.stringify({\n"
             + "    emptyCopyCount, emptyCopyLabel, emptyCopyTimers,\n"
+            + "    receiptPreText, copiedReceiptText, scopedCanceledCliOnly,\n"
             + "    copyBtnLabel1, copyBtnLive1, copyBtnLive2, repeatCanceledFirst, copyBtnResetLabel,\n"
             + "    rcptCodes, expRcpt: [expRcpt.withHandoffs, expRcpt.standalone],\n"
             + "    rcptAria: rcptBtns.map(b => b.getAttribute('aria-label')),\n"
             + "    copiedLogCount: copiedLog.length, copiedRcptCli: copiedLog[copiedLog.length - 1],\n"
-            + "    rcptBtn0Label, rcptBtn0Live, timersBeforeRcptClear, timersAfterRcptClear, clearFocusFromRcptHint,\n"
-            + "    seriesRole: seriesFrame.getAttribute('role'), seriesTabIndex: seriesFrame.getAttribute('tabindex'), seriesAria: seriesFrame.getAttribute('aria-label'),\n"
+            + "    rcptBtnInitLive, rcptBtn0Label, rcptBtn0Live, timersBeforeRcptClear, timersAfterRcptClear, clearFocusFromRcptHint,\n"
+            + "    seriesClass: seriesFrame.getAttribute('class'), seriesRole: seriesFrame.getAttribute('role'), seriesTabIndex: seriesFrame.getAttribute('tabindex'), seriesAria: seriesFrame.getAttribute('aria-label'),\n"
             + "    dynTableCount: dynTables.length, dynCaptionsOk,\n"
             + "    replayCodes, expReplay: [expVerifyCmd, expReplayCmd], replayAria: replayBtns.map(b => b.getAttribute('aria-label')), replayIntro,\n"
             + "    execCalls, capturedTaValues, capturedTaTops,\n"
             + "    fbOkLabel, fbOkFocusKept, fbOkBodyClean, fbOkLive, cliResetLabel,\n"
             + "    fbFailLabel, fbFailLive, fbFailFocusKept, fbFailBodyClean,\n"
             + "    fbThrowLabel, fbThrowBodyClean, fbThrowFocusKept,\n"
-            + "    labelBeforeNoBody, fbNoBodyLabel, fbNoBodyLive, noBodySkippedExec: execAfterNoBody === execBeforeNoBody,\n"
+            + "    labelBeforeNoBody, liveBeforeNoBody, fbNoBodyLabel, fbNoBodyLive, noBodySkippedExec: execAfterNoBody === execBeforeNoBody,\n"
             + "    fileSyncLabel, fileSyncFocusKept, fileSyncBodyClean, plainFocusCalls,\n"
             + "    clearFocusFromReplayHint, timersAfterReplayClear, postClearDynNoop, postClearStaticNoop,\n"
             + "    allDelays1400: scheduledDelays.length > 0 && scheduledDelays.every(d => d === 1400),\n"
@@ -7421,6 +7455,10 @@ class ExplorerTests(unittest.TestCase):
         self.assertEqual(res["emptyCopyCount"], 0)
         self.assertEqual(res["emptyCopyLabel"], "Copy JSON Receipt")
         self.assertEqual(res["emptyCopyTimers"], 0)
+        self.assertEqual(res["copiedLogCount"], 5)
+        self.assertEqual(res["copiedReceiptText"], res["receiptPreText"])
+        self.assertEqual(json.loads(res["copiedReceiptText"])["schema"], eri.SCHEMA_LOCAL_INSPECTOR_RECEIPT)
+        self.assertIs(res["scopedCanceledCliOnly"], True)
         self.assertEqual(res["copyBtnLabel1"], "Copied Receipt")
         self.assertEqual(res["copyBtnLive1"], "Copied JSON receipt to clipboard")
         self.assertNotEqual(res["copyBtnLive2"], res["copyBtnLive1"])
@@ -7433,11 +7471,14 @@ class ExplorerTests(unittest.TestCase):
             ["Copy CLI verify command with handoffs", "Copy CLI standalone verify command"],
         )
         self.assertEqual(res["copiedRcptCli"], res["expRcpt"][0])
+        self.assertEqual(res["rcptBtnInitLive"], "Copied CLI to clipboard")
         self.assertEqual(res["rcptBtn0Label"], "Copied CLI")
-        self.assertEqual(res["rcptBtn0Live"], "Copied CLI to clipboard")
+        self.assertNotEqual(res["rcptBtn0Live"], res["rcptBtnInitLive"])
+        self.assertEqual(res["rcptBtn0Live"].strip(), "Copied CLI to clipboard")
         self.assertEqual(res["timersBeforeRcptClear"], 2)
         self.assertEqual(res["timersAfterRcptClear"], 0)
         self.assertEqual(res["clearFocusFromRcptHint"], "inspectorClearBtn")
+        self.assertIn("svg-frame", (res["seriesClass"] or "").split())
         self.assertEqual(res["seriesRole"], "region")
         self.assertEqual(res["seriesTabIndex"], "0")
         self.assertEqual(res["seriesAria"], "Multi-step metric trajectory plot")
@@ -7469,6 +7510,7 @@ class ExplorerTests(unittest.TestCase):
         self.assertIs(res["fbThrowFocusKept"], True)
         self.assertEqual(res["labelBeforeNoBody"], "Copy CLI")
         self.assertEqual(res["fbNoBodyLabel"], "Copy unavailable")
+        self.assertNotEqual(res["fbNoBodyLive"], res["liveBeforeNoBody"])
         self.assertEqual(res["fbNoBodyLive"].strip(), "Clipboard copy unavailable; select text to copy")
         self.assertIs(res["noBodySkippedExec"], True)
         self.assertEqual(res["fileSyncLabel"], "Copied CLI")
@@ -7488,12 +7530,34 @@ class ExplorerTests(unittest.TestCase):
         ui_src = eri.compact_js(eri.REPORT_INSPECTOR_UI_JS)
         raw = be.collect_explorer_payload(ROOT, packed=False)
         fx = next((f for f in raw["fixtures"] if f["id"] == "handoffs-deps"), raw["fixtures"][0])
+        h_raw = (ROOT / "handoffs.json").read_bytes()
+        h_doc = strict_inputs.parse_strict_json(h_raw, "handoffs.json")
+        h_sha = hashlib.sha256(h_raw).hexdigest()
+        ql_sha = hashlib.sha256((ROOT / "queue_lifecycle.py").read_bytes()).hexdigest()
+        strict_audit_obj = {
+            "schema": ql.STRICT_AUDIT_SCHEMA,
+            "data_kind": "synthetic",
+            "audit_module_ref": "audit.py",
+            "input": {"name": "handoffs.json", "sha256": h_sha, "bytes": len(h_raw)},
+            "generator": {"name": "queue_lifecycle.py", "version": ql.GENERATOR_VERSION, "sha256": ql_sha},
+            "audits": audit.audit_document(h_doc),
+            "authorizes": [],
+            "bg_gates_status": "BG-001..015 UNRESOLVED",
+            **cli_hygiene.FAIL_CLOSED_FLAGS,
+        }
         payload_in = {
             "fx": fx,
-            "bareHostNames": [
-                "/" + "home/alice",
-                "/" + "Users/alice",
-                "C:\\" + "Users\\alice",
+            "handoffsText": h_raw.decode("utf-8"),
+            "strictAuditText": json.dumps(strict_audit_obj, sort_keys=True, indent=2) + "\n",
+            "bareHostCases": [
+                {"raw": "/" + "home/alice", "expDisp": "<redacted>"},
+                {"raw": "/" + "Users/alice", "expDisp": "<redacted>"},
+                {"raw": "C:\\" + "Users\\alice", "expDisp": "<redacted>"},
+                {"raw": "\\\\wsl.localhost\\Ubuntu\\" + "home\\alice", "expDisp": "<redacted>"},
+                {"raw": "\\" + "Users\\alice", "expDisp": "<redacted>"},
+                {"raw": "\\" + "home\\alice", "expDisp": "<redacted>"},
+                {"raw": "foo\x00bar", "expDisp": "<invalid-path>"},
+                {"raw": "/", "expDisp": "<file>"},
             ],
         }
 
@@ -7504,6 +7568,7 @@ class ExplorerTests(unittest.TestCase):
             + _inspector_ui_mock_dom_js()
             + ui_src
             + "\nconst enc = new TextEncoder();\n"
+            + "const click = n => { for (const fn of (n.listeners.click || [])) fn(); };\n"
             + "const flushMicrotasks = async () => { await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); };\n"
             + "const findByTag = (root, tagUpper) => {\n"
             + "  const found = [];\n"
@@ -7515,43 +7580,63 @@ class ExplorerTests(unittest.TestCase):
             + "  walk(root);\n"
             + "  return found;\n"
             + "};\n"
+            + "const mkFile = (name, bytes, withSize) => {\n"
+            + "  const f = { name, arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) };\n"
+            + "  if (withSize !== false) f.size = bytes.byteLength;\n"
+            + "  return f;\n"
+            + "};\n"
             + "async function run() {\n"
             + "  const fileInput = document.getElementById('inspector-file');\n"
+            + "  const clearBtn = document.getElementById('inspectorClearBtn');\n"
             + "  const replayHint = document.getElementById('inspectorReplayHint');\n"
             + "  const rcptHint = document.getElementById('inspectorReceiptHint');\n"
             + "  const rcptPre = document.getElementById('inspectorReceiptPre');\n"
             + "  const errBox = document.getElementById('inspectorErrorBox');\n"
             + "  const statusBadge = document.getElementById('inspectorStatusBadge');\n"
             + "  const bytesEl = document.getElementById('inspectorBytes');\n"
+            + "  const resultsWrap = document.getElementById('inspectorResults');\n"
             + "  const prevExport = buildSyntheticSamplePreview('export', inp.fx);\n"
             + "  const exportBytes = enc.encode(JSON.stringify(prevExport.payload, null, 2) + '\\n');\n"
-            + "  const handoffsBytes = enc.encode(JSON.stringify({ schema: AUDIT_SCHEMA_ID, scenarios: inp.fx.scenarios }, null, 2) + '\\n');\n"
-            + "  // 1. Bare host paths (/home/alice, /Users/alice, C:\\Users\\alice) NEVER leak 'alice' into\n"
-            + "  //    #inspectorReplayHint, #inspectorReceiptHint, downloads, or local-inspector-receipt/1.\n"
+            + "  const handoffsBytes = enc.encode(inp.handoffsText);\n"
+            + "  const strictAuditBytes = enc.encode(inp.strictAuditText);\n"
+            + "  // 1. Bare host paths (Unix, macOS, Windows, UNC/WSL, backslash) & sentinels (NUL, '/') NEVER leak\n"
+            + "  //    usernames or sentinel filenames into #inspectorReplayHint, #inspectorReceiptHint, downloads, or receipts.\n"
             + "  const hostChecks = [];\n"
-            + "  for (const rawHost of inp.bareHostNames) {\n"
-            + "    fileInput.files = [{ name: rawHost, size: exportBytes.byteLength, arrayBuffer: async () => exportBytes.buffer.slice(exportBytes.byteOffset, exportBytes.byteOffset + exportBytes.byteLength) }];\n"
+            + "  for (const hc of inp.bareHostCases) {\n"
+            + "    const rawHost = hc.raw;\n"
+            + "    click(clearBtn);\n"
+            + "    fileInput.files = [mkFile(rawHost, exportBytes)];\n"
             + "    for (const fn of (fileInput.listeners.change || [])) fn();\n"
             + "    await flushMicrotasks();\n"
             + "    const replayCodes = findByTag(replayHint, 'CODE').map(n => n.textContent);\n"
             + "    const vRes = verifyReportBundle([{ name: rawHost, bytes: exportBytes }], {});\n"
             + "    const sel = selectDownloadableArtifact({ res: vRes, reportItems: [{ name: rawHost, bytes: exportBytes }], isSyntheticPreview: false }, 0);\n"
-            + "    // Also test bare host path as handoffs/1 file.\n"
-            + "    fileInput.files = [{ name: rawHost, size: handoffsBytes.byteLength, arrayBuffer: async () => handoffsBytes.buffer.slice(handoffsBytes.byteOffset, handoffsBytes.byteOffset + handoffsBytes.byteLength) }];\n"
+            + "    click(clearBtn);\n"
+            + "    // Standalone handoffs/1 file with bare host / sentinel name.\n"
+            + "    fileInput.files = [mkFile(rawHost, handoffsBytes)];\n"
             + "    for (const fn of (fileInput.listeners.change || [])) fn();\n"
             + "    await flushMicrotasks();\n"
             + "    const rcptCodes = findByTag(rcptHint, 'CODE').map(n => n.textContent);\n"
             + "    const rcptParsed = JSON.parse(rcptPre.textContent);\n"
+            + "    click(clearBtn);\n"
+            + "    // Co-drop non-export strict-audit/1 + handoffs/1 to exercise buildBundleReplayCliHint() else branch.\n"
+            + "    fileInput.files = [mkFile(rawHost, strictAuditBytes), mkFile(rawHost, handoffsBytes)];\n"
+            + "    for (const fn of (fileInput.listeners.change || [])) fn();\n"
+            + "    await flushMicrotasks();\n"
+            + "    const codropReplayCodes = findByTag(replayHint, 'CODE').map(n => n.textContent);\n"
             + "    hostChecks.push({\n"
             + "      rawHost,\n"
+            + "      expDisp: hc.expDisp,\n"
             + "      dispName: vRes.artifacts[0].name,\n"
             + "      dlFilename: sel ? sel.filename : null,\n"
             + "      replayCodes,\n"
             + "      rcptCodes,\n"
+            + "      codropReplayCodes,\n"
             + "      rcptSourceName: rcptParsed.source_name,\n"
             + "    });\n"
             + "  }\n"
-            + "  // 2. Cumulative > 16 MiB (5 x 4 MiB = 20 MiB) rejects fail-closed BEFORE reading bytes.\n"
+            + "  // 2a. Cumulative > 16 MiB (5 x 4 MiB = 20 MiB) rejects fail-closed BEFORE reading bytes.\n"
+            + "  click(clearBtn);\n"
             + "  let readCalled = 0;\n"
             + "  const fourMiB = 4 * 1024 * 1024;\n"
             + "  fileInput.files = Array.from({ length: 5 }, (_, i) => ({\n"
@@ -7565,16 +7650,37 @@ class ExplorerTests(unittest.TestCase):
             + "  const preCapErr = errBox.textContent;\n"
             + "  const preCapBytes = bytesEl.textContent;\n"
             + "  const preCapReadCalled = readCalled;\n"
-            + "  // Also test post-Promise.all cumulative > 16 MiB rejection when file.size is absent.\n"
+            + "  // 2b. Clear back to IDLE, then test post-Promise.all cumulative > 16 MiB rejection when file.size is absent.\n"
+            + "  click(clearBtn);\n"
+            + "  const clearedBeforePostCap = statusBadge.textContent;\n"
+            + "  const errBeforePostCap = errBox.textContent;\n"
+            + "  let postReadCalled = 0;\n"
             + "  const postBuf = new ArrayBuffer(fourMiB);\n"
             + "  fileInput.files = Array.from({ length: 5 }, (_, i) => ({\n"
             + "    name: 'nosize-' + i + '.json',\n"
-            + "    arrayBuffer: async () => postBuf,\n"
+            + "    arrayBuffer: async () => { postReadCalled += 1; return postBuf; },\n"
             + "  }));\n"
             + "  for (const fn of (fileInput.listeners.change || [])) fn();\n"
             + "  await flushMicrotasks();\n"
             + "  const postCapStatus = statusBadge.textContent;\n"
             + "  const postCapErr = errBox.textContent;\n"
+            + "  const postCapBytes = bytesEl.textContent;\n"
+            + "  // 2c. Sequential inspectSingleBytes() linking rejecting cumulative prior + new handoffs > 16 MiB.\n"
+            + "  click(clearBtn);\n"
+            + "  const padLen = Math.max(0, 4194000 - strictAuditBytes.byteLength);\n"
+            + "  const paddedAuditBytes = enc.encode(inp.strictAuditText + ' '.repeat(padLen));\n"
+            + "  fileInput.files = Array.from({ length: 4 }, (_, i) => mkFile('audit-' + i + '.json', paddedAuditBytes));\n"
+            + "  for (const fn of (fileInput.listeners.change || [])) fn();\n"
+            + "  await flushMicrotasks();\n"
+            + "  const seqPriorStatus = statusBadge.textContent;\n"
+            + "  const paddedHandoffsBytes = enc.encode(inp.handoffsText + ' '.repeat(3000));\n"
+            + "  fileInput.files = [mkFile('handoffs.json', paddedHandoffsBytes)];\n"
+            + "  for (const fn of (fileInput.listeners.change || [])) fn();\n"
+            + "  await flushMicrotasks();\n"
+            + "  const seqCapStatus = statusBadge.textContent;\n"
+            + "  const seqCapErr = errBox.textContent;\n"
+            + "  const seqCapBytes = bytesEl.textContent;\n"
+            + "  const seqResultsHidden = resultsWrap.classList.contains('hidden');\n"
             + "  // 3. verifyReportArtifactBytes propagates errors_truncated and UI appends truncation notice.\n"
             + "  const badJobs = [];\n"
             + "  for (let i = 0; i < 65; i++) badJobs.push({ job_id: 'BAD_' + i });\n"
@@ -7592,7 +7698,8 @@ class ExplorerTests(unittest.TestCase):
             + "  process.stdout.write(JSON.stringify({\n"
             + "    hostChecks,\n"
             + "    preCapStatus, preCapErr, preCapBytes, preCapReadCalled,\n"
-            + "    postCapStatus, postCapErr,\n"
+            + "    clearedBeforePostCap, errBeforePostCap, postReadCalled, postCapStatus, postCapErr, postCapBytes,\n"
+            + "    seqPriorStatus, seqCapStatus, seqCapErr, seqCapBytes, seqResultsHidden,\n"
             + "    artErrorsTruncated: artRes.errors_truncated,\n"
             + "    artErrCount: artRes.errors.length,\n"
             + "    uiTruncErrText,\n"
@@ -7606,19 +7713,45 @@ class ExplorerTests(unittest.TestCase):
 
         for hc in res["hostChecks"]:
             with self.subTest(bare_host_name=hc["rawHost"]):
-                self.assertEqual(hc["dispName"], "<redacted>")
+                self.assertEqual(hc["dispName"], hc["expDisp"])
                 self.assertEqual(hc["dlFilename"], "selected-report.json")
                 self.assertEqual(hc["rcptSourceName"], "local-handoffs.json")
-                for cmd in hc["replayCodes"] + hc["rcptCodes"]:
-                    self.assertNotIn("alice", cmd.lower(), cmd)
+                self.assertEqual(len(hc["replayCodes"]), 2)
+                self.assertEqual(len(hc["rcptCodes"]), 2)
+                self.assertEqual(len(hc["codropReplayCodes"]), 2)
+                self.assertEqual(
+                    hc["codropReplayCodes"][0],
+                    "python3 -B explorer_report_verify.py verify report.json --handoffs handoffs.json --json",
+                )
+                self.assertEqual(
+                    hc["codropReplayCodes"][1],
+                    "python3 -B artifact_bundle_verify.py verify report.json --handoffs handoffs.json --replay",
+                )
+                for cmd in hc["replayCodes"] + hc["rcptCodes"] + hc["codropReplayCodes"]:
+                    low = cmd.lower()
+                    self.assertNotIn("alice", low, cmd)
+                    self.assertNotIn("invalid-path.json", low, cmd)
+                    self.assertNotIn("file.json", low, cmd)
+                    self.assertNotIn("foobar.json", low, cmd)
 
         self.assertEqual(res["preCapStatus"], "REJECTED")
         self.assertIn("[too_large]", res["preCapErr"])
         self.assertIn("16777216", res["preCapErr"])
         self.assertIn("B total)", res["preCapBytes"])
         self.assertEqual(res["preCapReadCalled"], 0)
+        self.assertEqual(res["clearedBeforePostCap"], "IDLE")
+        self.assertEqual(res["errBeforePostCap"], "")
+        self.assertEqual(res["postReadCalled"], 5)
         self.assertEqual(res["postCapStatus"], "REJECTED")
         self.assertIn("[too_large]", res["postCapErr"])
+        self.assertIn("16777216", res["postCapErr"])
+        self.assertIn("B total)", res["postCapBytes"])
+        self.assertEqual(res["seqPriorStatus"], "VALID")
+        self.assertEqual(res["seqCapStatus"], "REJECTED")
+        self.assertIn("[too_large]", res["seqCapErr"])
+        self.assertIn("16777216", res["seqCapErr"])
+        self.assertIn("B total)", res["seqCapBytes"])
+        self.assertIs(res["seqResultsHidden"], True)
         self.assertIs(res["artErrorsTruncated"], True)
         self.assertEqual(res["artErrCount"], 50)
         self.assertIn("... (additional errors truncated)", res["uiTruncErrText"])

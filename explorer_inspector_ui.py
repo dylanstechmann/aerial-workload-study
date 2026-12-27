@@ -101,9 +101,10 @@ REPORT_INSPECTOR_UI_JS: str = r"""// Section 10: Offline Local Handoff & Multi-K
   const previewBtns = [["export", $("inspectorPreviewExportBtn")], ["diff", $("inspectorPreviewDiffBtn")], ["series", $("inspectorPreviewSeriesBtn")]];
   const previewBanner = $("inspectorPreviewBanner"), previewMeta = $("inspectorPreviewMeta");
 
-  let activeState = null, activeBundleState = null, selectedArtifactIdx = 0, readSeq = 0;
+  let activeState = null, activeBundleState = null, selectedArtifactIdx = 0, readSeq = 0, copySeq = 0;
   const COPY_UNAVAIL_ANN = "Clipboard copy unavailable; select text to copy";
   const copyTimers = new Map();
+  const rawCliName = s => (typeof s === "string" && s.indexOf("\x00") !== -1) ? "<invalid-path>" : s;
   function clearBtnCopyTimer(btn) {
     if (!btn) return;
     const tid = copyTimers.get(btn);
@@ -119,6 +120,7 @@ REPORT_INSPECTOR_UI_JS: str = r"""// Section 10: Offline Local Handoff & Multi-K
     }
   }
   function clearAllCopyTimers() {
+    copySeq += 1;
     for (const tid of copyTimers.values()) clearTimeout(tid);
     copyTimers.clear();
   }
@@ -170,13 +172,14 @@ REPORT_INSPECTOR_UI_JS: str = r"""// Section 10: Offline Local Handoff & Multi-K
   }
   function copyTextWithFeedback(text, btn, idleLabel, copiedLabel, copiedAnn) {
     if (!text || !btn || btn.isConnected === false) return;
-    const seq = readSeq;
+    const seq = readSeq, cSeq = copySeq;
+    const stale = () => btn.isConnected === false || seq !== readSeq || cSeq !== copySeq || Boolean(typeof btn.closest === "function" && btn.closest(".hidden,[hidden]"));
     if (typeof navigator !== "undefined" && navigator && navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
       navigator.clipboard.writeText(text).then(function () {
-        if (btn.isConnected === false || seq !== readSeq) return;
+        if (stale()) return;
         setBtnCopyLabel(btn, copiedLabel, idleLabel, copiedAnn);
       }).catch(function () {
-        if (btn.isConnected === false || seq !== readSeq) return;
+        if (stale()) return;
         fallbackCopy(text, btn, idleLabel, copiedLabel, copiedAnn);
       });
     } else fallbackCopy(text, btn, idleLabel, copiedLabel, copiedAnn);
@@ -229,8 +232,7 @@ REPORT_INSPECTOR_UI_JS: str = r"""// Section 10: Offline Local Handoff & Multi-K
 
   function resetHandoffResults() {
     activeState = null;
-    clearCopyTimersIn(rcptHint);
-    clearBtnCopyTimer(copyBtn);
+    clearAllCopyTimers();
     for (const node of [scenarioSelect, kpiHost, qCur, qEnt, qClr, qStl, depthFrame, dwellBody, issuesBody, receiptPre]) node.textContent = "";
     compareSlider.max = asOfSlider.max = compareSlider.value = asOfSlider.value = "0";
     compareVal.textContent = asOfVal.textContent = "m=0";
@@ -241,7 +243,7 @@ REPORT_INSPECTOR_UI_JS: str = r"""// Section 10: Offline Local Handoff & Multi-K
   }
   function resetBundleResults() {
     activeBundleState = null; selectedArtifactIdx = 0;
-    clearCopyTimersIn(replayHint);
+    clearAllCopyTimers();
     for (const node of [checksGrid, lineageBanner, bundleTray, reportDetail, replayHint]) node.textContent = "";
     reportDetail.removeAttribute("aria-labelledby");
     lineageBanner.className = "lineage-banner";
@@ -382,7 +384,7 @@ REPORT_INSPECTOR_UI_JS: str = r"""// Section 10: Offline Local Handoff & Multi-K
     receiptPre.textContent = JSON.stringify(receipt, null, 2);
     if (dlRcptBtn) dlRcptBtn.disabled = false;
     if (rcptHint) {
-      const rh = buildReceiptVerifyCliHints(activeState.sourceName, R_FILE);
+      const rh = buildReceiptVerifyCliHints(rawCliName(activeState.sourceName), R_FILE);
       clearCopyTimersIn(rcptHint);
       rcptHint.textContent = "";
       rcptHint.appendChild(document.createTextNode("Offline download (never uploaded). Verify with Python CLI:"));
@@ -393,6 +395,7 @@ REPORT_INSPECTOR_UI_JS: str = r"""// Section 10: Offline Local Handoff & Multi-K
   }
 
   function activateHandoffDoc(val, fm, bytes, sourceName, shaHex, isTemplateClone) {
+    clearAllCopyTimers();
     const lifecycles = val.scenarios.map(function (sc, i) { return analyzeLifecycleScenario(sc, null, fm, "/scenarios/" + i); });
     activeState = { sourceName: sourceName, byteLen: bytes.byteLength, sha256: shaHex, doc: val, lifecycles: lifecycles, isTemplateClone: Boolean(isTemplateClone) };
     scenarioSelect.textContent = "";
@@ -948,12 +951,13 @@ REPORT_INSPECTOR_UI_JS: str = r"""// Section 10: Offline Local Handoff & Multi-K
     bundleTray.textContent = "";
     if (selectedArtifactIdx >= bundleRes.artifacts.length) selectedArtifactIdx = 0;
     const roles = handoffRoles || {}, replayCmd = buildBundleReplayCliHint(bundleRes, loadedHandoffs, roles);
-    const verifyH = roles.primary ? (roles.primary.rawName || roles.primary.name) : (loadedHandoffs && loadedHandoffs.length ? (loadedHandoffs[0].rawName || loadedHandoffs[0].name) : null);
+    const verifyH = roles.primary ? rawCliName(roles.primary.rawName || roles.primary.name) : (loadedHandoffs && loadedHandoffs.length ? rawCliName(loadedHandoffs[0].rawName || loadedHandoffs[0].name) : null);
     function syncBundleSelectionAndHints() {
       setBDl(selectDownloadableArtifact(activeBundleState, selectedArtifactIdx));
       const sa = bundleRes.artifacts[selectedArtifactIdx] || bundleRes.artifacts[0] || null;
       const rawIt = (reportItems && reportItems[selectedArtifactIdx]) || (reportItems && reportItems[0]) || null;
-      const cliArtName = (rawIt && rawIt.name) || (sa ? sa.name : "report.json");
+      const isSent = sa && (sa.name === "<invalid-path>" || sa.name === "<redacted>" || sa.name === "<file>");
+      const cliArtName = isSent ? sa.name : (rawCliName(rawIt && rawIt.name) || (sa ? sa.name : "report.json"));
       clearCopyTimersIn(replayHint);
       replayHint.textContent = "";
       replayHint.appendChild(document.createTextNode("Read-only offline check (no analytical solver ported to JS). Verify offline with Python CLI. For cryptographic deterministic --replay verification, bundle diffing, or series analysis against unmodified Python engines, run locally:"));
@@ -1035,10 +1039,19 @@ REPORT_INSPECTOR_UI_JS: str = r"""// Section 10: Offline Local Handoff & Multi-K
       try {
         validateDocument(val, parsed.floatMarkers);
         const prior = (!isTpl && activeBundleState && !activeBundleState.isSyntheticPreview && Array.isArray(activeBundleState.reportItems) && activeBundleState.reportItems.length) ? activeBundleState.reportItems : null;
+        if (prior) {
+          let priorTotal = byteLen;
+          for (const pi of prior) priorTotal += (pi && pi.bytes && typeof pi.bytes.byteLength === "number") ? pi.bytes.byteLength : 0;
+          if (priorTotal > REPORT_MAX_BUNDLE_BYTES) {
+            resetInspectorResults();
+            setDiagnostic("REJECTED", "danger", priorTotal, REPORT_MAX_BUNDLE_BYTES, digest, "bundle: rejected", "[too_large] total bundle size " + priorTotal + " bytes exceeds the " + REPORT_MAX_BUNDLE_BYTES + "-byte bundle limit", prior.length + 1);
+            return;
+          }
+        }
         const priorOnlyDiffOrSer = Boolean(prior && activeBundleState && activeBundleState.res && activeBundleState.res.artifacts.length && activeBundleState.res.artifacts.every(function (a) { return a.schema === REPORT_SCHEMA_BUNDLE_DIFF || a.schema === REPORT_SCHEMA_BUNDLE_SERIES; }));
         activateHandoffDoc(val, parsed.floatMarkers, bytes, sourceName, digest, isTpl);
         if (prior) {
-          const hEnt = { name: _rSafeDisplayName(sourceName), rawName: sourceName, sha256: digest, byteLen: byteLen };
+          const hEnt = { name: _rSafeDisplayName(sourceName), rawName: rawCliName(sourceName), sha256: digest, byteLen: byteLen };
           const linked = verifyReportBundle(prior, priorOnlyDiffOrSer
             ? { handoffFiles: [{ name: hEnt.name, bytes: byteLen, sha256: digest }] }
             : { handoffsSha256: digest, handoffsBytes: byteLen });
@@ -1059,7 +1072,7 @@ REPORT_INSPECTOR_UI_JS: str = r"""// Section 10: Offline Local Handoff & Multi-K
       let linkedH = [], roles = { primary: null, baseline: null, candidate: null }, res;
       if (activeState && activeState.isTemplateClone) {
         const probe = verifyReportBundle(singleItems, {});
-        const hEnt = { name: _rSafeDisplayName(activeState.sourceName), rawName: activeState.sourceName, sha256: activeState.sha256, byteLen: activeState.byteLen };
+        const hEnt = { name: _rSafeDisplayName(activeState.sourceName), rawName: rawCliName(activeState.sourceName), sha256: activeState.sha256, byteLen: activeState.byteLen };
         let matchesClone = false;
         if (schema === REPORT_SCHEMA_BUNDLE_DIFF || schema === REPORT_SCHEMA_BUNDLE_SERIES) {
           const dProbe = verifyReportBundle(singleItems, { handoffFiles: [{ name: hEnt.name, bytes: activeState.byteLen, sha256: activeState.sha256 }] });
@@ -1079,7 +1092,7 @@ REPORT_INSPECTOR_UI_JS: str = r"""// Section 10: Offline Local Handoff & Multi-K
           res = probe;
         }
       } else if (activeState) {
-        const hEnt = { name: _rSafeDisplayName(activeState.sourceName), rawName: activeState.sourceName, sha256: activeState.sha256, byteLen: activeState.byteLen };
+        const hEnt = { name: _rSafeDisplayName(activeState.sourceName), rawName: rawCliName(activeState.sourceName), sha256: activeState.sha256, byteLen: activeState.byteLen };
         linkedH = [hEnt]; roles.primary = hEnt;
         res = verifyReportBundle(singleItems, (schema === REPORT_SCHEMA_BUNDLE_DIFF || schema === REPORT_SCHEMA_BUNDLE_SERIES)
           ? { handoffFiles: [{ name: hEnt.name, bytes: activeState.byteLen, sha256: activeState.sha256 }] }
@@ -1118,7 +1131,7 @@ REPORT_INSPECTOR_UI_JS: str = r"""// Section 10: Offline Local Handoff & Multi-K
         else {
           try {
             validateDocument(sniff.value, sniff.floatMarkers);
-            handoffValid.push({ name: safeName, rawName: entry.name, bytes: entry.bytes, byteLen: entry.bytes.byteLength, sha256: hSha, doc: sniff.value, floatMarkers: sniff.floatMarkers });
+            handoffValid.push({ name: safeName, rawName: rawCliName(entry.name), bytes: entry.bytes, byteLen: entry.bytes.byteLength, sha256: hSha, doc: sniff.value, floatMarkers: sniff.floatMarkers });
           } catch (err) { handoffErrors.push(safeName + ": invalid handoffs document: " + _rRedactHostPaths(err && typeof err.message === "string" ? err.message : _rSafeStr(err))); }
         }
       } else reportItems.push({ name: entry.name, bytes: entry.bytes, parsedSniff: sniff ? sniff.value : null });

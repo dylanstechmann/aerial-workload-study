@@ -33,6 +33,7 @@ __all__ = [
     "INSPECTOR_UI_JS",
     "STAFFING_CSS",
     "STAFFING_UI_JS",
+    "compact_base_engine_js",
     "render_audit_engine_js",
 ]
 
@@ -3499,6 +3500,14 @@ COMPACTED_CSS = explorer_compaction.compact_css(
 )
 
 
+def compact_base_engine_js(code: str) -> str:
+    """Compact base audit engine JS while preserving BEGIN_AUDIT_ENGINE & staffingSlaSatisfied signature."""
+    marker = "function staffingSlaSatisfied(untriaged, maxWait, slaMaxWait)"
+    out = explorer_compaction.compact_js(code)
+    out = out.replace("function staffingSlaSatisfied(untriaged,maxWait,slaMaxWait)", marker)
+    return "      // BEGIN_AUDIT_ENGINE\n" + out
+
+
 def render_audit_engine_js(col_pack_specs: Sequence[tuple[str, Sequence[str]]]) -> str:
     """Return compacted audit-engine JS with ``__COL_PACK_SPECS_JSON__`` injected."""
     placeholder = "__COL_PACK_SPECS_JSON__"
@@ -3511,13 +3520,8 @@ def render_audit_engine_js(col_pack_specs: Sequence[tuple[str, Sequence[str]]]) 
         raise ValueError("col_pack_specs must not contain closing tag sequences")
     specs_json = raw_specs_json.replace("<", "\\u003c")
     rendered_raw = AUDIT_ENGINE_JS_TEMPLATE.replace(placeholder, specs_json, 1)
-    marker = "function staffingSlaSatisfied(untriaged, maxWait, slaMaxWait)"
-    compacted_base = explorer_compaction.compact_js(rendered_raw).replace(
-        "function staffingSlaSatisfied(untriaged,maxWait,slaMaxWait)", marker
-    )
     return (
-        "      // BEGIN_AUDIT_ENGINE\n"
-        + compacted_base
+        compact_base_engine_js(rendered_raw)
         + explorer_inspector_engine.REPORT_VERIFY_JS
         + r"""      // END_AUDIT_ENGINE"""
     )

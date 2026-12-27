@@ -102,11 +102,12 @@ and embedded host-path markers), surrogate-safe `dedupe_and_bound_errors` /
 `dedupe_and_bound_errors_with_flag`, `canonical_json_bytes`,
 `check_output_byte_limit`, and strict `generator_sha256_with_kind` across all
 19 unpinned CLIs plus `explorer_bundle_oracle.py` and `explorer_payload.py`
-(with `build_explorer.py` refactored into a thin HTML renderer/CLI facade over
-public `explorer_payload.py`, `explorer_assets.py`, `explorer_compaction.py`,
-`explorer_inspector_engine.py`, `explorer_inspector_ui.py`, and compatibility
-facade `explorer_report_inspector.py` contracts, keeping
-`cross_module_private_import_count == 0`).
+(with `build_explorer.py` sitting over public `explorer_payload.py`,
+`explorer_assets.py`, `explorer_compaction.py`, `explorer_inspector_engine.py`,
+and `explorer_inspector_ui.py` contracts — avoiding `explorer_report_inspector.py`
+and `explorer_bundle_oracle.py` — while `cross_module_private_import_count == 0`
+holds across all Explorer modules including compatibility facade
+`explorer_report_inspector.py`).
 
 `strict_dir_inputs.py` (importing only stdlib + frozen `strict_inputs` +
 `cli_hygiene`, acyclic with zero circular imports) consolidates shared
