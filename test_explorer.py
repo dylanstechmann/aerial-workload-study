@@ -6860,7 +6860,7 @@ class ExplorerTests(unittest.TestCase):
             merged: dict[str, str] = {}
             target_media = _norm_media(media) if media is not None else None
             for sels, decls, rule_media in css_rules:
-                if selector in sels and (target_media is None or rule_media == target_media):
+                if selector in sels and rule_media == target_media:
                     merged.update(decls)
             return merged
 
@@ -6873,7 +6873,9 @@ class ExplorerTests(unittest.TestCase):
 
         light_vars = _extract_hex_vars(_decls_for(":root"))
         dark_vars = _extract_hex_vars(_decls_for('[data-theme="dark"]'))
-        media_dark_vars = _extract_hex_vars(_decls_for(':root:not([data-theme="light"])'))
+        media_dark_vars = _extract_hex_vars(
+            _decls_for(':root:not([data-theme="light"])', media="@media (prefers-color-scheme:dark)")
+        )
         self.assertTrue(light_vars)
         self.assertEqual(dark_vars, media_dark_vars)
 
@@ -7426,6 +7428,52 @@ class ExplorerTests(unittest.TestCase):
             + "  rejectStatic(new Error('late static reject'));\n"
             + "  await flushMicrotasks();\n"
             + "  const postClearStaticNoop = execCalls === execBeforeStaticClear && copyBtn.textContent === 'Copy JSON Receipt' && activeTimers.size === 0 && statusLive.textContent === 'IDLE \\u2014 local data cleared';\n"
+            + "  // 11. activateHandoffDoc() via #inspectorValidateBtn or single-file handoffs/1 drop immediately resets #inspectorCopyBtn idle label.\n"
+            + "  Object.defineProperty(globalThis, 'navigator', {\n"
+            + "    value: { clipboard: { writeText: async () => {} } },\n"
+            + "    configurable: true, writable: true,\n"
+            + "  });\n"
+            + "  const validateBtn = document.getElementById('inspectorValidateBtn');\n"
+            + "  const fileInput = document.getElementById('inspector-file');\n"
+            + "  const resultsWrap = document.getElementById('inspectorResults');\n"
+            + "  tplSel.value = fx.id;\n"
+            + "  for (const fn of (tplSel.listeners.change || [])) fn();\n"
+            + "  click(copyBtn);\n"
+            + "  await flushMicrotasks();\n"
+            + "  const validateResetBefore = copyBtn.textContent;\n"
+            + "  const validateResetTimersBefore = activeTimers.size;\n"
+            + "  click(validateBtn);\n"
+            + "  const validateResetAfter = copyBtn.textContent;\n"
+            + "  const validateResetTimersAfter = activeTimers.size;\n"
+            + "  flushTimers();\n"
+            + "  const validateResetAfterFlush = copyBtn.textContent;\n"
+            + "  const handoffsBytes = new TextEncoder().encode(JSON.stringify({ schema: AUDIT_SCHEMA_ID, scenarios: fx.scenarios }) + '\\n');\n"
+            + "  const mkHandoffBuf = () => handoffsBytes.buffer.slice(handoffsBytes.byteOffset, handoffsBytes.byteOffset + handoffsBytes.byteLength);\n"
+            + "  click(copyBtn);\n"
+            + "  await flushMicrotasks();\n"
+            + "  const dropResetBefore = copyBtn.textContent;\n"
+            + "  fileInput.files = [{ name: 'drop-handoffs.json', size: handoffsBytes.byteLength, arrayBuffer: async () => mkHandoffBuf() }];\n"
+            + "  for (const fn of (fileInput.listeners.change || [])) fn();\n"
+            + "  await flushMicrotasks();\n"
+            + "  const dropResetAfter = copyBtn.textContent;\n"
+            + "  const dropResetTimersAfter = activeTimers.size;\n"
+            + "  // 12. Independent copySeq + stale-resolved .then() guard when readSeq does NOT change after click and copyBtn stays connected/visible.\n"
+            + "  let resolveAb = null;\n"
+            + "  let resolveClip = null;\n"
+            + "  fileInput.files = [{ name: 'deferred-handoffs.json', size: handoffsBytes.byteLength, arrayBuffer: () => new Promise(r => { resolveAb = r; }) }];\n"
+            + "  for (const fn of (fileInput.listeners.change || [])) fn();\n"
+            + "  Object.defineProperty(globalThis, 'navigator', {\n"
+            + "    value: { clipboard: { writeText: () => new Promise(r => { resolveClip = r; }) } },\n"
+            + "    configurable: true, writable: true,\n"
+            + "  });\n"
+            + "  click(copyBtn);\n"
+            + "  resolveAb(mkHandoffBuf());\n"
+            + "  await flushMicrotasks();\n"
+            + "  const copySeqStillVisible = !resultsWrap.classList.contains('hidden') && copyBtn.isConnected !== false && copyBtn.closest('.hidden,[hidden]') === null;\n"
+            + "  resolveClip();\n"
+            + "  await flushMicrotasks();\n"
+            + "  const copySeqStaleThenLabel = copyBtn.textContent;\n"
+            + "  const copySeqStaleThenTimers = activeTimers.size;\n"
             + "  process.stdout.write(JSON.stringify({\n"
             + "    emptyCopyCount, emptyCopyLabel, emptyCopyTimers,\n"
             + "    receiptPreText, copiedReceiptText, scopedCanceledCliOnly,\n"
@@ -7444,6 +7492,9 @@ class ExplorerTests(unittest.TestCase):
             + "    labelBeforeNoBody, liveBeforeNoBody, fbNoBodyLabel, fbNoBodyLive, noBodySkippedExec: execAfterNoBody === execBeforeNoBody,\n"
             + "    fileSyncLabel, fileSyncFocusKept, fileSyncBodyClean, plainFocusCalls,\n"
             + "    clearFocusFromReplayHint, timersAfterReplayClear, postClearDynNoop, postClearStaticNoop,\n"
+            + "    validateResetBefore, validateResetTimersBefore, validateResetAfter, validateResetTimersAfter, validateResetAfterFlush,\n"
+            + "    dropResetBefore, dropResetAfter, dropResetTimersAfter,\n"
+            + "    copySeqStillVisible, copySeqStaleThenLabel, copySeqStaleThenTimers,\n"
             + "    allDelays1400: scheduledDelays.length > 0 && scheduledDelays.every(d => d === 1400),\n"
             + "  }));\n"
             + "}\n"
@@ -7521,6 +7572,17 @@ class ExplorerTests(unittest.TestCase):
         self.assertEqual(res["timersAfterReplayClear"], 0)
         self.assertIs(res["postClearDynNoop"], True)
         self.assertIs(res["postClearStaticNoop"], True)
+        self.assertEqual(res["validateResetBefore"], "Copied Receipt")
+        self.assertEqual(res["validateResetTimersBefore"], 1)
+        self.assertEqual(res["validateResetAfter"], "Copy JSON Receipt")
+        self.assertEqual(res["validateResetTimersAfter"], 0)
+        self.assertEqual(res["validateResetAfterFlush"], "Copy JSON Receipt")
+        self.assertEqual(res["dropResetBefore"], "Copied Receipt")
+        self.assertEqual(res["dropResetAfter"], "Copy JSON Receipt")
+        self.assertEqual(res["dropResetTimersAfter"], 0)
+        self.assertIs(res["copySeqStillVisible"], True)
+        self.assertEqual(res["copySeqStaleThenLabel"], "Copy JSON Receipt")
+        self.assertEqual(res["copySeqStaleThenTimers"], 0)
         self.assertIs(res["allDelays1400"], True)
 
     @unittest.skipUnless(shutil.which("node"), "node not available for host-path, bundle-cap, and error-truncation test")
@@ -7667,12 +7729,14 @@ class ExplorerTests(unittest.TestCase):
             + "  const postCapBytes = bytesEl.textContent;\n"
             + "  // 2c. Sequential inspectSingleBytes() linking rejecting cumulative prior + new handoffs > 16 MiB.\n"
             + "  click(clearBtn);\n"
+            + "  const bundlePanel = document.getElementById('inspectorBundlePanel');\n"
             + "  const padLen = Math.max(0, 4194000 - strictAuditBytes.byteLength);\n"
             + "  const paddedAuditBytes = enc.encode(inp.strictAuditText + ' '.repeat(padLen));\n"
             + "  fileInput.files = Array.from({ length: 4 }, (_, i) => mkFile('audit-' + i + '.json', paddedAuditBytes));\n"
             + "  for (const fn of (fileInput.listeners.change || [])) fn();\n"
             + "  await flushMicrotasks();\n"
             + "  const seqPriorStatus = statusBadge.textContent;\n"
+            + "  const seqPriorBundleVisible = !bundlePanel.classList.contains('hidden');\n"
             + "  const paddedHandoffsBytes = enc.encode(inp.handoffsText + ' '.repeat(3000));\n"
             + "  fileInput.files = [mkFile('handoffs.json', paddedHandoffsBytes)];\n"
             + "  for (const fn of (fileInput.listeners.change || [])) fn();\n"
@@ -7681,6 +7745,7 @@ class ExplorerTests(unittest.TestCase):
             + "  const seqCapErr = errBox.textContent;\n"
             + "  const seqCapBytes = bytesEl.textContent;\n"
             + "  const seqResultsHidden = resultsWrap.classList.contains('hidden');\n"
+            + "  const seqBundleHidden = bundlePanel.classList.contains('hidden');\n"
             + "  // 3. verifyReportArtifactBytes propagates errors_truncated and UI appends truncation notice.\n"
             + "  const badJobs = [];\n"
             + "  for (let i = 0; i < 65; i++) badJobs.push({ job_id: 'BAD_' + i });\n"
@@ -7699,7 +7764,7 @@ class ExplorerTests(unittest.TestCase):
             + "    hostChecks,\n"
             + "    preCapStatus, preCapErr, preCapBytes, preCapReadCalled,\n"
             + "    clearedBeforePostCap, errBeforePostCap, postReadCalled, postCapStatus, postCapErr, postCapBytes,\n"
-            + "    seqPriorStatus, seqCapStatus, seqCapErr, seqCapBytes, seqResultsHidden,\n"
+            + "    seqPriorStatus, seqPriorBundleVisible, seqCapStatus, seqCapErr, seqCapBytes, seqResultsHidden, seqBundleHidden,\n"
             + "    artErrorsTruncated: artRes.errors_truncated,\n"
             + "    artErrCount: artRes.errors.length,\n"
             + "    uiTruncErrText,\n"
@@ -7747,11 +7812,13 @@ class ExplorerTests(unittest.TestCase):
         self.assertIn("16777216", res["postCapErr"])
         self.assertIn("B total)", res["postCapBytes"])
         self.assertEqual(res["seqPriorStatus"], "VALID")
+        self.assertIs(res["seqPriorBundleVisible"], True)
         self.assertEqual(res["seqCapStatus"], "REJECTED")
         self.assertIn("[too_large]", res["seqCapErr"])
         self.assertIn("16777216", res["seqCapErr"])
         self.assertIn("B total)", res["seqCapBytes"])
         self.assertIs(res["seqResultsHidden"], True)
+        self.assertIs(res["seqBundleHidden"], True)
         self.assertIs(res["artErrorsTruncated"], True)
         self.assertEqual(res["artErrCount"], 50)
         self.assertIn("... (additional errors truncated)", res["uiTruncErrText"])

@@ -17,7 +17,8 @@ legacy alias ``_compact_js``) — without circular imports:
   UI templates (``REPORT_INSPECTOR_CSS``, ``REPORT_INSPECTOR_PREVIEW_HTML``,
   ``REPORT_INSPECTOR_HTML``, ``REPORT_INSPECTOR_UI_JS``) imported directly by
   :mod:`explorer_assets` and :mod:`build_explorer` so static HTML generation
-  never transitively imports :mod:`explorer_bundle_oracle`.
+  never transitively imports :mod:`explorer_report_inspector` or
+  :mod:`explorer_bundle_oracle`.
 - :mod:`explorer_bundle_oracle`: pure-stdlib Python v8 reference oracle
   (:func:`verify_v8_bundle_bytes`, aliased as :func:`verify_v7_bundle_bytes`
   and :func:`verify_v6_bundle_bytes`) plus schema and cap constants matching

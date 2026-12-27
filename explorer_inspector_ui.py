@@ -107,21 +107,24 @@ REPORT_INSPECTOR_UI_JS: str = r"""// Section 10: Offline Local Handoff & Multi-K
   const rawCliName = s => (typeof s === "string" && s.indexOf("\x00") !== -1) ? "<invalid-path>" : s;
   function clearBtnCopyTimer(btn) {
     if (!btn) return;
-    const tid = copyTimers.get(btn);
-    if (tid !== undefined) { clearTimeout(tid); copyTimers.delete(btn); }
+    const entry = copyTimers.get(btn);
+    if (entry !== undefined) { clearTimeout(entry.tid); copyTimers.delete(btn); }
   }
   function clearCopyTimersIn(root) {
     if (!root) return;
-    for (const [btn, tid] of Array.from(copyTimers.entries())) {
+    for (const [btn, entry] of Array.from(copyTimers.entries())) {
       if (btn === root || btn.isConnected === false || (typeof root.contains === "function" && root.contains(btn))) {
-        clearTimeout(tid);
+        clearTimeout(entry.tid);
         copyTimers.delete(btn);
       }
     }
   }
   function clearAllCopyTimers() {
     copySeq += 1;
-    for (const tid of copyTimers.values()) clearTimeout(tid);
+    for (const [btn, entry] of copyTimers.entries()) {
+      clearTimeout(entry.tid);
+      if (btn.isConnected !== false) btn.textContent = entry.idleLabel;
+    }
     copyTimers.clear();
   }
   function announceCopyStatus(msg) {
@@ -136,10 +139,11 @@ REPORT_INSPECTOR_UI_JS: str = r"""// Section 10: Offline Local Handoff & Multi-K
     announceCopyStatus(liveMsg);
     clearBtnCopyTimer(btn);
     const tid = setTimeout(function () {
-      if (copyTimers.get(btn) === tid) copyTimers.delete(btn);
+      const cur = copyTimers.get(btn);
+      if (cur && cur.tid === tid) copyTimers.delete(btn);
       if (btn.isConnected !== false) btn.textContent = idleLabel;
     }, 1400);
-    copyTimers.set(btn, tid);
+    copyTimers.set(btn, { tid: tid, idleLabel: idleLabel });
   }
   function restoreFocus(target) {
     if (!target || target.isConnected === false || typeof target.focus !== "function") return;
