@@ -633,12 +633,43 @@ def _py_is_id(v: Any) -> bool:
 _py_contains_float = cli_hygiene.contains_float
 
 
+def _py_strip_control_chars(text: str) -> str:
+    return "".join(
+        ch for ch in text if not (ord(ch) < 32 or ord(ch) == 127 or 0x80 <= ord(ch) <= 0x9F)
+    )
+
+
 def _py_safe_display_name(name: Any) -> str:
-    if not isinstance(name, str) or not name or "\x00" in name:
+    if not isinstance(name, str) or not name or "\x00" in name or cli_hygiene.has_surrogates(name):
         return "<invalid-path>"
-    parts = [p for p in name.replace("\\", "/").split("/") if p]
-    cleaned = cli_hygiene.redact_host_paths(parts[-1] if parts else "<file>")
-    return "<redacted>" if cli_hygiene.find_host_path_leak(cleaned) is not None else cleaned
+    raw_slash = name.replace("\\", "/")
+    raw_parts = [p for p in raw_slash.split("/") if p]
+    if not raw_parts or not _py_strip_control_chars(raw_parts[-1]):
+        return "<file>"
+    red1 = _py_strip_control_chars(cli_hygiene.redact_host_paths(raw_slash))
+    red2 = _py_strip_control_chars(cli_hygiene.redact_host_paths(red1))
+    parts = [p for p in red2.split("/") if p]
+    base = parts[-1] if parts else "<file>"
+    if base in ("<invalid-path>", "<file>"):
+        return base
+    if (
+        "<host>" in base
+        or "<repo>" in base
+        or base == "<redacted>"
+        or cli_hygiene.find_host_path_leak(base) is not None
+    ):
+        return "<redacted>"
+    cleaned = _py_strip_control_chars(cli_hygiene.redact_host_paths(base))
+    if not cleaned:
+        return "<file>"
+    if (
+        "<host>" in cleaned
+        or "<repo>" in cleaned
+        or cleaned == "<redacted>"
+        or cli_hygiene.find_host_path_leak(cleaned) is not None
+    ):
+        return "<redacted>"
+    return cleaned
 
 
 def _py_val_name(name: Any, field: str) -> str | None:
@@ -2890,6 +2921,36 @@ def verify_v8_bundle_bytes(
                     }
                 )
 
+    total_bytes = 0
+    for raw_item in items:
+        if isinstance(raw_item, dict):
+            item_raw_bytes = raw_item.get("bytes")
+        elif isinstance(raw_item, (tuple, list)) and len(raw_item) == 2:
+            item_raw_bytes = raw_item[1]
+        else:
+            item_raw_bytes = None
+        if isinstance(item_raw_bytes, (bytes, bytearray)):
+            total_bytes += len(item_raw_bytes)
+    total_bytes += (
+        sum(hf["bytes"] for hf in opt_h_files)
+        if opt_h_files
+        else (opt_h_bytes or 0)
+    )
+    total_bytes += (opt_b_bytes or 0) + (opt_c_bytes or 0)
+    if total_bytes > MAX_BUNDLE_BYTES:
+        return {
+            "valid": False,
+            "unsafe_io": True,
+            "usage_error": False,
+            "checks": checks,
+            "artifacts": [],
+            "lineage": empty_lin,
+            "errors": [
+                f"bundle cumulative size ({total_bytes} bytes) exceeds MAX_BUNDLE_BYTES ({MAX_BUNDLE_BYTES})"
+            ],
+            "errors_truncated": False,
+        }
+
     eval_json = False
     saw_unsafe_file = False
     saw_json_err = False
@@ -3493,7 +3554,7 @@ def verify_v8_bundle_bytes(
     checks["lineage_consistency"] = "fail" if lin_f > 0 else ("pass" if (all_ok and has_lin) else "not_evaluated")
 
     unsafe_io = bool(saw_unsafe_file or saw_unsafe_json)
-    bounded, trunc = cli_hygiene.dedupe_and_bound_errors_with_flag([cli_hygiene.redact_host_paths(e) for e in errs])
+    bounded, trunc = cli_hygiene.finalize_redacted_errors(errs)
     valid = not unsafe_io and len(bounded) == 0 and all(v == "pass" for v in checks.values())
     lin_out: dict[str, Any] = {
         "primary_handoffs_sha256": p_sha,

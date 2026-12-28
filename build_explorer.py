@@ -125,6 +125,7 @@ def render_explorer_html(payload: dict[str, Any] | None = None) -> str:
           <p>AI-assisted personal hobby and learning prototype (agent-run; owner review pending). Self-contained static view of deterministic <code>audit.py</code> snapshots, <code>settlement-007</code> 72-hour post-storm carryover &amp; 16-orbit LEO schedules, <code>sensitivity_sweep.py</code> matrices, <code>domain_rollup_v2.py</code> &amp; gap-distribution boundaries, 16 canonical strict preflight receipts &amp; <code>PROVENANCE.md</code> inventory, the <code>settlement-001..007</code> cross-generation ledger, <code>queue_lifecycle.py</code> cascade &amp; receipt-latency analytics, <code>review_triage.py</code> bounded S3 crew-review triage &amp; differential log comparisons, Section 10's 100%-offline multi-kind local handoff, analytical report, export-receipt, bundle-diff &amp; series inspector across all 11 synthetic schemas (with 9-flag receipts, telescoping conservation, SVG trajectory plots, and cross-file SHA-256 lineage), and Section 11's precomputed <code>staffing_envelope.py</code> inverse-capacity heat-maps, zero-churn frontiers &amp; policy anomalies. Zero external network requests.</p>
         </div>
         <button id="themeToggle" class="theme-btn" type="button" aria-label="Toggle color theme">Theme: Auto</button>
+        <span id="themeStatus" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></span>
       </div>
       <div class="boundary-banner" role="region" aria-label="Fail-closed synthetic boundaries">
         <div class="boundary-title">Fail-Closed Synthetic Bookkeeping Boundary — Non-Authorizing</div>
@@ -171,11 +172,11 @@ def render_explorer_html(payload: dict[str, Any] | None = None) -> str:
           </div>
           <div class="control">
             <label class="range-label" for="compareSlider"><span>--compare-from</span><output id="compareVal" class="mono">0</output></label>
-            <input id="compareSlider" type="range" min="0" max="60" value="0">
+            <input id="compareSlider" type="range" min="0" max="60" value="0" aria-valuetext="minute 0">
           </div>
           <div class="control">
             <label class="range-label" for="asOfSlider"><span>--as-of</span><output id="asOfVal" class="mono">0</output></label>
-            <input id="asOfSlider" type="range" min="0" max="60" value="0">
+            <input id="asOfSlider" type="range" min="0" max="60" value="0" aria-valuetext="minute 0">
           </div>
         </div>
 
@@ -669,11 +670,11 @@ def render_explorer_html(payload: dict[str, Any] | None = None) -> str:
             </div>
             <div class="control">
               <label class="range-label" for="inspectorCompareSlider"><span>--compare-from</span><output id="inspectorCompareVal" class="mono">m=0</output></label>
-              <input id="inspectorCompareSlider" type="range" min="0" max="60" value="0">
+              <input id="inspectorCompareSlider" type="range" min="0" max="60" value="0" aria-valuetext="minute 0">
             </div>
             <div class="control">
               <label class="range-label" for="inspectorAsOfSlider"><span>--as-of</span><output id="inspectorAsOfVal" class="mono">m=0</output></label>
-              <input id="inspectorAsOfSlider" type="range" min="0" max="60" value="0">
+              <input id="inspectorAsOfSlider" type="range" min="0" max="60" value="0" aria-valuetext="minute 0">
             </div>
             <div class="control" style="justify-content:flex-end;">
               <button id="inspectorSteadyBtn" class="preset-btn" type="button">Jump to Steady State</button>

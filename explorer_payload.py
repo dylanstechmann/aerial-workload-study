@@ -1372,8 +1372,20 @@ COL_PACK_SPECS: tuple[tuple[str, tuple[str, ...]], ...] = (
             "s007_three_day_carryover_sweep",
         ),
     ),
-    ("leo_16orbit", ("downlinks", "eclipse_windows", "sunlit_windows")),
+    (
+        "leo_16orbit",
+        (
+            "downlinks",
+            "eclipse_windows",
+            "sunlit_windows",
+            "legacy_aliasing_collisions",
+        ),
+    ),
     ("storm_72h", ("checkpoints", "day_by_day_recovery")),
+    ("preflight_ledger", ("receipts", "provenance.files")),
+    ("settlement_ledger", ("generations",)),
+    ("review_triage", ("differential_example.job_rows",)),
+    ("domain_rollup_v2", ("receipts",)),
 )
 
 
@@ -1470,12 +1482,40 @@ def _pack_rows_with_columns(rows: Any, cols: Sequence[str], label: str) -> list[
     return packed_rows
 
 
+def _discover_uniform_object_columns(objs: Sequence[Any], label: str) -> list[str]:
+    cols: list[str] | None = None
+    for obj in objs:
+        if not isinstance(obj, dict):
+            raise ValueError(f"{label} entry must be a dict")
+        obj_cols = sorted(obj.keys())
+        if cols is None:
+            cols = _validate_pack_columns(obj_cols, label)
+        elif obj_cols != cols:
+            raise ValueError(
+                f"{label} keys {obj_cols!r} do not match expected columns {cols!r}"
+            )
+    return [] if cols is None else cols
+
+
+def _pack_obj_with_columns(obj: Any, cols: Sequence[str], label: str) -> list[Any]:
+    if not isinstance(obj, dict):
+        raise ValueError(f"{label} entry must be a dict")
+    expected = list(cols)
+    if sorted(obj.keys()) != expected:
+        raise ValueError(f"{label} keys do not match columns {expected!r}")
+    return [obj[c] for c in expected]
+
+
+def _validate_packed_row(row: Any, col_count: int, label: str) -> None:
+    if not isinstance(row, list) or len(row) != col_count:
+        raise ValueError(f"{label} packed row length must equal {col_count}")
+
+
 def _validate_packed_rows(rows: Any, col_count: int, label: str) -> None:
     if not isinstance(rows, list):
         raise ValueError(f"{label} packed rows must be a list")
     for row in rows:
-        if not isinstance(row, list) or len(row) != col_count:
-            raise ValueError(f"{label} packed row length must equal {col_count}")
+        _validate_packed_row(row, col_count, label)
 
 
 def _pack_col_table(value: Any, label: str) -> dict[str, Any]:
@@ -1489,18 +1529,19 @@ def _pack_col_table(value: Any, label: str) -> dict[str, Any]:
     raise ValueError(f"{label} must be a list of dicts or a packed {{cols, rows}} table")
 
 
+def _expand_obj_with_columns(row: Any, cols: Sequence[str], label: str) -> dict[str, Any]:
+    expected_len = len(cols)
+    if not isinstance(row, list) or len(row) != expected_len:
+        raise ValueError(f"explorer unpack: row len {label} (expected {expected_len})")
+    return {cols[idx]: row[idx] for idx in range(expected_len)}
+
+
 def _expand_rows_with_columns(
     rows: Any, cols: Sequence[str], label: str
 ) -> list[dict[str, Any]]:
     if not isinstance(rows, list):
         raise ValueError(f"explorer unpack: rows {label} must be a list")
-    expected_len = len(cols)
-    expanded: list[dict[str, Any]] = []
-    for row in rows:
-        if not isinstance(row, list) or len(row) != expected_len:
-            raise ValueError(f"explorer unpack: row len {label} (expected {expected_len})")
-        expanded.append({cols[idx]: row[idx] for idx in range(expected_len)})
-    return expanded
+    return [_expand_obj_with_columns(row, cols, label) for row in rows]
 
 
 def _unpack_col_table(value: Any, label: str) -> list[Any]:
@@ -1510,6 +1551,14 @@ def _unpack_col_table(value: Any, label: str) -> list[Any]:
         cols = _validate_pack_columns(value["cols"], label)
         return _expand_rows_with_columns(value["rows"], cols, label)
     raise ValueError(f"explorer unpack: invalid table shape for {label}")
+
+
+def _resolve_nested_parent(sec: dict[str, Any], dotted_key: str) -> tuple[dict[str, Any] | None, str]:
+    parts = dotted_key.split(".")
+    cur: Any = sec
+    for part in parts[:-1]:
+        cur = cur.get(part) if isinstance(cur, dict) else None
+    return (cur if isinstance(cur, dict) else None), parts[-1]
 
 
 def pack_explorer_payload(payload: dict[str, Any]) -> dict[str, Any]:
@@ -1523,12 +1572,16 @@ def pack_explorer_payload(payload: dict[str, Any]) -> dict[str, Any]:
 
     # 1. review_triage: deduplicate verbatim-identical by_policy entries via canonical
     #    policy key aliases (preferring "audit_queue_order" as full object) and pack
-    #    triage_schedule / shift_reports using shared top-level column arrays.
+    #    triage_schedule / shift_reports / summary / invariants / policy_comparison
+    #    using shared top-level column arrays.
     rt = packed.get("review_triage")
     if isinstance(rt, dict):
         has_ts = "triage_schedule_columns" in rt
         has_sr = "shift_report_columns" in rt
-        if has_ts or has_sr:
+        has_pc = "policy_comparison_columns" in rt
+        has_sum = "summary_columns" in rt
+        has_inv = "invariants_columns" in rt
+        if has_ts or has_sr or has_pc or has_sum or has_inv:
             if not (has_ts and has_sr):
                 raise ValueError("review_triage has incomplete packed column metadata")
             ts_cols = _validate_pack_columns(
@@ -1537,12 +1590,38 @@ def pack_explorer_payload(payload: dict[str, Any]) -> dict[str, Any]:
             sr_cols = _validate_pack_columns(
                 rt["shift_report_columns"], "review_triage.shift_reports"
             )
+            pc_cols = (
+                _validate_pack_columns(
+                    rt["policy_comparison_columns"], "review_triage.policy_comparison"
+                )
+                if has_pc
+                else None
+            )
+            sum_cols = (
+                _validate_pack_columns(rt["summary_columns"], "review_triage.summary")
+                if has_sum
+                else None
+            )
+            inv_cols = (
+                _validate_pack_columns(rt["invariants_columns"], "review_triage.invariants")
+                if has_inv
+                else None
+            )
             cases = rt.get("cases", [])
             if not isinstance(cases, list):
                 raise ValueError("review_triage.cases must be a list")
             for case in cases:
                 if not isinstance(case, dict) or not isinstance(case.get("by_policy"), dict):
                     raise ValueError("review_triage case must contain by_policy dict")
+                if has_pc:
+                    assert pc_cols is not None
+                    pc_map = case.get("policy_comparison")
+                    if not isinstance(pc_map, dict):
+                        raise ValueError("review_triage case must contain policy_comparison dict")
+                    for pol, row in pc_map.items():
+                        _validate_packed_row(
+                            row, len(pc_cols), f"review_triage.policy_comparison.{pol}"
+                        )
                 bp = case["by_policy"]
                 for pol, entry in bp.items():
                     if isinstance(entry, str):
@@ -1572,6 +1651,24 @@ def pack_explorer_payload(payload: dict[str, Any]) -> dict[str, Any]:
                             len(sr_cols),
                             "review_triage.shift_reports",
                         )
+                        if has_sum:
+                            assert sum_cols is not None
+                            if "summary" not in entry:
+                                raise ValueError(
+                                    f"review_triage policy {pol!r} missing packed summary"
+                                )
+                            _validate_packed_row(
+                                entry["summary"], len(sum_cols), "review_triage.summary"
+                            )
+                        if has_inv:
+                            assert inv_cols is not None
+                            if "invariants" not in entry:
+                                raise ValueError(
+                                    f"review_triage policy {pol!r} missing packed invariants"
+                                )
+                            _validate_packed_row(
+                                entry["invariants"], len(inv_cols), "review_triage.invariants"
+                            )
                     else:
                         raise ValueError(f"review_triage policy {pol!r} must be a dict or alias")
         elif "cases" in rt:
@@ -1580,9 +1677,22 @@ def pack_explorer_payload(payload: dict[str, Any]) -> dict[str, Any]:
                 raise ValueError("review_triage.cases must be a list")
             all_ts: list[Any] = []
             all_sr: list[Any] = []
+            all_pc: list[Any] = []
+            all_sum: list[Any] = []
+            all_inv: list[Any] = []
+            cases_with_pc = 0
+            entries_total = 0
+            entries_with_sum = 0
+            entries_with_inv = 0
             for case in cases:
                 if not isinstance(case, dict) or not isinstance(case.get("by_policy"), dict):
                     raise ValueError("review_triage case must contain by_policy dict")
+                if "policy_comparison" in case:
+                    pc_map = case["policy_comparison"]
+                    if not isinstance(pc_map, dict):
+                        raise ValueError("review_triage case policy_comparison must be a dict")
+                    cases_with_pc += 1
+                    all_pc.extend(pc_map.values())
                 for pol, entry in case["by_policy"].items():
                     if not isinstance(entry, dict):
                         raise ValueError(f"review_triage policy {pol!r} must be a dict")
@@ -1598,10 +1708,46 @@ def pack_explorer_payload(payload: dict[str, Any]) -> dict[str, Any]:
                         )
                     all_ts.append(ts_val)
                     all_sr.append(sr_val)
+                    entries_total += 1
+                    if "summary" in entry:
+                        entries_with_sum += 1
+                        all_sum.append(entry["summary"])
+                    if "invariants" in entry:
+                        entries_with_inv += 1
+                        all_inv.append(entry["invariants"])
+            if 0 < cases_with_pc < len(cases):
+                raise ValueError("review_triage cases have inconsistent policy_comparison presence")
+            if 0 < entries_with_sum < entries_total:
+                raise ValueError("review_triage policies have inconsistent summary presence")
+            if 0 < entries_with_inv < entries_total:
+                raise ValueError("review_triage policies have inconsistent invariants presence")
+
             ts_cols = _discover_uniform_columns(all_ts, "review_triage.triage_schedule")
             sr_cols = _discover_uniform_columns(all_sr, "review_triage.shift_reports")
+            pc_cols = (
+                _discover_uniform_object_columns(all_pc, "review_triage.policy_comparison")
+                if cases_with_pc > 0
+                else None
+            )
+            sum_cols = (
+                _discover_uniform_object_columns(all_sum, "review_triage.summary")
+                if entries_with_sum > 0
+                else None
+            )
+            inv_cols = (
+                _discover_uniform_object_columns(all_inv, "review_triage.invariants")
+                if entries_with_inv > 0
+                else None
+            )
             declared_policies = rt.get("policies", [])
             for case in cases:
+                if pc_cols is not None:
+                    case["policy_comparison"] = {
+                        pol: _pack_obj_with_columns(
+                            val, pc_cols, f"review_triage.policy_comparison.{pol}"
+                        )
+                        for pol, val in case["policy_comparison"].items()
+                    }
                 bp = case["by_policy"]
                 order: list[str] = []
                 if "audit_queue_order" in bp:
@@ -1631,19 +1777,34 @@ def pack_explorer_payload(payload: dict[str, Any]) -> dict[str, Any]:
                         packed_entry["shift_reports"] = _pack_rows_with_columns(
                             entry["shift_reports"], sr_cols, "review_triage.shift_reports"
                         )
+                        if sum_cols is not None:
+                            packed_entry["summary"] = _pack_obj_with_columns(
+                                entry["summary"], sum_cols, "review_triage.summary"
+                            )
+                        if inv_cols is not None:
+                            packed_entry["invariants"] = _pack_obj_with_columns(
+                                entry["invariants"], inv_cols, "review_triage.invariants"
+                            )
                         packed_bp[pol_name] = packed_entry
                 case["by_policy"] = packed_bp
             rt["triage_schedule_columns"] = ts_cols
             rt["shift_report_columns"] = sr_cols
+            if pc_cols is not None:
+                rt["policy_comparison_columns"] = pc_cols
+            if sum_cols is not None:
+                rt["summary_columns"] = sum_cols
+            if inv_cols is not None:
+                rt["invariants_columns"] = inv_cols
 
-    # 2. queue_lifecycle: pack job_lifecycles, depth_steps, and sweeps[*].rows via
-    #    shared top-level column arrays while preserving metadata/invariants verbatim.
+    # 2. queue_lifecycle: pack job_lifecycles, depth_steps, scenario summaries, and
+    #    sweeps[*].rows via shared top-level column arrays while preserving metadata verbatim.
     ql = packed.get("queue_lifecycle")
     if isinstance(ql, dict):
         has_jl = "job_lifecycle_columns" in ql
         has_ds = "depth_step_columns" in ql
         has_sw = "sweep_row_columns" in ql
-        if has_jl or has_ds or has_sw:
+        has_ql_sum = "scenario_summary_columns" in ql
+        if has_jl or has_ds or has_sw or has_ql_sum:
             if not (has_jl and has_ds and has_sw):
                 raise ValueError("queue_lifecycle has incomplete packed column metadata")
             jl_cols = _validate_pack_columns(
@@ -1654,6 +1815,13 @@ def pack_explorer_payload(payload: dict[str, Any]) -> dict[str, Any]:
             )
             sw_cols = _validate_pack_columns(
                 ql["sweep_row_columns"], "queue_lifecycle.sweeps"
+            )
+            ql_sum_cols = (
+                _validate_pack_columns(
+                    ql["scenario_summary_columns"], "queue_lifecycle.summary"
+                )
+                if has_ql_sum
+                else None
             )
             fixtures_ql = ql.get("fixtures", [])
             if not isinstance(fixtures_ql, list):
@@ -1674,6 +1842,13 @@ def pack_explorer_payload(payload: dict[str, Any]) -> dict[str, Any]:
                     _validate_packed_rows(
                         sc.get("depth_steps"), len(ds_cols), "queue_lifecycle.depth_steps"
                     )
+                    if has_ql_sum:
+                        assert ql_sum_cols is not None
+                        if "summary" not in sc:
+                            raise ValueError("queue_lifecycle scenario missing packed summary")
+                        _validate_packed_row(
+                            sc["summary"], len(ql_sum_cols), "queue_lifecycle.summary"
+                        )
                 for sw_name, sw in fx["sweeps"].items():
                     if not isinstance(sw, dict):
                         raise ValueError(f"queue_lifecycle sweep {sw_name!r} must be a dict")
@@ -1687,6 +1862,9 @@ def pack_explorer_payload(payload: dict[str, Any]) -> dict[str, Any]:
             all_jl: list[Any] = []
             all_ds: list[Any] = []
             all_sw: list[Any] = []
+            all_ql_sum: list[Any] = []
+            sc_total = 0
+            sc_with_sum = 0
             for fx in fixtures_ql:
                 if (
                     not isinstance(fx, dict)
@@ -1699,13 +1877,24 @@ def pack_explorer_payload(payload: dict[str, Any]) -> dict[str, Any]:
                         raise ValueError("queue_lifecycle scenario must be a dict")
                     all_jl.append(sc.get("job_lifecycles"))
                     all_ds.append(sc.get("depth_steps"))
+                    sc_total += 1
+                    if "summary" in sc:
+                        sc_with_sum += 1
+                        all_ql_sum.append(sc["summary"])
                 for sw_name, sw in fx["sweeps"].items():
                     if not isinstance(sw, dict):
                         raise ValueError(f"queue_lifecycle sweep {sw_name!r} must be a dict")
                     all_sw.append(sw.get("rows"))
+            if 0 < sc_with_sum < sc_total:
+                raise ValueError("queue_lifecycle scenarios have inconsistent summary presence")
             jl_cols = _discover_uniform_columns(all_jl, "queue_lifecycle.job_lifecycles")
             ds_cols = _discover_uniform_columns(all_ds, "queue_lifecycle.depth_steps")
             sw_cols = _discover_uniform_columns(all_sw, "queue_lifecycle.sweeps")
+            ql_sum_cols = (
+                _discover_uniform_object_columns(all_ql_sum, "queue_lifecycle.summary")
+                if sc_with_sum > 0
+                else None
+            )
             for fx in fixtures_ql:
                 for sc in fx["scenarios"]:
                     sc["job_lifecycles"] = _pack_rows_with_columns(
@@ -1714,6 +1903,10 @@ def pack_explorer_payload(payload: dict[str, Any]) -> dict[str, Any]:
                     sc["depth_steps"] = _pack_rows_with_columns(
                         sc["depth_steps"], ds_cols, "queue_lifecycle.depth_steps"
                     )
+                    if ql_sum_cols is not None:
+                        sc["summary"] = _pack_obj_with_columns(
+                            sc["summary"], ql_sum_cols, "queue_lifecycle.summary"
+                        )
                 for sw_name, sw in fx["sweeps"].items():
                     sw["rows"] = _pack_rows_with_columns(
                         sw["rows"], sw_cols, f"queue_lifecycle.sweeps.{sw_name}"
@@ -1721,14 +1914,17 @@ def pack_explorer_payload(payload: dict[str, Any]) -> dict[str, Any]:
             ql["job_lifecycle_columns"] = jl_cols
             ql["depth_step_columns"] = ds_cols
             ql["sweep_row_columns"] = sw_cols
+            if ql_sum_cols is not None:
+                ql["scenario_summary_columns"] = ql_sum_cols
 
-    # 3. sensitivity, leo_16orbit, storm_72h: pack tabular arrays as {cols, rows}.
+    # 3. Uniform tabular arrays across sections (supporting nested dot paths) as {cols, rows}.
     for sec_key, tbl_keys in COL_PACK_SPECS:
         sec = packed.get(sec_key)
         if isinstance(sec, dict):
             for tk in tbl_keys:
-                if tk in sec:
-                    sec[tk] = _pack_col_table(sec[tk], f"{sec_key}.{tk}")
+                parent, leaf = _resolve_nested_parent(sec, tk)
+                if parent is not None and leaf in parent:
+                    parent[leaf] = _pack_col_table(parent[leaf], f"{sec_key}.{tk}")
 
     return packed
 
@@ -1750,16 +1946,34 @@ def unpack_explorer_payload(payload: dict[str, Any]) -> dict[str, Any]:
     if isinstance(rt, dict):
         has_ts = "triage_schedule_columns" in rt
         has_sr = "shift_report_columns" in rt
-        if has_ts != has_sr:
+        has_pc = "policy_comparison_columns" in rt
+        has_sum = "summary_columns" in rt
+        has_inv = "invariants_columns" in rt
+        if has_ts != has_sr or ((has_pc or has_sum or has_inv) and not has_ts):
             raise ValueError("explorer unpack: review_triage has incomplete column metadata")
         ts_cols: list[str] | None = None
         sr_cols: list[str] | None = None
+        pc_cols: list[str] | None = None
+        sum_cols: list[str] | None = None
+        inv_cols: list[str] | None = None
         if has_ts:
             ts_cols = _validate_pack_columns(
                 rt.pop("triage_schedule_columns"), "review_triage.triage_schedule"
             )
             sr_cols = _validate_pack_columns(
                 rt.pop("shift_report_columns"), "review_triage.shift_reports"
+            )
+        if has_pc:
+            pc_cols = _validate_pack_columns(
+                rt.pop("policy_comparison_columns"), "review_triage.policy_comparison"
+            )
+        if has_sum:
+            sum_cols = _validate_pack_columns(
+                rt.pop("summary_columns"), "review_triage.summary"
+            )
+        if has_inv:
+            inv_cols = _validate_pack_columns(
+                rt.pop("invariants_columns"), "review_triage.invariants"
             )
         if "cases" in rt:
             cases = rt["cases"]
@@ -1770,6 +1984,17 @@ def unpack_explorer_payload(payload: dict[str, Any]) -> dict[str, Any]:
                     raise ValueError(
                         "explorer unpack: review_triage case must contain by_policy dict"
                     )
+                if has_pc:
+                    assert pc_cols is not None
+                    pc_map = case.get("policy_comparison")
+                    if not isinstance(pc_map, dict):
+                        raise ValueError(
+                            "explorer unpack: review_triage case missing policy_comparison dict"
+                        )
+                    for pol in list(pc_map.keys()):
+                        pc_map[pol] = _expand_obj_with_columns(
+                            pc_map[pol], pc_cols, f"review_triage.policy_comparison.{pol}"
+                        )
                 bp = case["by_policy"]
                 pol_keys = list(bp.keys())
                 for pol in pol_keys:
@@ -1791,6 +2016,24 @@ def unpack_explorer_payload(payload: dict[str, Any]) -> dict[str, Any]:
                         )
                         entry["shift_reports"] = _expand_rows_with_columns(
                             entry["shift_reports"], sr_cols, "review_triage.shift_reports"
+                        )
+                    if has_sum:
+                        assert sum_cols is not None
+                        if "summary" not in entry:
+                            raise ValueError(
+                                f"explorer unpack: review_triage policy {pol!r} missing packed summary"
+                            )
+                        entry["summary"] = _expand_obj_with_columns(
+                            entry["summary"], sum_cols, "review_triage.summary"
+                        )
+                    if has_inv:
+                        assert inv_cols is not None
+                        if "invariants" not in entry:
+                            raise ValueError(
+                                f"explorer unpack: review_triage policy {pol!r} missing packed invariants"
+                            )
+                        entry["invariants"] = _expand_obj_with_columns(
+                            entry["invariants"], inv_cols, "review_triage.invariants"
                         )
                 for pol in pol_keys:
                     val = bp[pol]
@@ -1824,7 +2067,8 @@ def unpack_explorer_payload(payload: dict[str, Any]) -> dict[str, Any]:
         has_jl = "job_lifecycle_columns" in ql
         has_ds = "depth_step_columns" in ql
         has_sw = "sweep_row_columns" in ql
-        if has_jl or has_ds or has_sw:
+        has_ql_sum = "scenario_summary_columns" in ql
+        if has_jl or has_ds or has_sw or has_ql_sum:
             if not (has_jl and has_ds and has_sw):
                 raise ValueError(
                     "explorer unpack: queue_lifecycle has incomplete column metadata"
@@ -1837,6 +2081,13 @@ def unpack_explorer_payload(payload: dict[str, Any]) -> dict[str, Any]:
             )
             sw_cols = _validate_pack_columns(
                 ql.pop("sweep_row_columns"), "queue_lifecycle.sweeps"
+            )
+            ql_sum_cols = (
+                _validate_pack_columns(
+                    ql.pop("scenario_summary_columns"), "queue_lifecycle.summary"
+                )
+                if has_ql_sum
+                else None
             )
             if "fixtures" in ql:
                 fixtures_ql = ql["fixtures"]
@@ -1864,6 +2115,15 @@ def unpack_explorer_payload(payload: dict[str, Any]) -> dict[str, Any]:
                         sc["depth_steps"] = _expand_rows_with_columns(
                             sc["depth_steps"], ds_cols, "queue_lifecycle.depth_steps"
                         )
+                        if has_ql_sum:
+                            assert ql_sum_cols is not None
+                            if "summary" not in sc:
+                                raise ValueError(
+                                    "explorer unpack: queue_lifecycle scenario missing packed summary"
+                                )
+                            sc["summary"] = _expand_obj_with_columns(
+                                sc["summary"], ql_sum_cols, "queue_lifecycle.summary"
+                            )
                     for sw_name, sw in fx["sweeps"].items():
                         if not isinstance(sw, dict) or "rows" not in sw:
                             raise ValueError(
@@ -1877,8 +2137,9 @@ def unpack_explorer_payload(payload: dict[str, Any]) -> dict[str, Any]:
         sec = out.get(sec_key)
         if isinstance(sec, dict):
             for tk in tbl_keys:
-                if tk in sec:
-                    sec[tk] = _unpack_col_table(sec[tk], f"{sec_key}.{tk}")
+                parent, leaf = _resolve_nested_parent(sec, tk)
+                if parent is not None and leaf in parent:
+                    parent[leaf] = _unpack_col_table(parent[leaf], f"{sec_key}.{tk}")
 
     return out
 

@@ -168,9 +168,7 @@ _MAX_BINOP_FLATTEN: Final[int] = 128
 _FORBIDDEN_DEDUPE_NAMES: Final[frozenset[str]] = frozenset(
     {"dedupe_and_bound_errors", "dedupe_and_bound_errors_with_flag"}
 )
-_DEDUPE_ERROR_EXEMPT_FILES: Final[frozenset[str]] = frozenset(
-    {"cli_hygiene.py", "explorer_bundle_oracle.py"}
-)
+_DEDUPE_ERROR_EXEMPT_FILES: Final[frozenset[str]] = frozenset({"cli_hygiene.py"})
 _TRACKED_BUILTINS: Final[frozenset[str]] = frozenset({"getattr", "type", "__import__"})
 
 _MUST_DD_TAGS: Final[frozenset[str]] = frozenset((TAG_DOUBLE_DASH, TAG_CMD_HAS_DOUBLE_DASH))
@@ -3914,8 +3912,7 @@ class CliHygieneAstVisitor(ScopedAstVisitorBase):
        subclassing ``argparse.ArgumentParser`` outside ``cli_hygiene.py``.
     2. Direct ``cli_hygiene.dedupe_and_bound_errors(...)`` or
        ``cli_hygiene.dedupe_and_bound_errors_with_flag(...)`` calls (or dynamic
-       ``getattr`` lookups) outside ``cli_hygiene.py`` and untouched
-       ``explorer_bundle_oracle.py``.
+       ``getattr`` lookups) outside ``cli_hygiene.py``.
     """
 
     _USE_STRICT_SUFFIX_DEFERRED = True

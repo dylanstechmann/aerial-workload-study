@@ -86,14 +86,35 @@ def safe_display_name(
         except (ValueError, OSError):
             pass
 
-    parts = [p for p in text.replace("\\", "/").split("/") if p]
-    base = _strip_control_chars(parts[-1]) if parts else "<file>"
-    cleaned = _strip_control_chars(cli_hygiene.redact_host_paths(base or "<file>", root_path))
-    if cli_hygiene.find_host_path_leak(cleaned) is not None:
-        cleaned = cli_hygiene.redact_host_paths(cleaned, root_path)
+    raw_slash = text.replace("\\", "/")
+    raw_parts = [p for p in raw_slash.split("/") if p]
+    if not raw_parts or not _strip_control_chars(raw_parts[-1]):
+        return "<file>"
+
+    red1 = _strip_control_chars(cli_hygiene.redact_host_paths(raw_slash, root_path))
+    red2 = _strip_control_chars(cli_hygiene.redact_host_paths(red1, root_path))
+    parts = [p for p in red2.split("/") if p]
+    base = parts[-1] if parts else "<file>"
+    if base in ("<invalid-path>", "<file>"):
+        return base
+    if (
+        "<host>" in base
+        or "<repo>" in base
+        or base == "<redacted>"
+        or cli_hygiene.find_host_path_leak(base) is not None
+    ):
+        return "<redacted>"
+    cleaned = _strip_control_chars(cli_hygiene.redact_host_paths(base, root_path))
     if not cleaned:
         return "<file>"
-    return "<redacted>" if cli_hygiene.find_host_path_leak(cleaned) is not None else cleaned
+    if (
+        "<host>" in cleaned
+        or "<repo>" in cleaned
+        or cleaned == "<redacted>"
+        or cli_hygiene.find_host_path_leak(cleaned) is not None
+    ):
+        return "<redacted>"
+    return cleaned
 
 
 def _coerce_raw_path_text(raw_path: Any, *, label: str) -> str:

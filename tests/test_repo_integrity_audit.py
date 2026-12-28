@@ -1757,6 +1757,12 @@ class RepoIntegrityAdversarialTests(unittest.TestCase):
             ("var-alias-dedupe", "import cli_hygiene as ch\nfn = ch.dedupe_and_bound_errors\nfn([])\n", "mod.py", "direct_dedupe_error"),
             ("getattr-dedupe", 'import cli_hygiene as ch\nfn = getattr(ch, "dedupe_and_bound_errors_with_flag")\n', "mod.py", "direct_dedupe_error"),
             ("rel-import-dedupe", "from . import cli_hygiene\ncli_hygiene.dedupe_and_bound_errors([])\n", "mod.py", "direct_dedupe_error"),
+            (
+                "oracle-dedupe-now-forbidden",
+                "import cli_hygiene\ncli_hygiene.dedupe_and_bound_errors_with_flag([])\n",
+                "explorer_bundle_oracle.py",
+                "direct_dedupe_error",
+            ),
         ]
         for label, src, rel, exp_kind in bad_cli_cases:
             with self.subTest(bad_cli=label):
@@ -1802,16 +1808,19 @@ class RepoIntegrityAdversarialTests(unittest.TestCase):
                 "from cli_hygiene import dedupe_and_bound_errors_with_flag\n",
                 "cli_hygiene.py",
             ),
-            (
-                "oracle-dedupe-exempt",
-                "import cli_hygiene\n"
-                "cli_hygiene.dedupe_and_bound_errors_with_flag([])\n",
-                "explorer_bundle_oracle.py",
-            ),
         ]
         for label, src, rel in ok_cli_cases:
             with self.subTest(ok_cli=label):
                 self.assertEqual(ria.audit_cli_hygiene_ast_source(src, rel), [])
+
+        import repo_ast_ratchets as rar
+
+        self.assertEqual(rar._DEDUPE_ERROR_EXEMPT_FILES, frozenset({"cli_hygiene.py"}))
+        oracle_src = (ROOT / "explorer_bundle_oracle.py").read_text(encoding="utf-8")
+        self.assertEqual(
+            ria.audit_cli_hygiene_ast_source(oracle_src, "explorer_bundle_oracle.py"),
+            [],
+        )
 
         # 4. Repo-level isolation: verify tests/ is scanned by node-eval ratchet while exempt
         #    from CLI hygiene ratchet, and unpinned modules trigger evaluate() hygiene_and_privacy=fail.

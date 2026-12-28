@@ -240,6 +240,8 @@ REPORT_INSPECTOR_UI_JS: str = r"""// Section 10: Offline Local Handoff & Multi-K
     for (const node of [scenarioSelect, kpiHost, qCur, qEnt, qClr, qStl, depthFrame, dwellBody, issuesBody, receiptPre]) node.textContent = "";
     compareSlider.max = asOfSlider.max = compareSlider.value = asOfSlider.value = "0";
     compareVal.textContent = asOfVal.textContent = "m=0";
+    compareSlider.setAttribute("aria-valuetext", "minute 0");
+    asOfSlider.setAttribute("aria-valuetext", "minute 0");
     copyBtn.textContent = "Copy JSON Receipt";
     if (dlRcptBtn) dlRcptBtn.disabled = true;
     if (rcptHint) { rcptHint.textContent = ""; rcptHint.classList.add("hidden"); }
@@ -334,6 +336,8 @@ REPORT_INSPECTOR_UI_JS: str = r"""// Section 10: Offline Local Handoff & Multi-K
     if (Number(compareSlider.value) > Number(asOfSlider.value)) compareSlider.value = asOfSlider.value;
     const cmpMin = Number(compareSlider.value), asOfMin = Number(asOfSlider.value);
     compareVal.textContent = "m=" + cmpMin; asOfVal.textContent = "m=" + asOfMin;
+    compareSlider.setAttribute("aria-valuetext", "minute " + cmpMin);
+    asOfSlider.setAttribute("aria-valuetext", "minute " + asOfMin);
     const curRep = auditScenario(scenario, asOfMin), earRep = auditScenario(scenario, cmpMin);
     const delta = reviewQueueChanges(earRep.review_queue, curRep.review_queue);
     kpiHost.textContent = "";

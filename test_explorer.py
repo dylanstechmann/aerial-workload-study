@@ -240,7 +240,7 @@ class ExplorerTests(unittest.TestCase):
 
     def test_explorer_v2_sections_5_6_7_payload_and_rendering(self):
         html = INDEX_HTML.read_text(encoding="utf-8")
-        data = _extract_embedded_json(html)
+        data = be.unpack_explorer_payload(_extract_embedded_json(html))
 
         # Section 5: gap-cluster (11.0 s) vs gap-spread (12.0 s) skipped-point contrast
         gc_section = data["domain_rollup_v2"]["gap_contrast"]
@@ -363,7 +363,7 @@ class ExplorerTests(unittest.TestCase):
 
     def test_explorer_v3_sections_8_9_lifecycle_triage_and_diff(self):
         html = INDEX_HTML.read_text(encoding="utf-8")
-        data = _extract_embedded_json(html)
+        data = be.unpack_explorer_payload(_extract_embedded_json(html))
 
         # Section 8: queue_lifecycle.py embedded payload across all 4 canonical fixtures
         ql = data["queue_lifecycle"]
@@ -5703,9 +5703,11 @@ class ExplorerTests(unittest.TestCase):
         self.assertEqual(be.pack_explorer_payload(packed), packed)
 
         # Verify embedded JSON in committed docs/index.html matches packed payload exactly
-        # and reclaims >= 80 KB losslessly under the < 500,000 B HTML budget.
+        # and reclaims >= 100 KB losslessly under the <= 485,000 B HTML budget (< 500,000 B cap).
         html = INDEX_HTML.read_text(encoding="utf-8")
-        self.assertLess(len(html.encode("utf-8")), be.TARGET_HTML_BYTES)
+        html_byte_len = len(html.encode("utf-8"))
+        self.assertLess(html_byte_len, be.TARGET_HTML_BYTES)
+        self.assertLessEqual(html_byte_len, 485_000)
         self.assertIn("function unpackExplorerData(", html)
         self.assertIn("unpackExplorerData(JSON.parse(", html)
         embedded = _extract_embedded_json(html)
@@ -5713,7 +5715,39 @@ class ExplorerTests(unittest.TestCase):
 
         raw_json_bytes = json.dumps(raw, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
         packed_json_bytes = json.dumps(packed, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
-        self.assertGreaterEqual(len(raw_json_bytes) - len(packed_json_bytes), 80_000)
+        self.assertGreaterEqual(len(raw_json_bytes) - len(packed_json_bytes), 100_000)
+
+        # Verify all 10 extended uniform tables/dicts are actually packed in `packed`.
+        self.assertIn("policy_comparison_columns", packed["review_triage"])
+        self.assertIn("summary_columns", packed["review_triage"])
+        self.assertIn("invariants_columns", packed["review_triage"])
+        self.assertIn("scenario_summary_columns", packed["queue_lifecycle"])
+        for case in packed["review_triage"]["cases"]:
+            self.assertIsInstance(case["policy_comparison"], dict)
+            for pol_row in case["policy_comparison"].values():
+                self.assertIsInstance(pol_row, list)
+                self.assertEqual(len(pol_row), len(packed["review_triage"]["policy_comparison_columns"]))
+            for val in case["by_policy"].values():
+                if isinstance(val, dict):
+                    self.assertIsInstance(val["summary"], list)
+                    self.assertEqual(len(val["summary"]), len(packed["review_triage"]["summary_columns"]))
+                    self.assertIsInstance(val["invariants"], list)
+                    self.assertEqual(len(val["invariants"]), len(packed["review_triage"]["invariants_columns"]))
+        for fx in packed["queue_lifecycle"]["fixtures"]:
+            for sc in fx["scenarios"]:
+                self.assertIsInstance(sc["summary"], list)
+                self.assertEqual(len(sc["summary"]), len(packed["queue_lifecycle"]["scenario_summary_columns"]))
+        for packed_tbl in (
+            packed["preflight_ledger"]["receipts"],
+            packed["preflight_ledger"]["provenance"]["files"],
+            packed["settlement_ledger"]["generations"],
+            packed["review_triage"]["differential_example"]["job_rows"],
+            packed["domain_rollup_v2"]["receipts"],
+            packed["leo_16orbit"]["legacy_aliasing_collisions"],
+        ):
+            self.assertIsInstance(packed_tbl, dict)
+            self.assertEqual(set(packed_tbl.keys()), {"cols", "rows"})
+            self.assertGreater(len(packed_tbl["rows"]), 0)
 
         # Verify review_triage keeps audit_queue_order as full object and aliases 12 identical copies.
         alias_count = 0
@@ -5788,9 +5822,10 @@ class ExplorerTests(unittest.TestCase):
         shared_pol["triage_schedule"][0]["job_id"] = "DIRTY"
         self.assertEqual(packed_aliased["sensitivity"]["leo_eclipse_matrix"]["rows"], [[1]])
         self.assertEqual(packed_aliased["sensitivity"]["continuous_outage_matrix"]["rows"], [[1]])
+        self.assertEqual(packed_aliased["review_triage"]["summary_columns"], ["total"])
         self.assertEqual(
-            packed_aliased["review_triage"]["cases"][0]["by_policy"]["audit_queue_order"]["summary"]["total"],
-            10,
+            packed_aliased["review_triage"]["cases"][0]["by_policy"]["audit_queue_order"]["summary"],
+            [10],
         )
         u_case_bp = unpacked_aliased["review_triage"]["cases"][0]["by_policy"]
         self.assertIsNot(u_case_bp["audit_queue_order"], u_case_bp["p_alias"])
@@ -5851,6 +5886,7 @@ class ExplorerTests(unittest.TestCase):
             {"sensitivity": {"leo_eclipse_matrix": [{"a": 1}, {"b": 2}]}},
             {"sensitivity": {"leo_eclipse_matrix": {"cols": ["a"], "rows": [[1, 2]]}}},
             {"review_triage": {"triage_schedule_columns": ["a"]}},
+            {"review_triage": {"summary_columns": ["a"]}},
             {"review_triage": {"cases": [{"by_policy": {"a": {}}}]}},
             {"review_triage": {"cases": [{"by_policy": {"a": {"triage_schedule": []}}}]}},
             {
@@ -5861,6 +5897,9 @@ class ExplorerTests(unittest.TestCase):
                 }
             },
             {"queue_lifecycle": {"job_lifecycle_columns": ["a"]}},
+            {"queue_lifecycle": {"scenario_summary_columns": ["a"]}},
+            {"preflight_ledger": {"provenance": {"files": {"cols": ["a"], "rows": [[1, 2]]}}}},
+            {"review_triage": {"differential_example": {"job_rows": [{"a": 1}, {"b": 2}]}}},
         ):
             with self.subTest(bad_pack=repr(bad_payload)[:60]):
                 with self.assertRaises(ValueError):
@@ -5883,7 +5922,15 @@ class ExplorerTests(unittest.TestCase):
             ("row-len-mismatch", {"sensitivity": {"leo_eclipse_matrix": {"cols": ["a", "b"], "rows": [[1]]}}}),
             ("extra-tbl-key", {"storm_72h": {"checkpoints": {"cols": ["a"], "rows": [[1]], "extra": 1}}}),
             ("rt-incomplete-cols", {"review_triage": {"triage_schedule_columns": ["a"], "cases": []}}),
+            ("rt-sum-without-base-cols", {"review_triage": {"summary_columns": ["a"], "cases": []}}),
+            ("rt-pc-row-mismatch", {"review_triage": {"triage_schedule_columns": [], "shift_report_columns": [], "policy_comparison_columns": ["a", "b"], "cases": [{"policy_comparison": {"p": [1]}, "by_policy": {}}]}}),
+            ("rt-sum-missing", {"review_triage": {"triage_schedule_columns": [], "shift_report_columns": [], "summary_columns": ["a"], "cases": [{"by_policy": {"p": {"triage_schedule": [], "shift_reports": []}}}]}}),
+            ("rt-inv-row-mismatch", {"review_triage": {"triage_schedule_columns": [], "shift_report_columns": [], "invariants_columns": ["a", "b"], "cases": [{"by_policy": {"p": {"triage_schedule": [], "shift_reports": [], "invariants": [1]}}}]}}),
             ("ql-incomplete-cols", {"queue_lifecycle": {"job_lifecycle_columns": ["a"], "fixtures": []}}),
+            ("ql-sum-without-base-cols", {"queue_lifecycle": {"scenario_summary_columns": ["a"], "fixtures": []}}),
+            ("ql-sum-row-mismatch", {"queue_lifecycle": {"job_lifecycle_columns": ["a"], "depth_step_columns": ["x"], "sweep_row_columns": ["y"], "scenario_summary_columns": ["s1", "s2"], "fixtures": [{"scenarios": [{"job_lifecycles": [], "depth_steps": [], "summary": [1]}], "sweeps": {}}]}}),
+            ("dot-path-row-mismatch", {"preflight_ledger": {"provenance": {"files": {"cols": ["a", "b"], "rows": [[1]]}}}}),
+            ("dot-path-diff-mismatch", {"review_triage": {"differential_example": {"job_rows": {"cols": ["a"], "rows": [[1, 2]]}}}}),
             ("missing-alias", {"review_triage": {"cases": [{"by_policy": {"a": "nope"}}]}}),
             ("ctor-alias", {"review_triage": {"cases": [{"by_policy": {"a": "constructor"}}]}}),
             ("self-cycle", {"review_triage": {"cases": [{"by_policy": {"a": "a"}}]}}),
@@ -5996,7 +6043,15 @@ class ExplorerTests(unittest.TestCase):
             + "  ['row-len-mismatch', { sensitivity: { leo_eclipse_matrix: { cols: ['a', 'b'], rows: [[1]] } } }],\n"
             + "  ['extra-tbl-key', { storm_72h: { checkpoints: { cols: ['a'], rows: [[1]], extra: 1 } } }],\n"
             + "  ['rt-incomplete-cols', { review_triage: { triage_schedule_columns: ['a'], cases: [] } }],\n"
+            + "  ['rt-sum-without-base-cols', { review_triage: { summary_columns: ['a'], cases: [] } }],\n"
+            + "  ['rt-pc-row-mismatch', { review_triage: { triage_schedule_columns: [], shift_report_columns: [], policy_comparison_columns: ['a', 'b'], cases: [{ policy_comparison: { p: [1] }, by_policy: {} }] } }],\n"
+            + "  ['rt-sum-missing', { review_triage: { triage_schedule_columns: [], shift_report_columns: [], summary_columns: ['a'], cases: [{ by_policy: { p: { triage_schedule: [], shift_reports: [] } } }] } }],\n"
+            + "  ['rt-inv-row-mismatch', { review_triage: { triage_schedule_columns: [], shift_report_columns: [], invariants_columns: ['a', 'b'], cases: [{ by_policy: { p: { triage_schedule: [], shift_reports: [], invariants: [1] } } }] } }],\n"
             + "  ['ql-incomplete-cols', { queue_lifecycle: { job_lifecycle_columns: ['a'], fixtures: [] } }],\n"
+            + "  ['ql-sum-without-base-cols', { queue_lifecycle: { scenario_summary_columns: ['a'], fixtures: [] } }],\n"
+            + "  ['ql-sum-row-mismatch', { queue_lifecycle: { job_lifecycle_columns: ['a'], depth_step_columns: ['x'], sweep_row_columns: ['y'], scenario_summary_columns: ['s1', 's2'], fixtures: [{ scenarios: [{ job_lifecycles: [], depth_steps: [], summary: [1] }], sweeps: {} }] } }],\n"
+            + "  ['dot-path-row-mismatch', { preflight_ledger: { provenance: { files: { cols: ['a', 'b'], rows: [[1]] } } } }],\n"
+            + "  ['dot-path-diff-mismatch', { review_triage: { differential_example: { job_rows: { cols: ['a'], rows: [[1, 2]] } } } }],\n"
             + "  ['missing-alias', { review_triage: { cases: [{ by_policy: { a: 'nope' } }] } }],\n"
             + "  ['proto-chain-alias', { review_triage: { cases: [{ by_policy: { a: 'toString' } }] } }],\n"
             + "  ['ctor-alias', { review_triage: { cases: [{ by_policy: { a: 'constructor' } }] } }],\n"
@@ -6024,7 +6079,7 @@ class ExplorerTests(unittest.TestCase):
         res = json.loads(proc.stdout)
         self.assertIs(res["ok"], True)
         self.assertEqual(res["isolatedChecks"], 12)
-        self.assertEqual(res["badCount"], 21)
+        self.assertEqual(res["badCount"], 29)
 
     @unittest.skipUnless(shutil.which("node"), "node not available for Wave 21 R2 minor regressions")
     def test_explorer_wave22_r2_minors_lineage_banner_and_series_replay_hints(self):
@@ -6200,10 +6255,14 @@ class ExplorerTests(unittest.TestCase):
     def test_explorer_modular_import_dag_zero_private_imports_and_reexport_parity(self):
         import ast
         import explorer_assets as ea
+        import explorer_audit_engine as eae
         import explorer_compaction as ec
         import explorer_inspector_engine as eie
         import explorer_inspector_ui as eiu
         import explorer_payload as ep
+        import explorer_sections_ui as esu
+        import explorer_staffing_ui as est
+        import explorer_styles as es
         import repo_ast_ratchets as rar
 
         def _imported_roots(py_path: Path) -> set[str]:
@@ -6229,6 +6288,23 @@ class ExplorerTests(unittest.TestCase):
             f"unexpected imports in explorer_inspector_ui.py: {sorted(ui_imports)}",
         )
 
+        for zero_dep_leaf in (
+            "explorer_styles.py",
+            "explorer_sections_ui.py",
+            "explorer_staffing_ui.py",
+        ):
+            leaf_imports = _imported_roots(ROOT / zero_dep_leaf)
+            self.assertTrue(
+                leaf_imports <= {"__future__"},
+                f"unexpected imports in {zero_dep_leaf}: {sorted(leaf_imports)}",
+            )
+
+        audit_engine_imports = _imported_roots(ROOT / "explorer_audit_engine.py")
+        self.assertTrue(
+            audit_engine_imports <= {"__future__", "explorer_compaction"},
+            f"unexpected imports in explorer_audit_engine.py: {sorted(audit_engine_imports)}",
+        )
+
         engine_imports = _imported_roots(ROOT / "explorer_inspector_engine.py")
         self.assertTrue(
             engine_imports <= {"__future__", "explorer_compaction"},
@@ -6239,10 +6315,14 @@ class ExplorerTests(unittest.TestCase):
         for forbidden in (
             "build_explorer",
             "explorer_assets",
+            "explorer_audit_engine",
             "explorer_compaction",
             "explorer_inspector_engine",
             "explorer_inspector_ui",
             "explorer_report_inspector",
+            "explorer_sections_ui",
+            "explorer_staffing_ui",
+            "explorer_styles",
             "explorer_bundle_oracle",
             "safe_outputs",
         ):
@@ -6255,9 +6335,13 @@ class ExplorerTests(unittest.TestCase):
                 "__future__",
                 "json",
                 "typing",
+                "explorer_audit_engine",
                 "explorer_compaction",
                 "explorer_inspector_engine",
                 "explorer_inspector_ui",
+                "explorer_sections_ui",
+                "explorer_staffing_ui",
+                "explorer_styles",
             },
             f"unexpected imports in explorer_assets.py: {sorted(assets_imports)}",
         )
@@ -6335,10 +6419,14 @@ class ExplorerTests(unittest.TestCase):
         self.assertEqual(iso_proc.returncode, 0, iso_proc.stderr)
         self.assertEqual(iso_proc.stdout.strip(), "OK")
 
-        # Zero cross-module private imports & Python 3.9 AST clean across all 7 Explorer modules.
+        # Zero cross-module private imports & Python 3.9 AST clean across all 11 Explorer modules.
         local_modules = frozenset(p.stem for p in ROOT.glob("*.py"))
         explorer_modules = (
             "explorer_compaction.py",
+            "explorer_styles.py",
+            "explorer_audit_engine.py",
+            "explorer_sections_ui.py",
+            "explorer_staffing_ui.py",
             "explorer_inspector_engine.py",
             "explorer_inspector_ui.py",
             "explorer_report_inspector.py",
@@ -6353,7 +6441,34 @@ class ExplorerTests(unittest.TestCase):
             ast_violations = rar.audit_python39_ast_source(src, rel)
             self.assertEqual(ast_violations, [], f"{rel} has py39 AST violations: {ast_violations}")
 
-        # Exact __all__ parity & identity re-exports across split inspector modules.
+        # Exact __all__ parity & identity re-exports across all split Explorer modules.
+        self.assertEqual(es.__all__, ["BASE_CSS", "BEFORE_ENGINE_JS", "STAFFING_CSS"])
+        self.assertEqual(eae.__all__, ["AUDIT_ENGINE_JS_TEMPLATE", "compact_base_engine_js"])
+        self.assertEqual(esu.__all__, ["EXPLORER_UI_JS"])
+        self.assertEqual(est.__all__, ["STAFFING_UI_JS"])
+        self.assertEqual(
+            ea.__all__,
+            [
+                "AFTER_ENGINE_JS",
+                "AUDIT_ENGINE_JS_TEMPLATE",
+                "BASE_CSS",
+                "BEFORE_ENGINE_JS",
+                "COMPACTED_CSS",
+                "EXPLORER_UI_JS",
+                "INSPECTOR_UI_JS",
+                "STAFFING_CSS",
+                "STAFFING_UI_JS",
+                "compact_base_engine_js",
+                "render_audit_engine_js",
+            ],
+        )
+        self.assertIs(ea.BASE_CSS, es.BASE_CSS)
+        self.assertIs(ea.STAFFING_CSS, es.STAFFING_CSS)
+        self.assertIs(ea.AUDIT_ENGINE_JS_TEMPLATE, eae.AUDIT_ENGINE_JS_TEMPLATE)
+        self.assertIs(ea.compact_base_engine_js, eae.compact_base_engine_js)
+        self.assertIs(ea.EXPLORER_UI_JS, esu.EXPLORER_UI_JS)
+        self.assertIs(ea.STAFFING_UI_JS, est.STAFFING_UI_JS)
+        self.assertIs(ea.INSPECTOR_UI_JS, eiu.REPORT_INSPECTOR_UI_JS)
         self.assertEqual(
             ec.__all__,
             ["compact_css", "compact_html", "compact_js"],
@@ -7078,6 +7193,17 @@ class ExplorerTests(unittest.TestCase):
                 self.assertIn("sr-only", str(first_attrs.get("class", "")).split())
                 self.assertTrue(bool(str(tbl["caption_text"]).strip()))
 
+        self.assertEqual(parser.by_id["themeStatus"].get("role"), "status")
+        self.assertEqual(parser.by_id["themeStatus"].get("aria-live"), "polite")
+        self.assertEqual(parser.by_id["themeStatus"].get("aria-atomic"), "true")
+        self.assertIn("sr-only", parser.by_id["themeStatus"].get("class", "").split())
+        self.assertIn('<span id="themeStatus" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></span>', html)
+        for slider_id in ("compareSlider", "asOfSlider", "inspectorCompareSlider", "inspectorAsOfSlider"):
+            self.assertEqual(
+                parser.by_id[slider_id].get("aria-valuetext"),
+                "minute 0",
+                f"slider {slider_id} missing initial aria-valuetext",
+            )
         self.assertEqual(parser.by_id["inspectorPreviewBanner"].get("role"), "status")
         self.assertEqual(parser.by_id["inspectorPreviewBanner"].get("aria-live"), "polite")
         self.assertEqual(parser.by_id["inspectorLineageBanner"].get("aria-live"), "polite")
@@ -7088,11 +7214,11 @@ class ExplorerTests(unittest.TestCase):
         self.assertEqual(parser.by_id["inspectorErrorBox"].get("role"), "alert")
         self.assertEqual(
             {n.get("id") for n in parser.live_nodes},
-            {"inspectorPreviewBanner", "inspectorLineageBanner", "inspectorStatusLive"},
+            {"themeStatus", "inspectorPreviewBanner", "inspectorLineageBanner", "inspectorStatusLive"},
         )
         self.assertEqual(
             {n.get("id") for n in parser.implicit_live_nodes},
-            {"inspectorPreviewBanner", "inspectorStatusLive", "inspectorErrorBox"},
+            {"themeStatus", "inspectorPreviewBanner", "inspectorStatusLive", "inspectorErrorBox"},
         )
 
     @unittest.skipUnless(shutil.which("node"), "node not available for Clear Local Data focus retention test")
@@ -7822,6 +7948,82 @@ class ExplorerTests(unittest.TestCase):
         self.assertIs(res["artErrorsTruncated"], True)
         self.assertEqual(res["artErrCount"], 50)
         self.assertIn("... (additional errors truncated)", res["uiTruncErrText"])
+
+    @unittest.skipUnless(shutil.which("node"), "node not available for slider aria-valuetext & themeToggle test")
+    def test_explorer_sliders_aria_valuetext_and_theme_toggle_announcement(self):
+        import explorer_assets as ea
+
+        html = INDEX_HTML.read_text(encoding="utf-8")
+        engine_js = _extract_audit_engine_js(html)
+        ui_src = eri.compact_js(eri.REPORT_INSPECTOR_UI_JS)
+        raw = be.collect_explorer_payload(ROOT, packed=False)
+        fx = next((f for f in raw["fixtures"] if f["id"] == "handoffs-deps"), raw["fixtures"][0])
+        h_raw = (ROOT / "handoffs-with-dependencies.json").read_bytes()
+
+        # Verify theme toggle bootstrap keeps initial page load silent and announces each cycle,
+        # and Section 10 inspector sliders update aria-valuetext on render/input/reset.
+        script = (
+            "const inp = JSON.parse(require('fs').readFileSync(0, 'utf8'));\n"
+            + "const DATA = { fixtures: [inp.fx] };\n"
+            + _inspector_ui_mock_dom_js()
+            + "\nconst themeBtn = document.getElementById('themeToggle');\n"
+            + "const themeStatus = document.getElementById('themeStatus');\n"
+            + "const schemeMeta = { attrs: {}, setAttribute(k, v) { this.attrs[k] = String(v); } };\n"
+            + "document.querySelector = sel => sel.includes('color-scheme') ? schemeMeta : null;\n"
+            + "document.documentElement.attrs = {};\n"
+            + "document.documentElement.setAttribute = function(k, v) { this.attrs[k] = String(v); };\n"
+            + "document.documentElement.removeAttribute = function(k) { delete this.attrs[k]; };\n"
+            + ea.BEFORE_ENGINE_JS + "\n})();\n"
+            + "const initialThemeStatus = themeStatus.textContent;\n"
+            + "const themeLog = [];\n"
+            + "for (let i = 0; i < 3; i++) {\n"
+            + "  for (const fn of (themeBtn.listeners.click || [])) fn();\n"
+            + "  themeLog.push({ btn: themeBtn.textContent, status: themeStatus.textContent, attr: document.documentElement.attrs['data-theme'] || null, meta: schemeMeta.attrs.content });\n"
+            + "}\n"
+            + engine_js + "\n"
+            + ui_src + "\n"
+            + "const enc = new TextEncoder();\n"
+            + "const fileInput = document.getElementById('inspector-file');\n"
+            + "const hBytes = enc.encode(inp.handoffsText);\n"
+            + "fileInput.files = [{ name: 'handoffs.json', size: hBytes.byteLength, arrayBuffer: async () => hBytes.buffer.slice(hBytes.byteOffset, hBytes.byteOffset + hBytes.byteLength) }];\n"
+            + "async function run() {\n"
+            + "  for (const fn of (fileInput.listeners.change || [])) fn();\n"
+            + "  await Promise.resolve(); await Promise.resolve(); await Promise.resolve();\n"
+            + "  const cmpS = document.getElementById('inspectorCompareSlider');\n"
+            + "  const asOfS = document.getElementById('inspectorAsOfSlider');\n"
+            + "  const afterLoad = { cmp: cmpS.attrs['aria-valuetext'], asOf: asOfS.attrs['aria-valuetext'] };\n"
+            + "  cmpS.value = '12';\n"
+            + "  for (const fn of (cmpS.listeners.input || [])) fn();\n"
+            + "  asOfS.value = '41';\n"
+            + "  for (const fn of (asOfS.listeners.input || [])) fn();\n"
+            + "  const afterInput = { cmp: cmpS.attrs['aria-valuetext'], asOf: asOfS.attrs['aria-valuetext'] };\n"
+            + "  for (const fn of (document.getElementById('inspectorClearBtn').listeners.click || [])) fn();\n"
+            + "  const afterClear = { cmp: cmpS.attrs['aria-valuetext'], asOf: asOfS.attrs['aria-valuetext'] };\n"
+            + "  process.stdout.write(JSON.stringify({ initialThemeStatus, themeLog, afterLoad, afterInput, afterClear }));\n"
+            + "}\n"
+            + "run();\n"
+        )
+        proc = _node_harness.run_node_script(
+            script,
+            stdin_text=json.dumps({"fx": fx, "handoffsText": h_raw.decode("utf-8")}),
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        res = json.loads(proc.stdout)
+        self.assertEqual(res["initialThemeStatus"], "")
+        self.assertEqual(
+            res["themeLog"],
+            [
+                {"btn": "Theme: Light", "status": "Color theme set to Light", "attr": "light", "meta": "light"},
+                {"btn": "Theme: Dark", "status": "Color theme set to Dark", "attr": "dark", "meta": "dark"},
+                {"btn": "Theme: Auto", "status": "Color theme set to Auto", "attr": None, "meta": "light dark"},
+            ],
+        )
+        self.assertEqual(res["afterLoad"], {"cmp": "minute 0", "asOf": "minute 49"})
+        self.assertEqual(res["afterInput"], {"cmp": "minute 12", "asOf": "minute 41"})
+        self.assertEqual(res["afterClear"], {"cmp": "minute 0", "asOf": "minute 0"})
+        # Section 1 sliders update aria-valuetext inside explorer_sections_ui.py / docs/index.html.
+        self.assertIn('compareSlider.setAttribute("aria-valuetext","minute "+c)', html)
+        self.assertIn('asOfSlider.setAttribute("aria-valuetext","minute "+a)', html)
 
 
 if __name__ == "__main__":

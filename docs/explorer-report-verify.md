@@ -6,13 +6,13 @@ CLI ([explorer_report_verify.py](../explorer_report_verify.py), Python
 [explorer_bundle_oracle.py](../explorer_bundle_oracle.py) and
 [artifact_bundle_verify.py](../artifact_bundle_verify.py) (via its public
 `validate_analytical_artifact()` dispatcher). It leaves all **83 frozen files**
-(82 immutable files plus `strict_inputs.py`), all **65/65 JSON files**, and
-`explorer_bundle_oracle.py` 100% byte-identical, with
-`cross_module_private_import_count == 0` and zero circular imports, and pairs
-directly with Offline Audit Explorer v8 Section 10's local-only `Blob` JSON
-downloads (`docs/index.html`, `497,000` bytes `< 500,000` B via lossless
-`DATA` packing + `unpackExplorerData()`,
-`sha256=6bcd23f21cac57e443ee61de7040e01022a5c07c1bcf61acfed8b7fd148f5c0f`).
+(82 immutable files plus `strict_inputs.py`) and all **65/65 JSON files** 100%
+byte-identical, with `cross_module_private_import_count == 0` and zero circular
+imports, and pairs directly with Offline Audit Explorer v8 Section 10's
+local-only `Blob` JSON downloads (`docs/index.html`, `480,386` bytes
+`<= 485,000` B `< 500,000` B via extended lossless `DATA` packing +
+`unpackExplorerData()`,
+`sha256=67c799f14477ce244c6005aa29e79b358b36f1580289bee6aa46ea8ddda1eaf2`).
 
 ## Purpose & architecture
 
@@ -56,8 +56,12 @@ depth**:
    - Delegates meta-report schema/conservation checks and cross-file SHA-256
      co-drop matching (export-manifest exact file verification, `bundle-diff/1`
      `before`/`after` side intersection, and `bundle-series/1` slot intersection
-     plus verbatim `step`/`net` transition matching) to unmodified
-     `explorer_bundle_oracle.verify_v8_bundle_bytes()`.
+     plus verbatim `step`/`net` transition matching) to hardened
+     `explorer_bundle_oracle.verify_v8_bundle_bytes()` (which enforces core
+     cumulative `<= 16 MiB` `MAX_BUNDLE_BYTES` rejection before hashing/parsing,
+     bare-host/UNC/WSL/surrogate/control-char display-name parity with
+     `strict_dir_inputs.safe_display_name()` and JS `_rSafeDisplayName()`, and
+     two-pass surrogate-safe `cli_hygiene.finalize_redacted_errors()`).
 3. **Full-depth analytical co-drop delegation (no shallow gap):**
    - For every co-dropped analytical artifact (`rec["schema"] in ANALYTICAL_SCHEMAS`),
      invokes public `artifact_bundle_verify.validate_analytical_artifact()`,

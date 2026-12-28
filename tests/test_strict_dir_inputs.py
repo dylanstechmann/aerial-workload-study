@@ -98,7 +98,36 @@ class SafeDisplayNameTests(unittest.TestCase):
             host_base = sdi.safe_display_name(
                 "/" + "workspace", repo_root=fake_root, prefer_repo_relative=False
             )
+            self.assertEqual(host_base, "<redacted>")
             self.assertIsNone(cli_hygiene.find_host_path_leak(host_base))
+
+        # Bare-home / bare-workspace / UNC / WSL / control-synthesized host paths NEVER leak usernames
+        bare_host_cases = (
+            "/" + "home/alice",
+            "\\" + "home\\alice",
+            "/" + "home/alice/",
+            "/" + "Users/bob",
+            "\\" + "Users\\bob",
+            "C:\\" + "Users\\Jane Doe",
+            "C:\\" + "Users\\alice\\",
+            "\\\\wsl.localhost\\Ubuntu\\" + "home\\alice",
+            "/" + "workspace",
+            "/" + "work\x07space",
+            "/" + "ho\x07me/alice",
+        )
+        for raw_host in bare_host_cases:
+            with self.subTest(bare_host=raw_host):
+                for prefer_rel in (False, True):
+                    got = sdi.safe_display_name(
+                        raw_host, repo_root=fake_root, prefer_repo_relative=prefer_rel
+                    )
+                    self.assertEqual(got, "<redacted>")
+                    self.assertNotIn("alice", got.lower())
+                    self.assertNotIn("bob", got.lower())
+                    self.assertNotIn("jane", got.lower())
+                    self.assertIsNone(cli_hygiene.find_host_path_leak(got))
+        self.assertEqual(sdi.safe_display_name("/"), "<file>")
+        self.assertEqual(sdi.safe_display_name("\\"), "<file>")
 
 
 class ValidateRegularFilePathTests(unittest.TestCase):

@@ -157,11 +157,32 @@ const _R_HOST_GPATS = _R_HOST_PATS.map(p => new RegExp(p[1].source, "g"));
 
 const _rFindHostPathLeak = t => { if (!_ts(t)) return null; for (const p of _R_HOST_PATS) if (p[1].test(t)) return p[0]; return null; };
 function _rRedactHostPaths(t) { let o = _rSafeStr(t); for (const re of _R_HOST_GPATS) o = o.replace(re, "<host>"); return o; }
+function _rEscapeLoneSurrogates(s) {
+  let out = "";
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c >= 0xd800 && c <= 0xdbff) {
+      const n = i + 1 < s.length ? s.charCodeAt(i + 1) : 0;
+      if (n >= 0xdc00 && n <= 0xdfff) { out += s[i] + s[i + 1]; i++; }
+      else out += "\\u" + c.toString(16).padStart(4, "0");
+    } else if (c >= 0xdc00 && c <= 0xdfff) out += "\\u" + c.toString(16).padStart(4, "0");
+    else out += s[i];
+  }
+  return out;
+}
+const _rHasLoneSurrogate = s => _rEscapeLoneSurrogates(s) !== s;
+const _rStripCtrl = s => s.replace(/[\x00-\x1f\x7f-\x9f]/g, "");
+const _rHasRedactedTok = s => s.indexOf("<host>") !== -1 || s.indexOf("<repo>") !== -1 || s === "<redacted>" || _rFindHostPathLeak(s) !== null;
 function _rSafeDisplayName(n) {
-  if (!_ts(n) || !n || n.indexOf("\x00") !== -1) return "<invalid-path>";
-  const red = _rRedactHostPaths(n.replace(/\\/g, "/"));
-  const ps = red.split("/").filter(Boolean), cl = _rRedactHostPaths(ps.length ? ps[ps.length - 1] : "<file>");
-  return (cl.indexOf("<host>") !== -1 || _rFindHostPathLeak(cl) !== null) ? "<redacted>" : cl;
+  if (!_ts(n) || !n || n.indexOf("\x00") !== -1 || _rHasLoneSurrogate(n)) return "<invalid-path>";
+  const slash = n.replace(/\\/g, "/"), rawPs = slash.split("/").filter(Boolean);
+  if (!rawPs.length || !_rStripCtrl(rawPs[rawPs.length - 1])) return "<file>";
+  const r2 = _rStripCtrl(_rRedactHostPaths(_rStripCtrl(_rRedactHostPaths(slash))));
+  const ps = r2.split("/").filter(Boolean), base = ps.length ? ps[ps.length - 1] : "<file>";
+  if (base === "<invalid-path>" || base === "<file>") return base;
+  if (_rHasRedactedTok(base)) return "<redacted>";
+  const cl = _rStripCtrl(_rRedactHostPaths(base));
+  return !cl ? "<file>" : (_rHasRedactedTok(cl) ? "<redacted>" : cl);
 }
 function _rFindForbiddenPrivacyKeys(obj, maxHits) {
   const lim = maxHits === undefined ? 20 : maxHits;
@@ -1289,7 +1310,11 @@ function _rBoundErrors(errors) {
   const seen = new Set(), uniq = [];
   for (const e of errors) {
     let s = _rRedactHostPaths(_rSafeStr(e));
+    const safe = _rEscapeLoneSurrogates(s);
+    if (safe !== s) s = _rRedactHostPaths(safe);
     if (s.length > REPORT_MAX_ERROR_CHARS) s = s.slice(0, REPORT_MAX_ERROR_CHARS - 3) + "...";
+    s = _rRedactHostPaths(s);
+    if (s.length > REPORT_MAX_ERROR_CHARS || _rFindHostPathLeak(s) !== null) s = "<redacted>";
     if (!seen.has(s)) { seen.add(s); uniq.push(s); }
   }
   let trunc = uniq.length > REPORT_MAX_ERRORS, tot = 0;
@@ -1304,7 +1329,7 @@ function _rBoundErrors(errors) {
 const _rBytes = b => b instanceof Uint8Array ? b : b instanceof ArrayBuffer ? new Uint8Array(b) : ArrayBuffer.isView(b) ? new Uint8Array(b.buffer, b.byteOffset, b.byteLength) : null;
 
 function buildLocalInspectorReceipt(sourceName, byteLen, shaHex, scenarioId, lifecycle, asOfMin, cmpMin, curRep, delta) {
-  let cleanSrc = _vn(sourceName, "src") === null ? sourceName : _rSafeDisplayName(sourceName);
+  let cleanSrc = (_ts(sourceName) && /[\x00-\x1f\x7f-\x9f]/.test(sourceName)) ? "local-handoffs.json" : (_vn(sourceName, "src") === null ? sourceName : _rSafeDisplayName(sourceName));
   if (cleanSrc === "<redacted>" || cleanSrc === "<invalid-path>" || cleanSrc === "<file>" || _vn(cleanSrc, "src") !== null) cleanSrc = "local-handoffs.json";
   return {
     schema: REPORT_SCHEMA_LOCAL_INSPECTOR_RECEIPT, source_name: cleanSrc, input_bytes: byteLen, input_sha256: shaHex,
@@ -1331,6 +1356,26 @@ function verifyReportBundle(items, options) {
   const optBSha = _sh(opts.baselineSha256) ? opts.baselineSha256 : null, optBBytes = isB(opts.baselineBytes) ? opts.baselineBytes : null;
   const optCSha = _sh(opts.candidateSha256) ? opts.candidateSha256 : null, optCBytes = isB(opts.candidateBytes) ? opts.candidateBytes : null;
   const optHFiles = _ar(opts.handoffFiles) ? opts.handoffFiles.filter(h => _o(h) && _sh(h.sha256) && isB(h.bytes)).map(h => ({ name: _ts(h.name) ? _rSafeDisplayName(h.name) : null, bytes: h.bytes, sha256: h.sha256 })) : [];
+
+  let totalBytes = 0;
+  for (let idx = 0; idx < items.length; idx++) {
+    const raw = _rBytes((items[idx] || {}).bytes);
+    if (raw) totalBytes += raw.byteLength;
+  }
+  totalBytes += optHFiles.length ? optHFiles.reduce((a, h) => a + h.bytes, 0) : (optHBytes || 0);
+  totalBytes += (optBBytes || 0) + (optCBytes || 0);
+  if (totalBytes > REPORT_MAX_BUNDLE_BYTES) {
+    return {
+      valid: false,
+      unsafe_io: true,
+      usage_error: false,
+      checks: checks,
+      artifacts: [],
+      lineage: emptyLin,
+      errors: ["bundle cumulative size (" + totalBytes + " bytes) exceeds REPORT_MAX_BUNDLE_BYTES (" + REPORT_MAX_BUNDLE_BYTES + ")"],
+      errors_truncated: false
+    };
+  }
 
   let evalJson = false, sawUnsafeFile = false, sawJsonErr = false, sawUnsafeJson = false, schemaF = 0, hygF = 0, hygCnt = 0, consF = 0, linF = 0;
   const errs = [], recs = [], parsedArts = [], singles = [], compares = [], exportsList = [], diffsList = [], seriesList = [], analyticalRecs = [];
