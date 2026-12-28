@@ -2183,6 +2183,27 @@ class ExplorerReportVerifyThreeWayParityTests(unittest.TestCase):
             [f"bundle cumulative size (>{ebo.MAX_BUNDLE_BYTES} bytes) exceeds REPORT_MAX_BUNDLE_BYTES ({ebo.MAX_BUNDLE_BYTES})"],
         )
 
+        # CLI verify_report_bundle_bytes() must also serialize 10**5000 without int_max_str_digits ValueError.
+        for huge_label, huge_kwargs in (
+            ("handoffs_bytes", {"handoffs_sha256": dummy_sha, "handoffs_bytes": 10**5000}),
+            ("handoff_files", {"handoff_files": [{"name": "h.json", "bytes": 10**5000, "sha256": dummy_sha}]}),
+        ):
+            with self.subTest(cli_huge_10p5000=huge_label):
+                cli_huge = erv.verify_report_bundle_bytes(
+                    [("a.json", b"{}")],
+                    repo_root=ROOT,
+                    **huge_kwargs,
+                )
+                self.assertIs(cli_huge["valid"], False)
+                self.assertIs(cli_huge["unsafe_io"], True)
+                self.assertIsNone(cli_huge["lineage"]["primary_handoffs_bytes"])
+                self.assertEqual(cli_huge["summary"]["total_bytes"], 10**18)
+                self.assertEqual(cli_huge["checks"]["strict_regular_file"], "fail")
+                self.assertEqual(
+                    cli_huge["errors"],
+                    [f"bundle cumulative size (>{ebo.MAX_BUNDLE_BYTES} bytes) exceeds MAX_BUNDLE_BYTES ({ebo.MAX_BUNDLE_BYTES})"],
+                )
+
         # Exact 16 MiB boundary and valid ~16.70 MB deduplicated compare bundle do NOT trip cumulative cap.
         self.assertEqual(js_out["exactArtCount"], 4)
         self.assertFalse(any("REPORT_MAX_BUNDLE_BYTES" in e for e in js_out["exactErrors"]))

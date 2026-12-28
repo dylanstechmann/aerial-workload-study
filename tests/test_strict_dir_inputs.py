@@ -141,6 +141,10 @@ class SafeDisplayNameTests(unittest.TestCase):
             ("<repo>", "<redacted>"),
             ("<redacted>", "<redacted>"),
             ("\\", "<file>"),
+            ("\x07C:\\secret\\x.json", "x.json"),
+            ("./C:\\secret\\x.json", "x.json"),
+            ("\x07\\\\server\\share\\file.json", "file.json"),
+            ("./\\\\server\\share\\file.json", "file.json"),
         )
         for raw_path, expected in cwd_redacted_cases:
             with self.subTest(cwd_prefer_rel=repr(raw_path)):

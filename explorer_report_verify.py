@@ -539,13 +539,25 @@ def _verify_core(
     if oracle_res is not None:
         lin_out = _redact_structure(oracle_res["lineage"], resolved_root)
     else:
+        safe_primary_h_bytes = (
+            None
+            if (
+                effective_total_bytes > MAX_BUNDLE_BYTES
+                or (
+                    isinstance(handoffs_bytes, int)
+                    and not isinstance(handoffs_bytes, bool)
+                    and handoffs_bytes > 10**18
+                )
+            )
+            else handoffs_bytes
+        )
         lin_out = {
             "baseline_sha256": baseline_sha256,
             "candidate_sha256": candidate_sha256,
             "compare_artifact_count": 0,
             "comparison_links": [],
             "expect_handoffs_sha256": expected_handoffs_sha256,
-            "primary_handoffs_bytes": handoffs_bytes,
+            "primary_handoffs_bytes": safe_primary_h_bytes,
             "primary_handoffs_sha256": handoffs_sha256,
             "single_source_artifact_count": 0,
         }
@@ -596,7 +608,7 @@ def _verify_core(
             "deep_analytical_verified_count": deep_analytical_verified_count,
             "handoff_file_count": len(handoff_list),
             "meta_artifact_count": meta_count,
-            "total_bytes": effective_total_bytes,
+            "total_bytes": min(effective_total_bytes, 10**18),
             "verified_artifact_count": sum(1 for r in artifacts_out if r["valid"]),
         },
         "unsafe_io": unsafe_io,

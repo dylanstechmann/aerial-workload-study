@@ -96,6 +96,10 @@ def safe_display_name(
                     tok in rel_check
                     for tok in ("<host>", "<repo>", "<redacted>", "<invalid-path>", "<file>")
                 )
+                and not (
+                    os.sep == "/"
+                    and (rel_posix.startswith("\\") or bool(re.match(r"^[A-Za-z]:", rel_posix)))
+                )
                 and cli_hygiene.find_host_path_leak(rel_check) is None
             ):
                 return rel_posix
