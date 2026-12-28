@@ -365,25 +365,27 @@ def _verify_core(
     oracle_res: dict[str, Any] | None = None
     oracle_unsafe_io = False
 
-    # Enforce cumulative bundle byte cap across report items.
-    item_total_bytes = 0
-    for idx, raw_item in enumerate(items):
-        if isinstance(raw_item, dict):
-            raw_bytes = raw_item.get("bytes")
-        elif isinstance(raw_item, (tuple, list)) and len(raw_item) == 2:
-            raw_bytes = raw_item[1]
-        else:
-            raw_bytes = None
-        if isinstance(raw_bytes, (bytes, bytearray)):
-            item_total_bytes += len(raw_bytes)
+    # Enforce deduplicated cumulative bundle byte cap across report items and companion handoffs.
     effective_total_bytes = (
-        total_bytes_override if total_bytes_override is not None else item_total_bytes
+        total_bytes_override
+        if total_bytes_override is not None
+        else explorer_bundle_oracle.compute_bundle_total_bytes(
+            items,
+            handoff_files=handoff_list or None,
+            handoffs_sha256=handoffs_sha256,
+            handoffs_bytes=handoffs_bytes,
+            baseline_sha256=baseline_sha256,
+            baseline_bytes=baseline_bytes,
+            candidate_sha256=candidate_sha256,
+            candidate_bytes=candidate_bytes,
+        )
     )
 
     if effective_total_bytes > MAX_BUNDLE_BYTES:
         saw_unsafe_file_io = True
+        size_str = f">{MAX_BUNDLE_BYTES}" if effective_total_bytes > 10**18 else str(effective_total_bytes)
         errors.append(
-            f"bundle cumulative size ({effective_total_bytes} bytes) exceeds MAX_BUNDLE_BYTES ({MAX_BUNDLE_BYTES})"
+            f"bundle cumulative size ({size_str} bytes) exceeds MAX_BUNDLE_BYTES ({MAX_BUNDLE_BYTES})"
         )
     elif len(items) > MAX_ARTIFACTS:
         saw_unsafe_discovery = True
@@ -463,9 +465,13 @@ def _verify_core(
         or oracle_unsafe_io
     )
 
+    o_strict_json = o_checks.get("strict_json", CHECK_NOT_EVALUATED)
     if saw_unsafe_file_io or (
         oracle_res is not None
-        and any(r.get("bytes") is None for r in oracle_res["artifacts"])
+        and (
+            any(r.get("bytes") is None for r in oracle_res["artifacts"])
+            or (oracle_unsafe_io and o_strict_json != CHECK_FAIL)
+        )
     ):
         chk_reg = CHECK_FAIL
     elif evaluated_any_read or bool(items):
@@ -479,7 +485,6 @@ def _verify_core(
         else (CHECK_PASS if (evaluated_any_read or bool(items)) else CHECK_NOT_EVALUATED)
     )
 
-    o_strict_json = o_checks.get("strict_json", CHECK_NOT_EVALUATED)
     if saw_strict_json_error or o_strict_json == CHECK_FAIL:
         chk_json = CHECK_FAIL
     elif o_strict_json == CHECK_PASS or evaluated_any_json:

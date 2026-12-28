@@ -9,10 +9,10 @@ CLI ([explorer_report_verify.py](../explorer_report_verify.py), Python
 (82 immutable files plus `strict_inputs.py`) and all **65/65 JSON files** 100%
 byte-identical, with `cross_module_private_import_count == 0` and zero circular
 imports, and pairs directly with Offline Audit Explorer v8 Section 10's
-local-only `Blob` JSON downloads (`docs/index.html`, `480,386` bytes
+local-only `Blob` JSON downloads (`docs/index.html`, `481,561` bytes
 `<= 485,000` B `< 500,000` B via extended lossless `DATA` packing +
 `unpackExplorerData()`,
-`sha256=67c799f14477ce244c6005aa29e79b358b36f1580289bee6aa46ea8ddda1eaf2`).
+`sha256=9693c00babcc3162175b3c670210c93413f8f33c90a608dc9633b2a87aecc124`).
 
 ## Purpose & architecture
 

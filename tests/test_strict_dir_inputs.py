@@ -129,6 +129,32 @@ class SafeDisplayNameTests(unittest.TestCase):
         self.assertEqual(sdi.safe_display_name("/"), "<file>")
         self.assertEqual(sdi.safe_display_name("\\"), "<file>")
 
+        # POSIX backslash/UNC/drive/sentinel leak guard when repo_root == Path.cwd() & prefer_repo_relative=True
+        cwd_root = Path.cwd()
+        cwd_redacted_cases = (
+            ("\\" + "home\\alice", "<redacted>"),
+            ("\\" + "Users\\bob", "<redacted>"),
+            ("\\\\wsl.localhost\\Ubuntu\\" + "home\\alice", "<redacted>"),
+            ("\\" + "workspace", "<redacted>"),
+            ("C:\\" + "Users\\Jane Doe", "<redacted>"),
+            ("<host>", "<redacted>"),
+            ("<repo>", "<redacted>"),
+            ("<redacted>", "<redacted>"),
+            ("\\", "<file>"),
+        )
+        for raw_path, expected in cwd_redacted_cases:
+            with self.subTest(cwd_prefer_rel=repr(raw_path)):
+                got = sdi.safe_display_name(
+                    raw_path, repo_root=cwd_root, prefer_repo_relative=True
+                )
+                self.assertEqual(got, expected)
+                self.assertNotIn("alice", got.lower())
+                self.assertNotIn("bob", got.lower())
+                self.assertNotIn("jane", got.lower())
+                self.assertNotIn("<host>", got)
+                self.assertNotIn("<repo>", got)
+                self.assertIsNone(cli_hygiene.find_host_path_leak(got))
+
 
 class ValidateRegularFilePathTests(unittest.TestCase):
     def test_validate_regular_file_path_accepts_clean_and_rejects_hazards(self) -> None:

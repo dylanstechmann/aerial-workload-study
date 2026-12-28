@@ -5472,7 +5472,8 @@ class ExplorerTests(unittest.TestCase):
             + "  ['...', 'report.json', 'report.json'],\n"
             + "  ['.json', 'report.json', 'report.json'],\n"
             + "  ['---.json', 'report.json', 'report.json'],\n"
-            + "  ['bad\\x00\\x1b[31mfile.json', 'report.json', 'bad-31mfile.json'],\n"
+            + "  ['bad\\x1b[31mfile.json', 'report.json', 'bad-31mfile.json'],\n"
+            + "  ['bad\\x00\\x1b[31mfile.json', 'report.json', 'report.json'],\n"
             + "  ['C:plain.json', 'report.json', 'plain.json'],\n"
             + "  ['a'.repeat(120) + '.json', 'report.json', 'a'.repeat(75) + '.json'],\n"
             + "  [inp.hostCases[0], 'report.json', 'report.json'],\n"
@@ -6398,7 +6399,7 @@ class ExplorerTests(unittest.TestCase):
             self.assertNotIn(forbidden, builder_imports)
 
         # Isolated subprocess check: static HTML/asset generation must NOT transitively import
-        # the 3,526-LOC explorer_bundle_oracle or the explorer_report_inspector compatibility facade.
+        # explorer_bundle_oracle or the explorer_report_inspector compatibility facade.
         iso_proc = subprocess.run(
             [
                 sys.executable,
@@ -6696,6 +6697,8 @@ class ExplorerTests(unittest.TestCase):
         d_exp = _top_level_js_decls(ea.EXPLORER_UI_JS)
         r_ver = _js_ident_refs(eie.REPORT_VERIFY_JS)
         r_ui = _js_ident_refs(eiu.REPORT_INSPECTOR_UI_JS)
+        r_exp = _js_ident_refs(esu.EXPLORER_UI_JS)
+        r_stf = _js_ident_refs(est.STAFFING_UI_JS)
 
         verify_from_engine = {
             "AUDIT_DWELL_REASONS", "AUDIT_ID_RE", "AUDIT_MAX_LOG_BYTES", "AUDIT_MAX_MINUTE",
@@ -6717,19 +6720,26 @@ class ExplorerTests(unittest.TestCase):
             "REPORT_SCHEMA_STAFFING_ENVELOPE", "REPORT_SCHEMA_STRICT_AUDIT",
             "_R_CMP_DOC_KEYS", "_R_DCHK_KEYS", "_R_DIFF_HROLES", "_R_POLICIES",
             "_R_SCHK_KEYS", "_R_SUPPORTED", "_R_VCHK_KEYS", "_bi", "_isBI", "_rBig",
-            "_rCanonForScan", "_rIsSha", "_rObj", "_rOwnNull", "_rRedactHostPaths",
-            "_rSafeDisplayName", "_rSafeStr", "buildBundleReplayCliHint",
-            "buildBundleVerifyCliHint", "buildLocalInspectorReceipt",
-            "buildReceiptVerifyCliHints", "buildSyntheticSamplePreview",
-            "sanitizeDownloadFilename", "selectDownloadableArtifact", "verifyReportBundle",
+            "_rCanonForScan", "_rHasLoneSurrogate", "_rIsSha", "_rObj", "_rOwnNull",
+            "_rRedactHostPaths", "_rSafeDisplayName", "_rSafeStr",
+            "buildBundleReplayCliHint", "buildBundleVerifyCliHint",
+            "buildLocalInspectorReceipt", "buildReceiptVerifyCliHints",
+            "buildSyntheticSamplePreview", "sanitizeDownloadFilename",
+            "selectDownloadableArtifact", "verifyReportBundle",
         }
         ui_from_explorer = {"DATA", "el", "renderChips", "statusBadgeClass", "svgEl"}
+        explorer_from_engine = {"auditScenario", "reviewQueueChanges", "unpackExplorerData"}
+        staffing_from_engine = {"staffingSlaSatisfied"}
+        staffing_from_explorer = {"DATA", "el", "svgEl"}
 
         self.assertEqual((r_ver & d_eng) - d_ver, verify_from_engine)
         self.assertEqual(r_ui & d_eng, ui_from_engine)
         self.assertEqual(r_ui & d_ver, ui_from_verify)
         self.assertTrue(ui_from_explorer <= d_exp, sorted(ui_from_explorer - d_exp))
         self.assertTrue(ui_from_explorer <= r_ui, sorted(ui_from_explorer - r_ui))
+        self.assertEqual(r_exp & d_eng, explorer_from_engine)
+        self.assertEqual(r_stf & d_eng, staffing_from_engine)
+        self.assertTrue(staffing_from_explorer <= (r_stf & d_exp), sorted(staffing_from_explorer - (r_stf & d_exp)))
 
         # Prefix guard: any shared-namespace identifier referenced in a downstream chunk
         # must be declared in its upstream chunk (catches silent cross-chunk renames).
@@ -7739,12 +7749,14 @@ class ExplorerTests(unittest.TestCase):
             "strictAuditText": json.dumps(strict_audit_obj, sort_keys=True, indent=2) + "\n",
             "bareHostCases": [
                 {"raw": "/" + "home/alice", "expDisp": "<redacted>"},
+                {"raw": "/" + "home/\ufeffalice", "expDisp": "<redacted>"},
                 {"raw": "/" + "Users/alice", "expDisp": "<redacted>"},
                 {"raw": "C:\\" + "Users\\alice", "expDisp": "<redacted>"},
                 {"raw": "\\\\wsl.localhost\\Ubuntu\\" + "home\\alice", "expDisp": "<redacted>"},
                 {"raw": "\\" + "Users\\alice", "expDisp": "<redacted>"},
                 {"raw": "\\" + "home\\alice", "expDisp": "<redacted>"},
                 {"raw": "foo\x00bar", "expDisp": "<invalid-path>"},
+                {"rawUnits": [ord(c) for c in ("/" + "ho\ud800me/alice")], "expDisp": "<invalid-path>"},
                 {"raw": "/", "expDisp": "<file>"},
             ],
         }
@@ -7791,7 +7803,7 @@ class ExplorerTests(unittest.TestCase):
             + "  //    usernames or sentinel filenames into #inspectorReplayHint, #inspectorReceiptHint, downloads, or receipts.\n"
             + "  const hostChecks = [];\n"
             + "  for (const hc of inp.bareHostCases) {\n"
-            + "    const rawHost = hc.raw;\n"
+            + "    const rawHost = hc.rawUnits ? String.fromCharCode(...hc.rawUnits) : hc.raw;\n"
             + "    click(clearBtn);\n"
             + "    fileInput.files = [mkFile(rawHost, exportBytes)];\n"
             + "    for (const fn of (fileInput.listeners.change || [])) fn();\n"
@@ -7952,21 +7964,29 @@ class ExplorerTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which("node"), "node not available for slider aria-valuetext & themeToggle test")
     def test_explorer_sliders_aria_valuetext_and_theme_toggle_announcement(self):
         import explorer_assets as ea
+        import explorer_sections_ui as esu
 
         html = INDEX_HTML.read_text(encoding="utf-8")
         engine_js = _extract_audit_engine_js(html)
         ui_src = eri.compact_js(eri.REPORT_INSPECTOR_UI_JS)
+        sec1_marker = "// Section 2: 72-Hour Post-Storm Carryover"
+        self.assertIn(sec1_marker, esu.EXPLORER_UI_JS)
+        sec1_src = esu.EXPLORER_UI_JS.split(sec1_marker, 1)[0]
         raw = be.collect_explorer_payload(ROOT, packed=False)
-        fx = next((f for f in raw["fixtures"] if f["id"] == "handoffs-deps"), raw["fixtures"][0])
+        packed = be.pack_explorer_payload(raw)
         h_raw = (ROOT / "handoffs-with-dependencies.json").read_bytes()
 
-        # Verify theme toggle bootstrap keeps initial page load silent and announces each cycle,
-        # and Section 10 inspector sliders update aria-valuetext on render/input/reset.
+        # Execute Section 1 scrubber sliders, Section 10 inspector sliders, AND #themeToggle
+        # in Node: initial load, preset click, fixture/scenario switches, cross-clamping input,
+        # #inspectorSteadyBtn, <output> parity, Clear reset, and 4th themeToggle wrap-around.
         script = (
             "const inp = JSON.parse(require('fs').readFileSync(0, 'utf8'));\n"
-            + "const DATA = { fixtures: [inp.fx] };\n"
             + _inspector_ui_mock_dom_js()
-            + "\nconst themeBtn = document.getElementById('themeToggle');\n"
+            + "\nconst explorerDataNode = makeNode('script', 'explorer-data');\n"
+            + "explorerDataNode.textContent = JSON.stringify(inp.packed);\n"
+            + "const presetBtnsHost = makeNode('div', 'presetButtons');\n"
+            + "presetBtnsHost.querySelectorAll = () => presetBtnsHost.children.filter(c => c && c.tagName === 'BUTTON');\n"
+            + "const themeBtn = document.getElementById('themeToggle');\n"
             + "const themeStatus = document.getElementById('themeStatus');\n"
             + "const schemeMeta = { attrs: {}, setAttribute(k, v) { this.attrs[k] = String(v); } };\n"
             + "document.querySelector = sel => sel.includes('color-scheme') ? schemeMeta : null;\n"
@@ -7976,36 +7996,88 @@ class ExplorerTests(unittest.TestCase):
             + ea.BEFORE_ENGINE_JS + "\n})();\n"
             + "const initialThemeStatus = themeStatus.textContent;\n"
             + "const themeLog = [];\n"
-            + "for (let i = 0; i < 3; i++) {\n"
+            + "for (let i = 0; i < 4; i++) {\n"
             + "  for (const fn of (themeBtn.listeners.click || [])) fn();\n"
             + "  themeLog.push({ btn: themeBtn.textContent, status: themeStatus.textContent, attr: document.documentElement.attrs['data-theme'] || null, meta: schemeMeta.attrs.content });\n"
             + "}\n"
             + engine_js + "\n"
+            + sec1_src + "\n"
             + ui_src + "\n"
+            + "const snapSec1 = () => ({\n"
+            + "  cmpVal: document.getElementById('compareVal').textContent,\n"
+            + "  asOfVal: document.getElementById('asOfVal').textContent,\n"
+            + "  cmpAria: document.getElementById('compareSlider').attrs['aria-valuetext'],\n"
+            + "  asOfAria: document.getElementById('asOfSlider').attrs['aria-valuetext'],\n"
+            + "});\n"
+            + "const sec1Init = snapSec1();\n"
+            + "// Click 2nd preset button on initial fixture (handoffs-delayed: 41 -> 42).\n"
+            + "const pBtns0 = presetButtons.querySelectorAll('button');\n"
+            + "for (const fn of (pBtns0[1].listeners.click || [])) fn();\n"
+            + "const sec1Preset = snapSec1();\n"
+            + "// Switch fixture to handoffs-deps (default preset 45 -> 46) and switch scenario.\n"
+            + "const fxSel = document.getElementById('fixtureSelect');\n"
+            + "const scSel = document.getElementById('scenarioSelect');\n"
+            + "fxSel.value = 'handoffs-deps';\n"
+            + "for (const fn of (fxSel.listeners.change || [])) fn();\n"
+            + "const sec1FxSwitch = snapSec1();\n"
+            + "scSel.value = scSel.children[1].attrs.value;\n"
+            + "for (const fn of (scSel.listeners.change || [])) fn();\n"
+            + "const sec1ScSwitch = snapSec1();\n"
+            + "// Cross-clamp compareSlider > asOfSlider, then asOfSlider < compareSlider.\n"
+            + "const s1Cmp = document.getElementById('compareSlider'), s1AsOf = document.getElementById('asOfSlider');\n"
+            + "s1Cmp.value = '52';\n"
+            + "for (const fn of (s1Cmp.listeners.input || [])) fn();\n"
+            + "const sec1ClampUp = snapSec1();\n"
+            + "s1AsOf.value = '18';\n"
+            + "for (const fn of (s1AsOf.listeners.input || [])) fn();\n"
+            + "const sec1ClampDown = snapSec1();\n"
+            + "// Section 10 inspector sliders.\n"
             + "const enc = new TextEncoder();\n"
             + "const fileInput = document.getElementById('inspector-file');\n"
             + "const hBytes = enc.encode(inp.handoffsText);\n"
             + "fileInput.files = [{ name: 'handoffs.json', size: hBytes.byteLength, arrayBuffer: async () => hBytes.buffer.slice(hBytes.byteOffset, hBytes.byteOffset + hBytes.byteLength) }];\n"
+            + "const snapSec10 = () => ({\n"
+            + "  cmpVal: document.getElementById('inspectorCompareVal').textContent,\n"
+            + "  asOfVal: document.getElementById('inspectorAsOfVal').textContent,\n"
+            + "  cmpAria: document.getElementById('inspectorCompareSlider').attrs['aria-valuetext'],\n"
+            + "  asOfAria: document.getElementById('inspectorAsOfSlider').attrs['aria-valuetext'],\n"
+            + "});\n"
             + "async function run() {\n"
             + "  for (const fn of (fileInput.listeners.change || [])) fn();\n"
             + "  await Promise.resolve(); await Promise.resolve(); await Promise.resolve();\n"
+            + "  const afterLoad = snapSec10();\n"
+            + "  const inspScSel = document.getElementById('inspectorScenarioSelect');\n"
+            + "  inspScSel.value = '1';\n"
+            + "  for (const fn of (inspScSel.listeners.change || [])) fn();\n"
+            + "  const afterScSwitch = snapSec10();\n"
             + "  const cmpS = document.getElementById('inspectorCompareSlider');\n"
             + "  const asOfS = document.getElementById('inspectorAsOfSlider');\n"
-            + "  const afterLoad = { cmp: cmpS.attrs['aria-valuetext'], asOf: asOfS.attrs['aria-valuetext'] };\n"
             + "  cmpS.value = '12';\n"
             + "  for (const fn of (cmpS.listeners.input || [])) fn();\n"
             + "  asOfS.value = '41';\n"
             + "  for (const fn of (asOfS.listeners.input || [])) fn();\n"
-            + "  const afterInput = { cmp: cmpS.attrs['aria-valuetext'], asOf: asOfS.attrs['aria-valuetext'] };\n"
+            + "  const afterInput = snapSec10();\n"
+            + "  cmpS.value = '50';\n"
+            + "  for (const fn of (cmpS.listeners.input || [])) fn();\n"
+            + "  const afterClampUp = snapSec10();\n"
+            + "  asOfS.value = '20';\n"
+            + "  for (const fn of (asOfS.listeners.input || [])) fn();\n"
+            + "  const afterClampDown = snapSec10();\n"
+            + "  for (const fn of (document.getElementById('inspectorSteadyBtn').listeners.click || [])) fn();\n"
+            + "  const afterSteady = snapSec10();\n"
             + "  for (const fn of (document.getElementById('inspectorClearBtn').listeners.click || [])) fn();\n"
-            + "  const afterClear = { cmp: cmpS.attrs['aria-valuetext'], asOf: asOfS.attrs['aria-valuetext'] };\n"
-            + "  process.stdout.write(JSON.stringify({ initialThemeStatus, themeLog, afterLoad, afterInput, afterClear }));\n"
+            + "  const afterClear = snapSec10();\n"
+            + "  process.stdout.write(JSON.stringify({\n"
+            + "    initialThemeStatus, themeLog,\n"
+            + "    sec1Init, sec1Preset, sec1FxSwitch, sec1ScSwitch, sec1ClampUp, sec1ClampDown,\n"
+            + "    afterLoad, afterScSwitch, afterInput, afterClampUp, afterClampDown, afterSteady, afterClear,\n"
+            + "  }));\n"
             + "}\n"
             + "run();\n"
         )
         proc = _node_harness.run_node_script(
             script,
-            stdin_text=json.dumps({"fx": fx, "handoffsText": h_raw.decode("utf-8")}),
+            stdin_text=json.dumps({"packed": packed, "handoffsText": h_raw.decode("utf-8")}),
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
         res = json.loads(proc.stdout)
@@ -8016,14 +8088,24 @@ class ExplorerTests(unittest.TestCase):
                 {"btn": "Theme: Light", "status": "Color theme set to Light", "attr": "light", "meta": "light"},
                 {"btn": "Theme: Dark", "status": "Color theme set to Dark", "attr": "dark", "meta": "dark"},
                 {"btn": "Theme: Auto", "status": "Color theme set to Auto", "attr": None, "meta": "light dark"},
+                {"btn": "Theme: Light", "status": "Color theme set to Light", "attr": "light", "meta": "light"},
             ],
         )
-        self.assertEqual(res["afterLoad"], {"cmp": "minute 0", "asOf": "minute 49"})
-        self.assertEqual(res["afterInput"], {"cmp": "minute 12", "asOf": "minute 41"})
-        self.assertEqual(res["afterClear"], {"cmp": "minute 0", "asOf": "minute 0"})
-        # Section 1 sliders update aria-valuetext inside explorer_sections_ui.py / docs/index.html.
-        self.assertIn('compareSlider.setAttribute("aria-valuetext","minute "+c)', html)
-        self.assertIn('asOfSlider.setAttribute("aria-valuetext","minute "+a)', html)
+        # Section 1 scrubber assertions (exact <output> + aria-valuetext parity across all transitions).
+        self.assertEqual(res["sec1Init"], {"cmpVal": "28", "asOfVal": "41", "cmpAria": "minute 28", "asOfAria": "minute 41"})
+        self.assertEqual(res["sec1Preset"], {"cmpVal": "41", "asOfVal": "42", "cmpAria": "minute 41", "asOfAria": "minute 42"})
+        self.assertEqual(res["sec1FxSwitch"], {"cmpVal": "45", "asOfVal": "46", "cmpAria": "minute 45", "asOfAria": "minute 46"})
+        self.assertEqual(res["sec1ScSwitch"], {"cmpVal": "45", "asOfVal": "46", "cmpAria": "minute 45", "asOfAria": "minute 46"})
+        self.assertEqual(res["sec1ClampUp"], {"cmpVal": "52", "asOfVal": "52", "cmpAria": "minute 52", "asOfAria": "minute 52"})
+        self.assertEqual(res["sec1ClampDown"], {"cmpVal": "18", "asOfVal": "18", "cmpAria": "minute 18", "asOfAria": "minute 18"})
+        # Section 10 inspector slider assertions (load, scenario switch, input, cross-clamp, steady btn, clear).
+        self.assertEqual(res["afterLoad"], {"cmpVal": "m=0", "asOfVal": "m=49", "cmpAria": "minute 0", "asOfAria": "minute 49"})
+        self.assertEqual(res["afterScSwitch"], {"cmpVal": "m=0", "asOfVal": "m=55", "cmpAria": "minute 0", "asOfAria": "minute 55"})
+        self.assertEqual(res["afterInput"], {"cmpVal": "m=12", "asOfVal": "m=41", "cmpAria": "minute 12", "asOfAria": "minute 41"})
+        self.assertEqual(res["afterClampUp"], {"cmpVal": "m=50", "asOfVal": "m=50", "cmpAria": "minute 50", "asOfAria": "minute 50"})
+        self.assertEqual(res["afterClampDown"], {"cmpVal": "m=20", "asOfVal": "m=20", "cmpAria": "minute 20", "asOfAria": "minute 20"})
+        self.assertEqual(res["afterSteady"], {"cmpVal": "m=20", "asOfVal": "m=55", "cmpAria": "minute 20", "asOfAria": "minute 55"})
+        self.assertEqual(res["afterClear"], {"cmpVal": "m=0", "asOfVal": "m=0", "cmpAria": "minute 0", "asOfAria": "minute 0"})
 
 
 if __name__ == "__main__":

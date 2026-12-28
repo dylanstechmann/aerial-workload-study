@@ -76,12 +76,28 @@ def safe_display_name(
         return "<invalid-path>"
 
     root_path = _coerce_optional_root(repo_root)
-    if prefer_repo_relative and root_path is not None:
+    if (
+        prefer_repo_relative
+        and root_path is not None
+        and not (
+            os.sep == "/"
+            and (text.startswith("\\") or bool(re.match(r"^[A-Za-z]:", text)))
+        )
+    ):
         coerced = Path(text)
         try:
             abs_p = coerced if coerced.is_absolute() else (Path.cwd() / coerced)
             rel_posix = _strip_control_chars(abs_p.relative_to(root_path).as_posix())
-            if rel_posix and cli_hygiene.find_host_path_leak(rel_posix) is None:
+            rel_check = rel_posix.replace("\\", "/")
+            if (
+                rel_posix
+                and any(p for p in rel_check.split("/") if p)
+                and not any(
+                    tok in rel_check
+                    for tok in ("<host>", "<repo>", "<redacted>", "<invalid-path>", "<file>")
+                )
+                and cli_hygiene.find_host_path_leak(rel_check) is None
+            ):
                 return rel_posix
         except (ValueError, OSError):
             pass

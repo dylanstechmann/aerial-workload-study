@@ -104,7 +104,7 @@ REPORT_INSPECTOR_UI_JS: str = r"""// Section 10: Offline Local Handoff & Multi-K
   let activeState = null, activeBundleState = null, selectedArtifactIdx = 0, readSeq = 0, copySeq = 0;
   const COPY_UNAVAIL_ANN = "Clipboard copy unavailable; select text to copy";
   const copyTimers = new Map();
-  const rawCliName = s => (typeof s === "string" && s.indexOf("\x00") !== -1) ? "<invalid-path>" : s;
+  const rawCliName = s => (typeof s === "string" && (s.indexOf("\x00") !== -1 || _rHasLoneSurrogate(s))) ? "<invalid-path>" : s;
   function clearBtnCopyTimer(btn) {
     if (!btn) return;
     const entry = copyTimers.get(btn);

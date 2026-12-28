@@ -146,7 +146,7 @@ const _R_CMP_DOC_KEYS = "irreversible_order_violation_job_count,job_count,max_sc
 const _R_CMP_SC_KEYS = "irreversible_order_violation_job_count,job_count,peak_review_queue_depth,persistent_queued_job_count,scenario_steady_state_minute,total_cascade_only_queue_minutes,total_own_cause_queue_minutes,total_queue_job_minutes".split(",");
 const _R_UNSAFE_JSON = _rS("duplicate_key,nonfinite_number,int_digits,max_depth,max_entries,max_nodes");
 
-const _R_UTOK = '[^\\s/\\\\"\'`,;:()\\[\\]{}<>?!]+';
+const _R_UTOK = '(?:[^\\s/\\\\"\'`,;:()\\[\\]{}<>?!]|\\ufeff)+';
 const _R_HOST_PATS = [
   ["host work" + "space path", new RegExp("\\x2f+work" + "space(?![A-Za-z0-9_-])")],
   ["host " + "\x2fho" + "me path", new RegExp("\\x2f+ho" + "me\\x2f+" + _R_UTOK)],
@@ -231,7 +231,7 @@ const _id = v => _ts(v) && AUDIT_ID_RE.test(v);
 const _ea = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
 const _k = (o, s) => { const ks = Object.keys(o); return ks.length === s.size && ks.every(x => s.has(x)); };
 const _vn = (n, f) => {
-  if (!_ts(n) || !n || n.indexOf("\x00") !== -1) return f + " bad";
+  if (!_ts(n) || !n || n.indexOf("\x00") !== -1 || _rHasLoneSurrogate(n)) return f + " bad";
   for (let i = 0; i < n.length; i++) { const c = n.charCodeAt(i); if (c < 32 || c === 127) return f + " ctrl"; }
   if (n.charCodeAt(0) === 47 || /^[A-Za-z]:[/\\]/.test(n) || n.indexOf("\\") !== -1 || n.split("/").indexOf("..") !== -1) return f + " path";
   const l = _rFindHostPathLeak(n);
@@ -1312,9 +1312,14 @@ function _rBoundErrors(errors) {
     let s = _rRedactHostPaths(_rSafeStr(e));
     const safe = _rEscapeLoneSurrogates(s);
     if (safe !== s) s = _rRedactHostPaths(safe);
-    if (s.length > REPORT_MAX_ERROR_CHARS) s = s.slice(0, REPORT_MAX_ERROR_CHARS - 3) + "...";
+    if (s.length > REPORT_MAX_ERROR_CHARS) {
+      let cut = REPORT_MAX_ERROR_CHARS - 3;
+      const last = s.charCodeAt(cut - 1);
+      if (last >= 0xd800 && last <= 0xdbff) cut -= 1;
+      s = s.slice(0, cut) + "...";
+    }
     s = _rRedactHostPaths(s);
-    if (s.length > REPORT_MAX_ERROR_CHARS || _rFindHostPathLeak(s) !== null) s = "<redacted>";
+    if (s.length > REPORT_MAX_ERROR_CHARS || _rFindHostPathLeak(s) !== null || _rHasLoneSurrogate(s)) s = "<redacted>";
     if (!seen.has(s)) { seen.add(s); uniq.push(s); }
   }
   let trunc = uniq.length > REPORT_MAX_ERRORS, tot = 0;
@@ -1342,11 +1347,24 @@ function buildLocalInspectorReceipt(sourceName, byteLen, shaHex, scenarioId, lif
   };
 }
 
+const _R_MAX_FMT_BYTES = 1000000000000000000n;
+const _rToCountBytes = x => {
+  if (typeof x === "bigint") return x >= 0n ? (x > _R_MAX_FMT_BYTES ? _R_MAX_FMT_BYTES + 1n : x) : null;
+  if (typeof x === "number") {
+    if (x === Infinity) return _R_MAX_FMT_BYTES + 1n;
+    if (Number.isInteger(x) && x >= 0) return x > 1e18 ? _R_MAX_FMT_BYTES + 1n : BigInt(x);
+  }
+  return null;
+};
+
 function verifyReportBundle(items, options) {
   const opts = _o(options) ? options : {};
   const checks = { strict_json: "not_evaluated", schema_and_fail_closed: "not_evaluated", hygiene_and_privacy: "not_evaluated", internal_conservation: "not_evaluated", lineage_consistency: "not_evaluated" };
   const emptyLin = { primary_handoffs_sha256: null, primary_handoffs_bytes: null, baseline_sha256: null, candidate_sha256: null, expect_handoffs_sha256: null, single_source_artifact_count: 0, compare_artifact_count: 0, comparison_links: [] };
-  const uErr = msg => ({ valid: false, unsafe_io: false, usage_error: true, checks: checks, artifacts: [], lineage: emptyLin, errors: [msg], errors_truncated: false });
+  const uErr = msg => {
+    const bnd = _rBoundErrors([msg]);
+    return { valid: false, unsafe_io: false, usage_error: true, checks: checks, artifacts: [], lineage: emptyLin, errors: bnd.errors, errors_truncated: bnd.truncated };
+  };
   if (!_ar(items) || !items.length) return uErr("at least one artifact required");
   if (items.length > REPORT_MAX_ARTIFACTS) return uErr("artifact count exceeds " + REPORT_MAX_ARTIFACTS);
   const optExpSha = opts.expectedHandoffsSha256 !== undefined ? opts.expectedHandoffsSha256 : null;
@@ -1357,14 +1375,37 @@ function verifyReportBundle(items, options) {
   const optCSha = _sh(opts.candidateSha256) ? opts.candidateSha256 : null, optCBytes = isB(opts.candidateBytes) ? opts.candidateBytes : null;
   const optHFiles = _ar(opts.handoffFiles) ? opts.handoffFiles.filter(h => _o(h) && _sh(h.sha256) && isB(h.bytes)).map(h => ({ name: _ts(h.name) ? _rSafeDisplayName(h.name) : null, bytes: h.bytes, sha256: h.sha256 })) : [];
 
-  let totalBytes = 0;
+  let totalBytes = 0n;
   for (let idx = 0; idx < items.length; idx++) {
-    const raw = _rBytes((items[idx] || {}).bytes);
-    if (raw) totalBytes += raw.byteLength;
+    const it = _o(items[idx]) ? items[idx] : {};
+    const raw = _rBytes(it.bytes);
+    if (raw) totalBytes += BigInt(raw.byteLength);
   }
-  totalBytes += optHFiles.length ? optHFiles.reduce((a, h) => a + h.bytes, 0) : (optHBytes || 0);
-  totalBytes += (optBBytes || 0) + (optCBytes || 0);
-  if (totalBytes > REPORT_MAX_BUNDLE_BYTES) {
+  const countedH = new Set();
+  if (_ar(opts.handoffFiles)) {
+    for (const h of opts.handoffFiles) {
+      if (_o(h) && _sh(h.sha256)) {
+        const hb = _rToCountBytes(h.bytes);
+        if (hb !== null) {
+          totalBytes += hb;
+          countedH.add(h.sha256 + ":" + hb.toString());
+        }
+      }
+    }
+  }
+  for (const [sSha, rawB] of [[optHSha, opts.handoffsBytes], [optBSha, opts.baselineBytes], [optCSha, opts.candidateBytes]]) {
+    const sb = _rToCountBytes(rawB);
+    if (sb !== null) {
+      const key = sSha !== null ? (sSha + ":" + sb.toString()) : null;
+      if (key === null || !countedH.has(key)) {
+        totalBytes += sb;
+        if (key !== null) countedH.add(key);
+      }
+    }
+  }
+  if (totalBytes > BigInt(REPORT_MAX_BUNDLE_BYTES)) {
+    const szStr = totalBytes > _R_MAX_FMT_BYTES ? (">" + REPORT_MAX_BUNDLE_BYTES) : totalBytes.toString();
+    const bnd = _rBoundErrors(["bundle cumulative size (" + szStr + " bytes) exceeds REPORT_MAX_BUNDLE_BYTES (" + REPORT_MAX_BUNDLE_BYTES + ")"]);
     return {
       valid: false,
       unsafe_io: true,
@@ -1372,15 +1413,16 @@ function verifyReportBundle(items, options) {
       checks: checks,
       artifacts: [],
       lineage: emptyLin,
-      errors: ["bundle cumulative size (" + totalBytes + " bytes) exceeds REPORT_MAX_BUNDLE_BYTES (" + REPORT_MAX_BUNDLE_BYTES + ")"],
-      errors_truncated: false
+      errors: bnd.errors,
+      errors_truncated: bnd.truncated
     };
   }
 
   let evalJson = false, sawUnsafeFile = false, sawJsonErr = false, sawUnsafeJson = false, schemaF = 0, hygF = 0, hygCnt = 0, consF = 0, linF = 0;
   const errs = [], recs = [], parsedArts = [], singles = [], compares = [], exportsList = [], diffsList = [], seriesList = [], analyticalRecs = [];
   for (let idx = 0; idx < items.length; idx++) {
-    const it = items[idx] || {}, disp = _rSafeDisplayName(it.name || ("artifact-" + idx + ".json")), lbl = "artifact[" + idx + "] (" + disp + ")";
+    const it = _o(items[idx]) ? items[idx] : {};
+    const disp = _rSafeDisplayName(_ho(it, "name") ? it.name : ("artifact-" + idx + ".json")), lbl = "artifact[" + idx + "] (" + disp + ")";
     const rec = { index: idx, name: disp, bytes: null, sha256: null, schema: null, valid: false, summary: null, parsed: null };
     recs.push(rec);
     const raw = _rBytes(it.bytes);
@@ -1711,7 +1753,7 @@ function buildSyntheticSamplePreview(kind, fixture) {
 
 const _R_WIN_RES = /^(?:CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9])$/i, _R_ERV = "python3 -B explorer_report_verify.py verify ";
 function _cleanDl(r) {
-  if (!_ts(r)) return "";
+  if (!_ts(r) || r.indexOf("\x00") !== -1 || _rHasLoneSurrogate(r)) return "";
   const s = _rRedactHostPaths(r.replace(/[\x00-\x1f\x7f-\x9f]/g, "").replace(/\\/g, "/")).trim();
   if (!s) return "";
   const g = s.split(/[/\\]+/).filter(Boolean), l = g[g.length - 1];
