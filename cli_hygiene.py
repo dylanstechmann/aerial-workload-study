@@ -165,17 +165,21 @@ _ESCAPED_HOST_USER_TOKEN = r"(?:" + _PY_ESCAPE_SEQ + r"|" + _ESCAPED_HOST_USER_C
 _WIN_SINGLE_BS_USER_TOKEN = (
     r"(?:" + _WIN_SINGLE_BS_ESCAPE_SEQ + r"|" + _ESCAPED_HOST_USER_CHAR + r")+"
 )
+_WIN_NON_ESC_SEP_LOOKAHEAD = (
+    r"(?=(?:/|\\(?!(?:x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8}))))"
+)
 _ESCAPED_HOST_PATH_PATTERNS: tuple[re.Pattern[str], ...] = (
     # Windows patterns MUST precede macOS user-root pattern so drive-letter forward/mixed-slash
     # user paths never leave the drive letter or space-separated usernames behind.
-    # 1. repr()-escaped double-backslash Windows user paths (separators are \\, escapes are single \).
+    # Multi-word branches use (?: +TOKEN)+ so single-token usernames never backtrack into lookaheads.
+    # 1. repr()-escaped double-backslash Windows user paths (separators are \\ or /, escapes are single \).
     re.compile(
-        r"[A-Za-z]:\\\\+[Uu][Ss][Ee][Rr][Ss]\\\\+"
+        r"[A-Za-z]:(?:\\\\+|/+)[Uu][Ss][Ee][Rr][Ss]\\\\+"
         + r"(?:"
         + _ESCAPED_HOST_USER_TOKEN
         + r"(?: +"
         + _ESCAPED_HOST_USER_TOKEN
-        + r")*(?=\\\\)|"
+        + r")+(?=(?:\\\\|/))|"
         + _ESCAPED_HOST_USER_TOKEN
         + r")"
     ),
@@ -186,7 +190,9 @@ _ESCAPED_HOST_PATH_PATTERNS: tuple[re.Pattern[str], ...] = (
         + _WIN_SINGLE_BS_USER_TOKEN
         + r"(?: +"
         + _WIN_SINGLE_BS_USER_TOKEN
-        + r")*(?=\\)|"
+        + r")+"
+        + _WIN_NON_ESC_SEP_LOOKAHEAD
+        + r"|"
         + _WIN_SINGLE_BS_USER_TOKEN
         + r")"
     ),
@@ -197,7 +203,9 @@ _ESCAPED_HOST_PATH_PATTERNS: tuple[re.Pattern[str], ...] = (
         + _ESCAPED_HOST_USER_TOKEN
         + r"(?: +"
         + _ESCAPED_HOST_USER_TOKEN
-        + r")*(?=/)|"
+        + r")+"
+        + _WIN_NON_ESC_SEP_LOOKAHEAD
+        + r"|"
         + _ESCAPED_HOST_USER_TOKEN
         + r")"
     ),

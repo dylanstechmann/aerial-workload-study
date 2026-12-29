@@ -1537,6 +1537,22 @@ def _sanitize_json_value(value: Any) -> Any:
     return root_holder[0]
 
 
+def _safe_short_repr(value: Any) -> str:
+    """Bounded, non-recursive, exception-free representation for untrusted diagnostic values."""
+    if value is None or isinstance(value, bool):
+        return repr(value)
+    if type(value) is int:
+        if -1_000_000_000_000_000_000 <= value <= 1_000_000_000_000_000_000:
+            return str(value)
+        return f"<int:{value.bit_length()}b>"
+    if type(value) is float:
+        return repr(value)
+    if type(value) is str:
+        snippet = value[:40] + ("..." if len(value) > 40 else "")
+        return repr(snippet)
+    return f"<{type(value).__name__}>"
+
+
 def _verify_congestion_lag_invariance(
     cong_res: dict[str, Any], congestion_count: int
 ) -> tuple[bool, list[dict[str, Any]], int]:
@@ -1566,7 +1582,7 @@ def _verify_congestion_lag_invariance(
                 lag_ce_total,
                 "congestion_lag_invariance",
                 0,
-                f"congestion_count==0 requires integer regime_count==0, got {raw_regime_count!r}",
+                f"congestion_count==0 requires integer regime_count==0, got {_safe_short_repr(raw_regime_count)}",
                 id_key="cascade_depth",
             )
         if not has_regimes or not isinstance(raw_regimes, list) or len(raw_regimes) != 0:
@@ -1592,7 +1608,7 @@ def _verify_congestion_lag_invariance(
             lag_ce_total,
             "congestion_lag_invariance",
             0,
-            f"expected regime_count=={expected_count}, got {raw_regime_count!r}",
+            f"expected regime_count=={expected_count}, got {_safe_short_repr(raw_regime_count)}",
             id_key="cascade_depth",
         )
     if not has_regimes or not isinstance(raw_regimes, list):
@@ -1637,7 +1653,7 @@ def _verify_congestion_lag_invariance(
                 lag_ce_total,
                 "congestion_lag_invariance",
                 0,
-                f"regime row {row_idx} has non-int depth={depth!r} or lag={lag!r}",
+                f"regime row {row_idx} has non-int depth={_safe_short_repr(depth)} or lag={_safe_short_repr(lag)}",
                 id_key="cascade_depth",
             )
             continue
@@ -1647,8 +1663,8 @@ def _verify_congestion_lag_invariance(
                 lag_ce_samples,
                 lag_ce_total,
                 "congestion_lag_invariance",
-                depth,
-                f"unexpected regime cell (lag={lag}, depth={depth})",
+                0,
+                f"unexpected regime cell (lag={_safe_short_repr(lag)}, depth={_safe_short_repr(depth)})",
                 id_key="cascade_depth",
             )
             continue
@@ -1663,22 +1679,24 @@ def _verify_congestion_lag_invariance(
             )
             continue
         seen_cells.add(cell)
-        if (
-            isinstance(pct, bool)
-            or not isinstance(pct, (int, float))
-            or not math.isfinite(float(pct))
-            or not (0.0 <= float(pct) <= 100.0)
-        ):
+        pct_float: float | None = None
+        if type(pct) is int:
+            if 0 <= pct <= 100:
+                pct_float = float(pct)
+        elif type(pct) is float:
+            if math.isfinite(pct) and 0.0 <= pct <= 100.0:
+                pct_float = pct
+        if pct_float is None:
             _record_counterexample(
                 lag_ce_samples,
                 lag_ce_total,
                 "congestion_lag_invariance",
                 depth,
-                f"invalid irreversible_violation_scenario_pct={pct!r} at lag={lag}, depth={depth}",
+                f"invalid irreversible_violation_scenario_pct={_safe_short_repr(pct)} at lag={lag}, depth={depth}",
                 id_key="cascade_depth",
             )
             continue
-        by_depth.setdefault(depth, []).append((lag, float(pct)))
+        by_depth.setdefault(depth, []).append((lag, pct_float))
 
     missing_cells = sorted(expected_cells - seen_cells)
     if missing_cells:

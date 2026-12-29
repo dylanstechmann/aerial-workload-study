@@ -225,6 +225,9 @@ class StressFuzzHarnessTests(unittest.TestCase):
             def __str__(self) -> str:
                 raise RuntimeError("boom str")
 
+            def __repr__(self) -> str:
+                raise RuntimeError("boom repr")
+
         path_key_cong: dict[object, object] = {
             "total_scenarios": 32,
             "regime_count": 16,
@@ -234,6 +237,44 @@ class StressFuzzHarnessTests(unittest.TestCase):
             _BoomKey(): "val2",
         }
         malformed_cases.append(("hostile-non-str-keys", path_key_cong))
+        malformed_cases.append(
+            (
+                "huge-int-pct",
+                {
+                    "total_scenarios": 32,
+                    "regime_count": 16,
+                    "regimes": [{**base_rows[0], "irreversible_violation_scenario_pct": 10**400}]
+                    + [dict(r) for r in base_rows[1:]],
+                    "elapsed_s": 0.0,
+                },
+            )
+        )
+        malformed_cases.append(
+            (
+                "boom-repr-regime-count",
+                {
+                    "total_scenarios": 32,
+                    "regime_count": _BoomKey(),
+                    "regimes": [dict(r) for r in base_rows],
+                    "elapsed_s": 0.0,
+                },
+            )
+        )
+        malformed_cases.append(
+            (
+                "boom-repr-row-fields",
+                {
+                    "total_scenarios": 32,
+                    "regime_count": 16,
+                    "regimes": [
+                        {**base_rows[0], "cascade_depth": _BoomKey()},
+                        {**base_rows[1], "irreversible_violation_scenario_pct": _BoomKey()},
+                    ]
+                    + [dict(r) for r in base_rows[2:]],
+                    "elapsed_s": 0.0,
+                },
+            )
+        )
 
         deep_nan: dict[str, object] = {"leaf": float("nan")}
         for _ in range(1500):
@@ -548,6 +589,13 @@ class StressFuzzHarnessTests(unittest.TestCase):
                 ["check", "--bad-/" + "home/al\nzelda/bad"],
                 ["check", "--bad-/" + "Users/al\nzelda/bad"],
                 ["check", "--bad-C:\\" + "Users\\al\nzelda\\bad"],
+                ["check", "--bad-C:\\" + "Users\\al\nzelda"],
+                ["check", "--bad-C:\\" + "Users\\al\nzelda/bad"],
+                ["run", "--seed", "C:/" + "Users\\al\tzelda\\bad"],
+                ["run", "--seed", "C:\\" + "Users\\First Zelda/bad"],
+                ["run", "--seed", "C:/" + "Users/First Zelda\\bad"],
+                ["check", "--bad-C:\\" + "Users\\First Zelda/bad"],
+                ["check", "--bad-C:/" + "Users/First Zelda\\bad"],
                 ["run", "--seed", "C:/" + "Users/First Zelda/bad"],
                 ["check", "--bad-C:/" + "Users/First Zelda/bad"],
                 ["run", "--seed", "C:\\" + "Users\\al\tzelda\\bad"],

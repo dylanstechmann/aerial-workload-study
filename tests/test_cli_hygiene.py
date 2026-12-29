@@ -1142,6 +1142,63 @@ class SurrogateSafetyAndFinalizeErrorsTests(unittest.TestCase):
             cli_hygiene.redact_cli_text("C:/" + "Users/First Last/file.json"),
             "<host>/file.json",
         )
+        self.assertEqual(
+            cli_hygiene.redact_cli_text("err: C:\\" + "Users\\alice is bad"),
+            "err: <host> is bad",
+        )
+
+        # Full Windows slash x username x (raw, repr) matrix (272 suffixed + 112 bare single-token cases).
+        seps = ("\\", "/")
+        win_users_suffixed = [
+            "zelda",
+            "First Zelda",
+            "\tzelda",
+            "\nzelda",
+            "\rzelda",
+            "\udcffzelda",
+            "al\tzelda",
+            "al\nzelda",
+            "al\rzelda",
+            "al\x00zelda",
+            "al\x1bzelda",
+            "al\x7fzelda",
+            "al\x85zelda",
+            "al\x9bzelda",
+            "al\udcffzelda",
+            "al \tzelda",
+            "al \nzelda",
+        ]
+        for s1 in seps:
+            for s2 in seps:
+                for s3 in seps:
+                    for uname in win_users_suffixed:
+                        raw_p = f"C:{s1}Users{s2}{uname}{s3}bad"
+                        for text in (raw_p, repr(raw_p)):
+                            out = cli_hygiene.redact_cli_text(text)
+                            self.assertNotIn("zelda", out.lower(), f"{text!r} -> {out!r}")
+                            self.assertIsNone(cli_hygiene.find_host_path_leak(out), out)
+                            self.assertFalse(cli_hygiene.has_surrogates(out), out)
+
+        bare_users = [u for u in win_users_suffixed if " " not in u]
+        for s1 in seps:
+            for s2 in seps:
+                for uname in bare_users:
+                    raw_bare = f"C:{s1}Users{s2}{uname}"
+                    for text in (raw_bare, repr(raw_bare)):
+                        out = cli_hygiene.redact_cli_text(text)
+                        self.assertNotIn("zelda", out.lower(), f"{text!r} -> {out!r}")
+                        self.assertIsNone(cli_hygiene.find_host_path_leak(out), out)
+                        self.assertFalse(cli_hygiene.has_surrogates(out), out)
+
+        # Bare colon-terminated and mixed-slash error messages must also stay leak-free.
+        for msg in (
+            "err: C:\\" + "Users\\al\tzelda: permission denied",
+            "C:\\" + "Users\\al\tzelda/bad",
+            "C:\\" + "Users\\al\nzelda",
+        ):
+            out = cli_hygiene.redact_cli_text(msg)
+            self.assertNotIn("zelda", out.lower(), f"{msg!r} -> {out!r}")
+            self.assertIsNone(cli_hygiene.find_host_path_leak(out), out)
 
         # Normal multiline text and non-control Windows backslash subpaths stay intact.
         self.assertEqual(
