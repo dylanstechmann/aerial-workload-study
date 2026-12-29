@@ -1386,36 +1386,126 @@ def _deterministic_results_view(report: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _sanitize_json_value(value: Any) -> Any:
-    """Recursively replace non-finite floats or non-JSON types so fail-closed reports serialize cleanly."""
+def _find_non_json_issues(value: Any, *, max_issues: int = 5) -> list[str]:
+    """Iteratively detect cyclic containers, non-finite floats, non-str dict keys, or non-JSON values."""
+    issues: list[str] = []
+    # Explicit DFS stack with enter/exit markers so shared DAG references are allowed
+    # while true ancestor cycles are flagged fail-closed without RecursionError.
+    active: set[int] = set()
+    stack: list[tuple[bool, str, Any]] = [(True, "$", value)]
+    while stack and len(issues) < max_issues:
+        entering, path, current = stack.pop()
+        if not entering:
+            active.discard(id(current))
+            continue
+        if current is None or isinstance(current, (bool, int, str)):
+            continue
+        if isinstance(current, float):
+            if not math.isfinite(current):
+                issues.append(f"{path}: non-finite float {current!r}")
+            continue
+        if isinstance(current, dict):
+            obj_id = id(current)
+            if obj_id in active:
+                issues.append(f"{path}: cyclic dict reference")
+                continue
+            active.add(obj_id)
+            stack.append((False, path, current))
+            for k, v in reversed(list(current.items())):
+                if not isinstance(k, str):
+                    issues.append(f"{path}: non-string dict key ({type(k).__name__})")
+                    if len(issues) >= max_issues:
+                        break
+                    continue
+                stack.append((True, f"{path}.{k}", v))
+            continue
+        if isinstance(current, (list, tuple)):
+            obj_id = id(current)
+            if obj_id in active:
+                issues.append(f"{path}: cyclic {type(current).__name__} reference")
+                continue
+            active.add(obj_id)
+            stack.append((False, path, current))
+            for idx in range(len(current) - 1, -1, -1):
+                stack.append((True, f"{path}[{idx}]", current[idx]))
+            continue
+        issues.append(f"{path}: non-JSON value ({type(current).__name__})")
+    return issues
+
+
+def _sanitize_json_value(value: Any, *, _active: set[int] | None = None) -> Any:
+    """Cycle-safe sanitization of non-finite floats or non-JSON types for fail-closed serialization."""
     if value is None or isinstance(value, (bool, int, str)):
         return value
     if isinstance(value, float):
         return value if math.isfinite(value) else "<non-finite-float>"
+    active = _active if _active is not None else set()
     if isinstance(value, dict):
-        return {str(k): _sanitize_json_value(v) for k, v in value.items()}
+        obj_id = id(value)
+        if obj_id in active:
+            return "<cyclic-ref>"
+        active.add(obj_id)
+        try:
+            return {
+                str(k): _sanitize_json_value(v, _active=active)
+                for k, v in value.items()
+            }
+        finally:
+            active.discard(obj_id)
     if isinstance(value, (list, tuple)):
-        return [_sanitize_json_value(v) for v in value]
+        obj_id = id(value)
+        if obj_id in active:
+            return "<cyclic-ref>"
+        active.add(obj_id)
+        try:
+            return [_sanitize_json_value(v, _active=active) for v in value]
+        finally:
+            active.discard(obj_id)
     return _redact_cli_error(f"<non-json:{type(value).__name__}>", REPO_ROOT)
 
 
 def _verify_congestion_lag_invariance(
     cong_res: dict[str, Any], congestion_count: int
 ) -> tuple[bool, list[dict[str, Any]], int]:
-    """Fail-closed validation of the full 4x4 decoupled lag-invariance grid."""
+    """Fail-closed validation of the full 4x4 decoupled lag-invariance grid and JSON-safety."""
     lag_ce_samples: list[dict[str, Any]] = []
     lag_ce_total = [0]
-    raw_regime_count = cong_res.get("regime_count", 0)
-    raw_regimes = cong_res.get("regimes", [])
-    has_nonempty_regimes = bool(raw_regimes) if isinstance(raw_regimes, (list, tuple, dict, set)) else (raw_regimes is not None)
-    check_required = (
-        congestion_count > 0
-        or type(raw_regime_count) is not int
-        or raw_regime_count != 0
-        or has_nonempty_regimes
-    )
-    if not check_required:
-        return True, lag_ce_samples, 0
+
+    for issue in _find_non_json_issues(cong_res):
+        _record_counterexample(
+            lag_ce_samples,
+            lag_ce_total,
+            "congestion_lag_invariance",
+            0,
+            f"invalid congestion payload field: {issue}",
+            id_key="cascade_depth",
+        )
+
+    has_regime_count = "regime_count" in cong_res
+    has_regimes = "regimes" in cong_res
+    raw_regime_count = cong_res.get("regime_count")
+    raw_regimes = cong_res.get("regimes")
+
+    if congestion_count == 0:
+        if not has_regime_count or type(raw_regime_count) is not int or raw_regime_count != 0:
+            _record_counterexample(
+                lag_ce_samples,
+                lag_ce_total,
+                "congestion_lag_invariance",
+                0,
+                f"congestion_count==0 requires integer regime_count==0, got {raw_regime_count!r}",
+                id_key="cascade_depth",
+            )
+        if not has_regimes or not isinstance(raw_regimes, list) or len(raw_regimes) != 0:
+            _record_counterexample(
+                lag_ce_samples,
+                lag_ce_total,
+                "congestion_lag_invariance",
+                0,
+                f"congestion_count==0 requires empty regimes list, got {type(raw_regimes).__name__}",
+                id_key="cascade_depth",
+            )
+        return lag_ce_total[0] == 0, lag_ce_samples, lag_ce_total[0]
 
     expected_cells = {
         (lag, depth)
@@ -1423,7 +1513,7 @@ def _verify_congestion_lag_invariance(
         for depth in CONGESTION_CASCADE_DEPTHS
     }
     expected_count = len(expected_cells)
-    if type(raw_regime_count) is not int or raw_regime_count != expected_count:
+    if not has_regime_count or type(raw_regime_count) is not int or raw_regime_count != expected_count:
         _record_counterexample(
             lag_ce_samples,
             lag_ce_total,
@@ -1432,7 +1522,7 @@ def _verify_congestion_lag_invariance(
             f"expected regime_count=={expected_count}, got {raw_regime_count!r}",
             id_key="cascade_depth",
         )
-    if not isinstance(raw_regimes, list):
+    if not has_regimes or not isinstance(raw_regimes, list):
         _record_counterexample(
             lag_ce_samples,
             lag_ce_total,

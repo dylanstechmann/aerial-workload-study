@@ -1089,15 +1089,35 @@ class SurrogateSafetyAndFinalizeErrorsTests(unittest.TestCase):
             "/" + "home/\\talice/bad",
             "/" + "home/\talice/bad",
             "/" + "home/\nalice/bad",
+            "/" + "home/al\udcffice/bad.txt",
+            "/" + "home/al\tice/bad.txt",
+            "/" + "home/al\x1bice/bad.txt",
+            "/" + "home/al\x7fice/bad.txt",
+            "/" + "home/al\x85ice/bad.txt",
+            "/" + "home/al\x9bice/bad.txt",
+            "/" + "home/al\x00ice/bad.txt",
+            "/" + "home/al\\udcffice/bad.txt",
+            "/" + "home/al\\tice/bad.txt",
             "/" + "Users/\\udcffalice/work",
+            "/" + "Users/al\udcffice/work",
+            "/" + "Users/al\\tice/work",
             "C:\\" + "Users\\\talice\\bad",
             "C:\\" + "Users\\\nalice\\bad",
+            "C:\\" + "Users\\al\tice\\bad.txt",
+            "C:\\" + "Users\\al\x09ice\\bad.txt",
+            "C:\\" + "Users\\al\udcffice\\bad.txt",
+            "C:\\" + "Users\\al\x9bice\\bad.txt",
+            "C:\\\\" + "Users\\\\al\\tice\\\\bad.txt",
+            "C:\\\\" + "Users\\\\al\\udcffice\\\\bad.txt",
             "C:/" + "Users/\\udcffalice/bad",
+            "C:/" + "Users/al\udcffice/bad",
+            "C:/" + "Users/al\\tice/bad",
         ]
         for raw in samples:
             with self.subTest(sample=raw):
                 cleaned = cli_hygiene.redact_cli_text(raw)
-                self.assertNotIn("alice", cleaned, cleaned)
+                for secret in ("alice", "ice"):
+                    self.assertNotIn(secret, cleaned, f"{raw!r} -> {cleaned!r}")
                 self.assertIsNone(cli_hygiene.find_host_path_leak(cleaned), cleaned)
                 self.assertFalse(cli_hygiene.has_surrogates(cleaned), cleaned)
 
@@ -1110,17 +1130,29 @@ class SurrogateSafetyAndFinalizeErrorsTests(unittest.TestCase):
             cli_hygiene.redact_host_paths("C:\\" + "Users\\alice\\temp.txt"),
             "<host>\\temp.txt",
         )
+        self.assertEqual(
+            cli_hygiene.redact_host_paths("'C:\\\\" + "Users\\\\alice\\\\temp.txt'"),
+            "'<host>\\\\temp.txt'",
+        )
 
         parser = cli_hygiene.RedactingArgumentParser(prog="probe.py")
         parser.add_argument("--seed", type=int)
-        for bad_arg in ("/" + "home/\udcffalice/bad", "/" + "home/\talice/bad"):
+        for bad_arg in (
+            "/" + "home/\udcffalice/bad",
+            "/" + "home/\talice/bad",
+            "/" + "home/al\udcffzelda/bad",
+            "/" + "home/al\tzelda/bad",
+            "C:\\" + "Users\\al\tzelda\\bad",
+            "C:\\" + "Users\\al\udcffzelda\\bad",
+        ):
             err_buf = io.StringIO()
             with contextlib.redirect_stderr(err_buf):
                 with self.assertRaises(SystemExit) as cm:
                     parser.parse_args(["--seed", bad_arg])
             self.assertEqual(cm.exception.code, 2)
             txt = err_buf.getvalue()
-            self.assertNotIn("alice", txt, txt)
+            for secret in ("alice", "zelda"):
+                self.assertNotIn(secret, txt, f"{bad_arg!r} -> {txt!r}")
             self.assertIsNone(cli_hygiene.find_host_path_leak(txt), txt)
             self.assertFalse(cli_hygiene.has_surrogates(txt), txt)
 
