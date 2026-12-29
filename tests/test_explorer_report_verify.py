@@ -513,12 +513,13 @@ class ExplorerReportVerifyAdversarialTests(unittest.TestCase):
             self.assertEqual(r_flt["checks"]["schema_and_fail_closed"], erv.CHECK_FAIL)
             self.assertFalse(cli_hygiene.contains_float(r_flt))
 
-            # 3. Duplicate JSON key -> unsafe_io=True, exit 2
+            # 3. Duplicate JSON key -> unsafe_io=True, exit 2 (strict_regular_file remains pass)
             dup_json = tmp / "dup-key.json"
             dup_json.write_text('{"a": 1, "a": 2}\n', encoding="utf-8")
             r_dk = erv.verify_report_paths([dup_json], repo_root=ROOT)
             self.assertIs(r_dk["valid"], False)
             self.assertIs(r_dk["unsafe_io"], True)
+            self.assertEqual(r_dk["checks"]["strict_regular_file"], erv.CHECK_PASS)
             self.assertEqual(r_dk["checks"]["strict_json"], erv.CHECK_FAIL)
 
             # 4. Invalid --handoffs (corrupted handoff doc) -> exit 1
@@ -1134,6 +1135,295 @@ class ExplorerReportVerifyRound2HardeningTests(unittest.TestCase):
         self.assertIsNone(cli_hygiene.find_host_path_leak(serialized), serialized)
         for secret in ("alice", "bob", "al\\udcffice", "opt/dir"):
             self.assertNotIn(secret, serialized, serialized)
+
+    def test_oracle_core_display_name_16mib_cap_and_surrogate_error_finalization(self) -> None:
+        import strict_dir_inputs as sdi
+
+        # 1. Exact display-name parity between strict_dir_inputs and explorer_bundle_oracle.
+        name_cases = (
+            ("/" + "home/alice", "<redacted>"),
+            ("\\" + "home\\alice", "<redacted>"),
+            ("/" + "home/alice/", "<redacted>"),
+            ("/" + "home/\ufeffalice", "<redacted>"),
+            ("/" + "home/\u0085alice", "<redacted>"),
+            ("/" + "home/\u0085alice/secret.json", "secret.json"),
+            ("/" + "Users/bob", "<redacted>"),
+            ("\\" + "Users\\bob", "<redacted>"),
+            ("C:\\" + "Users\\Jane Doe", "<redacted>"),
+            ("C:\\" + "Users\\alice\\", "<redacted>"),
+            ("C:\\" + "Users\\\talice", "<redacted>"),
+            ("C:\\" + "Users\\\nalice", "<redacted>"),
+            ("C:\\" + "Users\\\ralice", "<redacted>"),
+            ("C:\\" + "Users\\\x0balice", "<redacted>"),
+            ("C:\\" + "Users\\\x0calice", "<redacted>"),
+            ("C:\\" + "Users\\\x1calice", "<redacted>"),
+            ("C:\\" + "Users\\\x1falice", "<redacted>"),
+            ("C:\\" + "Users\\\x85alice", "<redacted>"),
+            ("\\\\wsl.localhost\\Ubuntu\\" + "home\\alice", "<redacted>"),
+            ("/" + "workspace", "<redacted>"),
+            ("/" + "workspace\x07foo", "<redacted>"),
+            ("/" + "work\x07space", "<redacted>"),
+            ("/" + "ho\x07me/alice", "<redacted>"),
+            ("/" + "home/alice/project/report.json", "report.json"),
+            ("C:\\" + "Users\\Jane Doe\\report.json", "report.json"),
+            ("dir/bad\x07\n\x1b\x7f\x9bfile.json", "badfile.json"),
+            ("dir/\x07\x1b\x7f", "<file>"),
+            ("/", "<file>"),
+            ("\\", "<file>"),
+            ("", "<invalid-path>"),
+            ("bad\x00.json", "<invalid-path>"),
+            ("bad\ud800.json", "<invalid-path>"),
+            ("bad\udcff.json", "<invalid-path>"),
+            ("/" + "ho\ud800me/alice", "<invalid-path>"),
+            (None, "<invalid-path>"),
+            (123, "<invalid-path>"),
+            ("report-\U0001f680.json", "report-\U0001f680.json"),
+        )
+        for raw_name, expected in name_cases:
+            with self.subTest(display_name=repr(raw_name)):
+                self.assertEqual(sdi.safe_display_name(raw_name), expected)
+                self.assertEqual(ebo._py_safe_display_name(raw_name), expected)
+
+        # 2. Direct core 16 MiB (MAX_BUNDLE_BYTES) cumulative cap rejects fail-closed BEFORE hashing/parsing.
+        four_mib = ebo.MAX_ARTIFACT_BYTES
+        chunk = b" " * (four_mib - 2) + b"{}"
+        self.assertEqual(len(chunk), four_mib)
+        five_items = [(f"part-{i}.json", chunk) for i in range(5)]
+        with mock.patch("explorer_bundle_oracle.hashlib.sha256", side_effect=AssertionError("must not hash")), \
+             mock.patch("explorer_bundle_oracle.strict_inputs.parse_strict_json", side_effect=AssertionError("must not parse")):
+            res_over = ebo.verify_v8_bundle_bytes(five_items)
+        self.assertIs(res_over["valid"], False)
+        self.assertIs(res_over["unsafe_io"], True)
+        self.assertIs(res_over["usage_error"], False)
+        self.assertEqual(res_over["artifacts"], [])
+        self.assertIs(res_over["errors_truncated"], False)
+        for ck, val in res_over["checks"].items():
+            self.assertEqual(val, "not_evaluated", f"check {ck} should be not_evaluated")
+        self.assertEqual(
+            res_over["errors"],
+            [f"bundle cumulative size ({5 * four_mib} bytes) exceeds MAX_BUNDLE_BYTES ({ebo.MAX_BUNDLE_BYTES})"],
+        )
+
+        # Attached handoff_files / handoffs_bytes / baseline_bytes / candidate_bytes pushing over 16 MiB
+        # ALSO reject before hashing/parsing.
+        four_items = [(f"part-{i}.json", chunk) for i in range(4)]
+        dummy_sha = "0" * 64
+        base_sha = "1" * 64
+        cand_sha = "2" * 64
+        for label, extra_kw in (
+            ("handoff_files_plus_1", {"handoff_files": [{"name": "h.json", "bytes": 1, "sha256": dummy_sha}]}),
+            ("handoffs_bytes_plus_1", {"handoffs_sha256": dummy_sha, "handoffs_bytes": 1}),
+            ("baseline_bytes_plus_1", {"baseline_sha256": dummy_sha, "baseline_bytes": 1}),
+            ("candidate_bytes_plus_1", {"candidate_sha256": dummy_sha, "candidate_bytes": 1}),
+        ):
+            with self.subTest(cap_variant=label):
+                with mock.patch("explorer_bundle_oracle.hashlib.sha256", side_effect=AssertionError("must not hash")):
+                    res_att = ebo.verify_v8_bundle_bytes(four_items, **extra_kw)
+                self.assertIs(res_att["valid"], False)
+                self.assertIs(res_att["unsafe_io"], True)
+                self.assertIs(res_att["usage_error"], False)
+                self.assertEqual(res_att["artifacts"], [])
+                self.assertEqual(
+                    res_att["errors"],
+                    [f"bundle cumulative size ({ebo.MAX_BUNDLE_BYTES + 1} bytes) exceeds MAX_BUNDLE_BYTES ({ebo.MAX_BUNDLE_BYTES})"],
+                )
+
+        # Deduplicated compare bundle (~16.70 MB <= 16 MiB): baseline + candidate in BOTH handoff_files
+        # and scalar baseline_bytes/candidate_bytes/handoffs_bytes must NOT double-count!
+        cmp_chunk = b" " * (4_150_000 - 2) + b"{}"
+        cmp_items = [(f"cmp-{i}.json", cmp_chunk) for i in range(4)]  # 16,600,000 B
+        res_cmp_ok = ebo.verify_v8_bundle_bytes(
+            cmp_items,
+            handoff_files=[
+                {"name": "base.json", "bytes": 50_000, "sha256": base_sha},
+                {"name": "cand.json", "bytes": 50_000, "sha256": cand_sha},
+            ],
+            handoffs_sha256=cand_sha,
+            handoffs_bytes=50_000,
+            baseline_sha256=base_sha,
+            baseline_bytes=50_000,
+            candidate_sha256=cand_sha,
+            candidate_bytes=50_000,
+        )
+        self.assertEqual(len(res_cmp_ok["artifacts"]), 4)
+        self.assertFalse(any("MAX_BUNDLE_BYTES" in e for e in res_cmp_ok["errors"]))
+
+        # Oversized scalar handoffs_bytes is STILL rejected even when handoff_files is non-empty!
+        res_scalar_over = ebo.verify_v8_bundle_bytes(
+            [("a.json", b"{}")],
+            handoff_files=[{"name": "h.json", "bytes": 100, "sha256": dummy_sha}],
+            handoffs_sha256=dummy_sha,
+            handoffs_bytes=ebo.MAX_BUNDLE_BYTES,
+        )
+        self.assertIs(res_scalar_over["valid"], False)
+        self.assertIs(res_scalar_over["unsafe_io"], True)
+        self.assertEqual(res_scalar_over["artifacts"], [])
+        self.assertTrue(any("MAX_BUNDLE_BYTES" in e for e in res_scalar_over["errors"]))
+
+        # Huge int (10**5000) formats safely as ">16777216" without Python 3.11+ int_max_str_digits ValueError.
+        res_huge = ebo.verify_v8_bundle_bytes(
+            [("a.json", b"{}")],
+            handoffs_sha256=dummy_sha,
+            handoffs_bytes=10**5000,
+        )
+        self.assertIs(res_huge["valid"], False)
+        self.assertIs(res_huge["unsafe_io"], True)
+        self.assertEqual(
+            res_huge["errors"],
+            [f"bundle cumulative size (>{ebo.MAX_BUNDLE_BYTES} bytes) exceeds MAX_BUNDLE_BYTES ({ebo.MAX_BUNDLE_BYTES})"],
+        )
+
+        # Non-sequence items / handoff_files (including memoryview) -> usage_error=True (no TypeError);
+        # handoff_files > MAX_HANDOFFS_SOURCES -> usage_error=True;
+        # malformed item elements -> fail-closed without TypeError;
+        # dict with empty/null name -> "<invalid-path>".
+        for bad_seq in ("abc", b"abc", bytearray(b"abc"), memoryview(b"abc"), {"a": 1}, 123, None):
+            with self.subTest(bad_items_seq=repr(bad_seq)):
+                self.assertEqual(ebo.compute_bundle_total_bytes(bad_seq), 0)  # type: ignore[arg-type]
+                r_bad = ebo.verify_v8_bundle_bytes(bad_seq)  # type: ignore[arg-type]
+                self.assertIs(r_bad["valid"], False)
+                self.assertIs(r_bad["usage_error"], True)
+                self.assertIs(r_bad["unsafe_io"], False)
+        for bad_hf in ("abc", b"abc", bytearray(b"abc"), memoryview(b"abc"), {"a": 1}, 123):
+            with self.subTest(bad_handoff_files=repr(bad_hf)):
+                self.assertEqual(
+                    ebo.compute_bundle_total_bytes([("a.json", b"{}")], handoff_files=bad_hf),  # type: ignore[arg-type]
+                    2,
+                )
+                r_bad_hf = ebo.verify_v8_bundle_bytes([("a.json", b"{}")], handoff_files=bad_hf)  # type: ignore[arg-type]
+                self.assertIs(r_bad_hf["valid"], False)
+                self.assertIs(r_bad_hf["usage_error"], True)
+                self.assertIs(r_bad_hf["unsafe_io"], False)
+        with self.assertRaisesRegex(erv.UsageError, "items must be a non-empty sequence"):
+            erv.verify_report_bundle_bytes(memoryview(b"abc"), repo_root=ROOT)  # type: ignore[arg-type]
+        for mv_hf in (memoryview(b"abc"), memoryview(b"")):
+            with self.subTest(mv_handoff_files=bytes(mv_hf)):
+                with self.assertRaisesRegex(erv.UsageError, "handoff_files must be a sequence"):
+                    erv.verify_report_bundle_bytes(
+                        [("a.json", b"{}")], handoff_files=mv_hf, repo_root=ROOT  # type: ignore[arg-type]
+                    )
+        with self.assertRaisesRegex(erv.UsageError, "paths must be a non-empty sequence"):
+            erv.verify_report_paths(memoryview(b"abc"), repo_root=ROOT)  # type: ignore[arg-type]
+        for mv_hp in (memoryview(b"abc"), memoryview(b"")):
+            with self.subTest(mv_handoffs_paths=bytes(mv_hp)):
+                with self.assertRaisesRegex(erv.UsageError, "handoffs_paths must be a sequence"):
+                    erv.verify_report_paths(
+                        [ROOT / "handoffs.json"], handoffs_paths=mv_hp, repo_root=ROOT  # type: ignore[arg-type]
+                    )
+        too_many_hf = [
+            {"name": f"h-{i}.json", "bytes": 10, "sha256": dummy_sha}
+            for i in range(ebo.MAX_HANDOFFS_SOURCES + 1)
+        ]
+        r_many_hf = ebo.verify_v8_bundle_bytes([("a.json", b"{}")], handoff_files=too_many_hf)
+        self.assertIs(r_many_hf["valid"], False)
+        self.assertIs(r_many_hf["usage_error"], True)
+        self.assertIs(r_many_hf["unsafe_io"], False)
+
+        # Over-cap rejection occurs BEFORE running _py_safe_display_name over handoff_files,
+        # and compute_bundle_total_bytes() stops early once total_bytes > MAX_BUNDLE_BYTES.
+        self.assertEqual(ebo.MAX_EXACT_BYTES_FORMAT, 10**18)
+        self.assertEqual(
+            ebo.compute_bundle_total_bytes([(f"p-{i}.json", chunk) for i in range(6)]),
+            5 * four_mib,
+        )
+        with mock.patch("explorer_bundle_oracle._py_safe_display_name", side_effect=AssertionError("must not format names before cap")), \
+             mock.patch("explorer_bundle_oracle.hashlib.sha256", side_effect=AssertionError("must not hash")):
+            r_pre_name_cap = ebo.verify_v8_bundle_bytes(
+                four_items,
+                handoff_files=[{"name": "/" + "home/alice", "bytes": 1, "sha256": dummy_sha}],
+            )
+        self.assertIs(r_pre_name_cap["valid"], False)
+        self.assertIs(r_pre_name_cap["unsafe_io"], True)
+
+        for mal_items in ([None], [123], [("a.json",)]):
+            with self.subTest(malformed_items=repr(mal_items)):
+                r_mal = ebo.verify_v8_bundle_bytes(mal_items)  # type: ignore[arg-type]
+                self.assertIs(r_mal["valid"], False)
+                self.assertIs(r_mal["unsafe_io"], True)
+                self.assertEqual(r_mal["artifacts"][0]["name"], "artifact-0.json")
+        for empty_name in ("", None):
+            r_empty = ebo.verify_v8_bundle_bytes([{"name": empty_name, "bytes": b"{}"}])
+            self.assertEqual(r_empty["artifacts"][0]["name"], "<invalid-path>")
+
+        # _verify_core() sets checks["strict_regular_file"] == "fail" AND returns all-None empty lineage
+        # matching Oracle/JS when companion bytes tip over 16 MiB (and does not emit a duplicate generic
+        # cap error when verify_report_paths already recorded MAX_BUNDLE_BYTES in pre_errors).
+        empty_lin = {
+            "baseline_sha256": None,
+            "candidate_sha256": None,
+            "compare_artifact_count": 0,
+            "comparison_links": [],
+            "expect_handoffs_sha256": None,
+            "primary_handoffs_bytes": None,
+            "primary_handoffs_sha256": None,
+            "single_source_artifact_count": 0,
+        }
+        rep_companion_over = erv.verify_report_bundle_bytes(
+            four_items,
+            handoff_files=[{"name": "h.json", "bytes": 1, "sha256": dummy_sha}],
+            handoffs_sha256=dummy_sha,
+            handoffs_bytes=1,
+            baseline_sha256=base_sha,
+            candidate_sha256=cand_sha,
+            expected_handoffs_sha256=dummy_sha,
+            repo_root=ROOT,
+        )
+        self.assertIs(rep_companion_over["valid"], False)
+        self.assertIs(rep_companion_over["unsafe_io"], True)
+        self.assertEqual(rep_companion_over["checks"]["strict_regular_file"], erv.CHECK_FAIL)
+        self.assertEqual(rep_companion_over["lineage"], empty_lin)
+        rep_oracle_cap = erv._verify_core(
+            four_items,
+            handoff_files=[{"name": "h.json", "bytes": 1, "sha256": dummy_sha}],
+            total_bytes_override=100,
+            resolved_root=ROOT,
+            gen_sha=None,
+        )
+        self.assertIs(rep_oracle_cap["valid"], False)
+        self.assertIs(rep_oracle_cap["unsafe_io"], True)
+        self.assertEqual(rep_oracle_cap["checks"]["strict_regular_file"], erv.CHECK_FAIL)
+        with tempfile.TemporaryDirectory() as td_cap:
+            tdp = Path(td_cap)
+            cap_files = []
+            for i in range(5):
+                fp = tdp / f"big-{i}.json"
+                fp.write_bytes(chunk)
+                cap_files.append(fp)
+            rep_paths_cap = erv.verify_report_paths(
+                cap_files,
+                expect_handoffs_sha256=dummy_sha,
+                repo_root=ROOT,
+            )
+            self.assertIs(rep_paths_cap["valid"], False)
+            self.assertIs(rep_paths_cap["unsafe_io"], True)
+            self.assertEqual(rep_paths_cap["lineage"], empty_lin)
+            cap_errs = [e for e in rep_paths_cap["errors"] if "MAX_BUNDLE_BYTES" in e]
+            self.assertEqual(len(cap_errs), 1, rep_paths_cap["errors"])
+
+        # 3. Non-vacuous two-pass finalize_redacted_errors() inside verify_v8_bundle_bytes():
+        #    (a) duplicate JSON key positioned so 397-char truncation synthesizes "/workspace..."
+        #        (clean BEFORE truncation, caught and redacted to "<host>..." AFTER truncation!).
+        dup_prefix = "artifact[0] (ok.json): duplicate JSON object key: '"
+        marker_tok = "/" + "work" + "space"
+        pad_len = (cli_hygiene.MAX_ERROR_CHARS - 3) - len(dup_prefix) - len(marker_tok)
+        synth_key = ("a" * pad_len) + marker_tok + "XXXXXtail"
+        self.assertIsNone(cli_hygiene.find_host_path_leak(dup_prefix + synth_key + "'"))
+        synth_payload = f'{{"{synth_key}": 1, "{synth_key}": 2}}'.encode("utf-8")
+        res_synth = ebo.verify_v8_bundle_bytes([("ok.json", synth_payload)])
+        self.assertIs(res_synth["valid"], False)
+        self.assertIs(res_synth["unsafe_io"], True)
+        self.assertEqual(len(res_synth["errors"]), 1)
+        self.assertTrue(res_synth["errors"][0].endswith("<host>..."), res_synth["errors"][0])
+        self.assertIsNone(cli_hygiene.find_host_path_leak(res_synth["errors"][0]))
+        #    (b) lone-surrogate display name still rejected cleanly with zero leaks.
+        res_surr = ebo.verify_v8_bundle_bytes(
+            [("bad\udcffname.json", b'{"schema": "bad-schema", "k": "/' + b'home/alice/secret"}\n')]
+        )
+        self.assertIs(res_surr["valid"], False)
+        self.assertEqual(res_surr["artifacts"][0]["name"], "<invalid-path>")
+        encoded = cli_hygiene.canonical_json_bytes(res_surr).decode("utf-8")
+        self.assertNotIn("alice", encoded)
+        self.assertIsNone(cli_hygiene.find_host_path_leak(encoded))
 
 
 @unittest.skipUnless(shutil.which("node"), "node not available for 3-way JS/Oracle/CLI parity")
@@ -1795,6 +2085,324 @@ class ExplorerReportVerifyThreeWayParityTests(unittest.TestCase):
                 self.assertIs(triage_js["valid"], False)
                 self.assertIs(triage_cli["valid"], False)
                 self.assertEqual(cli_deep["summary"]["deep_analytical_verified_count"], 3)
+
+    def test_3way_parity_display_names_core_16mib_cap_and_surrogate_errors(self) -> None:
+        import strict_dir_inputs as sdi
+
+        engine_js, _ = self._load_explorer_js_and_fixture()
+
+        # 1. 3-way display-name parity across bare-home, BOM, UNC, WSL, surrogates, and C0/DEL/C1 controls.
+        # Encode raw test strings as UTF-16 code-unit arrays so lone surrogates cross JSON intact.
+        disp_cases = [
+            ("/" + "home/alice", "<redacted>"),
+            ("\\" + "home\\alice", "<redacted>"),
+            ("/" + "home/alice/", "<redacted>"),
+            ("/" + "home/\ufeffalice", "<redacted>"),
+            ("/" + "home/\u0085alice", "<redacted>"),
+            ("/" + "home/\u0085alice/secret.json", "secret.json"),
+            ("/" + "Users/bob", "<redacted>"),
+            ("\\" + "Users\\bob", "<redacted>"),
+            ("C:\\" + "Users\\Jane Doe", "<redacted>"),
+            ("C:\\" + "Users\\alice\\", "<redacted>"),
+            ("C:\\" + "Users\\\talice", "<redacted>"),
+            ("C:\\" + "Users\\\nalice", "<redacted>"),
+            ("C:\\" + "Users\\\ralice", "<redacted>"),
+            ("C:\\" + "Users\\\x0balice", "<redacted>"),
+            ("C:\\" + "Users\\\x0calice", "<redacted>"),
+            ("C:\\" + "Users\\\x1calice", "<redacted>"),
+            ("C:\\" + "Users\\\x1falice", "<redacted>"),
+            ("C:\\" + "Users\\\x85alice", "<redacted>"),
+            ("\\\\wsl.localhost\\Ubuntu\\" + "home\\alice", "<redacted>"),
+            ("/" + "workspace", "<redacted>"),
+            ("/" + "workspace\x07foo", "<redacted>"),
+            ("/" + "work\x07space", "<redacted>"),
+            ("/" + "ho\x07me/alice", "<redacted>"),
+            ("/" + "home/alice/project/report.json", "report.json"),
+            ("C:\\" + "Users\\Jane Doe\\report.json", "report.json"),
+            ("dir/bad\x07\n\x1b\x7f\x9bfile.json", "badfile.json"),
+            ("dir/\x07\x1b\x7f", "<file>"),
+            ("/", "<file>"),
+            ("\\", "<file>"),
+            ("", "<invalid-path>"),
+            ("bad\x00.json", "<invalid-path>"),
+            ("bad\ud800.json", "<invalid-path>"),
+            ("bad\udcff.json", "<invalid-path>"),
+            ("/" + "ho\ud800me/alice", "<invalid-path>"),
+            ("report-\U0001f680.json", "report-\U0001f680.json"),
+        ]
+
+        def _to_utf16_units(s: str) -> list[int]:
+            units: list[int] = []
+            for ch in s:
+                cp = ord(ch)
+                if cp <= 0xFFFF:
+                    units.append(cp)
+                else:
+                    cp2 = cp - 0x10000
+                    units.append(0xD800 + (cp2 >> 10))
+                    units.append(0xDC00 + (cp2 & 0x3FF))
+            return units
+
+        # Non-vacuous Part 3 error-finalization inputs:
+        # (a) surviving lone surrogate outside host path -> exact escaped "\udcff"
+        plain_surr_raw = "bad \udcff err"
+        # (b) true post-truncation host-path synthesizer: clean BEFORE truncation, matches "/workspace" AFTER
+        post_trunc_synth_raw = "a" * 387 + "/" + "work" + "spaceXXXXXtail"
+        self.assertIsNone(cli_hygiene.find_host_path_leak(post_trunc_synth_raw))
+        # (c) astral UTF-16 pair straddling REPORT_MAX_ERROR_CHARS - 3 (397) boundary
+        astral_boundary_raw = "a" * 396 + "\U0001f680" + "zzzz"
+        # (d) lone-surrogate-split host path for _cleanDl / _vn / rawCliName rejection
+        surr_split_host_raw = "/" + "ho\ud800me/alice"
+
+        js_script = (
+            engine_js
+            + "\nconst inp = JSON.parse(require('fs').readFileSync(0, 'utf8'));\n"
+            + "const fromUnits = us => String.fromCharCode(...us);\n"
+            + "const dispResults = inp.dispUnits.map(us => {\n"
+            + "  const raw = fromUnits(us);\n"
+            + "  const bRes = verifyReportBundle([{ name: raw, bytes: new Uint8Array([123, 125]) }], {});\n"
+            + "  return { direct: _rSafeDisplayName(raw), artName: bRes.artifacts[0].name };\n"
+            + "});\n"
+            + "const nullNameRes = verifyReportBundle([{ name: null, bytes: new Uint8Array([123, 125]) }], {});\n"
+            + "const malNullItem = verifyReportBundle([null], {});\n"
+            + "const malStrItems = verifyReportBundle('abc', {});\n"
+            + "const fourMiB = REPORT_MAX_ARTIFACT_BYTES;\n"
+            + "const chunk = new Uint8Array(fourMiB);\n"
+            + "chunk.fill(32); chunk[fourMiB - 2] = 123; chunk[fourMiB - 1] = 125;\n"
+            + "const fourItems = Array.from({ length: 4 }, (_, i) => ({ name: 'p-' + i + '.json', bytes: chunk }));\n"
+            + "const dummySha = '0'.repeat(64), baseSha = '1'.repeat(64), candSha = '2'.repeat(64);\n"
+            + "const badHfType = verifyReportBundle([{ name: 'a.json', bytes: new Uint8Array([123, 125]) }], { handoffFiles: 'abc' });\n"
+            + "const tooManyHf = verifyReportBundle([{ name: 'a.json', bytes: new Uint8Array([123, 125]) }], { handoffFiles: Array.from({ length: REPORT_MAX_HANDOFFS_SOURCES + 1 }, (_, i) => ({ name: 'h-' + i + '.json', bytes: 10, sha256: dummySha })) });\n"
+            + "// Prove zero display-name formatting, hashing, or JSON parsing before over-cap rejection.\n"
+            + "const _origSha = sha256Hex, _origParse = parseStrictJsonBytes, _origDisp = _rSafeDisplayName;\n"
+            + "let _parseStubCalls = 0;\n"
+            + "let capOver5, capHFiles, capHBytes, capBBytes, capCBytes, scalarOverWithHFiles, capUnsafe2p53, capBigIntHuge, capInfinity;\n"
+            + "try {\n"
+            + "  sha256Hex = () => { throw new Error('must not hash over-cap bundle'); };\n"
+            + "  parseStrictJsonBytes = () => { _parseStubCalls += 1; throw new Error('must not parse over-cap bundle'); };\n"
+            + "  _rSafeDisplayName = () => { throw new Error('must not format names before cap'); };\n"
+            + "  capOver5 = verifyReportBundle(Array.from({ length: 5 }, (_, i) => ({ name: 'p-' + i + '.json', bytes: chunk })), {});\n"
+            + "  capHFiles = verifyReportBundle(fourItems, { handoffFiles: [{ name: '/' + 'home/alice', bytes: 1, sha256: dummySha }] });\n"
+            + "  capHBytes = verifyReportBundle(fourItems, { handoffsSha256: dummySha, handoffsBytes: 1 });\n"
+            + "  capBBytes = verifyReportBundle(fourItems, { baselineSha256: dummySha, baselineBytes: 1 });\n"
+            + "  capCBytes = verifyReportBundle(fourItems, { candidateSha256: dummySha, candidateBytes: 1 });\n"
+            + "  scalarOverWithHFiles = verifyReportBundle(\n"
+            + "    [{ name: 'a.json', bytes: new Uint8Array([123, 125]) }],\n"
+            + "    { handoffFiles: [{ name: 'h.json', bytes: 100, sha256: dummySha }], handoffsSha256: dummySha, handoffsBytes: REPORT_MAX_BUNDLE_BYTES }\n"
+            + "  );\n"
+            + "  capUnsafe2p53 = verifyReportBundle([{ name: 'a.json', bytes: new Uint8Array([123, 125]) }], { handoffsSha256: dummySha, handoffsBytes: 2 ** 53 });\n"
+            + "  capBigIntHuge = verifyReportBundle([{ name: 'a.json', bytes: new Uint8Array([123, 125]) }], { handoffsSha256: dummySha, handoffsBytes: 10n ** 5000n });\n"
+            + "  capInfinity = verifyReportBundle([{ name: 'a.json', bytes: new Uint8Array([123, 125]) }], { handoffsSha256: dummySha, handoffsBytes: Infinity });\n"
+            + "} finally {\n"
+            + "  sha256Hex = _origSha;\n"
+            + "  parseStrictJsonBytes = _origParse;\n"
+            + "  _rSafeDisplayName = _origDisp;\n"
+            + "}\n"
+            + "const almost = new Uint8Array(fourMiB - 25); almost.fill(32); almost[almost.length - 2] = 123; almost[almost.length - 1] = 125;\n"
+            + "const exactCap = verifyReportBundle(\n"
+            + "  Array.from({ length: 4 }, (_, i) => ({ name: 'e-' + i + '.json', bytes: almost })),\n"
+            + "  { handoffFiles: [{ name: 'h.json', bytes: 100, sha256: dummySha }], handoffsSha256: dummySha, handoffsBytes: 100 }\n"
+            + ");\n"
+            + "// Valid compare bundle ~16.70 MB <= 16 MiB must NOT double-count baseline/candidate alongside handoffFiles.\n"
+            + "const cmpChunk = new Uint8Array(4150000); cmpChunk.fill(32); cmpChunk[cmpChunk.length - 2] = 123; cmpChunk[cmpChunk.length - 1] = 125;\n"
+            + "const cmpDedupOk = verifyReportBundle(\n"
+            + "  Array.from({ length: 4 }, (_, i) => ({ name: 'c-' + i + '.json', bytes: cmpChunk })),\n"
+            + "  {\n"
+            + "    handoffFiles: [{ name: 'base.json', bytes: 50000, sha256: baseSha }, { name: 'cand.json', bytes: 50000, sha256: candSha }],\n"
+            + "    handoffsSha256: candSha, handoffsBytes: 50000,\n"
+            + "    baselineSha256: baseSha, baselineBytes: 50000,\n"
+            + "    candidateSha256: candSha, candidateBytes: 50000,\n"
+            + "  }\n"
+            + ");\n"
+            + "// Non-vacuous Part 3 error finalization, lone-surrogate fast-paths, NEL parity & _cleanDl/_vn guards.\n"
+            + "const plainSurr = fromUnits(inp.plainSurrUnits);\n"
+            + "const postTruncSynth = fromUnits(inp.postTruncSynthUnits);\n"
+            + "const astralBoundary = fromUnits(inp.astralBoundaryUnits);\n"
+            + "const surrSplitHost = fromUnits(inp.surrSplitHostUnits);\n"
+            + "const manyErrs = _rBoundErrors(Array.from({ length: 200 }, (_, i) => 'err-' + i));\n"
+            + "const boundParts = {\n"
+            + "  plainSurr: _rBoundErrors([plainSurr]),\n"
+            + "  postTruncSynth: _rBoundErrors([postTruncSynth]),\n"
+            + "  astralBoundary: _rBoundErrors([astralBoundary]),\n"
+            + "  astralHasLoneSurr: _rHasLoneSurrogate(_rBoundErrors([astralBoundary]).errors[0]),\n"
+            + "  manyErrCount: manyErrs.errors.length,\n"
+            + "  manyErrTrunc: manyErrs.truncated,\n"
+            + "  manyErrLast: manyErrs.errors[manyErrs.errors.length - 1],\n"
+            + "  cleanAsciiHasSurr: _rHasLoneSurrogate('clean-ascii'),\n"
+            + "  validAstralHasSurr: _rHasLoneSurrogate('a\\ud83d\\ude80b'),\n"
+            + "  validAstralEsc: _rEscapeLoneSurrogates('a\\ud83d\\ude80b'),\n"
+            + "  loneHighBeforeAstral: _rEscapeLoneSurrogates(fromUnits([0xd800, 0xd83d, 0xde80])),\n"
+            + "  loneHighAtEnd: _rHasLoneSurrogate(fromUnits([97, 0xd800])),\n"
+            + "};\n"
+            + "const surrGuards = {\n"
+            + "  cleanDlSurrSplit: _cleanDl(surrSplitHost),\n"
+            + "  sanSurrSplit: sanitizeDownloadFilename(surrSplitHost, 'report.json'),\n"
+            + "  vnSurrSplit: _vn(surrSplitHost, 'src'),\n"
+            + "  vnPlainSurr: _vn(plainSurr, 'src'),\n"
+            + "  bomRedacted: _rRedactHostPaths('/' + 'home/\\ufeffalice'),\n"
+            + "  nelRedacted: _rRedactHostPaths('/' + 'home/\\u0085alice/secret.json'),\n"
+            + "  nelLeak: _rFindHostPathLeak('/' + 'home/\\u0085alice/secret.json'),\n"
+            + "};\n"
+            + "process.stdout.write(JSON.stringify({\n"
+            + "  dispResults, nullNameArt: nullNameRes.artifacts[0].name,\n"
+            + "  malNullItem, malStrItems, badHfType, tooManyHf, parseStubCalls: _parseStubCalls,\n"
+            + "  capOver5, capHFiles, capHBytes, capBBytes, capCBytes,\n"
+            + "  exactArtCount: exactCap.artifacts.length, exactErrors: exactCap.errors,\n"
+            + "  cmpDedupArtCount: cmpDedupOk.artifacts.length, cmpDedupErrors: cmpDedupOk.errors,\n"
+            + "  scalarOverWithHFiles, capUnsafe2p53, capBigIntHuge, capInfinity,\n"
+            + "  boundParts, surrGuards,\n"
+            + "}));\n"
+        )
+        proc = _node_harness.run_node_script(
+            js_script,
+            stdin_text=json.dumps({
+                "dispUnits": [_to_utf16_units(raw) for raw, _ in disp_cases],
+                "plainSurrUnits": _to_utf16_units(plain_surr_raw),
+                "postTruncSynthUnits": _to_utf16_units(post_trunc_synth_raw),
+                "astralBoundaryUnits": _to_utf16_units(astral_boundary_raw),
+                "surrSplitHostUnits": _to_utf16_units(surr_split_host_raw),
+            }),
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        js_out = json.loads(proc.stdout)
+
+        for idx, (raw_name, expected) in enumerate(disp_cases):
+            with self.subTest(disp_3way=repr(raw_name)):
+                py_sdi = sdi.safe_display_name(raw_name)
+                py_ora = ebo._py_safe_display_name(raw_name)
+                py_bundle = ebo.verify_v8_bundle_bytes([{"name": raw_name, "bytes": b"{}"}])
+                js_direct = js_out["dispResults"][idx]["direct"]
+                js_art = js_out["dispResults"][idx]["artName"]
+                self.assertEqual(py_sdi, expected)
+                self.assertEqual(py_ora, expected)
+                self.assertEqual(js_direct, expected)
+                self.assertEqual(py_bundle["artifacts"][0]["name"], expected)
+                self.assertEqual(js_art, expected)
+
+        # Null dict name, malformed items, non-array & over-cap handoffFiles parity.
+        self.assertEqual(js_out["nullNameArt"], "<invalid-path>")
+        self.assertIs(js_out["malNullItem"]["valid"], False)
+        self.assertIs(js_out["malNullItem"]["unsafe_io"], True)
+        self.assertEqual(js_out["malNullItem"]["artifacts"][0]["name"], "artifact-0.json")
+        self.assertIs(js_out["malStrItems"]["valid"], False)
+        self.assertIs(js_out["malStrItems"]["usage_error"], True)
+        self.assertIs(js_out["badHfType"]["valid"], False)
+        self.assertIs(js_out["badHfType"]["usage_error"], True)
+        self.assertIs(js_out["badHfType"]["unsafe_io"], False)
+        self.assertIs(js_out["tooManyHf"]["valid"], False)
+        self.assertIs(js_out["tooManyHf"]["usage_error"], True)
+        self.assertIs(js_out["tooManyHf"]["unsafe_io"], False)
+
+        self.assertEqual(js_out["parseStubCalls"], 0)
+        # 2. Core 16 MiB cumulative cap parity between JS verifyReportBundle() and Oracle verify_v8_bundle_bytes().
+        four_mib = ebo.MAX_ARTIFACT_BYTES
+        chunk = b" " * (four_mib - 2) + b"{}"
+        dummy_sha = "0" * 64
+        cap_pairs = (
+            ("5x4MiB", js_out["capOver5"], ebo.verify_v8_bundle_bytes([(f"p-{i}.json", chunk) for i in range(5)]), str(5 * four_mib)),
+            ("4x4MiB+handoffFiles", js_out["capHFiles"], ebo.verify_v8_bundle_bytes([(f"p-{i}.json", chunk) for i in range(4)], handoff_files=[{"name": "h.json", "bytes": 1, "sha256": dummy_sha}]), str(ebo.MAX_BUNDLE_BYTES + 1)),
+            ("4x4MiB+handoffsBytes", js_out["capHBytes"], ebo.verify_v8_bundle_bytes([(f"p-{i}.json", chunk) for i in range(4)], handoffs_sha256=dummy_sha, handoffs_bytes=1), str(ebo.MAX_BUNDLE_BYTES + 1)),
+            ("4x4MiB+baselineBytes", js_out["capBBytes"], ebo.verify_v8_bundle_bytes([(f"p-{i}.json", chunk) for i in range(4)], baseline_sha256=dummy_sha, baseline_bytes=1), str(ebo.MAX_BUNDLE_BYTES + 1)),
+            ("4x4MiB+candidateBytes", js_out["capCBytes"], ebo.verify_v8_bundle_bytes([(f"p-{i}.json", chunk) for i in range(4)], candidate_sha256=dummy_sha, candidate_bytes=1), str(ebo.MAX_BUNDLE_BYTES + 1)),
+            ("scalarOverWithHFiles", js_out["scalarOverWithHFiles"], ebo.verify_v8_bundle_bytes([("a.json", b"{}")], handoff_files=[{"name": "h.json", "bytes": 100, "sha256": dummy_sha}], handoffs_sha256=dummy_sha, handoffs_bytes=ebo.MAX_BUNDLE_BYTES), str(ebo.MAX_BUNDLE_BYTES + 102)),
+            ("unsafe2p53", js_out["capUnsafe2p53"], ebo.verify_v8_bundle_bytes([("a.json", b"{}")], handoffs_sha256=dummy_sha, handoffs_bytes=2**53), str(2**53 + 2)),
+            ("huge10p5000", js_out["capBigIntHuge"], ebo.verify_v8_bundle_bytes([("a.json", b"{}")], handoffs_sha256=dummy_sha, handoffs_bytes=10**5000), f">{ebo.MAX_BUNDLE_BYTES}"),
+        )
+        for label, js_res, py_res, exp_sz in cap_pairs:
+            with self.subTest(cap_2way=label):
+                self.assertIs(js_res["valid"], False)
+                self.assertIs(py_res["valid"], False)
+                self.assertIs(js_res["unsafe_io"], True)
+                self.assertIs(py_res["unsafe_io"], True)
+                self.assertIs(js_res["usage_error"], False)
+                self.assertIs(py_res["usage_error"], False)
+                self.assertEqual(js_res["artifacts"], [])
+                self.assertEqual(py_res["artifacts"], [])
+                self.assertIs(js_res["errors_truncated"], False)
+                self.assertIs(py_res["errors_truncated"], False)
+                self.assertEqual(js_res["checks"], py_res["checks"])
+                for ck in self.SHARED_CHECKS:
+                    self.assertEqual(js_res["checks"][ck], "not_evaluated")
+                self.assertEqual(
+                    js_res["errors"],
+                    [f"bundle cumulative size ({exp_sz} bytes) exceeds REPORT_MAX_BUNDLE_BYTES ({ebo.MAX_BUNDLE_BYTES})"],
+                )
+                self.assertEqual(
+                    py_res["errors"],
+                    [f"bundle cumulative size ({exp_sz} bytes) exceeds MAX_BUNDLE_BYTES ({ebo.MAX_BUNDLE_BYTES})"],
+                )
+
+        # +Infinity byte count in JS also trips REPORT_MAX_BUNDLE_BYTES cleanly.
+        self.assertIs(js_out["capInfinity"]["valid"], False)
+        self.assertIs(js_out["capInfinity"]["unsafe_io"], True)
+        self.assertEqual(
+            js_out["capInfinity"]["errors"],
+            [f"bundle cumulative size (>{ebo.MAX_BUNDLE_BYTES} bytes) exceeds REPORT_MAX_BUNDLE_BYTES ({ebo.MAX_BUNDLE_BYTES})"],
+        )
+
+        # CLI verify_report_bundle_bytes() must also serialize 10**5000 without int_max_str_digits ValueError.
+        for huge_label, huge_kwargs in (
+            ("handoffs_bytes", {"handoffs_sha256": dummy_sha, "handoffs_bytes": 10**5000}),
+            ("handoff_files", {"handoff_files": [{"name": "h.json", "bytes": 10**5000, "sha256": dummy_sha}]}),
+        ):
+            with self.subTest(cli_huge_10p5000=huge_label):
+                cli_huge = erv.verify_report_bundle_bytes(
+                    [("a.json", b"{}")],
+                    repo_root=ROOT,
+                    **huge_kwargs,
+                )
+                self.assertIs(cli_huge["valid"], False)
+                self.assertIs(cli_huge["unsafe_io"], True)
+                self.assertIsNone(cli_huge["lineage"]["primary_handoffs_bytes"])
+                self.assertEqual(cli_huge["summary"]["total_bytes"], 10**18)
+                self.assertEqual(cli_huge["checks"]["strict_regular_file"], "fail")
+                self.assertEqual(
+                    cli_huge["errors"],
+                    [f"bundle cumulative size (>{ebo.MAX_BUNDLE_BYTES} bytes) exceeds MAX_BUNDLE_BYTES ({ebo.MAX_BUNDLE_BYTES})"],
+                )
+
+        # Exact 16 MiB boundary and valid ~16.70 MB deduplicated compare bundle do NOT trip cumulative cap.
+        self.assertEqual(js_out["exactArtCount"], 4)
+        self.assertFalse(any("REPORT_MAX_BUNDLE_BYTES" in e for e in js_out["exactErrors"]))
+        self.assertEqual(js_out["cmpDedupArtCount"], 4)
+        self.assertFalse(any("REPORT_MAX_BUNDLE_BYTES" in e for e in js_out["cmpDedupErrors"]))
+
+        # 3. Non-vacuous surrogate-safe, post-truncation-synthesis, astral-boundary, BOM & _cleanDl/_vn parity.
+        py_plain, _ = cli_hygiene.finalize_redacted_errors([plain_surr_raw])
+        self.assertEqual(py_plain, ["bad \\udcff err"])
+        self.assertEqual(js_out["boundParts"]["plainSurr"]["errors"], ["bad \\udcff err"])
+
+        py_synth, _ = cli_hygiene.finalize_redacted_errors([post_trunc_synth_raw])
+        js_synth = js_out["boundParts"]["postTruncSynth"]["errors"]
+        self.assertEqual(py_synth, ["a" * 387 + "<host>..."])
+        self.assertEqual(js_synth, ["a" * 387 + "<host>..."])
+
+        py_astral, _ = cli_hygiene.finalize_redacted_errors([astral_boundary_raw])
+        js_astral = js_out["boundParts"]["astralBoundary"]["errors"]
+        self.assertFalse(cli_hygiene.has_surrogates(py_astral[0]))
+        self.assertIs(js_out["boundParts"]["astralHasLoneSurr"], False)
+        self.assertLessEqual(len(js_astral[0]), cli_hygiene.MAX_ERROR_CHARS)
+        self.assertEqual(js_astral[0], "a" * 396 + "...")
+
+        self.assertEqual(js_out["boundParts"]["manyErrCount"], cli_hygiene.MAX_ERRORS)
+        self.assertIs(js_out["boundParts"]["manyErrTrunc"], True)
+        self.assertEqual(js_out["boundParts"]["manyErrLast"], f"err-{cli_hygiene.MAX_ERRORS - 1}")
+        self.assertIs(js_out["boundParts"]["cleanAsciiHasSurr"], False)
+        self.assertIs(js_out["boundParts"]["validAstralHasSurr"], False)
+        self.assertEqual(js_out["boundParts"]["validAstralEsc"], "a\U0001f680b")
+        self.assertEqual(js_out["boundParts"]["loneHighBeforeAstral"], "\\ud800\U0001f680")
+        self.assertIs(js_out["boundParts"]["loneHighAtEnd"], True)
+
+        self.assertEqual(js_out["surrGuards"]["cleanDlSurrSplit"], "")
+        self.assertEqual(js_out["surrGuards"]["sanSurrSplit"], "report.json")
+        self.assertIsNotNone(js_out["surrGuards"]["vnSurrSplit"])
+        self.assertIsNotNone(js_out["surrGuards"]["vnPlainSurr"])
+        self.assertEqual(js_out["surrGuards"]["bomRedacted"], "<host>")
+        self.assertEqual(cli_hygiene.redact_host_paths("/" + "home/\ufeffalice"), "<host>")
+        self.assertEqual(js_out["surrGuards"]["nelRedacted"], "<host>/secret.json")
+        self.assertEqual(cli_hygiene.redact_host_paths("/" + "home/\u0085alice/secret.json"), "<host>/secret.json")
+        self.assertEqual(js_out["surrGuards"]["nelLeak"], cli_hygiene.find_host_path_leak("/" + "home/\u0085alice/secret.json"))
+        self.assertIsNotNone(js_out["surrGuards"]["nelLeak"])
 
 
 if __name__ == "__main__":

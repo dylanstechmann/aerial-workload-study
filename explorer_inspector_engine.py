@@ -146,7 +146,7 @@ const _R_CMP_DOC_KEYS = "irreversible_order_violation_job_count,job_count,max_sc
 const _R_CMP_SC_KEYS = "irreversible_order_violation_job_count,job_count,peak_review_queue_depth,persistent_queued_job_count,scenario_steady_state_minute,total_cascade_only_queue_minutes,total_own_cause_queue_minutes,total_queue_job_minutes".split(",");
 const _R_UNSAFE_JSON = _rS("duplicate_key,nonfinite_number,int_digits,max_depth,max_entries,max_nodes");
 
-const _R_UTOK = '[^\\s/\\\\"\'`,;:()\\[\\]{}<>?!]+';
+const _R_UTOK = '[^\\t\\n\\x0b\\x0c\\r \\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000/\\\\"\'`,;:()\\[\\]{}<>?!]+';
 const _R_HOST_PATS = [
   ["host work" + "space path", new RegExp("\\x2f+work" + "space(?![A-Za-z0-9_-])")],
   ["host " + "\x2fho" + "me path", new RegExp("\\x2f+ho" + "me\\x2f+" + _R_UTOK)],
@@ -157,11 +157,47 @@ const _R_HOST_GPATS = _R_HOST_PATS.map(p => new RegExp(p[1].source, "g"));
 
 const _rFindHostPathLeak = t => { if (!_ts(t)) return null; for (const p of _R_HOST_PATS) if (p[1].test(t)) return p[0]; return null; };
 function _rRedactHostPaths(t) { let o = _rSafeStr(t); for (const re of _R_HOST_GPATS) o = o.replace(re, "<host>"); return o; }
+function _rHasLoneSurrogate(s) {
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c >= 0xd800 && c <= 0xdbff) {
+      if (i + 1 >= s.length) return true;
+      const n = s.charCodeAt(i + 1);
+      if (n < 0xdc00 || n > 0xdfff) return true;
+      i++;
+    } else if (c >= 0xdc00 && c <= 0xdfff) return true;
+  }
+  return false;
+}
+function _rEscapeLoneSurrogates(s) {
+  let out = "", start = 0;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c >= 0xd800 && c <= 0xdbff) {
+      const n = i + 1 < s.length ? s.charCodeAt(i + 1) : 0;
+      if (n >= 0xdc00 && n <= 0xdfff) { i++; continue; }
+    } else if (c < 0xdc00 || c > 0xdfff) continue;
+    out += s.slice(start, i) + "\\u" + c.toString(16).padStart(4, "0");
+    start = i + 1;
+  }
+  return start === 0 ? s : out + s.slice(start);
+}
+const _rStripCtrl = s => s.replace(/[\x00-\x1f\x7f-\x9f]/g, "");
+const _rHasRedactedTok = s => s.indexOf("<host>") !== -1 || s.indexOf("<repo>") !== -1 || s === "<redacted>" || _rFindHostPathLeak(s) !== null;
 function _rSafeDisplayName(n) {
-  if (!_ts(n) || !n || n.indexOf("\x00") !== -1) return "<invalid-path>";
-  const red = _rRedactHostPaths(n.replace(/\\/g, "/"));
-  const ps = red.split("/").filter(Boolean), cl = _rRedactHostPaths(ps.length ? ps[ps.length - 1] : "<file>");
-  return (cl.indexOf("<host>") !== -1 || _rFindHostPathLeak(cl) !== null) ? "<redacted>" : cl;
+  if (!_ts(n) || !n || n.indexOf("\x00") !== -1 || _rHasLoneSurrogate(n)) return "<invalid-path>";
+  const slash = n.replace(/\\/g, "/"), rawPs = slash.split("/").filter(Boolean);
+  if (!rawPs.length || !_rStripCtrl(rawPs[rawPs.length - 1])) return "<file>";
+  const a2 = _rStripCtrl(_rRedactHostPaths(_rStripCtrl(_rRedactHostPaths(slash))));
+  const b2 = _rStripCtrl(_rRedactHostPaths(_rStripCtrl(_rRedactHostPaths(_rStripCtrl(slash)))));
+  const pa = a2.split("/").filter(Boolean), pb = b2.split("/").filter(Boolean);
+  const ba = pa.length ? pa[pa.length - 1] : "<file>", bb = pb.length ? pb[pb.length - 1] : "<file>";
+  if (_rHasRedactedTok(ba) || _rHasRedactedTok(bb)) return "<redacted>";
+  if (ba === "<invalid-path>" || ba === "<file>") return ba;
+  if (bb === "<invalid-path>" || bb === "<file>") return bb;
+  const cla = _rStripCtrl(_rRedactHostPaths(ba)), clb = _rStripCtrl(_rRedactHostPaths(bb));
+  if (_rHasRedactedTok(cla) || _rHasRedactedTok(clb)) return "<redacted>";
+  return !cla ? "<file>" : cla;
 }
 function _rFindForbiddenPrivacyKeys(obj, maxHits) {
   const lim = maxHits === undefined ? 20 : maxHits;
@@ -210,7 +246,7 @@ const _id = v => _ts(v) && AUDIT_ID_RE.test(v);
 const _ea = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
 const _k = (o, s) => { const ks = Object.keys(o); return ks.length === s.size && ks.every(x => s.has(x)); };
 const _vn = (n, f) => {
-  if (!_ts(n) || !n || n.indexOf("\x00") !== -1) return f + " bad";
+  if (!_ts(n) || !n || n.indexOf("\x00") !== -1 || _rHasLoneSurrogate(n)) return f + " bad";
   for (let i = 0; i < n.length; i++) { const c = n.charCodeAt(i); if (c < 32 || c === 127) return f + " ctrl"; }
   if (n.charCodeAt(0) === 47 || /^[A-Za-z]:[/\\]/.test(n) || n.indexOf("\\") !== -1 || n.split("/").indexOf("..") !== -1) return f + " path";
   const l = _rFindHostPathLeak(n);
@@ -1289,8 +1325,21 @@ function _rBoundErrors(errors) {
   const seen = new Set(), uniq = [];
   for (const e of errors) {
     let s = _rRedactHostPaths(_rSafeStr(e));
-    if (s.length > REPORT_MAX_ERROR_CHARS) s = s.slice(0, REPORT_MAX_ERROR_CHARS - 3) + "...";
-    if (!seen.has(s)) { seen.add(s); uniq.push(s); }
+    const safe = _rEscapeLoneSurrogates(s);
+    if (safe !== s) s = _rRedactHostPaths(safe);
+    if (s.length > REPORT_MAX_ERROR_CHARS) {
+      let cut = REPORT_MAX_ERROR_CHARS - 3;
+      const last = s.charCodeAt(cut - 1);
+      if (last >= 0xd800 && last <= 0xdbff) cut -= 1;
+      s = s.slice(0, cut) + "...";
+    }
+    s = _rRedactHostPaths(s);
+    if (s.length > REPORT_MAX_ERROR_CHARS || _rFindHostPathLeak(s) !== null || _rHasLoneSurrogate(s)) s = "<redacted>";
+    if (!seen.has(s)) {
+      seen.add(s);
+      uniq.push(s);
+      if (uniq.length > REPORT_MAX_ERRORS) break;
+    }
   }
   let trunc = uniq.length > REPORT_MAX_ERRORS, tot = 0;
   const out = [], enc = new TextEncoder();
@@ -1304,7 +1353,7 @@ function _rBoundErrors(errors) {
 const _rBytes = b => b instanceof Uint8Array ? b : b instanceof ArrayBuffer ? new Uint8Array(b) : ArrayBuffer.isView(b) ? new Uint8Array(b.buffer, b.byteOffset, b.byteLength) : null;
 
 function buildLocalInspectorReceipt(sourceName, byteLen, shaHex, scenarioId, lifecycle, asOfMin, cmpMin, curRep, delta) {
-  let cleanSrc = _vn(sourceName, "src") === null ? sourceName : _rSafeDisplayName(sourceName);
+  let cleanSrc = (_ts(sourceName) && /[\x00-\x1f\x7f-\x9f]/.test(sourceName)) ? "local-handoffs.json" : (_vn(sourceName, "src") === null ? sourceName : _rSafeDisplayName(sourceName));
   if (cleanSrc === "<redacted>" || cleanSrc === "<invalid-path>" || cleanSrc === "<file>" || _vn(cleanSrc, "src") !== null) cleanSrc = "local-handoffs.json";
   return {
     schema: REPORT_SCHEMA_LOCAL_INSPECTOR_RECEIPT, source_name: cleanSrc, input_bytes: byteLen, input_sha256: shaHex,
@@ -1317,25 +1366,97 @@ function buildLocalInspectorReceipt(sourceName, byteLen, shaHex, scenarioId, lif
   };
 }
 
+const _R_MAX_FMT_BYTES = 1000000000000000000n;
+const _R_CAP_BYTES_SENTINEL = _R_MAX_FMT_BYTES + 1n;
+const _rToCountBytes = x => {
+  if (typeof x === "bigint") return x >= 0n ? (x > _R_MAX_FMT_BYTES ? _R_CAP_BYTES_SENTINEL : x) : null;
+  if (typeof x === "number") {
+    if (x === Infinity) return _R_CAP_BYTES_SENTINEL;
+    if (Number.isInteger(x) && x >= 0) return x > 1e18 ? _R_CAP_BYTES_SENTINEL : BigInt(x);
+  }
+  return null;
+};
+
 function verifyReportBundle(items, options) {
   const opts = _o(options) ? options : {};
   const checks = { strict_json: "not_evaluated", schema_and_fail_closed: "not_evaluated", hygiene_and_privacy: "not_evaluated", internal_conservation: "not_evaluated", lineage_consistency: "not_evaluated" };
   const emptyLin = { primary_handoffs_sha256: null, primary_handoffs_bytes: null, baseline_sha256: null, candidate_sha256: null, expect_handoffs_sha256: null, single_source_artifact_count: 0, compare_artifact_count: 0, comparison_links: [] };
-  const uErr = msg => ({ valid: false, unsafe_io: false, usage_error: true, checks: checks, artifacts: [], lineage: emptyLin, errors: [msg], errors_truncated: false });
+  const uErr = msg => {
+    const bnd = _rBoundErrors([msg]);
+    return { valid: false, unsafe_io: false, usage_error: true, checks: checks, artifacts: [], lineage: emptyLin, errors: bnd.errors, errors_truncated: bnd.truncated };
+  };
   if (!_ar(items) || !items.length) return uErr("at least one artifact required");
   if (items.length > REPORT_MAX_ARTIFACTS) return uErr("artifact count exceeds " + REPORT_MAX_ARTIFACTS);
+  const hasHFiles = _ho(opts, "handoffFiles") && opts.handoffFiles !== undefined && opts.handoffFiles !== null;
+  if (hasHFiles) {
+    if (!_ar(opts.handoffFiles)) return uErr("handoffFiles must be an array");
+    if (opts.handoffFiles.length > REPORT_MAX_HANDOFFS_SOURCES) return uErr("handoffFiles count exceeds " + REPORT_MAX_HANDOFFS_SOURCES);
+  }
   const optExpSha = opts.expectedHandoffsSha256 !== undefined ? opts.expectedHandoffsSha256 : null;
   if (optExpSha !== null && !_sh(optExpSha)) return uErr("expectedHandoffsSha256 invalid");
   const isB = x => typeof x === "number" && Number.isSafeInteger(x) && x >= 0;
   const optHSha = _sh(opts.handoffsSha256) ? opts.handoffsSha256 : null, optHBytes = isB(opts.handoffsBytes) ? opts.handoffsBytes : null;
   const optBSha = _sh(opts.baselineSha256) ? opts.baselineSha256 : null, optBBytes = isB(opts.baselineBytes) ? opts.baselineBytes : null;
   const optCSha = _sh(opts.candidateSha256) ? opts.candidateSha256 : null, optCBytes = isB(opts.candidateBytes) ? opts.candidateBytes : null;
-  const optHFiles = _ar(opts.handoffFiles) ? opts.handoffFiles.filter(h => _o(h) && _sh(h.sha256) && isB(h.bytes)).map(h => ({ name: _ts(h.name) ? _rSafeDisplayName(h.name) : null, bytes: h.bytes, sha256: h.sha256 })) : [];
+
+  const maxBundleBig = BigInt(REPORT_MAX_BUNDLE_BYTES);
+  const addCap = (cur, inc) => cur + inc > _R_CAP_BYTES_SENTINEL ? _R_CAP_BYTES_SENTINEL : cur + inc;
+  let totalBytes = 0n;
+  for (let idx = 0; idx < items.length; idx++) {
+    const it = _o(items[idx]) ? items[idx] : {};
+    const raw = _rBytes(it.bytes);
+    if (raw) {
+      totalBytes = addCap(totalBytes, BigInt(raw.byteLength));
+      if (totalBytes > maxBundleBig) break;
+    }
+  }
+  const countedH = new Set();
+  if (totalBytes <= maxBundleBig && hasHFiles) {
+    for (const h of opts.handoffFiles) {
+      if (_o(h) && _sh(h.sha256)) {
+        const hb = _rToCountBytes(h.bytes);
+        if (hb !== null) {
+          totalBytes = addCap(totalBytes, hb);
+          countedH.add(h.sha256 + ":" + hb.toString());
+          if (totalBytes > maxBundleBig) break;
+        }
+      }
+    }
+  }
+  if (totalBytes <= maxBundleBig) {
+    for (const [sSha, rawB] of [[optHSha, opts.handoffsBytes], [optBSha, opts.baselineBytes], [optCSha, opts.candidateBytes]]) {
+      const sb = _rToCountBytes(rawB);
+      if (sb !== null) {
+        const key = sSha !== null ? (sSha + ":" + sb.toString()) : null;
+        if (key === null || !countedH.has(key)) {
+          totalBytes = addCap(totalBytes, sb);
+          if (key !== null) countedH.add(key);
+          if (totalBytes > maxBundleBig) break;
+        }
+      }
+    }
+  }
+  if (totalBytes > maxBundleBig) {
+    const szStr = totalBytes > _R_MAX_FMT_BYTES ? (">" + REPORT_MAX_BUNDLE_BYTES) : totalBytes.toString();
+    const bnd = _rBoundErrors(["bundle cumulative size (" + szStr + " bytes) exceeds REPORT_MAX_BUNDLE_BYTES (" + REPORT_MAX_BUNDLE_BYTES + ")"]);
+    return {
+      valid: false,
+      unsafe_io: true,
+      usage_error: false,
+      checks: checks,
+      artifacts: [],
+      lineage: emptyLin,
+      errors: bnd.errors,
+      errors_truncated: bnd.truncated
+    };
+  }
+  const optHFiles = hasHFiles ? opts.handoffFiles.filter(h => _o(h) && _sh(h.sha256) && isB(h.bytes)).map(h => ({ name: _ts(h.name) ? _rSafeDisplayName(h.name) : null, bytes: h.bytes, sha256: h.sha256 })) : [];
 
   let evalJson = false, sawUnsafeFile = false, sawJsonErr = false, sawUnsafeJson = false, schemaF = 0, hygF = 0, hygCnt = 0, consF = 0, linF = 0;
   const errs = [], recs = [], parsedArts = [], singles = [], compares = [], exportsList = [], diffsList = [], seriesList = [], analyticalRecs = [];
   for (let idx = 0; idx < items.length; idx++) {
-    const it = items[idx] || {}, disp = _rSafeDisplayName(it.name || ("artifact-" + idx + ".json")), lbl = "artifact[" + idx + "] (" + disp + ")";
+    const it = _o(items[idx]) ? items[idx] : {};
+    const disp = _rSafeDisplayName(_ho(it, "name") ? it.name : ("artifact-" + idx + ".json")), lbl = "artifact[" + idx + "] (" + disp + ")";
     const rec = { index: idx, name: disp, bytes: null, sha256: null, schema: null, valid: false, summary: null, parsed: null };
     recs.push(rec);
     const raw = _rBytes(it.bytes);
@@ -1666,7 +1787,7 @@ function buildSyntheticSamplePreview(kind, fixture) {
 
 const _R_WIN_RES = /^(?:CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9])$/i, _R_ERV = "python3 -B explorer_report_verify.py verify ";
 function _cleanDl(r) {
-  if (!_ts(r)) return "";
+  if (!_ts(r) || r.indexOf("\x00") !== -1 || _rHasLoneSurrogate(r)) return "";
   const s = _rRedactHostPaths(r.replace(/[\x00-\x1f\x7f-\x9f]/g, "").replace(/\\/g, "/")).trim();
   if (!s) return "";
   const g = s.split(/[/\\]+/).filter(Boolean), l = g[g.length - 1];

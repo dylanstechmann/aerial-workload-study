@@ -98,7 +98,82 @@ class SafeDisplayNameTests(unittest.TestCase):
             host_base = sdi.safe_display_name(
                 "/" + "workspace", repo_root=fake_root, prefer_repo_relative=False
             )
+            self.assertEqual(host_base, "<redacted>")
             self.assertIsNone(cli_hygiene.find_host_path_leak(host_base))
+
+        # Bare-home / bare-workspace / UNC / WSL / control-synthesized host paths NEVER leak usernames
+        bare_host_cases = (
+            "/" + "home/alice",
+            "\\" + "home\\alice",
+            "/" + "home/alice/",
+            "/" + "home/\u0085alice",
+            "/" + "Users/bob",
+            "\\" + "Users\\bob",
+            "C:\\" + "Users\\Jane Doe",
+            "C:\\" + "Users\\alice\\",
+            "C:\\" + "Users\\\talice",
+            "C:\\" + "Users\\\nalice",
+            "C:\\" + "Users\\\ralice",
+            "C:\\" + "Users\\\x0balice",
+            "C:\\" + "Users\\\x0calice",
+            "C:\\" + "Users\\\x1calice",
+            "C:\\" + "Users\\\x1falice",
+            "C:\\" + "Users\\\x85alice",
+            "\\\\wsl.localhost\\Ubuntu\\" + "home\\alice",
+            "/" + "workspace",
+            "/" + "workspace\x07foo",
+            "/" + "work\x07space",
+            "/" + "ho\x07me/alice",
+        )
+        for raw_host in bare_host_cases:
+            with self.subTest(bare_host=raw_host):
+                for prefer_rel in (False, True):
+                    got = sdi.safe_display_name(
+                        raw_host, repo_root=fake_root, prefer_repo_relative=prefer_rel
+                    )
+                    self.assertEqual(got, "<redacted>")
+                    self.assertNotIn("alice", got.lower())
+                    self.assertNotIn("bob", got.lower())
+                    self.assertNotIn("jane", got.lower())
+                    self.assertIsNone(cli_hygiene.find_host_path_leak(got))
+        self.assertEqual(sdi.safe_display_name("/" + "home/\u0085alice/secret.json"), "secret.json")
+        self.assertIsNotNone(cli_hygiene.find_host_path_leak("/" + "home/\u0085alice/secret.json"))
+        self.assertEqual(cli_hygiene.redact_host_paths("/" + "home/\u0085alice/secret.json"), "<host>/secret.json")
+        self.assertEqual(sdi.safe_display_name("/"), "<file>")
+        self.assertEqual(sdi.safe_display_name("\\"), "<file>")
+
+        # POSIX backslash/UNC/drive/sentinel leak guard when repo_root == Path.cwd() & prefer_repo_relative=True
+        cwd_root = Path.cwd()
+        cwd_redacted_cases = (
+            ("\\" + "home\\alice", "<redacted>"),
+            ("\\" + "Users\\bob", "<redacted>"),
+            ("\\\\wsl.localhost\\Ubuntu\\" + "home\\alice", "<redacted>"),
+            ("\\" + "workspace", "<redacted>"),
+            ("C:\\" + "Users\\Jane Doe", "<redacted>"),
+            ("C:\\" + "Users\\\talice", "<redacted>"),
+            ("\x07C:\\" + "Users\\\talice", "<redacted>"),
+            ("./C:\\" + "Users\\\talice", "<redacted>"),
+            ("<host>", "<redacted>"),
+            ("<repo>", "<redacted>"),
+            ("<redacted>", "<redacted>"),
+            ("\\", "<file>"),
+            ("\x07C:\\secret\\x.json", "x.json"),
+            ("./C:\\secret\\x.json", "x.json"),
+            ("\x07\\\\server\\share\\file.json", "file.json"),
+            ("./\\\\server\\share\\file.json", "file.json"),
+        )
+        for raw_path, expected in cwd_redacted_cases:
+            with self.subTest(cwd_prefer_rel=repr(raw_path)):
+                got = sdi.safe_display_name(
+                    raw_path, repo_root=cwd_root, prefer_repo_relative=True
+                )
+                self.assertEqual(got, expected)
+                self.assertNotIn("alice", got.lower())
+                self.assertNotIn("bob", got.lower())
+                self.assertNotIn("jane", got.lower())
+                self.assertNotIn("<host>", got)
+                self.assertNotIn("<repo>", got)
+                self.assertIsNone(cli_hygiene.find_host_path_leak(got))
 
 
 class ValidateRegularFilePathTests(unittest.TestCase):

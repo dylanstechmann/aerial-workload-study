@@ -6,13 +6,13 @@ CLI ([explorer_report_verify.py](../explorer_report_verify.py), Python
 [explorer_bundle_oracle.py](../explorer_bundle_oracle.py) and
 [artifact_bundle_verify.py](../artifact_bundle_verify.py) (via its public
 `validate_analytical_artifact()` dispatcher). It leaves all **83 frozen files**
-(82 immutable files plus `strict_inputs.py`), all **65/65 JSON files**, and
-`explorer_bundle_oracle.py` 100% byte-identical, with
-`cross_module_private_import_count == 0` and zero circular imports, and pairs
-directly with Offline Audit Explorer v8 Section 10's local-only `Blob` JSON
-downloads (`docs/index.html`, `497,000` bytes `< 500,000` B via lossless
-`DATA` packing + `unpackExplorerData()`,
-`sha256=6bcd23f21cac57e443ee61de7040e01022a5c07c1bcf61acfed8b7fd148f5c0f`).
+(82 immutable files plus `strict_inputs.py`) and all **65/65 JSON files** 100%
+byte-identical, with `cross_module_private_import_count == 0` and zero circular
+imports, and pairs directly with Offline Audit Explorer v8 Section 10's
+local-only `Blob` JSON downloads (`docs/index.html`, `482,978` bytes
+`<= 485,000` B `< 500,000` B via extended lossless `DATA` packing +
+`unpackExplorerData()`,
+`sha256=1a54a42d57217a95087ac35804c8748472b7035106e2f450d6600b42930b2fe4`).
 
 ## Purpose & architecture
 
@@ -56,8 +56,30 @@ depth**:
    - Delegates meta-report schema/conservation checks and cross-file SHA-256
      co-drop matching (export-manifest exact file verification, `bundle-diff/1`
      `before`/`after` side intersection, and `bundle-series/1` slot intersection
-     plus verbatim `step`/`net` transition matching) to unmodified
-     `explorer_bundle_oracle.verify_v8_bundle_bytes()`.
+     plus verbatim `step`/`net` transition matching) to hardened
+     `explorer_bundle_oracle.verify_v8_bundle_bytes()` (which enforces core
+     cumulative `<= 16 MiB` `MAX_BUNDLE_BYTES` rejection and
+     `<= 32` `MAX_HANDOFFS_SOURCES` bounds before display-name formatting,
+     hashing, or parsing via deduplicated
+     `explorer_bundle_oracle.compute_bundle_total_bytes()`, dual-pipeline
+     bare-host/UNC/WSL/surrogate/control-char display-name parity via shared
+     `cli_hygiene.safe_display_basename()` matching `strict_dir_inputs.safe_display_name()`
+     and JS `_rSafeDisplayName()`, and two-pass surrogate-safe
+     `cli_hygiene.finalize_redacted_errors()`).
+   - **Deduplicated `summary.total_bytes`, `MAX_EXACT_BYTES_FORMAT`, & cap-abort lineage:**
+     In-memory `verify_report_bundle_bytes()` accounts `summary.total_bytes` via
+     `explorer_bundle_oracle.compute_bundle_total_bytes()`, deduplicating
+     `(sha256, bytes)` pairs across `handoff_files` and scalar
+     `handoffs_*`/`baseline_*`/`candidate_*` roles so co-dropped compare bundles
+     are never double-counted, clamping per-entry contributions and saturating
+     `summary.total_bytes` at `explorer_bundle_oracle.MAX_EXACT_BYTES_FORMAT`
+     (`10**18`; formatting oversized cap errors as `">16777216 bytes"` to avoid
+     Python 3.11+ `int_max_str_digits` errors), stopping early once
+     `MAX_BUNDLE_BYTES` is exceeded, emitting an empty lineage (`null`/`None`
+     scalars, `0` counts, empty `comparison_links`) matching Oracle `empty_lin`
+     and JS `emptyLin` on cumulative-cap abort, and avoiding
+     duplicate generic cap errors when `verify_report_paths()` already recorded
+     a `MAX_BUNDLE_BYTES` breach during single-read I/O.
 3. **Full-depth analytical co-drop delegation (no shallow gap):**
    - For every co-dropped analytical artifact (`rec["schema"] in ANALYTICAL_SCHEMAS`),
      invokes public `artifact_bundle_verify.validate_analytical_artifact()`,

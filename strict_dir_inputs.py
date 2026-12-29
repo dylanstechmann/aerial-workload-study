@@ -29,9 +29,18 @@ import cli_hygiene
 import strict_inputs
 
 _SCANDIR_SUPPORTS_FD = os.scandir in getattr(os, "supports_fd", ())
+_WIN_DRIVE_PREFIX_RE = re.compile(r"^[A-Za-z]:")
 _WIN_DRIVE_ROOT_RE = re.compile(r"^[A-Za-z]:/+$")
 _WIN_BARE_DRIVE_RE = re.compile(r"^[A-Za-z]:$")
 _WIN_DRIVE_DOT_RE = re.compile(r"^[A-Za-z]:\.\.?$")
+
+
+def _is_posix_win_path(text: str) -> bool:
+    """Return True if a Windows drive/UNC string would be treated as a relative filename on POSIX."""
+    # On POSIX, a Windows drive-prefixed or UNC string is parsed by Path() as a
+    # literal relative filename under cwd, so Path.cwd() / text could match
+    # repo_root == cwd and bypass host-path redaction under prefer_repo_relative=True.
+    return os.sep == "/" and (text.startswith("\\") or bool(_WIN_DRIVE_PREFIX_RE.match(text)))
 
 
 class StrictDirInputError(ValueError):
@@ -41,10 +50,6 @@ class StrictDirInputError(ValueError):
         self.reason = message
         self.kind = kind
         super().__init__(message)
-
-
-def _strip_control_chars(text: str) -> str:
-    return "".join(ch for ch in text if not (ord(ch) < 32 or ord(ch) == 127 or 0x80 <= ord(ch) <= 0x9F))
 
 
 def _coerce_optional_root(repo_root: Path | str | None) -> Path | None:
@@ -76,24 +81,29 @@ def safe_display_name(
         return "<invalid-path>"
 
     root_path = _coerce_optional_root(repo_root)
-    if prefer_repo_relative and root_path is not None:
+    if prefer_repo_relative and root_path is not None and not _is_posix_win_path(text):
         coerced = Path(text)
         try:
             abs_p = coerced if coerced.is_absolute() else (Path.cwd() / coerced)
-            rel_posix = _strip_control_chars(abs_p.relative_to(root_path).as_posix())
-            if rel_posix and cli_hygiene.find_host_path_leak(rel_posix) is None:
+            rel_posix = cli_hygiene.strip_control_chars(abs_p.relative_to(root_path).as_posix())
+            rel_check = rel_posix.replace("\\", "/")
+            if (
+                rel_posix
+                and any(p for p in rel_check.split("/") if p)
+                and not any(
+                    tok in rel_check
+                    for tok in ("<host>", "<repo>", "<redacted>", "<invalid-path>", "<file>")
+                )
+                and not _is_posix_win_path(rel_posix)
+                and cli_hygiene.find_host_path_leak(rel_check) is None
+            ):
                 return rel_posix
         except (ValueError, OSError):
             pass
 
-    parts = [p for p in text.replace("\\", "/").split("/") if p]
-    base = _strip_control_chars(parts[-1]) if parts else "<file>"
-    cleaned = _strip_control_chars(cli_hygiene.redact_host_paths(base or "<file>", root_path))
-    if cli_hygiene.find_host_path_leak(cleaned) is not None:
-        cleaned = cli_hygiene.redact_host_paths(cleaned, root_path)
-    if not cleaned:
-        return "<file>"
-    return "<redacted>" if cli_hygiene.find_host_path_leak(cleaned) is not None else cleaned
+    # Delegate basename sanitization to cli_hygiene so host-path redaction runs
+    # before '/' splitting (both raw-first and control-stripped) in one shared path.
+    return cli_hygiene.safe_display_basename(text, repo_root=root_path)
 
 
 def _coerce_raw_path_text(raw_path: Any, *, label: str) -> str:

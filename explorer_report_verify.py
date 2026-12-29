@@ -365,26 +365,36 @@ def _verify_core(
     oracle_res: dict[str, Any] | None = None
     oracle_unsafe_io = False
 
-    # Enforce cumulative bundle byte cap across report items.
-    item_total_bytes = 0
-    for idx, raw_item in enumerate(items):
-        if isinstance(raw_item, dict):
-            raw_bytes = raw_item.get("bytes")
-        elif isinstance(raw_item, (tuple, list)) and len(raw_item) == 2:
-            raw_bytes = raw_item[1]
-        else:
-            raw_bytes = None
-        if isinstance(raw_bytes, (bytes, bytearray)):
-            item_total_bytes += len(raw_bytes)
+    # Enforce deduplicated cumulative bundle byte cap across report items and companion handoffs.
     effective_total_bytes = (
-        total_bytes_override if total_bytes_override is not None else item_total_bytes
+        total_bytes_override
+        if total_bytes_override is not None
+        else explorer_bundle_oracle.compute_bundle_total_bytes(
+            items,
+            handoff_files=handoff_list or None,
+            handoffs_sha256=handoffs_sha256,
+            handoffs_bytes=handoffs_bytes,
+            baseline_sha256=baseline_sha256,
+            baseline_bytes=baseline_bytes,
+            candidate_sha256=candidate_sha256,
+            candidate_bytes=candidate_bytes,
+        )
     )
 
     if effective_total_bytes > MAX_BUNDLE_BYTES:
         saw_unsafe_file_io = True
-        errors.append(
-            f"bundle cumulative size ({effective_total_bytes} bytes) exceeds MAX_BUNDLE_BYTES ({MAX_BUNDLE_BYTES})"
+        already_recorded_cap = total_bytes_override is not None and any(
+            "MAX_BUNDLE_BYTES" in err for err in pre_errors
         )
+        if not already_recorded_cap:
+            size_str = (
+                f">{MAX_BUNDLE_BYTES}"
+                if effective_total_bytes > explorer_bundle_oracle.MAX_EXACT_BYTES_FORMAT
+                else str(effective_total_bytes)
+            )
+            errors.append(
+                f"bundle cumulative size ({size_str} bytes) exceeds MAX_BUNDLE_BYTES ({MAX_BUNDLE_BYTES})"
+            )
     elif len(items) > MAX_ARTIFACTS:
         saw_unsafe_discovery = True
         errors.append(
@@ -463,9 +473,13 @@ def _verify_core(
         or oracle_unsafe_io
     )
 
+    o_strict_json = o_checks.get("strict_json", CHECK_NOT_EVALUATED)
     if saw_unsafe_file_io or (
         oracle_res is not None
-        and any(r.get("bytes") is None for r in oracle_res["artifacts"])
+        and (
+            any(r.get("bytes") is None for r in oracle_res["artifacts"])
+            or (oracle_unsafe_io and o_strict_json != CHECK_FAIL)
+        )
     ):
         chk_reg = CHECK_FAIL
     elif evaluated_any_read or bool(items):
@@ -479,7 +493,6 @@ def _verify_core(
         else (CHECK_PASS if (evaluated_any_read or bool(items)) else CHECK_NOT_EVALUATED)
     )
 
-    o_strict_json = o_checks.get("strict_json", CHECK_NOT_EVALUATED)
     if saw_strict_json_error or o_strict_json == CHECK_FAIL:
         chk_json = CHECK_FAIL
     elif o_strict_json == CHECK_PASS or evaluated_any_json:
@@ -533,14 +546,34 @@ def _verify_core(
 
     if oracle_res is not None:
         lin_out = _redact_structure(oracle_res["lineage"], resolved_root)
+    elif effective_total_bytes > MAX_BUNDLE_BYTES:
+        lin_out = {
+            "baseline_sha256": None,
+            "candidate_sha256": None,
+            "compare_artifact_count": 0,
+            "comparison_links": [],
+            "expect_handoffs_sha256": None,
+            "primary_handoffs_bytes": None,
+            "primary_handoffs_sha256": None,
+            "single_source_artifact_count": 0,
+        }
     else:
+        safe_primary_h_bytes = (
+            None
+            if (
+                isinstance(handoffs_bytes, int)
+                and not isinstance(handoffs_bytes, bool)
+                and handoffs_bytes > explorer_bundle_oracle.MAX_EXACT_BYTES_FORMAT
+            )
+            else handoffs_bytes
+        )
         lin_out = {
             "baseline_sha256": baseline_sha256,
             "candidate_sha256": candidate_sha256,
             "compare_artifact_count": 0,
             "comparison_links": [],
             "expect_handoffs_sha256": expected_handoffs_sha256,
-            "primary_handoffs_bytes": handoffs_bytes,
+            "primary_handoffs_bytes": safe_primary_h_bytes,
             "primary_handoffs_sha256": handoffs_sha256,
             "single_source_artifact_count": 0,
         }
@@ -591,7 +624,9 @@ def _verify_core(
             "deep_analytical_verified_count": deep_analytical_verified_count,
             "handoff_file_count": len(handoff_list),
             "meta_artifact_count": meta_count,
-            "total_bytes": effective_total_bytes,
+            "total_bytes": min(
+                effective_total_bytes, explorer_bundle_oracle.MAX_EXACT_BYTES_FORMAT
+            ),
             "verified_artifact_count": sum(1 for r in artifacts_out if r["valid"]),
         },
         "unsafe_io": unsafe_io,
@@ -625,7 +660,7 @@ def verify_report_bundle_bytes(
 ) -> dict[str, Any]:
     """Pure in-memory meta-report + full-depth analytical co-drop verifier."""
     resolved_root = _resolve_repo_root(repo_root)
-    if isinstance(items, (str, bytes, bytearray, dict)) or not isinstance(items, Sequence):
+    if isinstance(items, (str, bytes, bytearray, memoryview, dict)) or not isinstance(items, Sequence):
         raise UsageError("items must be a non-empty sequence of (name, bytes) pairs")
     if not items or len(items) > MAX_ARTIFACTS:
         raise UsageError(
@@ -640,7 +675,7 @@ def verify_report_bundle_bytes(
         if isinstance(raw_name, str) and cli_hygiene.has_surrogates(raw_name):
             raise UsageError(f"items[{idx}] name must not contain lone UTF-16 surrogates")
     if handoff_files is not None:
-        if isinstance(handoff_files, (str, bytes, bytearray, dict)) or not isinstance(
+        if isinstance(handoff_files, (str, bytes, bytearray, memoryview, dict)) or not isinstance(
             handoff_files, Sequence
         ):
             raise UsageError("handoff_files must be a sequence of dict records")
@@ -809,7 +844,7 @@ def verify_report_paths(
 ) -> dict[str, Any]:
     """Single-read, zero-TOCTOU verifier over 1..32 report files and/or exported directories."""
     resolved_root = _resolve_repo_root(repo_root)
-    if isinstance(paths, (str, bytes, bytearray, os.PathLike)) or not isinstance(paths, Sequence):
+    if isinstance(paths, (str, bytes, bytearray, memoryview, os.PathLike)) or not isinstance(paths, Sequence):
         raise UsageError("paths must be a non-empty sequence of file or directory paths")
     if not paths or len(paths) > MAX_ARTIFACTS:
         raise UsageError(
@@ -817,7 +852,7 @@ def verify_report_paths(
         )
     if handoffs_paths is not None:
         if (
-            isinstance(handoffs_paths, (str, bytes, bytearray, dict, os.PathLike))
+            isinstance(handoffs_paths, (str, bytes, bytearray, memoryview, dict, os.PathLike))
             or not isinstance(handoffs_paths, Sequence)
         ):
             raise UsageError("handoffs_paths must be a sequence of file paths")

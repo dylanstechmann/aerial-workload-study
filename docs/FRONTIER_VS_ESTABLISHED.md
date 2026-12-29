@@ -2049,6 +2049,120 @@ This remains synthetic offline bookkeeping. Every `BG-001..015` gate remains
 `BG-001..015 UNRESOLVED` (`resolves_human_gate: false`,
 `human_review_still_required: true`), and owner review remains pending.
 
+## Update 2026-12-28: Python/JS security & 3-way parity hardening, 4-leaf `explorer_assets.py` split, ~20 KB lossless `DATA` packing reclamation & residual a11y polish
+
+On branch `agy/oracle-parity-assets-split-packing-001` (stacked on
+`agy/inspector-modularization-explorer-a11y-001` `3118cd2`; `origin/main`
+untouched), agent-run offline checks established only that closing Python/JS
+display-name and cumulative-size parity gaps, retiring the final legacy
+`repo_ast_ratchets.py` error-dedupe exemption, splitting `explorer_assets.py`
+into four acyclic single-concern modules, and extending lossless embedded `DATA`
+packing across 10 remaining uniform tables/dicts reproduce deterministically
+across Python 3.9–3.13, Node.js, and offline Chromium without mutating any of
+the 83 frozen files or 65/65 JSON files:
+
+- **Python/JS security & 3-way parity hardening (`cli_hygiene.py`, `strict_dir_inputs.py`, `explorer_bundle_oracle.py`, `explorer_inspector_engine.py`, `explorer_report_verify.py`, `repo_ast_ratchets.py`):**
+  - Consolidated Python display-name sanitization into single-source C-level
+    `str.translate` `cli_hygiene.strip_control_chars()` +
+    `cli_hygiene.safe_display_basename()` (shared by
+    `strict_dir_inputs.safe_display_name()` and
+    `explorer_bundle_oracle._py_safe_display_name()`), replaced quantified
+    alternation in `cli_hygiene._HOST_USER_TOKEN` and JS `_R_UTOK` with an
+    identical 42-excluded-codepoint single negated character class (0 diffs
+    across all `1,114,112` code points and O(1) stack/RSS without backtracking
+    DoS), and evaluated host-path redaction on both raw-first and
+    control-stripped pipelines in Python and JS `_rSafeDisplayName()`
+    (rejecting lone UTF-16 surrogates while preserving valid astral pairs,
+    stripping C0/DEL/C1 control characters, skipping `prefer_repo_relative` on
+    POSIX for Windows drive/UNC inputs via `_is_posix_win_path()`, rejecting
+    sentinel/host-leaking repo-relative outputs, matching `\ufeff` BOM in JS
+    `_R_UTOK`, rejecting lone surrogates in JS `_vn()`, `_cleanDl()`, and
+    `rawCliName`, and mapping `<host>`/`<repo>`/`<redacted>`/host-leak remnants
+    to `"<redacted>"`).
+  - Migrated `explorer_bundle_oracle.py` (`3,654` LOC) onto two-pass
+    surrogate-safe `cli_hygiene.finalize_redacted_errors()`, tightened
+    `repo_ast_ratchets._DEDUPE_ERROR_EXEMPT_FILES = frozenset({"cli_hygiene.py"})`
+    (retiring the last non-`cli_hygiene.py` exemption), and aligned JS
+    `_rBoundErrors()` with two-pass surrogate-safe redaction, UTF-16
+    astral-pair-safe truncation, early-break error capping, and zero-allocation
+    `_rHasLoneSurrogate()` / fast-path chunk-slicing `_rEscapeLoneSurrogates()`.
+  - Enforced deduplicated cumulative `<= 16 MiB` (`MAX_BUNDLE_BYTES` /
+    `REPORT_MAX_BUNDLE_BYTES`) and `<= 32` `MAX_HANDOFFS_SOURCES` /
+    `REPORT_MAX_HANDOFFS_SOURCES` directly inside
+    `explorer_bundle_oracle.verify_v8_bundle_bytes()` (with Python
+    non-sequence/`memoryview` guards on `items`/`handoff_files`), JS
+    `verifyReportBundle()` (`BigInt` accounting handling unsafe integers
+    `>= 2^53`, huge `BigInt`s `> 10^18`, and `+Infinity`, plus dict own-property
+    `name` parity and malformed-item/non-array guards), and
+    `explorer_report_verify.{verify_report_bundle_bytes,verify_report_paths,_verify_core}()`
+    (excluding `memoryview` in Python sequence guards, sharing
+    `explorer_bundle_oracle.compute_bundle_total_bytes()` and public
+    `MAX_EXACT_BYTES_FORMAT = 10**18` with early-break clamping, setting
+    `checks["strict_regular_file"] = "fail"` when Oracle trips `unsafe_io`
+    outside `strict_json`, emitting an empty lineage on
+    cumulative-cap abort, and avoiding duplicate generic cap errors), returning
+    fail-closed immediately before formatting companion names, hashing, or
+    parsing any item bytes.
+- **Acyclic 4-leaf `explorer_assets.py` split, ~20 KB lossless `DATA` packing reclamation & residual a11y polish (`explorer_styles.py`, `explorer_audit_engine.py`, `explorer_sections_ui.py`, `explorer_staffing_ui.py`, `explorer_assets.py`, `explorer_payload.py`, `explorer_inspector_ui.py`, `build_explorer.py`, `docs/index.html`):**
+  - Split `explorer_assets.py` (`3,527` -> `94` LOC pure assembler/compatibility
+    facade preserving all 11 `__all__` symbols with zero private imports and
+    zero transitive `explorer_report_inspector` / `explorer_bundle_oracle`
+    imports) into four acyclic Python 3.9–3.13 modules: zero-dependency
+    `explorer_styles.py` (`223` LOC: `BASE_CSS`, `STAFFING_CSS`, and
+    `BEFORE_ENGINE_JS_RAW` compacted into `explorer_assets.BEFORE_ENGINE_JS`
+    with WCAG 2.5.3 `#themeToggle` `aria-label` sync and polite `#themeStatus`
+    live-region announcements silent on initial load),
+    `explorer_audit_engine.py` (`1,399` LOC, importing only
+    `explorer_compaction`: `AUDIT_ENGINE_JS_TEMPLATE` + extended lossless
+    descriptor-driven `unpackExplorerData()` + single-source
+    `compact_base_engine_js()`), zero-dependency `explorer_sections_ui.py`
+    (`1,382` LOC: `EXPLORER_UI_JS` with `aria-valuetext` on `#compareSlider`
+    and `#asOfSlider`), and zero-dependency `explorer_staffing_ui.py` (`585`
+    LOC: `STAFFING_UI_JS`), paired with matching `aria-valuetext` updates on
+    `#inspectorCompareSlider` and `#inspectorAsOfSlider` in
+    `explorer_inspector_ui.py` (`1,362` LOC), decoupled `<div class="range-label">`
+    + `<output aria-hidden="true">` slider markup, WCAG 2.5.3 initial
+    `#themeToggle` `aria-label`, and `.sr-only` `#themeStatus` in
+    `build_explorer.py` (`1,003` LOC).
+  - Extended lossless descriptor-driven `pack_explorer_payload()` /
+    `unpack_explorer_payload()` in `explorer_payload.py` (`2,142` LOC, with
+    unconditional canonical pack idempotence across unsorted columns,
+    chained/alias-only `review_triage` payloads, empty-slice metadata, and
+    legacy packed payloads) and JS
+    `unpackExplorerData()` across 10 remaining unpacked uniform tables/dicts
+    (`review_triage.cases[*].policy_comparison`,
+    `review_triage.cases[*].by_policy[*].summary`, `preflight_ledger.receipts`,
+    `preflight_ledger.provenance.files`, `settlement_ledger.generations`,
+    `review_triage.cases[*].by_policy[*].invariants`,
+    `queue_lifecycle.fixtures[*].scenarios[*].summary`,
+    `review_triage.differential_example.job_rows`, `domain_rollup_v2.receipts`,
+    and `leo_16orbit.legacy_aliasing_collisions`), reclaiming `20,651` B of
+    embedded JSON (`119,933` -> `99,282` B) and regenerating deterministic
+    `docs/index.html` at **`482,978` bytes** (`<= 485,000` B, `17,022` B margin
+    under `500,000` B, `<style>` `14,607` B < `15,000` B,
+    `sha256=1a54a42d57217a95087ac35804c8748472b7035106e2f450d6600b42930b2fe4`).
+- **Verified offline checks:** `py_compile`, `build_explorer.py --check`
+  (`482,978` bytes,
+  `sha256=1a54a42d57217a95087ac35804c8748472b7035106e2f450d6600b42930b2fe4`),
+  `repo_integrity_audit.py static-check` & `check`
+  (`immutable=82/82 | frozen=83/83 | jsons=65/65 | py39_ast=88 files (0 violations) | private_imports=0 | node_eval=0 | cli_hygiene=0 | hygiene=0 violations | cli_gates=19/19`),
+  Node-free Python `3.9` and `3.13` (`py_compile` + `static-check` +
+  `unittest test_explorer tests.test_strict_dir_inputs tests.test_explorer_report_verify`
+  `84/84` OK, `31` Node skips each), Node `v24.18.1` Python `3.12`
+  (`test_explorer` `46/46` + `tests.test_explorer_report_verify` `27/27` +
+  `tests.test_strict_dir_inputs` `11/11` + `tests.test_repo_integrity_audit`
+  `18/18` + `tests.test_cli_hygiene` `22/22` = `124/124` OK), and offline Chromium `1247`
+  (`1280x900` & `390x844`, Light & Dark: `0` console/page/external errors,
+  `0 px` overflow, all 11 sections and all unpacked tables rendered,
+  `<div class="range-label">` slider layout & live `aria-valuetext` on all 4
+  sliders, WCAG 2.5.3 `#themeToggle` `aria-label` sync & silent-on-load
+  `#themeStatus` announcements). All checks are agent-run within this
+  personal hobby/learning repository; owner review remains pending.
+
+This remains synthetic offline bookkeeping. Every `BG-001..015` gate remains
+`BG-001..015 UNRESOLVED` (`resolves_human_gate: false`,
+`human_review_still_required: true`), and owner review remains pending.
+
 ## Frontier / not established
 
 - **Flight, hardware, and physical operations:** No aircraft, drone, free-flyer, battery pack, ground control station, or robot is controlled, built, flown, or physically validated (`controls_flight: false`, `controls_robot: false`, `physical_flight_ready: false`, `physical_operation_authorized: false`).

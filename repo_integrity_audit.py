@@ -37,8 +37,7 @@ repository offline without mutating any file or reading sibling repositories:
    ``add_subparsers(parser_class=argparse.ArgumentParser)`` calls across all
    unpinned non-test Python files (including ``cli_hygiene.py``, where only
    subclassing ``argparse.ArgumentParser`` is exempt), and zero direct
-   ``dedupe_and_bound_errors*`` calls outside ``cli_hygiene.py`` and untouched
-   ``explorer_bundle_oracle.py``.
+   ``dedupe_and_bound_errors*`` calls outside ``cli_hygiene.py``.
 5. **Unified CLI gate execution (``check`` subcommand):**
    Executes all 19 deterministic repository check gates (3 preflights, 5
    settlement contribution checks, 2 dispatch-audit checks,
