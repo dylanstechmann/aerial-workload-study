@@ -106,7 +106,7 @@ def find_forbidden_privacy_keys(obj: Any, *, max_hits: int = 20) -> list[str]:
                     stack.append((f"{path}/{idx}", item, False))
     return hits
 
-_HOST_USER_TOKEN = r'[^\s/\\"' + "'" + r"`,;:()\[\]{}<>?!]+"
+_HOST_USER_TOKEN = r'(?:[^\s/\\"' + "'" + r"`,;:()\[\]{}<>?!]|[\x1c-\x1f\x85])+"
 LABELED_HOST_PATH_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("host workspace path", re.compile("/" + r"+workspace(?![A-Za-z0-9_-])")),
     ("host /home path", re.compile("/" + r"+home/+" + _HOST_USER_TOKEN)),
@@ -251,6 +251,64 @@ def sanitize_surrogates(text: str) -> str:
         f"\\u{ord(ch):04x}" if 0xD800 <= ord(ch) <= 0xDFFF else ch
         for ch in text
     )
+
+
+def strip_control_chars(text: str) -> str:
+    """Remove ASCII C0 (< 0x20), DEL (0x7F), and C1 (0x80..0x9F) control characters."""
+    return "".join(
+        ch for ch in text if not (ord(ch) < 32 or ord(ch) == 127 or 0x80 <= ord(ch) <= 0x9F)
+    )
+
+
+def _has_redacted_token(text: str) -> bool:
+    return (
+        "<host>" in text
+        or "<repo>" in text
+        or text == "<redacted>"
+        or find_host_path_leak(text) is not None
+    )
+
+
+def safe_display_basename(text: Any, repo_root: Path | str | None = None) -> str:
+    """Derive a clean, surrogate-free, control-char-free, host-path-free basename label.
+
+    Normalizes backslashes and evaluates host-path redaction **before** splitting
+    on ``/`` across both the raw-first pipeline (catching boundary leaks where a
+    control byte trails a host root) and the control-stripped pipeline (catching
+    control-split Windows/Unix user paths with embedded tabs or newlines), so
+    bare-home, bare-workspace, UNC, WSL, and control-obfuscated host paths never
+    leak usernames.
+    """
+    if not isinstance(text, str) or not text or "\x00" in text or has_surrogates(text):
+        return "<invalid-path>"
+    raw_slash = text.replace("\\", "/")
+    raw_parts = [p for p in raw_slash.split("/") if p]
+    if not raw_parts or not strip_control_chars(raw_parts[-1]):
+        return "<file>"
+
+    # Pass A (raw-first): redact before stripping controls so raw boundary leaks are caught.
+    a1 = strip_control_chars(redact_host_paths(raw_slash, repo_root))
+    a2 = strip_control_chars(redact_host_paths(a1, repo_root))
+    # Pass B (strip-first): strip controls before redacting so embedded tabs/newlines cannot split host tokens.
+    b1 = strip_control_chars(redact_host_paths(strip_control_chars(raw_slash), repo_root))
+    b2 = strip_control_chars(redact_host_paths(b1, repo_root))
+
+    parts_a = [p for p in a2.split("/") if p]
+    parts_b = [p for p in b2.split("/") if p]
+    base_a = parts_a[-1] if parts_a else "<file>"
+    base_b = parts_b[-1] if parts_b else "<file>"
+    if _has_redacted_token(base_a) or _has_redacted_token(base_b):
+        return "<redacted>"
+    if base_a in ("<invalid-path>", "<file>"):
+        return base_a
+    if base_b in ("<invalid-path>", "<file>"):
+        return base_b
+
+    cleaned_a = strip_control_chars(redact_host_paths(base_a, repo_root))
+    cleaned_b = strip_control_chars(redact_host_paths(base_b, repo_root))
+    if _has_redacted_token(cleaned_a) or _has_redacted_token(cleaned_b):
+        return "<redacted>"
+    return cleaned_a if cleaned_a else "<file>"
 
 
 def validate_input_name(

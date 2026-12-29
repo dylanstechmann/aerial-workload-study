@@ -6,7 +6,7 @@ assembles all 11 public Explorer asset symbols from single-concern acyclic
 modules:
 
 - :mod:`explorer_styles`: zero-dependency leaf holding ``BASE_CSS``,
-  ``STAFFING_CSS``, and ``BEFORE_ENGINE_JS`` bootstrap source.
+  ``STAFFING_CSS``, and ``BEFORE_ENGINE_JS_RAW`` bootstrap source.
 - :mod:`explorer_audit_engine`: ``AUDIT_ENGINE_JS_TEMPLATE`` and single-source
   :func:`compact_base_engine_js` (imports only :mod:`explorer_compaction`).
 - :mod:`explorer_sections_ui`: zero-dependency leaf holding Sections 1-9
@@ -64,7 +64,7 @@ INSPECTOR_UI_JS = explorer_inspector_ui.REPORT_INSPECTOR_UI_JS
 STAFFING_UI_JS = explorer_staffing_ui.STAFFING_UI_JS
 compact_base_engine_js = explorer_audit_engine.compact_base_engine_js
 
-BEFORE_ENGINE_JS = explorer_compaction.compact_js(explorer_styles.BEFORE_ENGINE_JS)
+BEFORE_ENGINE_JS = explorer_compaction.compact_js(explorer_styles.BEFORE_ENGINE_JS_RAW)
 
 AFTER_ENGINE_JS = explorer_compaction.compact_js(
     EXPLORER_UI_JS + "\n" + INSPECTOR_UI_JS + "\n" + STAFFING_UI_JS

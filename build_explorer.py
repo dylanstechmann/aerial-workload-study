@@ -124,7 +124,7 @@ def render_explorer_html(payload: dict[str, Any] | None = None) -> str:
           <h1>Civilian Aerial Workload Study — Offline Audit Explorer (v8)</h1>
           <p>AI-assisted personal hobby and learning prototype (agent-run; owner review pending). Self-contained static view of deterministic <code>audit.py</code> snapshots, <code>settlement-007</code> 72-hour post-storm carryover &amp; 16-orbit LEO schedules, <code>sensitivity_sweep.py</code> matrices, <code>domain_rollup_v2.py</code> &amp; gap-distribution boundaries, 16 canonical strict preflight receipts &amp; <code>PROVENANCE.md</code> inventory, the <code>settlement-001..007</code> cross-generation ledger, <code>queue_lifecycle.py</code> cascade &amp; receipt-latency analytics, <code>review_triage.py</code> bounded S3 crew-review triage &amp; differential log comparisons, Section 10's 100%-offline multi-kind local handoff, analytical report, export-receipt, bundle-diff &amp; series inspector across all 11 synthetic schemas (with 9-flag receipts, telescoping conservation, SVG trajectory plots, and cross-file SHA-256 lineage), and Section 11's precomputed <code>staffing_envelope.py</code> inverse-capacity heat-maps, zero-churn frontiers &amp; policy anomalies. Zero external network requests.</p>
         </div>
-        <button id="themeToggle" class="theme-btn" type="button" aria-label="Toggle color theme">Theme: Auto</button>
+        <button id="themeToggle" class="theme-btn" type="button" aria-label="Theme: Auto — toggle color theme">Theme: Auto</button>
         <span id="themeStatus" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></span>
       </div>
       <div class="boundary-banner" role="region" aria-label="Fail-closed synthetic boundaries">
@@ -171,11 +171,11 @@ def render_explorer_html(payload: dict[str, Any] | None = None) -> str:
             <select id="scenarioSelect"></select>
           </div>
           <div class="control">
-            <label class="range-label" for="compareSlider"><span>--compare-from</span><output id="compareVal" class="mono">0</output></label>
+            <div class="range-label"><label for="compareSlider">--compare-from</label><output id="compareVal" class="mono" aria-hidden="true">0</output></div>
             <input id="compareSlider" type="range" min="0" max="60" value="0" aria-valuetext="minute 0">
           </div>
           <div class="control">
-            <label class="range-label" for="asOfSlider"><span>--as-of</span><output id="asOfVal" class="mono">0</output></label>
+            <div class="range-label"><label for="asOfSlider">--as-of</label><output id="asOfVal" class="mono" aria-hidden="true">0</output></div>
             <input id="asOfSlider" type="range" min="0" max="60" value="0" aria-valuetext="minute 0">
           </div>
         </div>
@@ -669,11 +669,11 @@ def render_explorer_html(payload: dict[str, Any] | None = None) -> str:
               <select id="inspectorScenarioSelect"></select>
             </div>
             <div class="control">
-              <label class="range-label" for="inspectorCompareSlider"><span>--compare-from</span><output id="inspectorCompareVal" class="mono">m=0</output></label>
+              <div class="range-label"><label for="inspectorCompareSlider">--compare-from</label><output id="inspectorCompareVal" class="mono" aria-hidden="true">m=0</output></div>
               <input id="inspectorCompareSlider" type="range" min="0" max="60" value="0" aria-valuetext="minute 0">
             </div>
             <div class="control">
-              <label class="range-label" for="inspectorAsOfSlider"><span>--as-of</span><output id="inspectorAsOfVal" class="mono">m=0</output></label>
+              <div class="range-label"><label for="inspectorAsOfSlider">--as-of</label><output id="inspectorAsOfVal" class="mono" aria-hidden="true">m=0</output></div>
               <input id="inspectorAsOfSlider" type="range" min="0" max="60" value="0" aria-valuetext="minute 0">
             </div>
             <div class="control" style="justify-content:flex-end;">

@@ -15,7 +15,7 @@ from __future__ import annotations
 
 __all__ = [
     "BASE_CSS",
-    "BEFORE_ENGINE_JS",
+    "BEFORE_ENGINE_JS_RAW",
     "STAFFING_CSS",
 ]
 
@@ -121,8 +121,8 @@ BASE_CSS = r"""    :root {
     .controls { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: 12px; padding: 12px; background: var(--surface-alt); border: 1px solid var(--border); border-radius: 8px; margin-bottom: 12px; }
     .controls > *, .kpi-grid > *, .delta-grid > *, .matrix-stack > * { min-width: 0; }
     .control { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
-    .control label, .control .control-label { font-size: 0.82rem; font-weight: 600; color: var(--muted); display: block; }
-    .control label.range-label { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+    .control label, .control .control-label, .control .range-label { font-size: 0.82rem; font-weight: 600; color: var(--muted); display: block; }
+    .control .range-label { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
     .control select, .control input[type="range"] { width: 100%; max-width: 100%; accent-color: var(--accent); }
     .control select { padding: 6px 8px; border-radius: 6px; border: 1px solid var(--control-border); background: var(--surface); color: var(--text); font-size: 0.88rem; text-overflow: ellipsis; }
     #carryoverInfo { overflow-wrap: anywhere; }
@@ -195,7 +195,7 @@ STAFFING_CSS = r"""    .svg-frame:focus-visible { outline: 2px solid var(--accen
 
 
 
-BEFORE_ENGINE_JS = r"""(function () {
+BEFORE_ENGINE_JS_RAW = r"""(function () {
   "use strict";
   const themeBtn = document.getElementById("themeToggle");
   const themeStatus = document.getElementById("themeStatus");
@@ -214,6 +214,7 @@ BEFORE_ENGINE_JS = r"""(function () {
       if (schemeMeta) schemeMeta.setAttribute("content", mode);
     }
     themeBtn.textContent = "Theme: " + label;
+    themeBtn.setAttribute("aria-label", "Theme: " + label + " \u2014 toggle color theme");
     if (themeStatus) {
       const msg = "Color theme set to " + label;
       themeStatus.textContent = "";

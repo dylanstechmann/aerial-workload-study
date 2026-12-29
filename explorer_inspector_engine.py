@@ -157,32 +157,47 @@ const _R_HOST_GPATS = _R_HOST_PATS.map(p => new RegExp(p[1].source, "g"));
 
 const _rFindHostPathLeak = t => { if (!_ts(t)) return null; for (const p of _R_HOST_PATS) if (p[1].test(t)) return p[0]; return null; };
 function _rRedactHostPaths(t) { let o = _rSafeStr(t); for (const re of _R_HOST_GPATS) o = o.replace(re, "<host>"); return o; }
+function _rHasLoneSurrogate(s) {
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c >= 0xd800 && c <= 0xdbff) {
+      if (i + 1 >= s.length) return true;
+      const n = s.charCodeAt(i + 1);
+      if (n < 0xdc00 || n > 0xdfff) return true;
+      i++;
+    } else if (c >= 0xdc00 && c <= 0xdfff) return true;
+  }
+  return false;
+}
 function _rEscapeLoneSurrogates(s) {
-  let out = "";
+  let out = "", start = 0;
   for (let i = 0; i < s.length; i++) {
     const c = s.charCodeAt(i);
     if (c >= 0xd800 && c <= 0xdbff) {
       const n = i + 1 < s.length ? s.charCodeAt(i + 1) : 0;
-      if (n >= 0xdc00 && n <= 0xdfff) { out += s[i] + s[i + 1]; i++; }
-      else out += "\\u" + c.toString(16).padStart(4, "0");
-    } else if (c >= 0xdc00 && c <= 0xdfff) out += "\\u" + c.toString(16).padStart(4, "0");
-    else out += s[i];
+      if (n >= 0xdc00 && n <= 0xdfff) { i++; continue; }
+    } else if (c < 0xdc00 || c > 0xdfff) continue;
+    out += s.slice(start, i) + "\\u" + c.toString(16).padStart(4, "0");
+    start = i + 1;
   }
-  return out;
+  return start === 0 ? s : out + s.slice(start);
 }
-const _rHasLoneSurrogate = s => _rEscapeLoneSurrogates(s) !== s;
 const _rStripCtrl = s => s.replace(/[\x00-\x1f\x7f-\x9f]/g, "");
 const _rHasRedactedTok = s => s.indexOf("<host>") !== -1 || s.indexOf("<repo>") !== -1 || s === "<redacted>" || _rFindHostPathLeak(s) !== null;
 function _rSafeDisplayName(n) {
   if (!_ts(n) || !n || n.indexOf("\x00") !== -1 || _rHasLoneSurrogate(n)) return "<invalid-path>";
   const slash = n.replace(/\\/g, "/"), rawPs = slash.split("/").filter(Boolean);
   if (!rawPs.length || !_rStripCtrl(rawPs[rawPs.length - 1])) return "<file>";
-  const r2 = _rStripCtrl(_rRedactHostPaths(_rStripCtrl(_rRedactHostPaths(slash))));
-  const ps = r2.split("/").filter(Boolean), base = ps.length ? ps[ps.length - 1] : "<file>";
-  if (base === "<invalid-path>" || base === "<file>") return base;
-  if (_rHasRedactedTok(base)) return "<redacted>";
-  const cl = _rStripCtrl(_rRedactHostPaths(base));
-  return !cl ? "<file>" : (_rHasRedactedTok(cl) ? "<redacted>" : cl);
+  const a2 = _rStripCtrl(_rRedactHostPaths(_rStripCtrl(_rRedactHostPaths(slash))));
+  const b2 = _rStripCtrl(_rRedactHostPaths(_rStripCtrl(_rRedactHostPaths(_rStripCtrl(slash)))));
+  const pa = a2.split("/").filter(Boolean), pb = b2.split("/").filter(Boolean);
+  const ba = pa.length ? pa[pa.length - 1] : "<file>", bb = pb.length ? pb[pb.length - 1] : "<file>";
+  if (_rHasRedactedTok(ba) || _rHasRedactedTok(bb)) return "<redacted>";
+  if (ba === "<invalid-path>" || ba === "<file>") return ba;
+  if (bb === "<invalid-path>" || bb === "<file>") return bb;
+  const cla = _rStripCtrl(_rRedactHostPaths(ba)), clb = _rStripCtrl(_rRedactHostPaths(bb));
+  if (_rHasRedactedTok(cla) || _rHasRedactedTok(clb)) return "<redacted>";
+  return !cla ? "<file>" : cla;
 }
 function _rFindForbiddenPrivacyKeys(obj, maxHits) {
   const lim = maxHits === undefined ? 20 : maxHits;
@@ -1320,7 +1335,11 @@ function _rBoundErrors(errors) {
     }
     s = _rRedactHostPaths(s);
     if (s.length > REPORT_MAX_ERROR_CHARS || _rFindHostPathLeak(s) !== null || _rHasLoneSurrogate(s)) s = "<redacted>";
-    if (!seen.has(s)) { seen.add(s); uniq.push(s); }
+    if (!seen.has(s)) {
+      seen.add(s);
+      uniq.push(s);
+      if (uniq.length > REPORT_MAX_ERRORS) break;
+    }
   }
   let trunc = uniq.length > REPORT_MAX_ERRORS, tot = 0;
   const out = [], enc = new TextEncoder();
@@ -1348,11 +1367,12 @@ function buildLocalInspectorReceipt(sourceName, byteLen, shaHex, scenarioId, lif
 }
 
 const _R_MAX_FMT_BYTES = 1000000000000000000n;
+const _R_CAP_BYTES_SENTINEL = _R_MAX_FMT_BYTES + 1n;
 const _rToCountBytes = x => {
-  if (typeof x === "bigint") return x >= 0n ? (x > _R_MAX_FMT_BYTES ? _R_MAX_FMT_BYTES + 1n : x) : null;
+  if (typeof x === "bigint") return x >= 0n ? (x > _R_MAX_FMT_BYTES ? _R_CAP_BYTES_SENTINEL : x) : null;
   if (typeof x === "number") {
-    if (x === Infinity) return _R_MAX_FMT_BYTES + 1n;
-    if (Number.isInteger(x) && x >= 0) return x > 1e18 ? _R_MAX_FMT_BYTES + 1n : BigInt(x);
+    if (x === Infinity) return _R_CAP_BYTES_SENTINEL;
+    if (Number.isInteger(x) && x >= 0) return x > 1e18 ? _R_CAP_BYTES_SENTINEL : BigInt(x);
   }
   return null;
 };
@@ -1367,43 +1387,56 @@ function verifyReportBundle(items, options) {
   };
   if (!_ar(items) || !items.length) return uErr("at least one artifact required");
   if (items.length > REPORT_MAX_ARTIFACTS) return uErr("artifact count exceeds " + REPORT_MAX_ARTIFACTS);
+  const hasHFiles = _ho(opts, "handoffFiles") && opts.handoffFiles !== undefined && opts.handoffFiles !== null;
+  if (hasHFiles) {
+    if (!_ar(opts.handoffFiles)) return uErr("handoffFiles must be an array");
+    if (opts.handoffFiles.length > REPORT_MAX_HANDOFFS_SOURCES) return uErr("handoffFiles count exceeds " + REPORT_MAX_HANDOFFS_SOURCES);
+  }
   const optExpSha = opts.expectedHandoffsSha256 !== undefined ? opts.expectedHandoffsSha256 : null;
   if (optExpSha !== null && !_sh(optExpSha)) return uErr("expectedHandoffsSha256 invalid");
   const isB = x => typeof x === "number" && Number.isSafeInteger(x) && x >= 0;
   const optHSha = _sh(opts.handoffsSha256) ? opts.handoffsSha256 : null, optHBytes = isB(opts.handoffsBytes) ? opts.handoffsBytes : null;
   const optBSha = _sh(opts.baselineSha256) ? opts.baselineSha256 : null, optBBytes = isB(opts.baselineBytes) ? opts.baselineBytes : null;
   const optCSha = _sh(opts.candidateSha256) ? opts.candidateSha256 : null, optCBytes = isB(opts.candidateBytes) ? opts.candidateBytes : null;
-  const optHFiles = _ar(opts.handoffFiles) ? opts.handoffFiles.filter(h => _o(h) && _sh(h.sha256) && isB(h.bytes)).map(h => ({ name: _ts(h.name) ? _rSafeDisplayName(h.name) : null, bytes: h.bytes, sha256: h.sha256 })) : [];
 
+  const maxBundleBig = BigInt(REPORT_MAX_BUNDLE_BYTES);
+  const addCap = (cur, inc) => cur + inc > _R_CAP_BYTES_SENTINEL ? _R_CAP_BYTES_SENTINEL : cur + inc;
   let totalBytes = 0n;
   for (let idx = 0; idx < items.length; idx++) {
     const it = _o(items[idx]) ? items[idx] : {};
     const raw = _rBytes(it.bytes);
-    if (raw) totalBytes += BigInt(raw.byteLength);
+    if (raw) {
+      totalBytes = addCap(totalBytes, BigInt(raw.byteLength));
+      if (totalBytes > maxBundleBig) break;
+    }
   }
   const countedH = new Set();
-  if (_ar(opts.handoffFiles)) {
+  if (totalBytes <= maxBundleBig && hasHFiles) {
     for (const h of opts.handoffFiles) {
       if (_o(h) && _sh(h.sha256)) {
         const hb = _rToCountBytes(h.bytes);
         if (hb !== null) {
-          totalBytes += hb;
+          totalBytes = addCap(totalBytes, hb);
           countedH.add(h.sha256 + ":" + hb.toString());
+          if (totalBytes > maxBundleBig) break;
         }
       }
     }
   }
-  for (const [sSha, rawB] of [[optHSha, opts.handoffsBytes], [optBSha, opts.baselineBytes], [optCSha, opts.candidateBytes]]) {
-    const sb = _rToCountBytes(rawB);
-    if (sb !== null) {
-      const key = sSha !== null ? (sSha + ":" + sb.toString()) : null;
-      if (key === null || !countedH.has(key)) {
-        totalBytes += sb;
-        if (key !== null) countedH.add(key);
+  if (totalBytes <= maxBundleBig) {
+    for (const [sSha, rawB] of [[optHSha, opts.handoffsBytes], [optBSha, opts.baselineBytes], [optCSha, opts.candidateBytes]]) {
+      const sb = _rToCountBytes(rawB);
+      if (sb !== null) {
+        const key = sSha !== null ? (sSha + ":" + sb.toString()) : null;
+        if (key === null || !countedH.has(key)) {
+          totalBytes = addCap(totalBytes, sb);
+          if (key !== null) countedH.add(key);
+          if (totalBytes > maxBundleBig) break;
+        }
       }
     }
   }
-  if (totalBytes > BigInt(REPORT_MAX_BUNDLE_BYTES)) {
+  if (totalBytes > maxBundleBig) {
     const szStr = totalBytes > _R_MAX_FMT_BYTES ? (">" + REPORT_MAX_BUNDLE_BYTES) : totalBytes.toString();
     const bnd = _rBoundErrors(["bundle cumulative size (" + szStr + " bytes) exceeds REPORT_MAX_BUNDLE_BYTES (" + REPORT_MAX_BUNDLE_BYTES + ")"]);
     return {
@@ -1417,6 +1450,7 @@ function verifyReportBundle(items, options) {
       errors_truncated: bnd.truncated
     };
   }
+  const optHFiles = hasHFiles ? opts.handoffFiles.filter(h => _o(h) && _sh(h.sha256) && isB(h.bytes)).map(h => ({ name: _ts(h.name) ? _rSafeDisplayName(h.name) : null, bytes: h.bytes, sha256: h.sha256 })) : [];
 
   let evalJson = false, sawUnsafeFile = false, sawJsonErr = false, sawUnsafeJson = false, schemaF = 0, hygF = 0, hygCnt = 0, consF = 0, linF = 0;
   const errs = [], recs = [], parsedArts = [], singles = [], compares = [], exportsList = [], diffsList = [], seriesList = [], analyticalRecs = [];

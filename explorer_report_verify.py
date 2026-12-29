@@ -383,10 +383,18 @@ def _verify_core(
 
     if effective_total_bytes > MAX_BUNDLE_BYTES:
         saw_unsafe_file_io = True
-        size_str = f">{MAX_BUNDLE_BYTES}" if effective_total_bytes > 10**18 else str(effective_total_bytes)
-        errors.append(
-            f"bundle cumulative size ({size_str} bytes) exceeds MAX_BUNDLE_BYTES ({MAX_BUNDLE_BYTES})"
+        already_recorded_cap = total_bytes_override is not None and any(
+            "MAX_BUNDLE_BYTES" in err for err in pre_errors
         )
+        if not already_recorded_cap:
+            size_str = (
+                f">{MAX_BUNDLE_BYTES}"
+                if effective_total_bytes > explorer_bundle_oracle.MAX_EXACT_BYTES_FORMAT
+                else str(effective_total_bytes)
+            )
+            errors.append(
+                f"bundle cumulative size ({size_str} bytes) exceeds MAX_BUNDLE_BYTES ({MAX_BUNDLE_BYTES})"
+            )
     elif len(items) > MAX_ARTIFACTS:
         saw_unsafe_discovery = True
         errors.append(
@@ -538,16 +546,24 @@ def _verify_core(
 
     if oracle_res is not None:
         lin_out = _redact_structure(oracle_res["lineage"], resolved_root)
+    elif effective_total_bytes > MAX_BUNDLE_BYTES:
+        lin_out = {
+            "baseline_sha256": None,
+            "candidate_sha256": None,
+            "compare_artifact_count": 0,
+            "comparison_links": [],
+            "expect_handoffs_sha256": None,
+            "primary_handoffs_bytes": None,
+            "primary_handoffs_sha256": None,
+            "single_source_artifact_count": 0,
+        }
     else:
         safe_primary_h_bytes = (
             None
             if (
-                effective_total_bytes > MAX_BUNDLE_BYTES
-                or (
-                    isinstance(handoffs_bytes, int)
-                    and not isinstance(handoffs_bytes, bool)
-                    and handoffs_bytes > 10**18
-                )
+                isinstance(handoffs_bytes, int)
+                and not isinstance(handoffs_bytes, bool)
+                and handoffs_bytes > explorer_bundle_oracle.MAX_EXACT_BYTES_FORMAT
             )
             else handoffs_bytes
         )
@@ -608,7 +624,9 @@ def _verify_core(
             "deep_analytical_verified_count": deep_analytical_verified_count,
             "handoff_file_count": len(handoff_list),
             "meta_artifact_count": meta_count,
-            "total_bytes": min(effective_total_bytes, 10**18),
+            "total_bytes": min(
+                effective_total_bytes, explorer_bundle_oracle.MAX_EXACT_BYTES_FORMAT
+            ),
             "verified_artifact_count": sum(1 for r in artifacts_out if r["valid"]),
         },
         "unsafe_io": unsafe_io,

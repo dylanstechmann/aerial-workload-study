@@ -1274,22 +1274,37 @@ AUDIT_ENGINE_JS_TEMPLATE = r"""      // BEGIN_AUDIT_ENGINE
           if (ks.length !== 2 || !_hasOwn(tbl, "cols") || !_hasOwn(tbl, "rows")) fail("shape " + lbl);
           return expandRows(checkCols(tbl.cols, lbl), tbl.rows, lbl);
         }
+        function popOptCols(sec, specs) {
+          const active = [];
+          for (const [ck, fk, lbl] of specs) {
+            if (_hasOwn(sec, ck)) {
+              active.push([fk, checkCols(sec[ck], lbl), lbl]);
+              delete sec[ck];
+            }
+          }
+          return active;
+        }
+        function expandOptFields(obj, active, ctx) {
+          for (const [fk, cols, lbl] of active) {
+            if (!_hasOwn(obj, fk)) fail(lbl + " " + ctx);
+            obj[fk] = expandObj(cols, obj[fk], lbl);
+          }
+        }
         if (!isObj(data)) fail("root must be object");
         const out = clone(data);
         if (_hasOwn(out, "review_triage") && isObj(out.review_triage)) {
           const rt = out.review_triage;
+          const rtOptSpecs = [["summary_columns", "summary", "rt.sum"], ["invariants_columns", "invariants", "rt.inv"]];
           const hasTs = _hasOwn(rt, "triage_schedule_columns"), hasSr = _hasOwn(rt, "shift_report_columns");
-          const hasPc = _hasOwn(rt, "policy_comparison_columns"), hasSum = _hasOwn(rt, "summary_columns"), hasInv = _hasOwn(rt, "invariants_columns");
-          if (hasTs !== hasSr || ((hasPc || hasSum || hasInv) && !hasTs)) fail("rt cols");
+          const hasPc = _hasOwn(rt, "policy_comparison_columns");
+          const hasOpt = rtOptSpecs.some(s => _hasOwn(rt, s[0]));
+          if (hasTs !== hasSr || ((hasPc || hasOpt) && !hasTs)) fail("rt cols");
           const tsCols = hasTs ? checkCols(rt.triage_schedule_columns, "rt.ts") : null;
           const srCols = hasSr ? checkCols(rt.shift_report_columns, "rt.sr") : null;
           const pcCols = hasPc ? checkCols(rt.policy_comparison_columns, "rt.pc") : null;
-          const sumCols = hasSum ? checkCols(rt.summary_columns, "rt.sum") : null;
-          const invCols = hasInv ? checkCols(rt.invariants_columns, "rt.inv") : null;
           if (hasTs) { delete rt.triage_schedule_columns; delete rt.shift_report_columns; }
           if (hasPc) delete rt.policy_comparison_columns;
-          if (hasSum) delete rt.summary_columns;
-          if (hasInv) delete rt.invariants_columns;
+          const rtOpt = popOptCols(rt, rtOptSpecs);
           if (_hasOwn(rt, "cases")) {
             if (!Array.isArray(rt.cases)) fail("rt.cases");
             for (const c of rt.cases) {
@@ -1309,14 +1324,7 @@ AUDIT_ENGINE_JS_TEMPLATE = r"""      // BEGIN_AUDIT_ENGINE
                   pv.triage_schedule = expandRows(tsCols, pv.triage_schedule, "rt.ts");
                   pv.shift_reports = expandRows(srCols, pv.shift_reports, "rt.sr");
                 }
-                if (hasSum) {
-                  if (!_hasOwn(pv, "summary")) fail("rt.sum " + pk);
-                  pv.summary = expandObj(sumCols, pv.summary, "rt.sum");
-                }
-                if (hasInv) {
-                  if (!_hasOwn(pv, "invariants")) fail("rt.inv " + pk);
-                  pv.invariants = expandObj(invCols, pv.invariants, "rt.inv");
-                }
+                expandOptFields(pv, rtOpt, pk);
               }
               for (const pk of pKeys) {
                 if (typeof bp[pk] !== "string") continue;
@@ -1337,12 +1345,14 @@ AUDIT_ENGINE_JS_TEMPLATE = r"""      // BEGIN_AUDIT_ENGINE
         }
         if (_hasOwn(out, "queue_lifecycle") && isObj(out.queue_lifecycle)) {
           const ql = out.queue_lifecycle;
-          const hJ = _hasOwn(ql, "job_lifecycle_columns"), hD = _hasOwn(ql, "depth_step_columns"), hS = _hasOwn(ql, "sweep_row_columns"), hSum = _hasOwn(ql, "scenario_summary_columns");
-          if (hJ || hD || hS || hSum) {
+          const qlOptSpecs = [["scenario_summary_columns", "summary", "ql.sum"]];
+          const hJ = _hasOwn(ql, "job_lifecycle_columns"), hD = _hasOwn(ql, "depth_step_columns"), hS = _hasOwn(ql, "sweep_row_columns");
+          const hOpt = qlOptSpecs.some(s => _hasOwn(ql, s[0]));
+          if (hJ || hD || hS || hOpt) {
             if (!(hJ && hD && hS)) fail("ql cols");
-            const jCols = checkCols(ql.job_lifecycle_columns, "ql.jl"), dCols = checkCols(ql.depth_step_columns, "ql.ds"), sCols = checkCols(ql.sweep_row_columns, "ql.sw"), sumCols = hSum ? checkCols(ql.scenario_summary_columns, "ql.sum") : null;
+            const jCols = checkCols(ql.job_lifecycle_columns, "ql.jl"), dCols = checkCols(ql.depth_step_columns, "ql.ds"), sCols = checkCols(ql.sweep_row_columns, "ql.sw");
             delete ql.job_lifecycle_columns; delete ql.depth_step_columns; delete ql.sweep_row_columns;
-            if (hSum) delete ql.scenario_summary_columns;
+            const qlOpt = popOptCols(ql, qlOptSpecs);
             if (_hasOwn(ql, "fixtures")) {
               if (!Array.isArray(ql.fixtures)) fail("ql.fixtures");
               for (const fx of ql.fixtures) {
@@ -1351,10 +1361,7 @@ AUDIT_ENGINE_JS_TEMPLATE = r"""      // BEGIN_AUDIT_ENGINE
                   if (!isObj(sc) || !_hasOwn(sc, "job_lifecycles") || !_hasOwn(sc, "depth_steps")) fail("ql.sc");
                   sc.job_lifecycles = expandRows(jCols, sc.job_lifecycles, "ql.jl");
                   sc.depth_steps = expandRows(dCols, sc.depth_steps, "ql.ds");
-                  if (hSum) {
-                    if (!_hasOwn(sc, "summary")) fail("ql.sum");
-                    sc.summary = expandObj(sumCols, sc.summary, "ql.sum");
-                  }
+                  expandOptFields(sc, qlOpt, "sc");
                 }
                 for (const sk of Object.keys(fx.sweeps)) {
                   const sw = fx.sweeps[sk];

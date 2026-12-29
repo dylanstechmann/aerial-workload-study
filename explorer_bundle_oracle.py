@@ -9,7 +9,7 @@ imports :mod:`explorer_report_inspector`, ``artifact_bundle_*``, or
 Provides :func:`verify_v8_bundle_bytes` (aliased as
 :func:`verify_v7_bundle_bytes` and :func:`verify_v6_bundle_bytes`), matching
 ``artifact_bundle_verify.verify_bundle(..., replay=False)`` and the browser
-verifier in :mod:`explorer_report_inspector` across all 7 analytical schemas
+verifier in :mod:`explorer_inspector_engine` across all 7 analytical schemas
 plus ``synthetic-aerial-artifact-bundle-export/1``,
 ``synthetic-aerial-artifact-bundle-diff/1``, and
 ``synthetic-aerial-artifact-bundle-series/1``.
@@ -633,43 +633,8 @@ def _py_is_id(v: Any) -> bool:
 _py_contains_float = cli_hygiene.contains_float
 
 
-def _py_strip_control_chars(text: str) -> str:
-    return "".join(
-        ch for ch in text if not (ord(ch) < 32 or ord(ch) == 127 or 0x80 <= ord(ch) <= 0x9F)
-    )
-
-
 def _py_safe_display_name(name: Any) -> str:
-    if not isinstance(name, str) or not name or "\x00" in name or cli_hygiene.has_surrogates(name):
-        return "<invalid-path>"
-    raw_slash = name.replace("\\", "/")
-    raw_parts = [p for p in raw_slash.split("/") if p]
-    if not raw_parts or not _py_strip_control_chars(raw_parts[-1]):
-        return "<file>"
-    red1 = _py_strip_control_chars(cli_hygiene.redact_host_paths(raw_slash))
-    red2 = _py_strip_control_chars(cli_hygiene.redact_host_paths(red1))
-    parts = [p for p in red2.split("/") if p]
-    base = parts[-1] if parts else "<file>"
-    if base in ("<invalid-path>", "<file>"):
-        return base
-    if (
-        "<host>" in base
-        or "<repo>" in base
-        or base == "<redacted>"
-        or cli_hygiene.find_host_path_leak(base) is not None
-    ):
-        return "<redacted>"
-    cleaned = _py_strip_control_chars(cli_hygiene.redact_host_paths(base))
-    if not cleaned:
-        return "<file>"
-    if (
-        "<host>" in cleaned
-        or "<repo>" in cleaned
-        or cleaned == "<redacted>"
-        or cli_hygiene.find_host_path_leak(cleaned) is not None
-    ):
-        return "<redacted>"
-    return cleaned
+    return cli_hygiene.safe_display_basename(name)
 
 
 def _py_val_name(name: Any, field: str) -> str | None:
@@ -2853,7 +2818,11 @@ def _py_val_bundle_series(art: dict[str, Any], lbl: str) -> dict[str, Any]:
     }
 
 
-_MAX_EXACT_BYTES_FORMAT = 10**18
+MAX_EXACT_BYTES_FORMAT = 10**18
+
+
+def _is_valid_seq(val: Any) -> bool:
+    return isinstance(val, Sequence) and not isinstance(val, (str, bytes, bytearray, dict))
 
 
 def compute_bundle_total_bytes(
@@ -2867,20 +2836,38 @@ def compute_bundle_total_bytes(
     candidate_sha256: str | None = None,
     candidate_bytes: int | None = None,
 ) -> int:
-    """Compute deduplicated cumulative byte count across items and companion handoffs."""
+    """Compute deduplicated cumulative byte count across items and companion handoffs.
+
+    Accepted shapes:
+    - ``items``: a non-string/bytes/dict ``Sequence`` of ``{"bytes": bytes|bytearray, ...}``
+      dicts or 2-element ``(name, bytes|bytearray)`` pairs; invalid non-sequence inputs or
+      malformed entries are safely ignored without raising ``TypeError``.
+    - ``handoff_files``: optional ``Sequence`` of ``{"sha256": hex64, "bytes": int >= 0, ...}``
+      dicts; each valid entry's ``(sha256, bytes)`` pair is tracked so scalar
+      ``handoffs_*`` / ``baseline_*`` / ``candidate_*`` arguments referencing the same
+      companion handoff are not double-counted.
+
+    Per-entry contributions are clamped to ``MAX_EXACT_BYTES_FORMAT + 1`` (preventing
+    huge-integer arithmetic or ``int_max_str_digits`` serialization errors) and
+    accumulation stops early as soon as ``total_bytes > MAX_BUNDLE_BYTES``.
+    """
+    cap_sentinel = MAX_EXACT_BYTES_FORMAT + 1
     total_bytes = 0
-    for raw_item in items:
-        if isinstance(raw_item, dict):
-            item_raw_bytes = raw_item.get("bytes")
-        elif isinstance(raw_item, (tuple, list)) and len(raw_item) == 2:
-            item_raw_bytes = raw_item[1]
-        else:
-            item_raw_bytes = None
-        if isinstance(item_raw_bytes, (bytes, bytearray)):
-            total_bytes += len(item_raw_bytes)
+    if _is_valid_seq(items):
+        for raw_item in items:
+            if isinstance(raw_item, dict):
+                item_raw_bytes = raw_item.get("bytes")
+            elif isinstance(raw_item, (tuple, list)) and len(raw_item) == 2:
+                item_raw_bytes = raw_item[1]
+            else:
+                item_raw_bytes = None
+            if isinstance(item_raw_bytes, (bytes, bytearray)):
+                total_bytes = min(total_bytes + len(item_raw_bytes), cap_sentinel)
+                if total_bytes > MAX_BUNDLE_BYTES:
+                    break
 
     counted: set[tuple[str, int]] = set()
-    if handoff_files:
+    if total_bytes <= MAX_BUNDLE_BYTES and handoff_files is not None and _is_valid_seq(handoff_files):
         for hf in handoff_files:
             if (
                 isinstance(hf, dict)
@@ -2888,21 +2875,27 @@ def compute_bundle_total_bytes(
                 and _py_is_nonneg(hf.get("bytes"))
             ):
                 h_sha = hf["sha256"]
-                h_bytes = hf["bytes"]
-                total_bytes += h_bytes
+                h_bytes = min(hf["bytes"], cap_sentinel)
+                total_bytes = min(total_bytes + h_bytes, cap_sentinel)
                 counted.add((h_sha, h_bytes))
+                if total_bytes > MAX_BUNDLE_BYTES:
+                    break
 
-    for raw_sha, raw_bytes in (
-        (handoffs_sha256, handoffs_bytes),
-        (baseline_sha256, baseline_bytes),
-        (candidate_sha256, candidate_bytes),
-    ):
-        if _py_is_nonneg(raw_bytes):
-            s_sha = raw_sha if _py_is_sha(raw_sha) else None
-            if s_sha is None or (s_sha, raw_bytes) not in counted:
-                total_bytes += raw_bytes
-                if s_sha is not None:
-                    counted.add((s_sha, raw_bytes))
+    if total_bytes <= MAX_BUNDLE_BYTES:
+        for raw_sha, raw_bytes in (
+            (handoffs_sha256, handoffs_bytes),
+            (baseline_sha256, baseline_bytes),
+            (candidate_sha256, candidate_bytes),
+        ):
+            if _py_is_nonneg(raw_bytes):
+                s_sha = raw_sha if _py_is_sha(raw_sha) else None
+                s_bytes = min(raw_bytes, cap_sentinel)
+                if s_sha is None or (s_sha, s_bytes) not in counted:
+                    total_bytes = min(total_bytes + s_bytes, cap_sentinel)
+                    if s_sha is not None:
+                        counted.add((s_sha, s_bytes))
+                    if total_bytes > MAX_BUNDLE_BYTES:
+                        break
     return total_bytes
 
 
@@ -2962,12 +2955,19 @@ def verify_v8_bundle_bytes(
             "errors_truncated": u_trunc,
         }
 
-    if isinstance(items, (str, bytes, bytearray, dict)) or not isinstance(items, Sequence):
+    if not _is_valid_seq(items):
         return _usage_err("items must be a non-empty sequence of artifacts")
     if not items:
         return _usage_err("at least one artifact is required")
     if len(items) > MAX_ARTIFACTS:
         return _usage_err(f"artifact count ({len(items)}) exceeds MAX_ARTIFACTS ({MAX_ARTIFACTS})")
+    if handoff_files is not None:
+        if not _is_valid_seq(handoff_files):
+            return _usage_err("handoff_files must be a sequence")
+        if len(handoff_files) > MAX_HANDOFFS_SOURCES:
+            return _usage_err(
+                f"handoff_files count ({len(handoff_files)}) exceeds MAX_HANDOFFS_SOURCES ({MAX_HANDOFFS_SOURCES})"
+            )
     if expected_handoffs_sha256 is not None and not _py_is_sha(expected_handoffs_sha256):
         return _usage_err("expected_handoffs_sha256 invalid")
 
@@ -2977,21 +2977,10 @@ def verify_v8_bundle_bytes(
     opt_b_bytes = baseline_bytes if _py_is_nonneg(baseline_bytes) else None
     opt_c_sha = candidate_sha256 if _py_is_sha(candidate_sha256) else None
     opt_c_bytes = candidate_bytes if _py_is_nonneg(candidate_bytes) else None
-    opt_h_files: list[dict[str, Any]] = []
-    if handoff_files:
-        for hf in handoff_files:
-            if isinstance(hf, dict) and _py_is_sha(hf.get("sha256")) and _py_is_nonneg(hf.get("bytes")):
-                opt_h_files.append(
-                    {
-                        "name": _py_safe_display_name(hf["name"]) if isinstance(hf.get("name"), str) else None,
-                        "bytes": hf["bytes"],
-                        "sha256": hf["sha256"],
-                    }
-                )
 
     total_bytes = compute_bundle_total_bytes(
         items,
-        handoff_files=opt_h_files or None,
+        handoff_files=handoff_files,
         handoffs_sha256=opt_h_sha,
         handoffs_bytes=opt_h_bytes,
         baseline_sha256=opt_b_sha,
@@ -3000,7 +2989,7 @@ def verify_v8_bundle_bytes(
         candidate_bytes=opt_c_bytes,
     )
     if total_bytes > MAX_BUNDLE_BYTES:
-        size_str = f">{MAX_BUNDLE_BYTES}" if total_bytes > _MAX_EXACT_BYTES_FORMAT else str(total_bytes)
+        size_str = f">{MAX_BUNDLE_BYTES}" if total_bytes > MAX_EXACT_BYTES_FORMAT else str(total_bytes)
         cap_errs, cap_trunc = cli_hygiene.finalize_redacted_errors(
             [f"bundle cumulative size ({size_str} bytes) exceeds MAX_BUNDLE_BYTES ({MAX_BUNDLE_BYTES})"]
         )
@@ -3014,6 +3003,18 @@ def verify_v8_bundle_bytes(
             "errors": cap_errs,
             "errors_truncated": cap_trunc,
         }
+
+    opt_h_files: list[dict[str, Any]] = []
+    if handoff_files:
+        for hf in handoff_files:
+            if isinstance(hf, dict) and _py_is_sha(hf.get("sha256")) and _py_is_nonneg(hf.get("bytes")):
+                opt_h_files.append(
+                    {
+                        "name": _py_safe_display_name(hf["name"]) if isinstance(hf.get("name"), str) else None,
+                        "bytes": hf["bytes"],
+                        "sha256": hf["sha256"],
+                    }
+                )
 
     eval_json = False
     saw_unsafe_file = False

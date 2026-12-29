@@ -106,12 +106,22 @@ class SafeDisplayNameTests(unittest.TestCase):
             "/" + "home/alice",
             "\\" + "home\\alice",
             "/" + "home/alice/",
+            "/" + "home/\u0085alice",
             "/" + "Users/bob",
             "\\" + "Users\\bob",
             "C:\\" + "Users\\Jane Doe",
             "C:\\" + "Users\\alice\\",
+            "C:\\" + "Users\\\talice",
+            "C:\\" + "Users\\\nalice",
+            "C:\\" + "Users\\\ralice",
+            "C:\\" + "Users\\\x0balice",
+            "C:\\" + "Users\\\x0calice",
+            "C:\\" + "Users\\\x1calice",
+            "C:\\" + "Users\\\x1falice",
+            "C:\\" + "Users\\\x85alice",
             "\\\\wsl.localhost\\Ubuntu\\" + "home\\alice",
             "/" + "workspace",
+            "/" + "workspace\x07foo",
             "/" + "work\x07space",
             "/" + "ho\x07me/alice",
         )
@@ -126,6 +136,9 @@ class SafeDisplayNameTests(unittest.TestCase):
                     self.assertNotIn("bob", got.lower())
                     self.assertNotIn("jane", got.lower())
                     self.assertIsNone(cli_hygiene.find_host_path_leak(got))
+        self.assertEqual(sdi.safe_display_name("/" + "home/\u0085alice/secret.json"), "secret.json")
+        self.assertIsNotNone(cli_hygiene.find_host_path_leak("/" + "home/\u0085alice/secret.json"))
+        self.assertEqual(cli_hygiene.redact_host_paths("/" + "home/\u0085alice/secret.json"), "<host>/secret.json")
         self.assertEqual(sdi.safe_display_name("/"), "<file>")
         self.assertEqual(sdi.safe_display_name("\\"), "<file>")
 
@@ -137,6 +150,9 @@ class SafeDisplayNameTests(unittest.TestCase):
             ("\\\\wsl.localhost\\Ubuntu\\" + "home\\alice", "<redacted>"),
             ("\\" + "workspace", "<redacted>"),
             ("C:\\" + "Users\\Jane Doe", "<redacted>"),
+            ("C:\\" + "Users\\\talice", "<redacted>"),
+            ("\x07C:\\" + "Users\\\talice", "<redacted>"),
+            ("./C:\\" + "Users\\\talice", "<redacted>"),
             ("<host>", "<redacted>"),
             ("<repo>", "<redacted>"),
             ("<redacted>", "<redacted>"),

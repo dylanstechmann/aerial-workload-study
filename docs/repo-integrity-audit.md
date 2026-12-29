@@ -87,8 +87,11 @@ All five unpinned settlement CLIs
 `cli_hygiene.py` centralizes `FAIL_CLOSED_FLAGS`, `FORBIDDEN_PRIVACY_KEYS` and
 iterative `find_forbidden_privacy_keys` (re-exported by
 `repo_integrity_audit.py` and shared with `artifact_bundle_verify.py`),
-`HOST_PATH_PATTERNS` / `find_host_path_leak` / sibling-safe `redact_host_paths`,
-`has_surrogates` / `sanitize_surrogates`, `finalize_redacted_errors` (two-pass
+`HOST_PATH_PATTERNS` / `find_host_path_leak` / sibling-safe `redact_host_paths`
+(matching JS `_R_UTOK` across `U+001C–U+001F` and `U+0085`),
+`has_surrogates` / `sanitize_surrogates`, single-source `strip_control_chars` /
+dual-pipeline `safe_display_basename` (shared by `strict_dir_inputs.py` and
+`explorer_bundle_oracle.py`), `finalize_redacted_errors` (two-pass
 surrogate-safe host-path redaction preventing post-truncation pattern synthesis
 and enforcing `<= MAX_ERROR_CHARS` + deduplication with `"<redacted>"`
 fallback), `sanitize_terminal_text` / `redact_cli_text` (uniform stderr

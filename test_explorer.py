@@ -5901,10 +5901,54 @@ class ExplorerTests(unittest.TestCase):
             {"queue_lifecycle": {"scenario_summary_columns": ["a"]}},
             {"preflight_ledger": {"provenance": {"files": {"cols": ["a"], "rows": [[1, 2]]}}}},
             {"review_triage": {"differential_example": {"job_rows": [{"a": 1}, {"b": 2}]}}},
+            # Heterogeneous keys across all 4 uniform-object packs.
+            {"review_triage": {"cases": [{"policy_comparison": {"p1": {"a": 1}, "p2": {"b": 2}}, "by_policy": {"p1": {"triage_schedule": [], "shift_reports": []}}}]}},
+            {"review_triage": {"cases": [{"by_policy": {"p1": {"triage_schedule": [], "shift_reports": [], "summary": {"a": 1}}, "p2": {"triage_schedule": [], "shift_reports": [], "summary": {"b": 2}}}}]}},
+            {"review_triage": {"cases": [{"by_policy": {"p1": {"triage_schedule": [], "shift_reports": [], "invariants": {"a": True}}, "p2": {"triage_schedule": [], "shift_reports": [], "invariants": {"b": True}}}}]}},
+            {"queue_lifecycle": {"fixtures": [{"scenarios": [{"job_lifecycles": [], "depth_steps": [], "summary": {"a": 1}}, {"job_lifecycles": [], "depth_steps": [], "summary": {"b": 2}}], "sweeps": {}}]}},
+            # Inconsistent presence across cases/policies/scenarios for all 4 uniform-object packs.
+            {"review_triage": {"cases": [{"policy_comparison": {"p1": {"a": 1}}, "by_policy": {"p1": {"triage_schedule": [], "shift_reports": []}}}, {"by_policy": {"p1": {"triage_schedule": [], "shift_reports": []}}}]}},
+            {"review_triage": {"cases": [{"by_policy": {"p1": {"triage_schedule": [], "shift_reports": [], "summary": {"a": 1}}, "p2": {"triage_schedule": [], "shift_reports": []}}}]}},
+            {"review_triage": {"cases": [{"by_policy": {"p1": {"triage_schedule": [], "shift_reports": [], "invariants": {"a": True}}, "p2": {"triage_schedule": [], "shift_reports": []}}}]}},
+            {"queue_lifecycle": {"fixtures": [{"scenarios": [{"job_lifecycles": [], "depth_steps": [], "summary": {"a": 1}}, {"job_lifecycles": [], "depth_steps": []}], "sweeps": {}}]}},
+            # Wrong-length already-packed rows across all 4 uniform-object packs.
+            {"review_triage": {"triage_schedule_columns": [], "shift_report_columns": [], "policy_comparison_columns": ["a", "b"], "cases": [{"policy_comparison": {"p1": [1]}, "by_policy": {}}]}},
+            {"review_triage": {"triage_schedule_columns": [], "shift_report_columns": [], "summary_columns": ["a", "b"], "cases": [{"by_policy": {"p1": {"triage_schedule": [], "shift_reports": [], "summary": [1]}}}]}},
+            {"review_triage": {"triage_schedule_columns": [], "shift_report_columns": [], "invariants_columns": ["a", "b"], "cases": [{"by_policy": {"p1": {"triage_schedule": [], "shift_reports": [], "invariants": [True]}}}]}},
+            {"queue_lifecycle": {"job_lifecycle_columns": [], "depth_step_columns": [], "sweep_row_columns": [], "scenario_summary_columns": ["a", "b"], "fixtures": [{"scenarios": [{"job_lifecycles": [], "depth_steps": [], "summary": [1]}], "sweeps": {}}]}},
         ):
             with self.subTest(bad_pack=repr(bad_payload)[:60]):
                 with self.assertRaises(ValueError):
                     be.pack_explorer_payload(bad_payload)  # type: ignore[arg-type]
+
+        # Canonical legacy-pack idempotence: strip new optional *_columns metadata & expand only
+        # those 4 fields back to dicts while keeping legacy packed tables/aliases intact; re-packing
+        # MUST produce the exact canonical packed payload.
+        legacy_packed = copy.deepcopy(packed)
+        rt_leg = legacy_packed["review_triage"]
+        pc_cols_leg = rt_leg.pop("policy_comparison_columns")
+        sum_cols_leg = rt_leg.pop("summary_columns")
+        inv_cols_leg = rt_leg.pop("invariants_columns")
+        for case_leg in rt_leg["cases"]:
+            case_leg["policy_comparison"] = {
+                pol: dict(zip(pc_cols_leg, row))
+                for pol, row in case_leg["policy_comparison"].items()
+            }
+            for entry_leg in case_leg["by_policy"].values():
+                if isinstance(entry_leg, dict):
+                    entry_leg["summary"] = dict(zip(sum_cols_leg, entry_leg["summary"]))
+                    entry_leg["invariants"] = dict(zip(inv_cols_leg, entry_leg["invariants"]))
+        ql_leg = legacy_packed["queue_lifecycle"]
+        ql_sum_cols_leg = ql_leg.pop("scenario_summary_columns")
+        for fx_leg in ql_leg["fixtures"]:
+            for sc_leg in fx_leg["scenarios"]:
+                sc_leg["summary"] = dict(zip(ql_sum_cols_leg, sc_leg["summary"]))
+        self.assertEqual(be.unpack_explorer_payload(legacy_packed), raw)
+        self.assertEqual(be.pack_explorer_payload(legacy_packed), packed)
+        self.assertEqual(
+            be.pack_explorer_payload(legacy_packed),
+            be.pack_explorer_payload(be.unpack_explorer_payload(legacy_packed)),
+        )
 
         # Python fail-closed unpack_explorer_payload guards mirroring JS unpackExplorerData.
         bad_unpack_cases = (
@@ -6420,7 +6464,7 @@ class ExplorerTests(unittest.TestCase):
         self.assertEqual(iso_proc.returncode, 0, iso_proc.stderr)
         self.assertEqual(iso_proc.stdout.strip(), "OK")
 
-        # Zero cross-module private imports & Python 3.9 AST clean across all 11 Explorer modules.
+        # Zero cross-module private imports & Python 3.9 AST clean across all 11 static/facade Explorer modules (excluding explorer_bundle_oracle.py).
         local_modules = frozenset(p.stem for p in ROOT.glob("*.py"))
         explorer_modules = (
             "explorer_compaction.py",
@@ -6443,7 +6487,8 @@ class ExplorerTests(unittest.TestCase):
             self.assertEqual(ast_violations, [], f"{rel} has py39 AST violations: {ast_violations}")
 
         # Exact __all__ parity & identity re-exports across all split Explorer modules.
-        self.assertEqual(es.__all__, ["BASE_CSS", "BEFORE_ENGINE_JS", "STAFFING_CSS"])
+        self.assertEqual(es.__all__, ["BASE_CSS", "BEFORE_ENGINE_JS_RAW", "STAFFING_CSS"])
+        self.assertEqual(ea.BEFORE_ENGINE_JS, ec.compact_js(es.BEFORE_ENGINE_JS_RAW))
         self.assertEqual(eae.__all__, ["AUDIT_ENGINE_JS_TEMPLATE", "compact_base_engine_js"])
         self.assertEqual(esu.__all__, ["EXPLORER_UI_JS"])
         self.assertEqual(est.__all__, ["STAFFING_UI_JS"])
@@ -7967,11 +8012,28 @@ class ExplorerTests(unittest.TestCase):
         import explorer_sections_ui as esu
 
         html = INDEX_HTML.read_text(encoding="utf-8")
+        # WCAG 2.5.3 Label in Name on #themeToggle + <output aria-hidden="true"> outside <label> on all 4 sliders.
+        self.assertIn(
+            'id="themeToggle" class="theme-btn" type="button" aria-label="Theme: Auto — toggle color theme">Theme: Auto</button>',
+            html,
+        )
+        for slider_id, out_id, label_txt in (
+            ("compareSlider", "compareVal", "--compare-from"),
+            ("asOfSlider", "asOfVal", "--as-of"),
+            ("inspectorCompareSlider", "inspectorCompareVal", "--compare-from"),
+            ("inspectorAsOfSlider", "inspectorAsOfVal", "--as-of"),
+        ):
+            self.assertIn(
+                f'<div class="range-label"><label for="{slider_id}">{label_txt}</label><output id="{out_id}" class="mono" aria-hidden="true">',
+                html,
+            )
+            self.assertNotIn(f'<label class="range-label" for="{slider_id}"', html)
+
         engine_js = _extract_audit_engine_js(html)
         ui_src = eri.compact_js(eri.REPORT_INSPECTOR_UI_JS)
         sec1_marker = "// Section 2: 72-Hour Post-Storm Carryover"
         self.assertIn(sec1_marker, esu.EXPLORER_UI_JS)
-        sec1_src = esu.EXPLORER_UI_JS.split(sec1_marker, 1)[0]
+        sec1_src = eri.compact_js(esu.EXPLORER_UI_JS.split(sec1_marker, 1)[0])
         raw = be.collect_explorer_payload(ROOT, packed=False)
         packed = be.pack_explorer_payload(raw)
         h_raw = (ROOT / "handoffs-with-dependencies.json").read_bytes()
@@ -7998,7 +8060,7 @@ class ExplorerTests(unittest.TestCase):
             + "const themeLog = [];\n"
             + "for (let i = 0; i < 4; i++) {\n"
             + "  for (const fn of (themeBtn.listeners.click || [])) fn();\n"
-            + "  themeLog.push({ btn: themeBtn.textContent, status: themeStatus.textContent, attr: document.documentElement.attrs['data-theme'] || null, meta: schemeMeta.attrs.content });\n"
+            + "  themeLog.push({ btn: themeBtn.textContent, ariaLabel: themeBtn.attrs['aria-label'], status: themeStatus.textContent, attr: document.documentElement.attrs['data-theme'] || null, meta: schemeMeta.attrs.content });\n"
             + "}\n"
             + engine_js + "\n"
             + sec1_src + "\n"
@@ -8044,7 +8106,7 @@ class ExplorerTests(unittest.TestCase):
             + "});\n"
             + "async function run() {\n"
             + "  for (const fn of (fileInput.listeners.change || [])) fn();\n"
-            + "  await Promise.resolve(); await Promise.resolve(); await Promise.resolve();\n"
+            + "  await new Promise(r => setImmediate(r));\n"
             + "  const afterLoad = snapSec10();\n"
             + "  const inspScSel = document.getElementById('inspectorScenarioSelect');\n"
             + "  inspScSel.value = '1';\n"
@@ -8085,10 +8147,10 @@ class ExplorerTests(unittest.TestCase):
         self.assertEqual(
             res["themeLog"],
             [
-                {"btn": "Theme: Light", "status": "Color theme set to Light", "attr": "light", "meta": "light"},
-                {"btn": "Theme: Dark", "status": "Color theme set to Dark", "attr": "dark", "meta": "dark"},
-                {"btn": "Theme: Auto", "status": "Color theme set to Auto", "attr": None, "meta": "light dark"},
-                {"btn": "Theme: Light", "status": "Color theme set to Light", "attr": "light", "meta": "light"},
+                {"btn": "Theme: Light", "ariaLabel": "Theme: Light \u2014 toggle color theme", "status": "Color theme set to Light", "attr": "light", "meta": "light"},
+                {"btn": "Theme: Dark", "ariaLabel": "Theme: Dark \u2014 toggle color theme", "status": "Color theme set to Dark", "attr": "dark", "meta": "dark"},
+                {"btn": "Theme: Auto", "ariaLabel": "Theme: Auto \u2014 toggle color theme", "status": "Color theme set to Auto", "attr": None, "meta": "light dark"},
+                {"btn": "Theme: Light", "ariaLabel": "Theme: Light \u2014 toggle color theme", "status": "Color theme set to Light", "attr": "light", "meta": "light"},
             ],
         )
         # Section 1 scrubber assertions (exact <output> + aria-valuetext parity across all transitions).
