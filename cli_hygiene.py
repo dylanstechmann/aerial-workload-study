@@ -148,6 +148,49 @@ HOST_PATH_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
     pattern for _, pattern in LABELED_HOST_PATH_PATTERNS
 )
 
+# Redaction-only patterns catching control-split (\t, \x0b, \x0c, \r) and
+# Python repr() / sanitize_terminal_text() escaped (\t, \x.., \u...., \U........)
+# host usernames after Unix, macOS, and Windows user roots. Mutually disjoint
+# backslash-escape vs non-backslash alternatives guarantee linear O(n) scanning.
+_PY_ESCAPE_SEQ = (
+    r"\\(?:[abfnrtv]|x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8}|[0-7]{1,3})"
+)
+_ESCAPED_HOST_USER_CHAR = (
+    "[^\n \xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000"
+    r'/\\"' + "'" + r"`,;:()\[\]{}<>?!]"
+)
+_ESCAPED_HOST_USER_TOKEN = r"(?:" + _PY_ESCAPE_SEQ + r"|" + _ESCAPED_HOST_USER_CHAR + r")+"
+_ESCAPED_HOST_PATH_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile("/" + r"+home/+" + _ESCAPED_HOST_USER_TOKEN),
+    re.compile("/" + r"+Users/+" + _ESCAPED_HOST_USER_TOKEN),
+    re.compile(
+        r"[A-Za-z]:(?:\\+|/+)"
+        + "[Uu][Ss][Ee][Rr][Ss]"
+        + r"(?:"
+        + r"\\+(?:"
+        + _HOST_USER_TOKEN
+        + r"(?: +"
+        + _HOST_USER_TOKEN
+        + r")*(?=\\)|"
+        + _HOST_USER_TOKEN
+        + r"|"
+        + _ESCAPED_HOST_USER_TOKEN
+        + r"(?: +"
+        + _ESCAPED_HOST_USER_TOKEN
+        + r")*(?=\\)|"
+        + _ESCAPED_HOST_USER_TOKEN
+        + r")"
+        + r"|/+(?:"
+        + _ESCAPED_HOST_USER_TOKEN
+        + r"(?: +"
+        + _ESCAPED_HOST_USER_TOKEN
+        + r")*(?=/)|"
+        + _ESCAPED_HOST_USER_TOKEN
+        + r")"
+        + r")"
+    ),
+)
+
 
 def find_host_path_leak(text: str) -> str | None:
     """Return the first matched host-path leak label, or ``None`` if clean."""
@@ -157,8 +200,8 @@ def find_host_path_leak(text: str) -> str | None:
     return None
 
 
-def redact_host_paths(text: str, *roots: Path | str | None) -> str:
-    """Strip repo-root prefixes (longest first) and redact host path markers to ``<host>``."""
+def _strip_repo_roots(text: str, *roots: Path | str | None) -> str:
+    """Strip absolute repo-root prefixes (longest first) without running host-path patterns."""
     redacted = text
     candidate_roots: list[Path] = []
     for root in roots:
@@ -196,8 +239,18 @@ def redact_host_paths(text: str, *roots: Path | str | None) -> str:
                 redacted,
             )
             redacted = re.sub(escaped + r"(?![A-Za-z0-9._-])", "<repo>", redacted)
+    return redacted
 
+
+def redact_host_paths(text: str, *roots: Path | str | None) -> str:
+    """Strip repo-root prefixes (longest first) and redact host path markers to ``<host>``."""
+    redacted = _strip_repo_roots(text, *roots)
+    # Run escaped/control-split Windows user paths before HOST_PATH_PATTERNS' bare fallback
+    # so raw control-split Windows user paths cannot lose their root prefix before user redaction.
+    redacted = _ESCAPED_HOST_PATH_PATTERNS[2].sub("<host>", redacted)
     for pattern in HOST_PATH_PATTERNS:
+        redacted = pattern.sub("<host>", redacted)
+    for pattern in _ESCAPED_HOST_PATH_PATTERNS[:2]:
         redacted = pattern.sub("<host>", redacted)
     return redacted
 
@@ -563,7 +616,9 @@ def redact_cli_text(
         roots = (extra_roots,)
     else:
         roots = tuple(extra_roots)
-    return sanitize_terminal_text(redact_host_paths(raw_text, *roots))
+    stripped = _strip_repo_roots(raw_text, *roots)
+    sanitized = sanitize_terminal_text(stripped)
+    return sanitize_terminal_text(redact_host_paths(sanitized, *roots))
 
 
 def contains_float(obj: Any) -> bool:
@@ -613,13 +668,17 @@ class RedactingArgumentParser(argparse.ArgumentParser):
         super().__init__(*args, **kwargs)
 
     def error(self, message: str) -> NoReturn:
-        usage = redact_host_paths(self.format_usage(), *self._redact_roots)
-        prog = redact_host_paths(self.prog, *self._redact_roots)
-        cleaned = redact_host_paths(message, *self._redact_roots)
         if self._sanitize_terminal:
-            usage = "\n".join(sanitize_terminal_text(line) for line in usage.split("\n"))
-            prog = sanitize_terminal_text(prog)
-            cleaned = sanitize_terminal_text(cleaned)
+            usage = "\n".join(
+                redact_cli_text(line, extra_roots=self._redact_roots)
+                for line in self.format_usage().split("\n")
+            )
+            prog = redact_cli_text(self.prog, extra_roots=self._redact_roots)
+            cleaned = redact_cli_text(message, extra_roots=self._redact_roots)
+        else:
+            usage = redact_host_paths(self.format_usage(), *self._redact_roots)
+            prog = redact_host_paths(self.prog, *self._redact_roots)
+            cleaned = redact_host_paths(message, *self._redact_roots)
         self._print_message(usage, sys.stderr)
         self.exit(2, f"{prog}: error: {cleaned}\n")
 

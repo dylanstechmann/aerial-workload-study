@@ -85,6 +85,11 @@ MAX_ERROR_TEXT_BYTES = 24 * 1024
 MAX_MINUTE = 10_080
 CONGESTION_FIXED_JOBS = 14
 CONGESTION_FIXED_SURVEY_LAG_MAX = 15
+CONGESTION_LAG_SCALES: tuple[int, ...] = (0, 10, 25, 60)
+CONGESTION_CASCADE_DEPTHS: tuple[int, ...] = (1, 3, 6, 10)
+CHECK_DAG_COUNT = 100
+CHECK_AUX_COUNT = 120
+CHECK_CONGESTION_COUNT = 160
 
 FAIL_CLOSED_FLAGS: dict[str, bool] = dict(cli_hygiene.FAIL_CLOSED_FLAGS)
 
@@ -100,14 +105,30 @@ def _redact_cli_error(text: Any, repo_root: Path | None = None) -> str:
     return cli_hygiene.redact_cli_text(text, extra_roots=(repo_root, REPO_ROOT))
 
 
+def _check_non_negative_int(value: Any, name: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError(f"{name} must be a non-negative integer, got {value!r}")
+    return value
+
+
+def _check_int(value: Any, name: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"{name} must be an integer, got {value!r}")
+    return value
+
+
 def _finalize_errors(
-    errors: Sequence[Any], repo_root: Path | None = None
+    errors: Sequence[Any],
+    repo_root: Path | None = None,
+    *,
+    limit: int = MAX_ERRORS,
+    max_chars: int = MAX_ERROR_CHARS,
 ) -> tuple[list[str], bool]:
     return cli_hygiene.finalize_redacted_errors(
         errors,
         extra_roots=(repo_root, REPO_ROOT),
-        limit=MAX_ERRORS,
-        max_chars=MAX_ERROR_CHARS,
+        limit=limit,
+        max_chars=max_chars,
         max_text_bytes=MAX_ERROR_TEXT_BYTES,
     )
 
@@ -129,13 +150,7 @@ def _record_counterexample(
     total_ref[0] += 1
     if len(samples) < MAX_COUNTEREXAMPLES:
         sanitized = _redact_cli_error(detail, REPO_ROOT)
-        bounded, _ = cli_hygiene.finalize_redacted_errors(
-            [sanitized],
-            extra_roots=(REPO_ROOT,),
-            limit=1,
-            max_chars=200,
-            max_text_bytes=MAX_ERROR_TEXT_BYTES,
-        )
+        bounded, _ = _finalize_errors([sanitized], REPO_ROOT, limit=1, max_chars=200)
         safe_detail = bounded[0] if bounded else "<redacted>"
         samples.append({"kind": kind, id_key: ident, "detail": safe_detail})
 
@@ -365,6 +380,12 @@ def run_dag_fuzz(
     workers: int = 1,
 ) -> dict[str, Any]:
     """Run ``count`` seeded valid + adversarial DAG differential fuzz cases."""
+    count = _check_non_negative_int(count, "count")
+    seed = _check_int(seed, "seed")
+    brute_force_every = _check_non_negative_int(brute_force_every, "brute_force_every")
+    latency_sweep_every = _check_non_negative_int(latency_sweep_every, "latency_sweep_every")
+    cyclic_ratio = _check_non_negative_int(cyclic_ratio, "cyclic_ratio")
+    workers = _check_non_negative_int(workers, "workers")
     t0 = time.perf_counter()
     if count == 0:
         return {
@@ -581,6 +602,7 @@ def _check_review_triage_fuzz_case(
             "conservation_shift_minutes_exact",
             "all_triage_within_declared_shifts",
             "no_overlapping_triage_slots",
+            "zero_future_peeking_causal_policy",
         ):
             if inv.get(inv_key) is not True:
                 errs.append(f"{pol}: invariant {inv_key} != True")
@@ -614,56 +636,84 @@ def _check_review_triage_fuzz_case(
             errs.append(f"{pol}: invalid mean_wait_minutes={mean_w!r}")
         if pol == review_triage.POLICIES[0]:
             base_pol_cmp = rep.get("policy_comparison")
-        elif base_pol_cmp is not None:
-            cmp_row = base_pol_cmp.get(pol, {})
+            if not isinstance(base_pol_cmp, dict) or set(base_pol_cmp.keys()) != set(review_triage.POLICIES):
+                errs.append(f"{pol}: policy_comparison missing or incomplete")
+                base_pol_cmp = None
+        if isinstance(base_pol_cmp, dict):
+            cmp_row = base_pol_cmp.get(pol)
             if (
-                cmp_row.get("triaged_persistent_count") != tp
+                not isinstance(cmp_row, dict)
+                or cmp_row.get("triaged_persistent_count") != tp
                 or cmp_row.get("untriaged_persistent_count") != up
                 or cmp_row.get("total_triage_minutes") != t_min
             ):
                 errs.append(f"{pol}: policy_comparison mismatch vs direct run")
 
-    # Exact self-diff identity: compare_handoff_documents(a, a) must have zero deltas.
+    # Exact self-diff identity: compare_handoff_documents(a, a) must have non-empty zero deltas.
     cmp_aa = review_triage.compare_handoff_documents(doc_a, doc_a)
     if int(cmp_aa["changed_job_count"]) != 0:
         errs.append(f"self-diff changed_job_count={cmp_aa['changed_job_count']} != 0")
-    for k, v in cmp_aa["document_deltas"]["deltas"].items():
-        if k == "dwell_by_reason":
-            if any(int(rv) != 0 for rv in v.values()):
-                errs.append(f"self-diff nonzero dwell_by_reason: {v}")
-        elif int(v) != 0:
-            errs.append(f"self-diff nonzero delta {k}={v}")
+    aa_deltas = cmp_aa.get("document_deltas", {}).get("deltas")
+    if not isinstance(aa_deltas, dict) or not aa_deltas:
+        errs.append("self-diff document_deltas.deltas missing or empty")
+    else:
+        for k, v in aa_deltas.items():
+            if k == "dwell_by_reason":
+                if not isinstance(v, dict) or not v or any(int(rv) != 0 for rv in v.values()):
+                    errs.append(f"self-diff invalid/nonzero dwell_by_reason: {v}")
+            elif int(v) != 0:
+                errs.append(f"self-diff nonzero delta {k}={v}")
 
-    # Exact antisymmetry: compare(a, b) == -compare(b, a).
+    # Exact antisymmetry: compare(a, b) == -compare(b, a) with exact key and scenario-set equality.
     cmp_ab = review_triage.compare_handoff_documents(doc_a, doc_b)
     cmp_ba = review_triage.compare_handoff_documents(doc_b, doc_a)
     if int(cmp_ab["common_horizon_minute"]) != int(cmp_ba["common_horizon_minute"]):
         errs.append("antisymmetry common_horizon_minute mismatch")
     if int(cmp_ab["changed_job_count"]) != int(cmp_ba["changed_job_count"]):
         errs.append("antisymmetry changed_job_count mismatch")
-    d_ab = cmp_ab["document_deltas"]["deltas"]
-    d_ba = cmp_ba["document_deltas"]["deltas"]
-    for k, v in d_ab.items():
-        if k == "dwell_by_reason":
-            for r, rv in v.items():
-                if int(d_ba[k][r]) != -int(rv):
-                    errs.append(f"antisymmetry dwell_by_reason[{r}] mismatch")
-        elif int(d_ba[k]) != -int(v):
-            errs.append(f"antisymmetry document delta {k} mismatch")
-
-    sc_ba = {row["scenario_id"]: row["deltas"] for row in cmp_ba["scenario_comparisons"]}
-    for row in cmp_ab["scenario_comparisons"]:
-        other = sc_ba.get(row["scenario_id"])
-        if other is None:
-            errs.append(f"antisymmetry missing scenario {row['scenario_id']}")
-            continue
-        for k, v in row["deltas"].items():
+    d_ab = cmp_ab.get("document_deltas", {}).get("deltas")
+    d_ba = cmp_ba.get("document_deltas", {}).get("deltas")
+    if not isinstance(d_ab, dict) or not isinstance(d_ba, dict) or not d_ab or set(d_ab.keys()) != set(d_ba.keys()):
+        errs.append("antisymmetry document_deltas.deltas missing, empty, or key mismatch")
+    else:
+        for k, v in d_ab.items():
             if k == "dwell_by_reason":
-                for r, rv in v.items():
-                    if int(other[k][r]) != -int(rv):
-                        errs.append(f"antisymmetry scenario {row['scenario_id']} dwell[{r}] mismatch")
-            elif int(other[k]) != -int(v):
-                errs.append(f"antisymmetry scenario {row['scenario_id']} delta {k} mismatch")
+                other_dwell = d_ba[k]
+                if not isinstance(v, dict) or not isinstance(other_dwell, dict) or not v or set(v.keys()) != set(other_dwell.keys()):
+                    errs.append("antisymmetry dwell_by_reason missing, empty, or key mismatch")
+                else:
+                    for r, rv in v.items():
+                        if int(other_dwell[r]) != -int(rv):
+                            errs.append(f"antisymmetry dwell_by_reason[{r}] mismatch")
+            elif int(d_ba[k]) != -int(v):
+                errs.append(f"antisymmetry document delta {k} mismatch")
+
+    sc_rows_ab = cmp_ab.get("scenario_comparisons")
+    sc_rows_ba = cmp_ba.get("scenario_comparisons")
+    if not isinstance(sc_rows_ab, list) or not isinstance(sc_rows_ba, list) or not sc_rows_ab or len(sc_rows_ab) != len(sc_rows_ba):
+        errs.append("antisymmetry scenario_comparisons missing, empty, or length mismatch")
+    else:
+        sc_ab = {row["scenario_id"]: row["deltas"] for row in sc_rows_ab}
+        sc_ba = {row["scenario_id"]: row["deltas"] for row in sc_rows_ba}
+        if set(sc_ab.keys()) != set(sc_ba.keys()) or len(sc_ab) != len(sc_rows_ab):
+            errs.append("antisymmetry scenario_id set mismatch or duplicate scenario_id")
+        else:
+            for sid, deltas_ab in sc_ab.items():
+                other = sc_ba[sid]
+                if not isinstance(deltas_ab, dict) or not isinstance(other, dict) or not deltas_ab or set(deltas_ab.keys()) != set(other.keys()):
+                    errs.append(f"antisymmetry scenario {sid} deltas missing, empty, or key mismatch")
+                    continue
+                for k, v in deltas_ab.items():
+                    if k == "dwell_by_reason":
+                        other_dwell = other[k]
+                        if not isinstance(v, dict) or not isinstance(other_dwell, dict) or not v or set(v.keys()) != set(other_dwell.keys()):
+                            errs.append(f"antisymmetry scenario {sid} dwell_by_reason missing/key mismatch")
+                        else:
+                            for r, rv in v.items():
+                                if int(other_dwell[r]) != -int(rv):
+                                    errs.append(f"antisymmetry scenario {sid} dwell[{r}] mismatch")
+                    elif int(other[k]) != -int(v):
+                        errs.append(f"antisymmetry scenario {sid} delta {k} mismatch")
     return errs
 
 
@@ -702,7 +752,18 @@ def _check_staffing_envelope_fuzz_case(
     if inv.get("all_cells_four_way_job_conservation_exact") is not True:
         errs.append("all_cells_four_way_job_conservation_exact != True")
 
-    cells = env_rep["document"]["cells"]
+    expected_cells = (
+        len(receipt_deltas)
+        * len(review_minutes)
+        * len(shift_starts)
+        * len(shift_durations)
+        * len(review_triage.POLICIES)
+    )
+    expected_frontiers = len(receipt_deltas) * len(review_minutes) * len(review_triage.POLICIES)
+    cells = env_rep["document"].get("cells")
+    if not isinstance(cells, list) or len(cells) != expected_cells:
+        errs.append(f"expected {expected_cells} cells, got {len(cells) if isinstance(cells, list) else type(cells).__name__}")
+        return errs
     cell_map: dict[tuple[int, int, int, int, str], dict[str, Any]] = {}
     for c in cells:
         key = (
@@ -712,6 +773,8 @@ def _check_staffing_envelope_fuzz_case(
             int(c["shift_duration"]),
             str(c["policy"]),
         )
+        if key in cell_map:
+            errs.append(f"duplicate staffing cell {key}")
         cell_map[key] = c
         if int(c["audit_py_auto_cleared_count"]) != 0:
             errs.append(f"cell {key}: audit_py_auto_cleared_count != 0")
@@ -730,12 +793,24 @@ def _check_staffing_envelope_fuzz_case(
             errs.append(f"cell {key}: untriaged persistent > 0 must have null wait and sla=False")
         if c["sla_satisfied"] is True and (up != 0 or mw is None or mw > sla_max_wait):
             errs.append(f"cell {key}: sla_satisfied=True violates bounds")
+    if len(cell_map) != expected_cells:
+        errs.append(f"expected {expected_cells} distinct cells, got {len(cell_map)}")
+        return errs
 
     max_ss = int(env_rep["parameters"]["max_steady_state_minute"])
-    for frontier in env_rep["document"]["frontiers"]:
+    frontiers = env_rep["document"].get("frontiers")
+    if not isinstance(frontiers, list) or len(frontiers) != expected_frontiers:
+        errs.append(f"expected {expected_frontiers} frontiers, got {len(frontiers) if isinstance(frontiers, list) else type(frontiers).__name__}")
+        return errs
+    seen_frontiers: set[tuple[int, int, str]] = set()
+    for frontier in frontiers:
         delta = int(frontier["receipt_delta"])
         rate = int(frontier["review_minutes_per_item"])
         pol = str(frontier["policy"])
+        fkey = (delta, rate, pol)
+        if fkey in seen_frontiers:
+            errs.append(f"duplicate frontier {fkey}")
+        seen_frontiers.add(fkey)
         graham_wait_pairs = {
             (int(g["shift_start"]), int(g["dur_small"]), int(g["dur_large"]))
             for g in frontier["graham_anomalies"]
@@ -856,7 +931,7 @@ def _check_report_verify_fuzz_case(
         if isinstance(nm, str) and cli_hygiene.strip_control_chars(nm) != nm:
             errs.append("artifact display name retained control characters")
 
-    # 4. Item-level memoryview payload parity.
+    # 4. Item-level memoryview payload parity + leak/display-name hygiene.
     res_erv_mv = explorer_report_verify.verify_report_bundle_bytes(
         [(raw_name_no_surr, memoryview(b"{}"))]  # type: ignore[list-item]
     )
@@ -870,6 +945,24 @@ def _check_report_verify_fuzz_case(
         or res_ora_mv["unsafe_io"] is not True
     ):
         errs.append("item-level memoryview parity failure")
+    erv_mv_names = [a.get("name") for a in res_erv_mv.get("artifacts", [])]
+    ora_mv_names = [a.get("name") for a in res_ora_mv.get("artifacts", [])]
+    if erv_mv_names != ora_mv_names:
+        errs.append(f"item-level memoryview display-name parity mismatch: {erv_mv_names!r} != {ora_mv_names!r}")
+    mv_err_blob = json.dumps(res_erv_mv.get("errors", []), ensure_ascii=False)
+    mv_art_blob = json.dumps(res_erv_mv.get("artifacts", []), ensure_ascii=False)
+    mv_blob = mv_err_blob + "\n" + mv_art_blob
+    if (
+        cli_hygiene.find_host_path_leak(mv_blob) is not None
+        or cli_hygiene.has_surrogates(mv_blob)
+        or (secret_tok and secret_tok in mv_art_blob.lower())
+        or (err_secret_tok and err_secret_tok in mv_err_blob.lower())
+        or ("proj" in raw_name_no_surr.lower() and "proj" in mv_blob.lower())
+    ):
+        errs.append("item-level memoryview leaked host path, surrogate, or secret token")
+    for nm in erv_mv_names:
+        if isinstance(nm, str) and cli_hygiene.strip_control_chars(nm) != nm:
+            errs.append("item-level memoryview display name retained control characters")
 
     # 5. Over-cap bundle & artifact size parity with zero leaks.
     res_erv_cap = explorer_report_verify.verify_report_bundle_bytes(
@@ -929,6 +1022,8 @@ def _check_report_verify_fuzz_case(
 
 def run_aux_fuzz(count: int, *, seed: int = 2026) -> dict[str, Any]:
     """Fuzz payload packing, compaction, oracle/verify hygiene, review_triage, and staffing_envelope."""
+    count = _check_non_negative_int(count, "count")
+    seed = _check_int(seed, "seed")
     t0 = time.perf_counter()
     rng = random.Random(seed ^ 0xBB67AE85)
     pack_checked = 0
@@ -1238,6 +1333,9 @@ def run_congestion_sweep(
     total_scenarios: int, *, seed: int = 2026, workers: int = 1
 ) -> dict[str, Any]:
     """Run decoupled stochastic queue-congestion & delayed-evidence bottleneck sweep via unmodified queue_lifecycle."""
+    total_scenarios = _check_non_negative_int(total_scenarios, "total_scenarios")
+    seed = _check_int(seed, "seed")
+    workers = _check_non_negative_int(workers, "workers")
     t0 = time.perf_counter()
     if total_scenarios == 0:
         return {
@@ -1246,14 +1344,12 @@ def run_congestion_sweep(
             "regimes": [],
             "elapsed_s": round(time.perf_counter() - t0, 3),
         }
-    lag_scales = (0, 10, 25, 60)
-    cascade_depths = (1, 3, 6, 10)
-    n_regimes = len(lag_scales) * len(cascade_depths)
+    n_regimes = len(CONGESTION_LAG_SCALES) * len(CONGESTION_CASCADE_DEPTHS)
     per_regime = max(1, total_scenarios // n_regimes)
     tasks = [
         (lag_max, depth, per_regime, seed)
-        for lag_max in lag_scales
-        for depth in cascade_depths
+        for lag_max in CONGESTION_LAG_SCALES
+        for depth in CONGESTION_CASCADE_DEPTHS
     ]
     if workers > 1:
         with ProcessPoolExecutor(max_workers=min(workers, len(tasks))) as pool:
@@ -1290,6 +1386,175 @@ def _deterministic_results_view(report: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _sanitize_json_value(value: Any) -> Any:
+    """Recursively replace non-finite floats or non-JSON types so fail-closed reports serialize cleanly."""
+    if value is None or isinstance(value, (bool, int, str)):
+        return value
+    if isinstance(value, float):
+        return value if math.isfinite(value) else "<non-finite-float>"
+    if isinstance(value, dict):
+        return {str(k): _sanitize_json_value(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_sanitize_json_value(v) for v in value]
+    return _redact_cli_error(f"<non-json:{type(value).__name__}>", REPO_ROOT)
+
+
+def _verify_congestion_lag_invariance(
+    cong_res: dict[str, Any], congestion_count: int
+) -> tuple[bool, list[dict[str, Any]], int]:
+    """Fail-closed validation of the full 4x4 decoupled lag-invariance grid."""
+    lag_ce_samples: list[dict[str, Any]] = []
+    lag_ce_total = [0]
+    raw_regime_count = cong_res.get("regime_count", 0)
+    raw_regimes = cong_res.get("regimes", [])
+    has_nonempty_regimes = bool(raw_regimes) if isinstance(raw_regimes, (list, tuple, dict, set)) else (raw_regimes is not None)
+    check_required = (
+        congestion_count > 0
+        or type(raw_regime_count) is not int
+        or raw_regime_count != 0
+        or has_nonempty_regimes
+    )
+    if not check_required:
+        return True, lag_ce_samples, 0
+
+    expected_cells = {
+        (lag, depth)
+        for lag in CONGESTION_LAG_SCALES
+        for depth in CONGESTION_CASCADE_DEPTHS
+    }
+    expected_count = len(expected_cells)
+    if type(raw_regime_count) is not int or raw_regime_count != expected_count:
+        _record_counterexample(
+            lag_ce_samples,
+            lag_ce_total,
+            "congestion_lag_invariance",
+            0,
+            f"expected regime_count=={expected_count}, got {raw_regime_count!r}",
+            id_key="cascade_depth",
+        )
+    if not isinstance(raw_regimes, list):
+        _record_counterexample(
+            lag_ce_samples,
+            lag_ce_total,
+            "congestion_lag_invariance",
+            0,
+            f"regimes must be a list of {expected_count} dicts, got {type(raw_regimes).__name__}",
+            id_key="cascade_depth",
+        )
+        return False, lag_ce_samples, lag_ce_total[0]
+    if len(raw_regimes) != expected_count:
+        _record_counterexample(
+            lag_ce_samples,
+            lag_ce_total,
+            "congestion_lag_invariance",
+            0,
+            f"expected {expected_count} regime rows, got {len(raw_regimes)}",
+            id_key="cascade_depth",
+        )
+
+    seen_cells: set[tuple[int, int]] = set()
+    by_depth: dict[int, list[tuple[int, float]]] = {}
+    for row_idx, row in enumerate(raw_regimes):
+        if not isinstance(row, dict):
+            _record_counterexample(
+                lag_ce_samples,
+                lag_ce_total,
+                "congestion_lag_invariance",
+                0,
+                f"regime row {row_idx} is not a dict ({type(row).__name__})",
+                id_key="cascade_depth",
+            )
+            continue
+        depth = row.get("cascade_depth")
+        lag = row.get("evidence_lag_max_min")
+        pct = row.get("irreversible_violation_scenario_pct")
+        if type(depth) is not int or type(lag) is not int:
+            _record_counterexample(
+                lag_ce_samples,
+                lag_ce_total,
+                "congestion_lag_invariance",
+                0,
+                f"regime row {row_idx} has non-int depth={depth!r} or lag={lag!r}",
+                id_key="cascade_depth",
+            )
+            continue
+        cell = (lag, depth)
+        if cell not in expected_cells:
+            _record_counterexample(
+                lag_ce_samples,
+                lag_ce_total,
+                "congestion_lag_invariance",
+                depth,
+                f"unexpected regime cell (lag={lag}, depth={depth})",
+                id_key="cascade_depth",
+            )
+            continue
+        if cell in seen_cells:
+            _record_counterexample(
+                lag_ce_samples,
+                lag_ce_total,
+                "congestion_lag_invariance",
+                depth,
+                f"duplicate regime cell (lag={lag}, depth={depth})",
+                id_key="cascade_depth",
+            )
+            continue
+        seen_cells.add(cell)
+        if (
+            isinstance(pct, bool)
+            or not isinstance(pct, (int, float))
+            or not math.isfinite(float(pct))
+            or not (0.0 <= float(pct) <= 100.0)
+        ):
+            _record_counterexample(
+                lag_ce_samples,
+                lag_ce_total,
+                "congestion_lag_invariance",
+                depth,
+                f"invalid irreversible_violation_scenario_pct={pct!r} at lag={lag}, depth={depth}",
+                id_key="cascade_depth",
+            )
+            continue
+        by_depth.setdefault(depth, []).append((lag, float(pct)))
+
+    missing_cells = sorted(expected_cells - seen_cells)
+    if missing_cells:
+        _record_counterexample(
+            lag_ce_samples,
+            lag_ce_total,
+            "congestion_lag_invariance",
+            missing_cells[0][1],
+            f"missing {len(missing_cells)} expected regime cell(s): {missing_cells[:4]}",
+            id_key="cascade_depth",
+        )
+
+    for depth in CONGESTION_CASCADE_DEPTHS:
+        pairs = sorted(by_depth.get(depth, ()))
+        if len(pairs) < len(CONGESTION_LAG_SCALES):
+            if not missing_cells:
+                _record_counterexample(
+                    lag_ce_samples,
+                    lag_ce_total,
+                    "congestion_lag_invariance",
+                    depth,
+                    f"cascade_depth={depth} had only {len(pairs)}/{len(CONGESTION_LAG_SCALES)} valid lag regimes",
+                    id_key="cascade_depth",
+                )
+            continue
+        distinct_pcts = sorted({pct for _, pct in pairs})
+        if len(distinct_pcts) > 1:
+            _record_counterexample(
+                lag_ce_samples,
+                lag_ce_total,
+                "congestion_lag_invariance",
+                depth,
+                f"cascade_depth={depth} irreversible_violation_scenario_pct varied across evidence_lag_max_min: {pairs}",
+                id_key="cascade_depth",
+            )
+
+    return lag_ce_total[0] == 0, lag_ce_samples, lag_ce_total[0]
+
+
 def evaluate_stress_report(
     *,
     dag_count: int,
@@ -1301,6 +1566,13 @@ def evaluate_stress_report(
     workers: int = 1,
 ) -> dict[str, Any]:
     """Execute full fuzz + congestion report and attach fail-closed metadata."""
+    dag_count = _check_non_negative_int(dag_count, "dag_count")
+    aux_count = _check_non_negative_int(aux_count, "aux_count")
+    congestion_count = _check_non_negative_int(congestion_count, "congestion_count")
+    seed = _check_int(seed, "seed")
+    brute_force_every = _check_non_negative_int(brute_force_every, "brute_force_every")
+    latency_sweep_every = _check_non_negative_int(latency_sweep_every, "latency_sweep_every")
+    workers = _check_non_negative_int(workers, "workers")
     t0 = time.perf_counter()
     max_workers = max(1, (os.cpu_count() or 1) * 2)
     eff_workers = (os.cpu_count() or 1) if workers == 0 else min(workers, max_workers)
@@ -1314,45 +1586,17 @@ def evaluate_stress_report(
     aux_res = run_aux_fuzz(aux_count, seed=seed)
     cong_res = dict(run_congestion_sweep(congestion_count, seed=seed, workers=eff_workers))
 
-    # Fail-closed decoupled lag-invariance verification: for every cascade_depth,
-    # irreversible_violation_scenario_pct must stay exact-invariant across all
-    # evidence_lag_max_min regimes.
-    lag_ce_samples: list[dict[str, Any]] = []
-    lag_ce_total = [0]
-    if int(cong_res.get("regime_count", 0)) > 0:
-        regimes = cong_res.get("regimes", [])
-        if not regimes:
-            _record_counterexample(
-                lag_ce_samples,
-                lag_ce_total,
-                "congestion_lag_invariance",
-                0,
-                "regime_count > 0 but regimes list is empty",
-                id_key="cascade_depth",
-            )
-        else:
-            by_depth: dict[int, list[tuple[int, float]]] = {}
-            for row in regimes:
-                depth = int(row["cascade_depth"])
-                lag = int(row["evidence_lag_max_min"])
-                pct = float(row["irreversible_violation_scenario_pct"])
-                by_depth.setdefault(depth, []).append((lag, pct))
-            for depth in sorted(by_depth):
-                pairs = sorted(by_depth[depth])
-                distinct_pcts = sorted({pct for _, pct in pairs})
-                if len(distinct_pcts) > 1:
-                    _record_counterexample(
-                        lag_ce_samples,
-                        lag_ce_total,
-                        "congestion_lag_invariance",
-                        depth,
-                        f"cascade_depth={depth} irreversible_violation_scenario_pct varied across evidence_lag_max_min: {pairs}",
-                        id_key="cascade_depth",
-                    )
-    lag_invariance_verified = lag_ce_total[0] == 0
+    # Fail-closed decoupled lag-invariance verification: require the exact 4x4
+    # (CONGESTION_LAG_SCALES x CONGESTION_CASCADE_DEPTHS) grid with finite
+    # percentages in [0, 100] and exact invariance across lags for every depth.
+    lag_invariance_verified, lag_ce_samples, lag_ce_count = _verify_congestion_lag_invariance(
+        cong_res, congestion_count
+    )
+    if not lag_invariance_verified:
+        cong_res = _sanitize_json_value(cong_res)
     cong_res["lag_invariance_verified"] = lag_invariance_verified
-    cong_res["counterexample_count"] = lag_ce_total[0]
-    cong_res["counterexamples_truncated"] = lag_ce_total[0] > len(lag_ce_samples)
+    cong_res["counterexample_count"] = lag_ce_count
+    cong_res["counterexamples_truncated"] = lag_ce_count > len(lag_ce_samples)
     cong_res["counterexamples"] = lag_ce_samples
 
     total_counterexamples = (
@@ -1447,9 +1691,9 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.command == "check":
         report = evaluate_stress_report(
-            dag_count=200,
-            aux_count=200,
-            congestion_count=320,
+            dag_count=CHECK_DAG_COUNT,
+            aux_count=CHECK_AUX_COUNT,
+            congestion_count=CHECK_CONGESTION_COUNT,
             seed=2026,
             brute_force_every=10,
             latency_sweep_every=10,

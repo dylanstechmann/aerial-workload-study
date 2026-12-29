@@ -981,7 +981,7 @@ class SurrogateSafetyAndFinalizeErrorsTests(unittest.TestCase):
             ("artifact_bundle_series", artifact_bundle_series),
         )
 
-        # 1. All 5 newly migrated CLIs share two-pass surrogate-safe error finalization (host paths with
+        # 1. All 6 CLIs share two-pass surrogate-safe error finalization (host paths with
         #    embedded surrogates redacted BEFORE surrogate escape, and truncation cannot synthesize leaks).
         surr_root = Path("/opt/repo\udcff")
         samples = [
@@ -999,7 +999,7 @@ class SurrogateSafetyAndFinalizeErrorsTests(unittest.TestCase):
                     self.assertIsNone(cli_hygiene.find_host_path_leak(item), item)
                     self.assertIsInstance(item.encode("utf-8"), bytes)
 
-        # 2. All 8 CLIs reject surrogate --out at preflight (exit 2) and sanitize control chars +
+        # 2. All 10 CLI invocations reject surrogate --out at preflight (exit 2) and sanitize control chars +
         #    surrogates on stderr via cli_hygiene.redact_cli_text().
         with tempfile.TemporaryDirectory() as directory:
             tmp = Path(directory).resolve()
@@ -1082,6 +1082,47 @@ class SurrogateSafetyAndFinalizeErrorsTests(unittest.TestCase):
                     self.assertIn("\\x7f", cleaned)
                     self.assertIn("\\x9b", cleaned)
                     self.assertIn("\\udcff", cleaned)
+
+    def test_control_split_and_repr_escaped_host_paths_never_leak_usernames(self) -> None:
+        samples = [
+            "/" + "home/\\udcffalice/bad",
+            "/" + "home/\\talice/bad",
+            "/" + "home/\talice/bad",
+            "/" + "home/\nalice/bad",
+            "/" + "Users/\\udcffalice/work",
+            "C:\\" + "Users\\\talice\\bad",
+            "C:\\" + "Users\\\nalice\\bad",
+            "C:/" + "Users/\\udcffalice/bad",
+        ]
+        for raw in samples:
+            with self.subTest(sample=raw):
+                cleaned = cli_hygiene.redact_cli_text(raw)
+                self.assertNotIn("alice", cleaned, cleaned)
+                self.assertIsNone(cli_hygiene.find_host_path_leak(cleaned), cleaned)
+                self.assertFalse(cli_hygiene.has_surrogates(cleaned), cleaned)
+
+        # Normal multiline text and non-control Windows backslash subpaths stay intact.
+        self.assertEqual(
+            cli_hygiene.redact_host_paths("err: /" + "home/alice\nnext line"),
+            "err: <host>\nnext line",
+        )
+        self.assertEqual(
+            cli_hygiene.redact_host_paths("C:\\" + "Users\\alice\\temp.txt"),
+            "<host>\\temp.txt",
+        )
+
+        parser = cli_hygiene.RedactingArgumentParser(prog="probe.py")
+        parser.add_argument("--seed", type=int)
+        for bad_arg in ("/" + "home/\udcffalice/bad", "/" + "home/\talice/bad"):
+            err_buf = io.StringIO()
+            with contextlib.redirect_stderr(err_buf):
+                with self.assertRaises(SystemExit) as cm:
+                    parser.parse_args(["--seed", bad_arg])
+            self.assertEqual(cm.exception.code, 2)
+            txt = err_buf.getvalue()
+            self.assertNotIn("alice", txt, txt)
+            self.assertIsNone(cli_hygiene.find_host_path_leak(txt), txt)
+            self.assertFalse(cli_hygiene.has_surrogates(txt), txt)
 
 
 if __name__ == "__main__":

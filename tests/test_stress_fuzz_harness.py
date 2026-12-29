@@ -120,47 +120,51 @@ class StressFuzzHarnessTests(unittest.TestCase):
             self.assertTrue(aux_fail["counterexamples_truncated"])
             self.assertEqual(len(aux_fail["counterexamples"]), sfh.MAX_COUNTEREXAMPLES)
 
-    def test_fail_closed_lag_invariance_mismatch_fails_report_and_cli(self) -> None:
-        bad_sweep = {
-            "total_scenarios": 4,
-            "regime_count": 2,
-            "regimes": [
-                {
-                    "evidence_lag_max_min": 0,
-                    "cascade_depth": 3,
-                    "fixed_job_count": sfh.CONGESTION_FIXED_JOBS,
-                    "fixed_survey_lag_max_min": sfh.CONGESTION_FIXED_SURVEY_LAG_MAX,
-                    "scenarios": 2,
-                    "peak_queue_p50": 2.0,
-                    "peak_queue_p95": 3.0,
-                    "peak_queue_max": 3,
-                    "queue_job_minutes_p50": 40.0,
-                    "queue_job_minutes_p95": 50.0,
-                    "irreversible_violation_scenario_pct": 50.0,
-                    "cascade_only_job_pct": 10.0,
-                    "strict_on_time_upstream_receipt_only_job_pct": 2.0,
-                },
-                {
-                    "evidence_lag_max_min": 60,
-                    "cascade_depth": 3,
-                    "fixed_job_count": sfh.CONGESTION_FIXED_JOBS,
-                    "fixed_survey_lag_max_min": sfh.CONGESTION_FIXED_SURVEY_LAG_MAX,
-                    "scenarios": 2,
-                    "peak_queue_p50": 4.0,
-                    "peak_queue_p95": 5.0,
-                    "peak_queue_max": 5,
-                    "queue_job_minutes_p50": 90.0,
-                    "queue_job_minutes_p95": 110.0,
-                    "irreversible_violation_scenario_pct": 75.0,
-                    "cascade_only_job_pct": 25.0,
-                    "strict_on_time_upstream_receipt_only_job_pct": 1.0,
-                },
-            ],
+    def _make_valid_congestion_grid(self) -> dict[str, object]:
+        rows = []
+        for lag in sfh.CONGESTION_LAG_SCALES:
+            for depth in sfh.CONGESTION_CASCADE_DEPTHS:
+                rows.append(
+                    {
+                        "evidence_lag_max_min": lag,
+                        "cascade_depth": depth,
+                        "fixed_job_count": sfh.CONGESTION_FIXED_JOBS,
+                        "fixed_survey_lag_max_min": sfh.CONGESTION_FIXED_SURVEY_LAG_MAX,
+                        "scenarios": 2,
+                        "peak_queue_p50": 2.0,
+                        "peak_queue_p95": 3.0,
+                        "peak_queue_max": 3,
+                        "queue_job_minutes_p50": 40.0,
+                        "queue_job_minutes_p95": 50.0,
+                        "irreversible_violation_scenario_pct": 50.0,
+                        "cascade_only_job_pct": 10.0,
+                        "strict_on_time_upstream_receipt_only_job_pct": 2.0,
+                    }
+                )
+        return {
+            "total_scenarios": 32,
+            "regime_count": 16,
+            "regimes": rows,
             "elapsed_s": 0.001,
         }
+
+    def test_fail_closed_lag_invariance_mismatch_fails_report_and_cli(self) -> None:
+        good_sweep = self._make_valid_congestion_grid()
+        with mock.patch.object(sfh, "run_congestion_sweep", return_value=good_sweep):
+            rep_good = sfh.evaluate_stress_report(
+                dag_count=0, aux_count=0, congestion_count=32, workers=1
+            )
+            self.assertEqual(rep_good["status"], "pass")
+            self.assertIs(rep_good["congestion_sweep"]["lag_invariance_verified"], True)
+
+        # Mutate one lag cell at cascade_depth=3 on an otherwise complete 16-regime grid.
+        bad_sweep = json.loads(json.dumps(good_sweep))
+        for row in bad_sweep["regimes"]:
+            if row["cascade_depth"] == 3 and row["evidence_lag_max_min"] == 60:
+                row["irreversible_violation_scenario_pct"] = 75.0
         with mock.patch.object(sfh, "run_congestion_sweep", return_value=bad_sweep):
             rep = sfh.evaluate_stress_report(
-                dag_count=0, aux_count=0, congestion_count=4, workers=1
+                dag_count=0, aux_count=0, congestion_count=32, workers=1
             )
             self.assertEqual(rep["status"], "fail")
             self.assertIs(rep["congestion_sweep"]["lag_invariance_verified"], False)
@@ -173,15 +177,49 @@ class StressFuzzHarnessTests(unittest.TestCase):
             self.assertEqual(
                 rep["congestion_sweep"]["counterexamples"][0]["cascade_depth"], 3
             )
+            self.assertNotEqual(
+                rep["deterministic_results_sha256"],
+                rep_good["deterministic_results_sha256"],
+            )
 
             out_buf = io.StringIO()
             with contextlib.redirect_stdout(out_buf):
                 rc = sfh.main(
-                    ["run", "--dag-count", "0", "--aux-count", "0", "--congestion-count", "4"]
+                    ["run", "--dag-count", "0", "--aux-count", "0", "--congestion-count", "32"]
                 )
             self.assertEqual(rc, 1)
             self.assertIn("FAIL:", out_buf.getvalue())
             self.assertIn("lag_inv=False", out_buf.getvalue())
+
+        # Partial, single-lag, duplicate, zero-regime, missing-key, bool, out-of-range,
+        # non-numeric, non-list, and non-finite (NaN/Inf) grids must ALL fail closed cleanly
+        # without uncaught exceptions and still emit valid canonical JSON.
+        base_rows = good_sweep["regimes"]
+        malformed_cases = [
+            ("single-lag", {"total_scenarios": 2, "regime_count": 1, "regimes": [dict(base_rows[0])], "elapsed_s": 0.0}),
+            ("missing-cell", {"total_scenarios": 30, "regime_count": 16, "regimes": [dict(r) for r in base_rows[:-1]], "elapsed_s": 0.0}),
+            ("duplicate-cell", {"total_scenarios": 32, "regime_count": 16, "regimes": [dict(base_rows[0])] + [dict(r) for r in base_rows[:-1]], "elapsed_s": 0.0}),
+            ("zero-regime-nonzero-count", {"total_scenarios": 0, "regime_count": 0, "regimes": [], "elapsed_s": 0.0}),
+            ("non-list-regimes", {"total_scenarios": 32, "regime_count": 16, "regimes": 123, "elapsed_s": 0.0}),
+            ("missing-pct-key", {"total_scenarios": 32, "regime_count": 16, "regimes": [{k: v for k, v in base_rows[0].items() if k != "irreversible_violation_scenario_pct"}] + [dict(r) for r in base_rows[1:]], "elapsed_s": 0.0}),
+            ("string-pct", {"total_scenarios": 32, "regime_count": 16, "regimes": [{**base_rows[0], "irreversible_violation_scenario_pct": "bad"}] + [dict(r) for r in base_rows[1:]], "elapsed_s": 0.0}),
+            ("bool-pct", {"total_scenarios": 32, "regime_count": 16, "regimes": [{**r, "irreversible_violation_scenario_pct": True} for r in base_rows], "elapsed_s": 0.0}),
+            ("negative-pct", {"total_scenarios": 32, "regime_count": 16, "regimes": [{**r, "irreversible_violation_scenario_pct": -5.0} for r in base_rows], "elapsed_s": 0.0}),
+            ("gt100-pct", {"total_scenarios": 32, "regime_count": 16, "regimes": [{**r, "irreversible_violation_scenario_pct": 150.0} for r in base_rows], "elapsed_s": 0.0}),
+            ("nan-pct", {"total_scenarios": 32, "regime_count": 16, "regimes": [{**base_rows[0], "irreversible_violation_scenario_pct": float("nan")}] + [dict(r) for r in base_rows[1:]], "elapsed_s": 0.0}),
+            ("inf-pct", {"total_scenarios": 32, "regime_count": 16, "regimes": [{**r, "irreversible_violation_scenario_pct": float("inf")} for r in base_rows], "elapsed_s": 0.0}),
+        ]
+        for label, bad_payload in malformed_cases:
+            with self.subTest(malformed_grid=label):
+                with mock.patch.object(sfh, "run_congestion_sweep", return_value=bad_payload):
+                    rep_bad = sfh.evaluate_stress_report(
+                        dag_count=0, aux_count=0, congestion_count=32, workers=1
+                    )
+                    self.assertEqual(rep_bad["status"], "fail", label)
+                    self.assertIs(rep_bad["congestion_sweep"]["lag_invariance_verified"], False, label)
+                    self.assertGreaterEqual(rep_bad["congestion_sweep"]["counterexample_count"], 1, label)
+                    raw = cli_hygiene.canonical_json_bytes(rep_bad)
+                    self.assertIsInstance(json.loads(raw.decode("utf-8")), dict)
 
     def test_expanded_aux_fuzz_engines_and_fail_closed_detection(self) -> None:
         aux = sfh.run_aux_fuzz(25, seed=2026)
@@ -213,6 +251,55 @@ class StressFuzzHarnessTests(unittest.TestCase):
             bad_erv = sfh.run_aux_fuzz(1, seed=2026)
             self.assertEqual(bad_erv["counterexample_count"], 1)
             self.assertEqual(bad_erv["counterexamples"][0]["kind"], "report_verify_exception")
+
+        # Return-value invariant mutations (non-exception paths) must trigger invariant counterexamples.
+        orig_triage = sfh.review_triage.simulate_review_triage
+
+        def _drop_pol_cmp(*a, **kw):
+            out = orig_triage(*a, **kw)
+            out["policy_comparison"] = None
+            return out
+
+        with mock.patch.object(sfh.review_triage, "simulate_review_triage", side_effect=_drop_pol_cmp):
+            inv_rt = sfh.run_aux_fuzz(1, seed=2026)
+            self.assertEqual(inv_rt["counterexample_count"], 1)
+            self.assertEqual(inv_rt["counterexamples"][0]["kind"], "review_triage_invariant")
+
+        orig_sweep = sfh.staffing_envelope.sweep_document
+
+        def _empty_frontiers(*a, **kw):
+            out = orig_sweep(*a, **kw)
+            out["document"]["frontiers"] = []
+            return out
+
+        with mock.patch.object(sfh.staffing_envelope, "sweep_document", side_effect=_empty_frontiers):
+            inv_se = sfh.run_aux_fuzz(1, seed=2026)
+            self.assertEqual(inv_se["counterexample_count"], 1)
+            self.assertEqual(inv_se["counterexamples"][0]["kind"], "staffing_envelope_invariant")
+
+        orig_verify = sfh.explorer_report_verify.verify_report_bundle_bytes
+
+        def _leak_mv_item(items, *a, **kw):
+            out = orig_verify(items, *a, **kw)
+            if isinstance(items, list) and items and isinstance(items[0][1], memoryview):
+                out["errors"] = list(out.get("errors", [])) + ["leaked /" + "home/alice/x.json"]
+            return out
+
+        with mock.patch.object(sfh.explorer_report_verify, "verify_report_bundle_bytes", side_effect=_leak_mv_item):
+            inv_erv = sfh.run_aux_fuzz(1, seed=2026)
+            self.assertEqual(inv_erv["counterexample_count"], 1)
+            self.assertEqual(inv_erv["counterexamples"][0]["kind"], "report_verify_parity")
+
+        # Direct Python APIs must reject negative or bool counts fail-closed.
+        for bad_val in (-1, True, False):
+            with self.assertRaises(ValueError):
+                sfh.run_dag_fuzz(bad_val)  # type: ignore[arg-type]
+            with self.assertRaises(ValueError):
+                sfh.run_aux_fuzz(bad_val)  # type: ignore[arg-type]
+            with self.assertRaises(ValueError):
+                sfh.run_congestion_sweep(bad_val)  # type: ignore[arg-type]
+            with self.assertRaises(ValueError):
+                sfh.evaluate_stress_report(dag_count=bad_val, aux_count=0, congestion_count=0)  # type: ignore[arg-type]
 
         # Hygiene helpers redact host paths, control chars, and lone surrogates.
         sample = "err \x1b[31m\x9b\udcff at /" + "home/\udcffalice/secret.json"
@@ -346,9 +433,25 @@ class StressFuzzHarnessTests(unittest.TestCase):
                 self.assertNotIn("Traceback", p_bad.stderr)
                 self.assertIsNone(cli_hygiene.find_host_path_leak(p_bad.stderr))
 
+            # Symlink-parent and non-directory-parent --out rejected cleanly for both check and run.
+            sym_parent = Path(td) / "sym_parent"
+            os.symlink(str(Path(td) / "nested"), str(sym_parent))
+            file_parent = Path(td) / "file_parent"
+            file_parent.write_text("not a dir", encoding="utf-8")
+            for subcmd in ("check", "run"):
+                for parent_bad in (str(sym_parent / "out.json"), str(file_parent / "out.json")):
+                    err_buf = io.StringIO()
+                    with contextlib.redirect_stderr(err_buf):
+                        rc = sfh.main([subcmd, "--out", parent_bad])
+                    self.assertEqual(rc, 2, f"{subcmd} {parent_bad}: {err_buf.getvalue()}")
+                    self.assertIn("REPORT_WRITE_FAILED:", err_buf.getvalue())
+                    self.assertIsNone(cli_hygiene.find_host_path_leak(err_buf.getvalue()))
+
             # Negative counts, workers, and strides rejected fail-closed with rc=2 and USAGE_ERROR:
             for bad_args in (
                 ["--dag-count", "-1"],
+                ["--aux-count", "-1"],
+                ["--congestion-count", "-1"],
                 ["--workers", "-2"],
                 ["--brute-force-every", "-1"],
                 ["--latency-sweep-every", "-1"],
@@ -364,6 +467,36 @@ class StressFuzzHarnessTests(unittest.TestCase):
                 self.assertIn("USAGE_ERROR:", p_neg.stderr)
                 self.assertNotIn("Traceback", p_neg.stderr)
                 self.assertIsNone(cli_hygiene.find_host_path_leak(p_neg.stderr))
+
+            # Non-integer --seed and control-split / repr()-escaped host paths never leak usernames.
+            for adv_argv in (
+                ["run", "--seed", "abc"],
+                ["/" + "home/\udcffalice/bad"],
+                ["run", "--seed", "/" + "home/\talice/bad"],
+                ["check", "--bad-/" + "home/\talice/bad"],
+                [
+                    "run",
+                    "--dag-count",
+                    "0",
+                    "--aux-count",
+                    "0",
+                    "--congestion-count",
+                    "0",
+                    "--out",
+                    "/" + "home/\talice/missing_dir_xyz/out.json",
+                ],
+            ):
+                err_buf = io.StringIO()
+                with contextlib.redirect_stderr(err_buf):
+                    try:
+                        rc = sfh.main(adv_argv)
+                    except SystemExit as exc:
+                        rc = exc.code
+                self.assertEqual(rc, 2, f"expected rc=2 for {adv_argv!r}")
+                err_txt = err_buf.getvalue()
+                self.assertNotIn("alice", err_txt, f"username leaked for {adv_argv!r}: {err_txt!r}")
+                self.assertFalse(cli_hygiene.has_surrogates(err_txt))
+                self.assertIsNone(cli_hygiene.find_host_path_leak(err_txt))
 
             # Plain OSError / ValueError in output handling returns clean rc=2 with REPORT_WRITE_FAILED:
             err_buf = io.StringIO()
