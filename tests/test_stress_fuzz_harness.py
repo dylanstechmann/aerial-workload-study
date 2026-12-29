@@ -221,6 +221,36 @@ class StressFuzzHarnessTests(unittest.TestCase):
         cyclic_cong["self_ref"] = cyclic_cong
         malformed_cases.append(("cyclic-cong", cyclic_cong))
 
+        class _BoomKey:
+            def __str__(self) -> str:
+                raise RuntimeError("boom str")
+
+        path_key_cong: dict[object, object] = {
+            "total_scenarios": 32,
+            "regime_count": 16,
+            "regimes": [dict(r) for r in base_rows],
+            "elapsed_s": 0.0,
+            Path("/" + "home/alice/secret"): "val",
+            _BoomKey(): "val2",
+        }
+        malformed_cases.append(("hostile-non-str-keys", path_key_cong))
+
+        deep_nan: dict[str, object] = {"leaf": float("nan")}
+        for _ in range(1500):
+            deep_nan = {"n": deep_nan}
+        malformed_cases.append(
+            (
+                "deep-1500-nan",
+                {
+                    "total_scenarios": 32,
+                    "regime_count": 16,
+                    "regimes": [dict(r) for r in base_rows],
+                    "elapsed_s": 0.0,
+                    "deep": deep_nan,
+                },
+            )
+        )
+
         for label, bad_payload in malformed_cases:
             with self.subTest(malformed_grid=label):
                 with mock.patch.object(sfh, "run_congestion_sweep", return_value=bad_payload):
@@ -231,7 +261,10 @@ class StressFuzzHarnessTests(unittest.TestCase):
                     self.assertIs(rep_bad["congestion_sweep"]["lag_invariance_verified"], False, label)
                     self.assertGreaterEqual(rep_bad["congestion_sweep"]["counterexample_count"], 1, label)
                     raw = cli_hygiene.canonical_json_bytes(rep_bad)
-                    self.assertIsInstance(json.loads(raw.decode("utf-8")), dict)
+                    raw_text = raw.decode("utf-8")
+                    self.assertIsNone(cli_hygiene.find_host_path_leak(raw_text), label)
+                    self.assertNotIn("alice", raw_text, label)
+                    self.assertIsInstance(json.loads(raw_text), dict)
 
         # congestion_count == 0 must also fail closed on non-empty 16-row grids, bool/non-zero regime_count,
         # non-list empty regimes (None, {}, ()), and non-finite total_scenarios/elapsed_s.
@@ -512,6 +545,11 @@ class StressFuzzHarnessTests(unittest.TestCase):
                 ["run", "--seed", "/" + "home/al\tzelda/bad"],
                 ["check", "--bad-/" + "home/\talice/bad"],
                 ["check", "--bad-/" + "home/al\tzelda/bad"],
+                ["check", "--bad-/" + "home/al\nzelda/bad"],
+                ["check", "--bad-/" + "Users/al\nzelda/bad"],
+                ["check", "--bad-C:\\" + "Users\\al\nzelda\\bad"],
+                ["run", "--seed", "C:/" + "Users/First Zelda/bad"],
+                ["check", "--bad-C:/" + "Users/First Zelda/bad"],
                 ["run", "--seed", "C:\\" + "Users\\al\tzelda\\bad"],
                 ["run", "--seed", "C:\\" + "Users\\al\udcffzelda\\bad"],
                 [
@@ -536,6 +574,17 @@ class StressFuzzHarnessTests(unittest.TestCase):
                     "--out",
                     "/" + "home/al\tzelda/missing_dir_xyz/out.json",
                 ],
+                [
+                    "run",
+                    "--dag-count",
+                    "0",
+                    "--aux-count",
+                    "0",
+                    "--congestion-count",
+                    "0",
+                    "--out",
+                    "/" + "home/al\nzelda/missing_dir_xyz/out.json",
+                ],
             ):
                 err_buf = io.StringIO()
                 with contextlib.redirect_stderr(err_buf):
@@ -545,7 +594,7 @@ class StressFuzzHarnessTests(unittest.TestCase):
                         rc = exc.code
                 self.assertEqual(rc, 2, f"expected rc=2 for {adv_argv!r}")
                 err_txt = err_buf.getvalue()
-                for secret in ("alice", "zelda"):
+                for secret in ("alice", "zelda", "Zelda"):
                     self.assertNotIn(secret, err_txt, f"username leaked for {adv_argv!r}: {err_txt!r}")
                 self.assertFalse(cli_hygiene.has_surrogates(err_txt))
                 self.assertIsNone(cli_hygiene.find_host_path_leak(err_txt))

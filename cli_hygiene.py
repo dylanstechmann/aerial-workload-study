@@ -166,8 +166,8 @@ _WIN_SINGLE_BS_USER_TOKEN = (
     r"(?:" + _WIN_SINGLE_BS_ESCAPE_SEQ + r"|" + _ESCAPED_HOST_USER_CHAR + r")+"
 )
 _ESCAPED_HOST_PATH_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile("/" + r"+home/+" + _ESCAPED_HOST_USER_TOKEN),
-    re.compile("/" + r"+Users/+" + _ESCAPED_HOST_USER_TOKEN),
+    # Windows patterns MUST precede macOS user-root pattern so drive-letter forward/mixed-slash
+    # user paths never leave the drive letter or space-separated usernames behind.
     # 1. repr()-escaped double-backslash Windows user paths (separators are \\, escapes are single \).
     re.compile(
         r"[A-Za-z]:\\\\+[Uu][Ss][Ee][Rr][Ss]\\\\+"
@@ -179,9 +179,9 @@ _ESCAPED_HOST_PATH_PATTERNS: tuple[re.Pattern[str], ...] = (
         + _ESCAPED_HOST_USER_TOKEN
         + r")"
     ),
-    # 2. Raw single-backslash Windows user paths (keeps \temp.txt intact while catching raw controls and \x/\u/\U).
+    # 2. Single-backslash (or mixed-slash) Windows user paths (keeps \temp.txt intact while catching raw controls and \x/\u/\U).
     re.compile(
-        r"[A-Za-z]:\\+[Uu][Ss][Ee][Rr][Ss]\\+"
+        r"[A-Za-z]:(?:\\+|/+)[Uu][Ss][Ee][Rr][Ss]\\+"
         + r"(?:"
         + _WIN_SINGLE_BS_USER_TOKEN
         + r"(?: +"
@@ -190,9 +190,9 @@ _ESCAPED_HOST_PATH_PATTERNS: tuple[re.Pattern[str], ...] = (
         + _WIN_SINGLE_BS_USER_TOKEN
         + r")"
     ),
-    # 3. Forward-slash Windows user paths.
+    # 3. Forward-slash (or mixed-slash) Windows user paths.
     re.compile(
-        r"[A-Za-z]:/+[Uu][Ss][Ee][Rr][Ss]/+"
+        r"[A-Za-z]:(?:\\+|/+)[Uu][Ss][Ee][Rr][Ss]/+"
         + r"(?:"
         + _ESCAPED_HOST_USER_TOKEN
         + r"(?: +"
@@ -201,12 +201,9 @@ _ESCAPED_HOST_PATH_PATTERNS: tuple[re.Pattern[str], ...] = (
         + _ESCAPED_HOST_USER_TOKEN
         + r")"
     ),
-)
-# Non-bare-Windows subset of HOST_PATH_PATTERNS (skips bare Windows user-root fallback during pre-sanitize pass).
-_HOST_PATH_PATTERNS_NO_BARE_WIN: tuple[re.Pattern[str], ...] = (
-    HOST_PATH_PATTERNS[0],
-    HOST_PATH_PATTERNS[1],
-    HOST_PATH_PATTERNS[3],
+    # 4. Unix and macOS user-root paths.
+    re.compile("/" + r"+home/+" + _ESCAPED_HOST_USER_TOKEN),
+    re.compile("/" + r"+Users/+" + _ESCAPED_HOST_USER_TOKEN),
 )
 
 
@@ -260,26 +257,17 @@ def _strip_repo_roots(text: str, *roots: Path | str | None) -> str:
     return redacted
 
 
-def _redact_host_paths_core(
-    text: str,
-    *roots: Path | str | None,
-    include_bare_win: bool = True,
-) -> str:
-    redacted = _strip_repo_roots(text, *roots)
-    # Run escaped/control-split user-path patterns FIRST so leading and mid-username
-    # raw controls (\t, \x0b, \x0c, \r) and repr() escapes (\t, \x.., \u....) are
-    # consumed as a single user token before HOST_PATH_PATTERNS can split at them.
-    for pattern in _ESCAPED_HOST_PATH_PATTERNS:
-        redacted = pattern.sub("<host>", redacted)
-    base_patterns = HOST_PATH_PATTERNS if include_bare_win else _HOST_PATH_PATTERNS_NO_BARE_WIN
-    for pattern in base_patterns:
-        redacted = pattern.sub("<host>", redacted)
-    return redacted
-
-
 def redact_host_paths(text: str, *roots: Path | str | None) -> str:
     """Strip repo-root prefixes (longest first) and redact host path markers to ``<host>``."""
-    return _redact_host_paths_core(text, *roots, include_bare_win=True)
+    redacted = _strip_repo_roots(text, *roots)
+    # Run escaped/control-split user-path patterns FIRST (Windows before /Users/) so
+    # leading and mid-username controls/escapes are consumed as a single user token
+    # before HOST_PATH_PATTERNS can split at them.
+    for pattern in _ESCAPED_HOST_PATH_PATTERNS:
+        redacted = pattern.sub("<host>", redacted)
+    for pattern in HOST_PATH_PATTERNS:
+        redacted = pattern.sub("<host>", redacted)
+    return redacted
 
 
 def resolve_repo_root(
@@ -643,8 +631,8 @@ def redact_cli_text(
         roots = (extra_roots,)
     else:
         roots = tuple(extra_roots)
-    first = _redact_host_paths_core(raw_text, *roots, include_bare_win=False)
-    sanitized = sanitize_terminal_text(first)
+    stripped = _strip_repo_roots(raw_text, *roots)
+    sanitized = sanitize_terminal_text(stripped)
     return sanitize_terminal_text(redact_host_paths(sanitized, *roots))
 
 

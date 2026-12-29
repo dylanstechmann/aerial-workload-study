@@ -1386,15 +1386,18 @@ def _deterministic_results_view(report: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+MAX_CONGESTION_JSON_DEPTH = 64
+
+
 def _find_non_json_issues(value: Any, *, max_issues: int = 5) -> list[str]:
-    """Iteratively detect cyclic containers, non-finite floats, non-str dict keys, or non-JSON values."""
+    """Iteratively detect cyclic containers, excessive nesting, non-finite floats, non-str dict keys, or non-JSON values."""
     issues: list[str] = []
     # Explicit DFS stack with enter/exit markers so shared DAG references are allowed
-    # while true ancestor cycles are flagged fail-closed without RecursionError.
+    # while true ancestor cycles or deep nesting are flagged fail-closed without RecursionError.
     active: set[int] = set()
-    stack: list[tuple[bool, str, Any]] = [(True, "$", value)]
+    stack: list[tuple[bool, int, str, Any]] = [(True, 0, "$", value)]
     while stack and len(issues) < max_issues:
-        entering, path, current = stack.pop()
+        entering, depth, path, current = stack.pop()
         if not entering:
             active.discard(id(current))
             continue
@@ -1405,63 +1408,133 @@ def _find_non_json_issues(value: Any, *, max_issues: int = 5) -> list[str]:
                 issues.append(f"{path}: non-finite float {current!r}")
             continue
         if isinstance(current, dict):
+            if depth >= MAX_CONGESTION_JSON_DEPTH:
+                issues.append(f"{path}: nesting depth exceeds {MAX_CONGESTION_JSON_DEPTH}")
+                continue
             obj_id = id(current)
             if obj_id in active:
                 issues.append(f"{path}: cyclic dict reference")
                 continue
             active.add(obj_id)
-            stack.append((False, path, current))
+            stack.append((False, depth, path, current))
             for k, v in reversed(list(current.items())):
                 if not isinstance(k, str):
                     issues.append(f"{path}: non-string dict key ({type(k).__name__})")
                     if len(issues) >= max_issues:
                         break
                     continue
-                stack.append((True, f"{path}.{k}", v))
+                stack.append((True, depth + 1, f"{path}.{k}", v))
             continue
         if isinstance(current, (list, tuple)):
+            if depth >= MAX_CONGESTION_JSON_DEPTH:
+                issues.append(f"{path}: nesting depth exceeds {MAX_CONGESTION_JSON_DEPTH}")
+                continue
             obj_id = id(current)
             if obj_id in active:
                 issues.append(f"{path}: cyclic {type(current).__name__} reference")
                 continue
             active.add(obj_id)
-            stack.append((False, path, current))
+            stack.append((False, depth, path, current))
             for idx in range(len(current) - 1, -1, -1):
-                stack.append((True, f"{path}[{idx}]", current[idx]))
+                stack.append((True, depth + 1, f"{path}[{idx}]", current[idx]))
             continue
         issues.append(f"{path}: non-JSON value ({type(current).__name__})")
     return issues
 
 
-def _sanitize_json_value(value: Any, *, _active: set[int] | None = None) -> Any:
-    """Cycle-safe sanitization of non-finite floats or non-JSON types for fail-closed serialization."""
-    if value is None or isinstance(value, (bool, int, str)):
-        return value
-    if isinstance(value, float):
-        return value if math.isfinite(value) else "<non-finite-float>"
-    active = _active if _active is not None else set()
-    if isinstance(value, dict):
-        obj_id = id(value)
-        if obj_id in active:
-            return "<cyclic-ref>"
-        active.add(obj_id)
-        try:
-            return {
-                str(k): _sanitize_json_value(v, _active=active)
-                for k, v in value.items()
-            }
-        finally:
-            active.discard(obj_id)
-    if isinstance(value, (list, tuple)):
-        obj_id = id(value)
-        if obj_id in active:
-            return "<cyclic-ref>"
-        active.add(obj_id)
-        try:
-            return [_sanitize_json_value(v, _active=active) for v in value]
-        finally:
-            active.discard(obj_id)
-    return _redact_cli_error(f"<non-json:{type(value).__name__}>", REPO_ROOT)
+def _sanitize_json_key(raw_key: Any, existing: dict[str, Any]) -> str:
+    """Derive a collision-free, host-path-free string key without invoking hostile __str__."""
+    if isinstance(raw_key, str):
+        base = _redact_cli_error(raw_key, REPO_ROOT)
+    else:
+        base = _redact_cli_error(f"<non-str-key:{type(raw_key).__name__}>", REPO_ROOT)
+    candidate = base
+    suffix = 2
+    while candidate in existing:
+        candidate = f"{base}#{suffix}"
+        suffix += 1
+    return candidate
+
+
+def _sanitize_json_value(value: Any) -> Any:
+    """Iterative, cycle-safe, depth-bounded sanitization of non-finite floats, non-str keys, or non-JSON types."""
+
+    def _sanitize_leaf(item: Any) -> Any:
+        if item is None or isinstance(item, (bool, int)):
+            return item
+        if isinstance(item, str):
+            return _redact_cli_error(item, REPO_ROOT)
+        if isinstance(item, float):
+            return item if math.isfinite(item) else "<non-finite-float>"
+        return _redact_cli_error(f"<non-json:{type(item).__name__}>", REPO_ROOT)
+
+    if not isinstance(value, (dict, list, tuple)):
+        return _sanitize_leaf(value)
+
+    root_holder: list[Any] = [None]
+    active: set[int] = set()
+    # Stack entries: (entering, depth, raw_obj, parent_container, slot_key)
+    stack: list[tuple[bool, int, Any, Any, Any]] = [(True, 0, value, root_holder, 0)]
+    while stack:
+        entering, depth, current, parent, slot = stack.pop()
+        if not entering:
+            active.discard(id(current))
+            continue
+
+        if isinstance(current, dict):
+            obj_id = id(current)
+            if depth >= MAX_CONGESTION_JSON_DEPTH:
+                sanitized_val: Any = "<max-depth-exceeded>"
+            elif obj_id in active:
+                sanitized_val = "<cyclic-ref>"
+            else:
+                out_dict: dict[str, Any] = {}
+                if isinstance(parent, dict):
+                    parent[slot] = out_dict
+                elif slot is None:
+                    parent.append(out_dict)
+                else:
+                    parent[slot] = out_dict
+                active.add(obj_id)
+                stack.append((False, depth, current, None, None))
+                key_pairs: list[tuple[str, Any]] = []
+                for raw_k, raw_v in current.items():
+                    safe_k = _sanitize_json_key(raw_k, out_dict)
+                    out_dict[safe_k] = None
+                    key_pairs.append((safe_k, raw_v))
+                for safe_k, raw_v in reversed(key_pairs):
+                    stack.append((True, depth + 1, raw_v, out_dict, safe_k))
+                continue
+        elif isinstance(current, (list, tuple)):
+            obj_id = id(current)
+            if depth >= MAX_CONGESTION_JSON_DEPTH:
+                sanitized_val = "<max-depth-exceeded>"
+            elif obj_id in active:
+                sanitized_val = "<cyclic-ref>"
+            else:
+                out_list: list[Any] = []
+                if isinstance(parent, dict):
+                    parent[slot] = out_list
+                elif slot is None:
+                    parent.append(out_list)
+                else:
+                    parent[slot] = out_list
+                active.add(obj_id)
+                stack.append((False, depth, current, None, None))
+                for idx in range(len(current) - 1, -1, -1):
+                    stack.append((True, depth + 1, current[idx], out_list, None))
+                continue
+        else:
+            sanitized_val = _sanitize_leaf(current)
+
+        if isinstance(parent, dict):
+            parent[slot] = sanitized_val
+        elif slot is None:
+            parent.append(sanitized_val)
+        else:
+            parent[slot] = sanitized_val
+
+    return root_holder[0]
 
 
 def _verify_congestion_lag_invariance(

@@ -166,8 +166,12 @@ class HostPathLeakAndRedactionTests(unittest.TestCase):
                 self.assertIsNotNone(cli_hygiene.find_host_path_leak(sample))
                 redacted = cli_hygiene.redact_host_paths(sample, repo_root)
                 self.assertIsNone(cli_hygiene.find_host_path_leak(redacted), redacted)
-                for secret in ("alice", "bob", "u@host", "first last", "First Last"):
-                    self.assertNotIn(secret, redacted)
+                for secret in ("alice", "bob", "u@host", "first", "last", "First", "Last"):
+                    self.assertNotIn(secret, redacted, f"{label}: {redacted!r}")
+        self.assertEqual(
+            cli_hygiene.redact_host_paths("err: C:/" + "Users/First Last/file.json", repo_root),
+            "err: <host>/file.json",
+        )
 
         # Sibling directory sharing repo_root as prefix must NOT collapse to '<repo>-copy'.
         sibling = f"dir: {repo_root}-copy/a.json"
@@ -1091,6 +1095,7 @@ class SurrogateSafetyAndFinalizeErrorsTests(unittest.TestCase):
             "/" + "home/\nalice/bad",
             "/" + "home/al\udcffice/bad.txt",
             "/" + "home/al\tice/bad.txt",
+            "/" + "home/al\nzelda/bad.txt",
             "/" + "home/al\x1bice/bad.txt",
             "/" + "home/al\x7fice/bad.txt",
             "/" + "home/al\x85ice/bad.txt",
@@ -1100,26 +1105,43 @@ class SurrogateSafetyAndFinalizeErrorsTests(unittest.TestCase):
             "/" + "home/al\\tice/bad.txt",
             "/" + "Users/\\udcffalice/work",
             "/" + "Users/al\udcffice/work",
+            "/" + "Users/al\nzelda/work",
             "/" + "Users/al\\tice/work",
             "C:\\" + "Users\\\talice\\bad",
             "C:\\" + "Users\\\nalice\\bad",
             "C:\\" + "Users\\al\tice\\bad.txt",
+            "C:\\" + "Users\\al\nzelda\\bad",
+            "C:\\" + "Users\\al \nzelda\\bad",
             "C:\\" + "Users\\al\x09ice\\bad.txt",
             "C:\\" + "Users\\al\udcffice\\bad.txt",
             "C:\\" + "Users\\al\x9bice\\bad.txt",
             "C:\\\\" + "Users\\\\al\\tice\\\\bad.txt",
+            "C:\\\\" + "Users\\\\al\nzelda\\\\bad",
             "C:\\\\" + "Users\\\\al\\udcffice\\\\bad.txt",
             "C:/" + "Users/\\udcffalice/bad",
             "C:/" + "Users/al\udcffice/bad",
+            "C:/" + "Users/al\nzelda/bad",
             "C:/" + "Users/al\\tice/bad",
+            "C:\\" + "Users/al\tzelda/bad",
+            "C:/" + "Users\\al\tzelda\\bad",
         ]
         for raw in samples:
             with self.subTest(sample=raw):
                 cleaned = cli_hygiene.redact_cli_text(raw)
-                for secret in ("alice", "ice"):
+                for secret in ("alice", "ice", "zelda"):
                     self.assertNotIn(secret, cleaned, f"{raw!r} -> {cleaned!r}")
+                self.assertNotIn("C:<host>", cleaned, f"{raw!r} -> {cleaned!r}")
                 self.assertIsNone(cli_hygiene.find_host_path_leak(cleaned), cleaned)
                 self.assertFalse(cli_hygiene.has_surrogates(cleaned), cleaned)
+
+        self.assertEqual(
+            cli_hygiene.redact_cli_text("C:/" + "Users/al\udcffzelda/bad"),
+            "<host>/bad",
+        )
+        self.assertEqual(
+            cli_hygiene.redact_cli_text("C:/" + "Users/First Last/file.json"),
+            "<host>/file.json",
+        )
 
         # Normal multiline text and non-control Windows backslash subpaths stay intact.
         self.assertEqual(
