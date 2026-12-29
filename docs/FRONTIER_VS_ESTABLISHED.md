@@ -2163,6 +2163,15 @@ This remains synthetic offline bookkeeping. Every `BG-001..015` gate remains
 `BG-001..015 UNRESOLVED` (`resolves_human_gate: false`,
 `human_review_still_required: true`), and owner review remains pending.
 
+### Pure-Stdlib Differential Stress-Fuzz & Decoupled Stochastic Queue-Congestion Study (`agy/colab-stress-fuzz-bottleneck-001`, 2026-12-29)
+
+- **Established (agent-run; owner review pending):** Added pure-stdlib Python `3.9`–`3.13` `stress_fuzz_harness.py` (`SCHEMA = synthetic-aerial-stress-fuzz/1`, zero third-party deps, zero private imports, `cli_hygiene.RedactingArgumentParser` + `safe_outputs.write_exclusive_new_bytes`) and `tests/test_stress_fuzz_harness.py`, leaving all `83/83` frozen files (`82/82` immutable + `strict_inputs.py`), all `65/65` pinned JSON files (`0` new JSON files), and `docs/index.html` (`482,978` B) byte-identical.
+- Executed a full `170,000`-case decoupled campaign on an ephemeral 8-core Colab CPU High-RAM runtime (`Python 3.13.18`, `seed=2026`, `72.526 s`, cross-machine `deterministic_results_sha256=b78aa87f3a70bb343347a16aafd341e8ca2740fd5d697f38267c84790edaab46`; full tables in [docs/colab-stress-fuzz-report.md](colab-stress-fuzz-report.md)):
+  - `100,000` DAG fuzz cases (`90,000` valid, `10,000` cyclic rejected `100%` on `"cyclic"` `ValueError`, `1,885` exact brute-force parity audits, `4,000` 4-invariant receipt-latency sweeps, `2,000` `0`/`10,080` boundary DAGs, `500` 40-node chains, `N = 10..500` scaling `2.671 → 213.252 ms`): **`0` counterexamples**.
+  - `20,000` packing/compaction/oracle security fuzz cases (`explorer_payload` unconditional canonical idempotence across `review_triage` and `queue_lifecycle` with optional-field omissions, `explorer_compaction` idempotence, `cli_hygiene` + `explorer_bundle_oracle` bare & suffixed control-char/surrogate/username/`memoryview` hygiene): **`0` leaks, `0` counterexamples**.
+  - `50,000` decoupled stochastic queue-congestion scenarios (`16` lag × depth regimes × `3,125` each, fixed `n_jobs=14` and decoupled `survey_lag ~ U[0, 15]`) certifying exact invariance of irreversible `handoff_before_prerequisite` rates across `0..60` min evidence lag (`27.008%` / `62.080%` / `87.328%` / `95.616%`), `3.6×`–`6.6×` median queue workload amplification (`199 → 710` job-minutes at `depth = 10`; `82 → 541` at `depth = 1`), and post-own-cause `cascade_only_jobs` growth (`21.573% → 42.208%` at `depth = 10`) vs strict zero-own-cause on-time upstream-receipt waits (`4.549% → 0.629%`).
+- **Not established:** Synthetic uniform arrival and receipt-delay distributions are software bottleneck characterization only — not empirical field telemetry, staffing prescriptions, or authorization to relax human review or close any `BG-001..015` gate.
+
 ## Frontier / not established
 
 - **Flight, hardware, and physical operations:** No aircraft, drone, free-flyer, battery pack, ground control station, or robot is controlled, built, flown, or physically validated (`controls_flight: false`, `controls_robot: false`, `physical_flight_ready: false`, `physical_operation_authorized: false`).

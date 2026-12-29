@@ -1,5 +1,22 @@
 # Progress log
 
+## 2026-12-29 — Pure-stdlib differential stress-fuzzer & Colab 100,000-DAG / 50,000-scenario queue-congestion bottleneck study (`agy/colab-stress-fuzz-bottleneck-001`)
+
+### Plan
+
+1. Create branch `agy/colab-stress-fuzz-bottleneck-001` stacked on `agy/oracle-parity-assets-split-packing-001` (`1bfb005`), keeping `origin/main` untouched and preserving all 83 frozen files (82 immutable files + `strict_inputs.py`), all 65/65 canonical JSON files (`0` new JSON files), all 19/19 CLI check gates, and `docs/index.html` (`482,978` B) byte-identical.
+2. Add pure-stdlib Python `3.9`–`3.13` differential fuzzer and stochastic queue-congestion harness `stress_fuzz_harness.py` (`cli_hygiene.RedactingArgumentParser`, `safe_outputs`, zero private cross-module imports, zero third-party deps) with local unit tests (`tests/test_stress_fuzz_harness.py`).
+3. Execute a `100,000`-DAG + `20,000`-auxiliary (packing/compaction/oracle) + `50,000`-scenario stochastic queue-congestion campaign on an ephemeral 8-core Colab CPU High-RAM runtime (`seed=2026`), record exact scaling curves, 16-regime bottleneck phase transitions, and SHA-256 receipt in `docs/colab-stress-fuzz-report.md`, and sync `docs/progress.md`, `docs/FRONTIER_VS_ESTABLISHED.md`, and `README.md`.
+
+### Result
+
+- Added pure-stdlib `stress_fuzz_harness.py` (`SCHEMA = synthetic-aerial-stress-fuzz/1`, zero third-party deps, Python `3.9`–`3.13` AST-clean, `private_imports=0`, `cli_hygiene=0`, `safe_outputs.write_exclusive_new_bytes` exclusive output writes, `bg_gates_status`, `authorizes: []`, and cross-machine `deterministic_results_sha256`) and `tests/test_stress_fuzz_harness.py`.
+- Executed full-scale decoupled Colab CPU High-RAM stress campaign (`Linux`, `8` CPUs, Python `3.13.18`, `72.526 s`, `seed=2026`, `deterministic_results_sha256=b78aa87f3a70bb343347a16aafd341e8ca2740fd5d697f38267c84790edaab46`, full `11,042`-B run payload) and recorded full tables in [docs/colab-stress-fuzz-report.md](colab-stress-fuzz-report.md):
+  - **`100,000` DAG fuzz cases (`39.590 s`):** `90,000` valid DAGs (`0` exceptions, `0` auto-cleared unconfirmed/missing jobs), `10,000` cyclic DAGs (`100%` rejected strictly on `"cyclic"` `ValueError`), `1,885` exact minute-by-minute brute-force parity checks (`0` mismatches), `4,000` latency sweeps (`100%` all-4 invariants), `2,000` `0`/`10,080` boundary DAGs, `500` 40-node deep chains, and `N = 10..500` scaling (`2.671 ms` → `213.252 ms` at `500` nodes / `824` critical minutes) — **`0` counterexamples**.
+  - **`20,000` Auxiliary fuzz cases (`10.787 s`):** `20,000` canonical `pack_explorer_payload`/`unpack_explorer_payload` round-trips across both `review_triage` and `queue_lifecycle` (optional-field omissions, shuffled column headers, chained aliases), `20,000` `explorer_compaction` idempotence checks, and `20,000` bare + suffixed adversarial control-char / lone-surrogate / host-path / username / `memoryview` checks on `cli_hygiene` & `explorer_bundle_oracle` (`errors` + `artifacts`) — **`0` leaks, `0` counterexamples**.
+  - **`50,000`-Scenario decoupled queue-congestion study (`22.141 s`, `16` regimes × `3,125` scenarios, fixed `n_jobs=14` and decoupled `survey_lag ~ U[0, 15]`):** certified exact invariance of irreversible `handoff_before_prerequisite` scenario rates across `0/10/25/60` min max evidence lag (`27.008%` / `62.080%` / `87.328%` / `95.616%` by cascade depth `1/3/6/10`), `3.6×`–`6.6×` median queue workload amplification under `0 → 60` min evidence lag (`199 → 710` job-minutes at `depth = 10`; `82 → 541` at `depth = 1`), and separated post-own-cause `cascade_only_jobs` (`21.573% → 42.208%` at `depth = 10`) from strict zero-own-cause on-time upstream-receipt waits (`4.549% → 0.629%`).
+- Agent-run; owner review pending. `BG-001..015 UNRESOLVED`. All 83 frozen files, 65/65 JSONs, and `docs/index.html` (`482,978` B) remain byte-identical.
+
 ## 2026-12-28 — Python/JS security & 3-way parity hardening, 4-leaf `explorer_assets.py` split, ~20 KB lossless `DATA` packing reclamation & residual a11y polish (`agy/oracle-parity-assets-split-packing-001`)
 
 ### Plan
