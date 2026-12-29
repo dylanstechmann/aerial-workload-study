@@ -1294,18 +1294,22 @@ class ExplorerReportVerifyRound2HardeningTests(unittest.TestCase):
                 self.assertIs(r_bad_hf["valid"], False)
                 self.assertIs(r_bad_hf["usage_error"], True)
                 self.assertIs(r_bad_hf["unsafe_io"], False)
-        with self.assertRaises(erv.UsageError):
+        with self.assertRaisesRegex(erv.UsageError, "items must be a non-empty sequence"):
             erv.verify_report_bundle_bytes(memoryview(b"abc"), repo_root=ROOT)  # type: ignore[arg-type]
-        with self.assertRaises(erv.UsageError):
-            erv.verify_report_bundle_bytes(
-                [("a.json", b"{}")], handoff_files=memoryview(b"abc"), repo_root=ROOT  # type: ignore[arg-type]
-            )
-        with self.assertRaises(erv.UsageError):
+        for mv_hf in (memoryview(b"abc"), memoryview(b"")):
+            with self.subTest(mv_handoff_files=bytes(mv_hf)):
+                with self.assertRaisesRegex(erv.UsageError, "handoff_files must be a sequence"):
+                    erv.verify_report_bundle_bytes(
+                        [("a.json", b"{}")], handoff_files=mv_hf, repo_root=ROOT  # type: ignore[arg-type]
+                    )
+        with self.assertRaisesRegex(erv.UsageError, "paths must be a non-empty sequence"):
             erv.verify_report_paths(memoryview(b"abc"), repo_root=ROOT)  # type: ignore[arg-type]
-        with self.assertRaises(erv.UsageError):
-            erv.verify_report_paths(
-                [ROOT / "handoffs.json"], handoffs_paths=memoryview(b"abc"), repo_root=ROOT  # type: ignore[arg-type]
-            )
+        for mv_hp in (memoryview(b"abc"), memoryview(b"")):
+            with self.subTest(mv_handoffs_paths=bytes(mv_hp)):
+                with self.assertRaisesRegex(erv.UsageError, "handoffs_paths must be a sequence"):
+                    erv.verify_report_paths(
+                        [ROOT / "handoffs.json"], handoffs_paths=mv_hp, repo_root=ROOT  # type: ignore[arg-type]
+                    )
         too_many_hf = [
             {"name": f"h-{i}.json", "bytes": 10, "sha256": dummy_sha}
             for i in range(ebo.MAX_HANDOFFS_SOURCES + 1)

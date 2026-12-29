@@ -5916,6 +5916,9 @@ class ExplorerTests(unittest.TestCase):
             {"review_triage": {"triage_schedule_columns": [], "shift_report_columns": [], "summary_columns": ["a", "b"], "cases": [{"by_policy": {"p1": {"triage_schedule": [], "shift_reports": [], "summary": [1]}}}]}},
             {"review_triage": {"triage_schedule_columns": [], "shift_report_columns": [], "invariants_columns": ["a", "b"], "cases": [{"by_policy": {"p1": {"triage_schedule": [], "shift_reports": [], "invariants": [True]}}}]}},
             {"queue_lifecycle": {"job_lifecycle_columns": [], "depth_step_columns": [], "sweep_row_columns": [], "scenario_summary_columns": ["a", "b"], "fixtures": [{"scenarios": [{"job_lifecycles": [], "depth_steps": [], "summary": [1]}], "sweeps": {}}]}},
+            # Malformed/cyclic alias-only review_triage (no *_columns) must still fail closed.
+            {"review_triage": {"cases": [{"by_policy": {"a": "b", "b": "a"}}]}},
+            {"review_triage": {"cases": [{"by_policy": {"a": "missing_policy"}}]}},
         ):
             with self.subTest(bad_pack=repr(bad_payload)[:60]):
                 with self.assertRaises(ValueError):
@@ -5983,6 +5986,24 @@ class ExplorerTests(unittest.TestCase):
                                 },
                             }
                         ],
+                    }
+                },
+            ),
+            (
+                "alias-only-rt-without-columns",
+                {
+                    "review_triage": {
+                        "cases": [
+                            {
+                                "by_policy": {
+                                    "audit_queue_order": {
+                                        "triage_schedule": [{"a": 1}],
+                                        "shift_reports": [{"b": 2}],
+                                    },
+                                    "irreversible_first": "audit_queue_order",
+                                }
+                            }
+                        ]
                     }
                 },
             ),

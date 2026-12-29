@@ -1713,13 +1713,7 @@ def _unpack_review_triage(rt: dict[str, Any]) -> None:
 
 
 def _pack_review_triage(rt: dict[str, Any]) -> None:
-    if (
-        "triage_schedule_columns" in rt
-        or "shift_report_columns" in rt
-        or _RT_PC_COL_KEY in rt
-        or any(ck in rt for ck, _, _ in _RT_ENTRY_OBJ_SPECS)
-    ):
-        _unpack_review_triage(rt)
+    _unpack_review_triage(rt)
 
     if "cases" not in rt:
         return

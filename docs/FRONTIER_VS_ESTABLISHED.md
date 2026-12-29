@@ -2089,11 +2089,13 @@ the 83 frozen files or 65/65 JSON files:
   - Enforced deduplicated cumulative `<= 16 MiB` (`MAX_BUNDLE_BYTES` /
     `REPORT_MAX_BUNDLE_BYTES`) and `<= 32` `MAX_HANDOFFS_SOURCES` /
     `REPORT_MAX_HANDOFFS_SOURCES` directly inside
-    `explorer_bundle_oracle.verify_v8_bundle_bytes()`, JS
+    `explorer_bundle_oracle.verify_v8_bundle_bytes()` (with Python
+    non-sequence/`memoryview` guards on `items`/`handoff_files`), JS
     `verifyReportBundle()` (`BigInt` accounting handling unsafe integers
     `>= 2^53`, huge `BigInt`s `> 10^18`, and `+Infinity`, plus dict own-property
-    `name` parity and malformed-item/non-sequence/`memoryview` guards), and
-    `explorer_report_verify._verify_core()` (sharing
+    `name` parity and malformed-item/non-array guards), and
+    `explorer_report_verify.{verify_report_bundle_bytes,verify_report_paths,_verify_core}()`
+    (excluding `memoryview` in Python sequence guards, sharing
     `explorer_bundle_oracle.compute_bundle_total_bytes()` and public
     `MAX_EXACT_BYTES_FORMAT = 10**18` with early-break clamping, setting
     `checks["strict_regular_file"] = "fail"` when Oracle trips `unsafe_io`
@@ -2123,9 +2125,10 @@ the 83 frozen files or 65/65 JSON files:
     `#themeToggle` `aria-label`, and `.sr-only` `#themeStatus` in
     `build_explorer.py` (`1,003` LOC).
   - Extended lossless descriptor-driven `pack_explorer_payload()` /
-    `unpack_explorer_payload()` in `explorer_payload.py` (`2,148` LOC, with
-    unconditional canonical pack idempotence across unsorted columns, chained
-    aliases, empty-slice metadata, and legacy packed payloads) and JS
+    `unpack_explorer_payload()` in `explorer_payload.py` (`2,142` LOC, with
+    unconditional canonical pack idempotence across unsorted columns,
+    chained/alias-only `review_triage` payloads, empty-slice metadata, and
+    legacy packed payloads) and JS
     `unpackExplorerData()` across 10 remaining unpacked uniform tables/dicts
     (`review_triage.cases[*].policy_comparison`,
     `review_triage.cases[*].by_policy[*].summary`, `preflight_ledger.receipts`,
