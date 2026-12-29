@@ -5950,6 +5950,91 @@ class ExplorerTests(unittest.TestCase):
             be.pack_explorer_payload(be.unpack_explorer_payload(legacy_packed)),
         )
 
+        # Unconditional canonical idempotence: pack_explorer_payload(x) == pack(unpack(x))
+        # on unsorted columns, chained by_policy aliases, and empty-slice packed metadata.
+        for canon_label, non_canon in (
+            (
+                "unsorted-col-table",
+                {"sensitivity": {"leo_eclipse_matrix": {"cols": ["z", "a"], "rows": [[2, 1]]}}},
+            ),
+            (
+                "empty-col-table-metadata",
+                {"sensitivity": {"leo_eclipse_matrix": {"cols": ["z", "a"], "rows": []}}},
+            ),
+            (
+                "unsorted-rt-and-chained-aliases",
+                {
+                    "review_triage": {
+                        "triage_schedule_columns": ["z", "a"],
+                        "shift_report_columns": ["s2", "s1"],
+                        "policy_comparison_columns": ["k2", "k1"],
+                        "summary_columns": ["m2", "m1"],
+                        "cases": [
+                            {
+                                "policy_comparison": {"p1": [2, 1], "p2": [2, 1]},
+                                "by_policy": {
+                                    "p2": "p1",
+                                    "p3": "p2",
+                                    "p1": {
+                                        "triage_schedule": [[20, 10]],
+                                        "shift_reports": [[4, 3]],
+                                        "summary": [9, 8],
+                                    },
+                                },
+                            }
+                        ],
+                    }
+                },
+            ),
+            (
+                "empty-slice-rt-metadata",
+                {
+                    "review_triage": {
+                        "triage_schedule_columns": ["x"],
+                        "shift_report_columns": ["y"],
+                        "cases": [
+                            {
+                                "by_policy": {
+                                    "audit_queue_order": {
+                                        "triage_schedule": [],
+                                        "shift_reports": [],
+                                    }
+                                }
+                            }
+                        ],
+                    }
+                },
+            ),
+            (
+                "unsorted-and-empty-slice-ql",
+                {
+                    "queue_lifecycle": {
+                        "job_lifecycle_columns": ["z", "a"],
+                        "depth_step_columns": ["stale_col"],
+                        "sweep_row_columns": ["w2", "w1"],
+                        "scenario_summary_columns": ["c2", "c1"],
+                        "fixtures": [
+                            {
+                                "scenarios": [
+                                    {
+                                        "job_lifecycles": [[2, 1]],
+                                        "depth_steps": [],
+                                        "summary": [5, 4],
+                                    }
+                                ],
+                                "sweeps": {"s": {"rows": [[9, 8]]}},
+                            }
+                        ],
+                    }
+                },
+            ),
+        ):
+            with self.subTest(canonical_idempotence=canon_label):
+                self.assertEqual(
+                    be.pack_explorer_payload(non_canon),
+                    be.pack_explorer_payload(be.unpack_explorer_payload(non_canon)),
+                )
+
         # Python fail-closed unpack_explorer_payload guards mirroring JS unpackExplorerData.
         bad_unpack_cases = (
             ("none-root", None),

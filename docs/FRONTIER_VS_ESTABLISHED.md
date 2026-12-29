@@ -2062,20 +2062,23 @@ across Python 3.9–3.13, Node.js, and offline Chromium without mutating any of
 the 83 frozen files or 65/65 JSON files:
 
 - **Python/JS security & 3-way parity hardening (`cli_hygiene.py`, `strict_dir_inputs.py`, `explorer_bundle_oracle.py`, `explorer_inspector_engine.py`, `explorer_report_verify.py`, `repo_ast_ratchets.py`):**
-  - Consolidated Python display-name sanitization into single-source
-    `cli_hygiene.strip_control_chars()` + `cli_hygiene.safe_display_basename()`
-    (shared by `strict_dir_inputs.safe_display_name()` and
-    `explorer_bundle_oracle._py_safe_display_name()`), updated
-    `cli_hygiene._HOST_USER_TOKEN` with `[\x1c-\x1f\x85]` for 100% Unicode
-    scalar-value parity with JS `_R_UTOK`, and evaluated host-path redaction on
-    both raw-first and control-stripped pipelines in Python and JS
-    `_rSafeDisplayName()` (rejecting lone UTF-16 surrogates while preserving
-    valid astral pairs, stripping C0/DEL/C1 control characters, skipping
-    `prefer_repo_relative` on POSIX for Windows drive/UNC inputs via
-    `_is_posix_win_path()`, rejecting sentinel/host-leaking repo-relative
-    outputs, matching `\ufeff` BOM in JS `_R_UTOK`, rejecting lone surrogates
-    in JS `_vn()`, `_cleanDl()`, and `rawCliName`, and mapping
-    `<host>`/`<repo>`/`<redacted>`/host-leak remnants to `"<redacted>"`).
+  - Consolidated Python display-name sanitization into single-source C-level
+    `str.translate` `cli_hygiene.strip_control_chars()` +
+    `cli_hygiene.safe_display_basename()` (shared by
+    `strict_dir_inputs.safe_display_name()` and
+    `explorer_bundle_oracle._py_safe_display_name()`), replaced quantified
+    alternation in `cli_hygiene._HOST_USER_TOKEN` and JS `_R_UTOK` with an
+    identical 42-excluded-codepoint single negated character class (0 diffs
+    across all `1,114,112` code points and O(1) stack/RSS without backtracking
+    DoS), and evaluated host-path redaction on both raw-first and
+    control-stripped pipelines in Python and JS `_rSafeDisplayName()`
+    (rejecting lone UTF-16 surrogates while preserving valid astral pairs,
+    stripping C0/DEL/C1 control characters, skipping `prefer_repo_relative` on
+    POSIX for Windows drive/UNC inputs via `_is_posix_win_path()`, rejecting
+    sentinel/host-leaking repo-relative outputs, matching `\ufeff` BOM in JS
+    `_R_UTOK`, rejecting lone surrogates in JS `_vn()`, `_cleanDl()`, and
+    `rawCliName`, and mapping `<host>`/`<repo>`/`<redacted>`/host-leak remnants
+    to `"<redacted>"`).
   - Migrated `explorer_bundle_oracle.py` (`3,654` LOC) onto two-pass
     surrogate-safe `cli_hygiene.finalize_redacted_errors()`, tightened
     `repo_ast_ratchets._DEDUPE_ERROR_EXEMPT_FILES = frozenset({"cli_hygiene.py"})`
@@ -2089,12 +2092,12 @@ the 83 frozen files or 65/65 JSON files:
     `explorer_bundle_oracle.verify_v8_bundle_bytes()`, JS
     `verifyReportBundle()` (`BigInt` accounting handling unsafe integers
     `>= 2^53`, huge `BigInt`s `> 10^18`, and `+Infinity`, plus dict own-property
-    `name` parity and malformed-item/non-sequence guards), and
+    `name` parity and malformed-item/non-sequence/`memoryview` guards), and
     `explorer_report_verify._verify_core()` (sharing
     `explorer_bundle_oracle.compute_bundle_total_bytes()` and public
     `MAX_EXACT_BYTES_FORMAT = 10**18` with early-break clamping, setting
     `checks["strict_regular_file"] = "fail"` when Oracle trips `unsafe_io`
-    outside `strict_json`, emitting an all-`None` empty `lineage` on
+    outside `strict_json`, emitting an empty lineage on
     cumulative-cap abort, and avoiding duplicate generic cap errors), returning
     fail-closed immediately before formatting companion names, hashing, or
     parsing any item bytes.
@@ -2120,9 +2123,10 @@ the 83 frozen files or 65/65 JSON files:
     `#themeToggle` `aria-label`, and `.sr-only` `#themeStatus` in
     `build_explorer.py` (`1,003` LOC).
   - Extended lossless descriptor-driven `pack_explorer_payload()` /
-    `unpack_explorer_payload()` in `explorer_payload.py` (`2,300` LOC, with
-    canonical legacy-pack idempotence) and JS `unpackExplorerData()` across 10
-    remaining unpacked uniform tables/dicts
+    `unpack_explorer_payload()` in `explorer_payload.py` (`2,148` LOC, with
+    unconditional canonical pack idempotence across unsorted columns, chained
+    aliases, empty-slice metadata, and legacy packed payloads) and JS
+    `unpackExplorerData()` across 10 remaining unpacked uniform tables/dicts
     (`review_triage.cases[*].policy_comparison`,
     `review_triage.cases[*].by_policy[*].summary`, `preflight_ledger.receipts`,
     `preflight_ledger.provenance.files`, `settlement_ledger.generations`,
@@ -2131,12 +2135,12 @@ the 83 frozen files or 65/65 JSON files:
     `review_triage.differential_example.job_rows`, `domain_rollup_v2.receipts`,
     and `leo_16orbit.legacy_aliasing_collisions`), reclaiming `20,651` B of
     embedded JSON (`119,933` -> `99,282` B) and regenerating deterministic
-    `docs/index.html` at **`482,911` bytes** (`<= 485,000` B, `17,089` B margin
+    `docs/index.html` at **`482,978` bytes** (`<= 485,000` B, `17,022` B margin
     under `500,000` B, `<style>` `14,607` B < `15,000` B,
-    `sha256=58427321727c61d6daf17dd8be8ebf8016f219567cb620f701b04076774d18bf`).
+    `sha256=1a54a42d57217a95087ac35804c8748472b7035106e2f450d6600b42930b2fe4`).
 - **Verified offline checks:** `py_compile`, `build_explorer.py --check`
-  (`482,911` bytes,
-  `sha256=58427321727c61d6daf17dd8be8ebf8016f219567cb620f701b04076774d18bf`),
+  (`482,978` bytes,
+  `sha256=1a54a42d57217a95087ac35804c8748472b7035106e2f450d6600b42930b2fe4`),
   `repo_integrity_audit.py static-check` & `check`
   (`immutable=82/82 | frozen=83/83 | jsons=65/65 | py39_ast=88 files (0 violations) | private_imports=0 | node_eval=0 | cli_hygiene=0 | hygiene=0 violations | cli_gates=19/19`),
   Node-free Python `3.9` and `3.13` (`py_compile` + `static-check` +
@@ -2144,7 +2148,7 @@ the 83 frozen files or 65/65 JSON files:
   `84/84` OK, `31` Node skips each), Node `v24.18.1` Python `3.12`
   (`test_explorer` `46/46` + `tests.test_explorer_report_verify` `27/27` +
   `tests.test_strict_dir_inputs` `11/11` + `tests.test_repo_integrity_audit`
-  `18/18` = `102/102` OK), and offline Chromium `1247`
+  `18/18` + `tests.test_cli_hygiene` `22/22` = `124/124` OK), and offline Chromium `1247`
   (`1280x900` & `390x844`, Light & Dark: `0` console/page/external errors,
   `0 px` overflow, all 11 sections and all unpacked tables rendered,
   `<div class="range-label">` slider layout & live `aria-valuetext` on all 4

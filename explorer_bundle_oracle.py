@@ -2822,7 +2822,7 @@ MAX_EXACT_BYTES_FORMAT = 10**18
 
 
 def _is_valid_seq(val: Any) -> bool:
-    return isinstance(val, Sequence) and not isinstance(val, (str, bytes, bytearray, dict))
+    return isinstance(val, Sequence) and not isinstance(val, (str, bytes, bytearray, memoryview, dict))
 
 
 def compute_bundle_total_bytes(

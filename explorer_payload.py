@@ -1506,23 +1506,9 @@ def _pack_obj_with_columns(obj: Any, cols: Sequence[str], label: str) -> list[An
     return [obj[c] for c in expected]
 
 
-def _validate_packed_row(row: Any, col_count: int, label: str) -> None:
-    if not isinstance(row, list) or len(row) != col_count:
-        raise ValueError(f"{label} packed row length must equal {col_count}")
-
-
-def _validate_packed_rows(rows: Any, col_count: int, label: str) -> None:
-    if not isinstance(rows, list):
-        raise ValueError(f"{label} packed rows must be a list")
-    for row in rows:
-        _validate_packed_row(row, col_count, label)
-
-
 def _pack_col_table(value: Any, label: str) -> dict[str, Any]:
     if isinstance(value, dict) and set(value.keys()) == {"cols", "rows"}:
-        cols = _validate_pack_columns(value["cols"], label)
-        _validate_packed_rows(value["rows"], len(cols), label)
-        return {"cols": cols, "rows": list(value["rows"])}
+        value = _unpack_col_table(value, label)
     if isinstance(value, list):
         cols = _discover_uniform_columns([value], label)
         return {"cols": cols, "rows": _pack_rows_with_columns(value, cols, label)}
@@ -1571,32 +1557,15 @@ _QL_SCENARIO_OBJ_SPECS: tuple[tuple[str, str, str], ...] = (
 )
 
 
-def _extract_optional_obj_cols(
+def _pop_optional_obj_cols(
     container: dict[str, Any],
     specs: Sequence[tuple[str, str, str]],
-    *,
-    pop: bool = False,
 ) -> dict[str, list[str]]:
     active: dict[str, list[str]] = {}
     for col_key, field_key, label in specs:
         if col_key in container:
-            raw_cols = container.pop(col_key) if pop else container[col_key]
-            active[field_key] = _validate_pack_columns(raw_cols, label)
+            active[field_key] = _validate_pack_columns(container.pop(col_key), label)
     return active
-
-
-def _validate_packed_obj_fields(
-    target: dict[str, Any],
-    active_cols: dict[str, list[str]],
-    specs: Sequence[tuple[str, str, str]],
-    owner: str,
-) -> None:
-    for _col_key, field_key, label in specs:
-        cols = active_cols.get(field_key)
-        if cols is not None:
-            if field_key not in target:
-                raise ValueError(f"{owner} missing packed {field_key}")
-            _validate_packed_row(target[field_key], len(cols), label)
 
 
 def _expand_packed_obj_fields(
@@ -1672,7 +1641,7 @@ def _unpack_review_triage(rt: dict[str, Any]) -> None:
         if has_pc
         else None
     )
-    opt_cols = _extract_optional_obj_cols(rt, _RT_ENTRY_OBJ_SPECS, pop=True)
+    opt_cols = _pop_optional_obj_cols(rt, _RT_ENTRY_OBJ_SPECS)
 
     if "cases" not in rt:
         return
@@ -1744,85 +1713,12 @@ def _unpack_review_triage(rt: dict[str, Any]) -> None:
 
 
 def _pack_review_triage(rt: dict[str, Any]) -> None:
-    has_ts = "triage_schedule_columns" in rt
-    has_sr = "shift_report_columns" in rt
-    has_pc = _RT_PC_COL_KEY in rt
-    has_opt = any(ck in rt for ck, _, _ in _RT_ENTRY_OBJ_SPECS)
-    if has_ts or has_sr or has_pc or has_opt:
-        if not (has_ts and has_sr):
-            raise ValueError("review_triage has incomplete packed column metadata")
-        ts_cols = _validate_pack_columns(
-            rt["triage_schedule_columns"], "review_triage.triage_schedule"
-        )
-        sr_cols = _validate_pack_columns(
-            rt["shift_report_columns"], "review_triage.shift_reports"
-        )
-        pc_cols = (
-            _validate_pack_columns(rt[_RT_PC_COL_KEY], "review_triage.policy_comparison")
-            if has_pc
-            else None
-        )
-        opt_cols = _extract_optional_obj_cols(rt, _RT_ENTRY_OBJ_SPECS, pop=False)
-        cases = rt.get("cases", [])
-        if not isinstance(cases, list):
-            raise ValueError("review_triage.cases must be a list")
-        needs_upgrade = False
-        for case in cases:
-            if not isinstance(case, dict) or not isinstance(case.get("by_policy"), dict):
-                raise ValueError("review_triage case must contain by_policy dict")
-            if pc_cols is not None:
-                pc_map = case.get("policy_comparison")
-                if not isinstance(pc_map, dict):
-                    raise ValueError("review_triage case must contain policy_comparison dict")
-                for pol, row in pc_map.items():
-                    _validate_packed_row(
-                        row, len(pc_cols), f"review_triage.policy_comparison.{pol}"
-                    )
-            elif "policy_comparison" in case:
-                needs_upgrade = True
-            bp = case["by_policy"]
-            for pol, entry in bp.items():
-                if isinstance(entry, str):
-                    seen_chain: set[str] = {pol}
-                    tgt: Any = entry
-                    while isinstance(tgt, str):
-                        if tgt not in bp:
-                            raise ValueError(
-                                f"review_triage alias {pol!r} references missing policy {tgt!r}"
-                            )
-                        if tgt in seen_chain:
-                            raise ValueError(
-                                f"review_triage alias cycle detected at {tgt!r}"
-                            )
-                        seen_chain.add(tgt)
-                        tgt = bp[tgt]
-                    if not isinstance(tgt, dict):
-                        raise ValueError(f"review_triage alias {pol!r} target must be a dict")
-                elif isinstance(entry, dict):
-                    _validate_packed_rows(
-                        entry.get("triage_schedule"),
-                        len(ts_cols),
-                        "review_triage.triage_schedule",
-                    )
-                    _validate_packed_rows(
-                        entry.get("shift_reports"),
-                        len(sr_cols),
-                        "review_triage.shift_reports",
-                    )
-                    _validate_packed_obj_fields(
-                        entry, opt_cols, _RT_ENTRY_OBJ_SPECS, f"review_triage policy {pol!r}"
-                    )
-                    if any(
-                        fk not in opt_cols and fk in entry
-                        for _, fk, _ in _RT_ENTRY_OBJ_SPECS
-                    ):
-                        needs_upgrade = True
-                else:
-                    raise ValueError(f"review_triage policy {pol!r} must be a dict or alias")
-        if not needs_upgrade:
-            return
-        # Canonical legacy-pack upgrade: unpack and re-pack so legacy packed payloads
-        # produce byte-identical output to pack_explorer_payload(unpack_explorer_payload(x)).
+    if (
+        "triage_schedule_columns" in rt
+        or "shift_report_columns" in rt
+        or _RT_PC_COL_KEY in rt
+        or any(ck in rt for ck, _, _ in _RT_ENTRY_OBJ_SPECS)
+    ):
         _unpack_review_triage(rt)
 
     if "cases" not in rt:
@@ -1931,7 +1827,7 @@ def _unpack_queue_lifecycle(ql: dict[str, Any]) -> None:
     sw_cols = _validate_pack_columns(
         ql.pop("sweep_row_columns"), "queue_lifecycle.sweeps"
     )
-    opt_cols = _extract_optional_obj_cols(ql, _QL_SCENARIO_OBJ_SPECS, pop=True)
+    opt_cols = _pop_optional_obj_cols(ql, _QL_SCENARIO_OBJ_SPECS)
 
     if "fixtures" not in ql:
         return
@@ -1966,60 +1862,12 @@ def _unpack_queue_lifecycle(ql: dict[str, Any]) -> None:
 
 
 def _pack_queue_lifecycle(ql: dict[str, Any]) -> None:
-    has_jl = "job_lifecycle_columns" in ql
-    has_ds = "depth_step_columns" in ql
-    has_sw = "sweep_row_columns" in ql
-    has_opt = any(ck in ql for ck, _, _ in _QL_SCENARIO_OBJ_SPECS)
-    if has_jl or has_ds or has_sw or has_opt:
-        if not (has_jl and has_ds and has_sw):
-            raise ValueError("queue_lifecycle has incomplete packed column metadata")
-        jl_cols = _validate_pack_columns(
-            ql["job_lifecycle_columns"], "queue_lifecycle.job_lifecycles"
-        )
-        ds_cols = _validate_pack_columns(
-            ql["depth_step_columns"], "queue_lifecycle.depth_steps"
-        )
-        sw_cols = _validate_pack_columns(
-            ql["sweep_row_columns"], "queue_lifecycle.sweeps"
-        )
-        opt_cols = _extract_optional_obj_cols(ql, _QL_SCENARIO_OBJ_SPECS, pop=False)
-        fixtures_ql = ql.get("fixtures", [])
-        if not isinstance(fixtures_ql, list):
-            raise ValueError("queue_lifecycle.fixtures must be a list")
-        needs_upgrade = False
-        for fx in fixtures_ql:
-            if (
-                not isinstance(fx, dict)
-                or not isinstance(fx.get("scenarios"), list)
-                or not isinstance(fx.get("sweeps"), dict)
-            ):
-                raise ValueError("queue_lifecycle fixture shape is invalid")
-            for sc in fx["scenarios"]:
-                if not isinstance(sc, dict):
-                    raise ValueError("queue_lifecycle scenario must be a dict")
-                _validate_packed_rows(
-                    sc.get("job_lifecycles"), len(jl_cols), "queue_lifecycle.job_lifecycles"
-                )
-                _validate_packed_rows(
-                    sc.get("depth_steps"), len(ds_cols), "queue_lifecycle.depth_steps"
-                )
-                _validate_packed_obj_fields(
-                    sc, opt_cols, _QL_SCENARIO_OBJ_SPECS, "queue_lifecycle scenario"
-                )
-                if any(
-                    fk not in opt_cols and fk in sc
-                    for _, fk, _ in _QL_SCENARIO_OBJ_SPECS
-                ):
-                    needs_upgrade = True
-            for sw_name, sw in fx["sweeps"].items():
-                if not isinstance(sw, dict):
-                    raise ValueError(f"queue_lifecycle sweep {sw_name!r} must be a dict")
-                _validate_packed_rows(
-                    sw.get("rows"), len(sw_cols), f"queue_lifecycle.sweeps.{sw_name}"
-                )
-        if not needs_upgrade:
-            return
-        # Canonical legacy-pack upgrade: unpack and re-pack canonically.
+    if (
+        "job_lifecycle_columns" in ql
+        or "depth_step_columns" in ql
+        or "sweep_row_columns" in ql
+        or any(ck in ql for ck, _, _ in _QL_SCENARIO_OBJ_SPECS)
+    ):
         _unpack_queue_lifecycle(ql)
 
     if "fixtures" not in ql:

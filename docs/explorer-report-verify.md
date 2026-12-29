@@ -9,10 +9,10 @@ CLI ([explorer_report_verify.py](../explorer_report_verify.py), Python
 (82 immutable files plus `strict_inputs.py`) and all **65/65 JSON files** 100%
 byte-identical, with `cross_module_private_import_count == 0` and zero circular
 imports, and pairs directly with Offline Audit Explorer v8 Section 10's
-local-only `Blob` JSON downloads (`docs/index.html`, `482,911` bytes
+local-only `Blob` JSON downloads (`docs/index.html`, `482,978` bytes
 `<= 485,000` B `< 500,000` B via extended lossless `DATA` packing +
 `unpackExplorerData()`,
-`sha256=58427321727c61d6daf17dd8be8ebf8016f219567cb620f701b04076774d18bf`).
+`sha256=1a54a42d57217a95087ac35804c8748472b7035106e2f450d6600b42930b2fe4`).
 
 ## Purpose & architecture
 
@@ -75,8 +75,9 @@ depth**:
      `summary.total_bytes` at `explorer_bundle_oracle.MAX_EXACT_BYTES_FORMAT`
      (`10**18`; formatting oversized cap errors as `">16777216 bytes"` to avoid
      Python 3.11+ `int_max_str_digits` errors), stopping early once
-     `MAX_BUNDLE_BYTES` is exceeded, emitting an all-`None` empty `lineage`
-     matching Oracle and JS `empty_lin` on cumulative-cap abort, and avoiding
+     `MAX_BUNDLE_BYTES` is exceeded, emitting an empty lineage (`null`/`None`
+     scalars, `0` counts, empty `comparison_links`) matching Oracle `empty_lin`
+     and JS `emptyLin` on cumulative-cap abort, and avoiding
      duplicate generic cap errors when `verify_report_paths()` already recorded
      a `MAX_BUNDLE_BYTES` breach during single-read I/O.
 3. **Full-depth analytical co-drop delegation (no shallow gap):**

@@ -146,7 +146,7 @@ const _R_CMP_DOC_KEYS = "irreversible_order_violation_job_count,job_count,max_sc
 const _R_CMP_SC_KEYS = "irreversible_order_violation_job_count,job_count,peak_review_queue_depth,persistent_queued_job_count,scenario_steady_state_minute,total_cascade_only_queue_minutes,total_own_cause_queue_minutes,total_queue_job_minutes".split(",");
 const _R_UNSAFE_JSON = _rS("duplicate_key,nonfinite_number,int_digits,max_depth,max_entries,max_nodes");
 
-const _R_UTOK = '(?:[^\\s/\\\\"\'`,;:()\\[\\]{}<>?!]|\\ufeff)+';
+const _R_UTOK = '[^\\t\\n\\x0b\\x0c\\r \\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000/\\\\"\'`,;:()\\[\\]{}<>?!]+';
 const _R_HOST_PATS = [
   ["host work" + "space path", new RegExp("\\x2f+work" + "space(?![A-Za-z0-9_-])")],
   ["host " + "\x2fho" + "me path", new RegExp("\\x2f+ho" + "me\\x2f+" + _R_UTOK)],

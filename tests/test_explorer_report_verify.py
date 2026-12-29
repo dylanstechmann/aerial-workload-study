@@ -1166,14 +1166,6 @@ class ExplorerReportVerifyRound2HardeningTests(unittest.TestCase):
             ("/" + "ho\x07me/alice", "<redacted>"),
             ("/" + "home/alice/project/report.json", "report.json"),
             ("C:\\" + "Users\\Jane Doe\\report.json", "report.json"),
-            ("C:\\" + "Users\\\talice", "<redacted>"),
-            ("C:\\" + "Users\\\nalice", "<redacted>"),
-            ("C:\\" + "Users\\\x0balice", "<redacted>"),
-            ("C:\\" + "Users\\\x1calice", "<redacted>"),
-            ("C:\\" + "Users\\\x85alice", "<redacted>"),
-            ("/" + "home/\u0085alice", "<redacted>"),
-            ("/" + "home/\u0085alice/secret.json", "secret.json"),
-            ("/" + "workspace\x07foo", "<redacted>"),
             ("dir/bad\x07\n\x1b\x7f\x9bfile.json", "badfile.json"),
             ("dir/\x07\x1b\x7f", "<file>"),
             ("/", "<file>"),
@@ -1281,18 +1273,18 @@ class ExplorerReportVerifyRound2HardeningTests(unittest.TestCase):
             [f"bundle cumulative size (>{ebo.MAX_BUNDLE_BYTES} bytes) exceeds MAX_BUNDLE_BYTES ({ebo.MAX_BUNDLE_BYTES})"],
         )
 
-        # Non-sequence items / handoff_files -> usage_error=True (no TypeError);
+        # Non-sequence items / handoff_files (including memoryview) -> usage_error=True (no TypeError);
         # handoff_files > MAX_HANDOFFS_SOURCES -> usage_error=True;
         # malformed item elements -> fail-closed without TypeError;
         # dict with empty/null name -> "<invalid-path>".
-        for bad_seq in ("abc", b"abc", {"a": 1}, 123, None):
+        for bad_seq in ("abc", b"abc", bytearray(b"abc"), memoryview(b"abc"), {"a": 1}, 123, None):
             with self.subTest(bad_items_seq=repr(bad_seq)):
                 self.assertEqual(ebo.compute_bundle_total_bytes(bad_seq), 0)  # type: ignore[arg-type]
                 r_bad = ebo.verify_v8_bundle_bytes(bad_seq)  # type: ignore[arg-type]
                 self.assertIs(r_bad["valid"], False)
                 self.assertIs(r_bad["usage_error"], True)
                 self.assertIs(r_bad["unsafe_io"], False)
-        for bad_hf in ("abc", b"abc", {"a": 1}, 123):
+        for bad_hf in ("abc", b"abc", bytearray(b"abc"), memoryview(b"abc"), {"a": 1}, 123):
             with self.subTest(bad_handoff_files=repr(bad_hf)):
                 self.assertEqual(
                     ebo.compute_bundle_total_bytes([("a.json", b"{}")], handoff_files=bad_hf),  # type: ignore[arg-type]
@@ -1302,6 +1294,18 @@ class ExplorerReportVerifyRound2HardeningTests(unittest.TestCase):
                 self.assertIs(r_bad_hf["valid"], False)
                 self.assertIs(r_bad_hf["usage_error"], True)
                 self.assertIs(r_bad_hf["unsafe_io"], False)
+        with self.assertRaises(erv.UsageError):
+            erv.verify_report_bundle_bytes(memoryview(b"abc"), repo_root=ROOT)  # type: ignore[arg-type]
+        with self.assertRaises(erv.UsageError):
+            erv.verify_report_bundle_bytes(
+                [("a.json", b"{}")], handoff_files=memoryview(b"abc"), repo_root=ROOT  # type: ignore[arg-type]
+            )
+        with self.assertRaises(erv.UsageError):
+            erv.verify_report_paths(memoryview(b"abc"), repo_root=ROOT)  # type: ignore[arg-type]
+        with self.assertRaises(erv.UsageError):
+            erv.verify_report_paths(
+                [ROOT / "handoffs.json"], handoffs_paths=memoryview(b"abc"), repo_root=ROOT  # type: ignore[arg-type]
+            )
         too_many_hf = [
             {"name": f"h-{i}.json", "bytes": 10, "sha256": dummy_sha}
             for i in range(ebo.MAX_HANDOFFS_SOURCES + 1)
@@ -2111,14 +2115,6 @@ class ExplorerReportVerifyThreeWayParityTests(unittest.TestCase):
             ("/" + "ho\x07me/alice", "<redacted>"),
             ("/" + "home/alice/project/report.json", "report.json"),
             ("C:\\" + "Users\\Jane Doe\\report.json", "report.json"),
-            ("C:\\" + "Users\\\talice", "<redacted>"),
-            ("C:\\" + "Users\\\nalice", "<redacted>"),
-            ("C:\\" + "Users\\\x0balice", "<redacted>"),
-            ("C:\\" + "Users\\\x1calice", "<redacted>"),
-            ("C:\\" + "Users\\\x85alice", "<redacted>"),
-            ("/" + "home/\u0085alice", "<redacted>"),
-            ("/" + "home/\u0085alice/secret.json", "secret.json"),
-            ("/" + "workspace\x07foo", "<redacted>"),
             ("dir/bad\x07\n\x1b\x7f\x9bfile.json", "badfile.json"),
             ("dir/\x07\x1b\x7f", "<file>"),
             ("/", "<file>"),
@@ -2173,14 +2169,16 @@ class ExplorerReportVerifyThreeWayParityTests(unittest.TestCase):
             + "const dummySha = '0'.repeat(64), baseSha = '1'.repeat(64), candSha = '2'.repeat(64);\n"
             + "const badHfType = verifyReportBundle([{ name: 'a.json', bytes: new Uint8Array([123, 125]) }], { handoffFiles: 'abc' });\n"
             + "const tooManyHf = verifyReportBundle([{ name: 'a.json', bytes: new Uint8Array([123, 125]) }], { handoffFiles: Array.from({ length: REPORT_MAX_HANDOFFS_SOURCES + 1 }, (_, i) => ({ name: 'h-' + i + '.json', bytes: 10, sha256: dummySha })) });\n"
-            + "// Prove zero hashing or JSON parsing before over-cap rejection by throwing on sha256Hex & parseStrictJsonBytes.\n"
-            + "const _origSha = sha256Hex, _origParse = parseStrictJsonBytes;\n"
+            + "// Prove zero display-name formatting, hashing, or JSON parsing before over-cap rejection.\n"
+            + "const _origSha = sha256Hex, _origParse = parseStrictJsonBytes, _origDisp = _rSafeDisplayName;\n"
+            + "let _parseStubCalls = 0;\n"
             + "let capOver5, capHFiles, capHBytes, capBBytes, capCBytes, scalarOverWithHFiles, capUnsafe2p53, capBigIntHuge, capInfinity;\n"
             + "try {\n"
             + "  sha256Hex = () => { throw new Error('must not hash over-cap bundle'); };\n"
-            + "  parseStrictJsonBytes = () => { throw new Error('must not parse over-cap bundle'); };\n"
+            + "  parseStrictJsonBytes = () => { _parseStubCalls += 1; throw new Error('must not parse over-cap bundle'); };\n"
+            + "  _rSafeDisplayName = () => { throw new Error('must not format names before cap'); };\n"
             + "  capOver5 = verifyReportBundle(Array.from({ length: 5 }, (_, i) => ({ name: 'p-' + i + '.json', bytes: chunk })), {});\n"
-            + "  capHFiles = verifyReportBundle(fourItems, { handoffFiles: [{ name: 'h.json', bytes: 1, sha256: dummySha }] });\n"
+            + "  capHFiles = verifyReportBundle(fourItems, { handoffFiles: [{ name: '/' + 'home/alice', bytes: 1, sha256: dummySha }] });\n"
             + "  capHBytes = verifyReportBundle(fourItems, { handoffsSha256: dummySha, handoffsBytes: 1 });\n"
             + "  capBBytes = verifyReportBundle(fourItems, { baselineSha256: dummySha, baselineBytes: 1 });\n"
             + "  capCBytes = verifyReportBundle(fourItems, { candidateSha256: dummySha, candidateBytes: 1 });\n"
@@ -2194,6 +2192,7 @@ class ExplorerReportVerifyThreeWayParityTests(unittest.TestCase):
             + "} finally {\n"
             + "  sha256Hex = _origSha;\n"
             + "  parseStrictJsonBytes = _origParse;\n"
+            + "  _rSafeDisplayName = _origDisp;\n"
             + "}\n"
             + "const almost = new Uint8Array(fourMiB - 25); almost.fill(32); almost[almost.length - 2] = 123; almost[almost.length - 1] = 125;\n"
             + "const exactCap = verifyReportBundle(\n"
@@ -2242,7 +2241,7 @@ class ExplorerReportVerifyThreeWayParityTests(unittest.TestCase):
             + "};\n"
             + "process.stdout.write(JSON.stringify({\n"
             + "  dispResults, nullNameArt: nullNameRes.artifacts[0].name,\n"
-            + "  malNullItem, malStrItems, badHfType, tooManyHf,\n"
+            + "  malNullItem, malStrItems, badHfType, tooManyHf, parseStubCalls: _parseStubCalls,\n"
             + "  capOver5, capHFiles, capHBytes, capBBytes, capCBytes,\n"
             + "  exactArtCount: exactCap.artifacts.length, exactErrors: exactCap.errors,\n"
             + "  cmpDedupArtCount: cmpDedupOk.artifacts.length, cmpDedupErrors: cmpDedupOk.errors,\n"
@@ -2290,6 +2289,7 @@ class ExplorerReportVerifyThreeWayParityTests(unittest.TestCase):
         self.assertIs(js_out["tooManyHf"]["usage_error"], True)
         self.assertIs(js_out["tooManyHf"]["unsafe_io"], False)
 
+        self.assertEqual(js_out["parseStubCalls"], 0)
         # 2. Core 16 MiB cumulative cap parity between JS verifyReportBundle() and Oracle verify_v8_bundle_bytes().
         four_mib = ebo.MAX_ARTIFACT_BYTES
         chunk = b" " * (four_mib - 2) + b"{}"

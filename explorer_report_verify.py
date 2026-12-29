@@ -660,7 +660,7 @@ def verify_report_bundle_bytes(
 ) -> dict[str, Any]:
     """Pure in-memory meta-report + full-depth analytical co-drop verifier."""
     resolved_root = _resolve_repo_root(repo_root)
-    if isinstance(items, (str, bytes, bytearray, dict)) or not isinstance(items, Sequence):
+    if isinstance(items, (str, bytes, bytearray, memoryview, dict)) or not isinstance(items, Sequence):
         raise UsageError("items must be a non-empty sequence of (name, bytes) pairs")
     if not items or len(items) > MAX_ARTIFACTS:
         raise UsageError(
@@ -675,7 +675,7 @@ def verify_report_bundle_bytes(
         if isinstance(raw_name, str) and cli_hygiene.has_surrogates(raw_name):
             raise UsageError(f"items[{idx}] name must not contain lone UTF-16 surrogates")
     if handoff_files is not None:
-        if isinstance(handoff_files, (str, bytes, bytearray, dict)) or not isinstance(
+        if isinstance(handoff_files, (str, bytes, bytearray, memoryview, dict)) or not isinstance(
             handoff_files, Sequence
         ):
             raise UsageError("handoff_files must be a sequence of dict records")
@@ -844,7 +844,7 @@ def verify_report_paths(
 ) -> dict[str, Any]:
     """Single-read, zero-TOCTOU verifier over 1..32 report files and/or exported directories."""
     resolved_root = _resolve_repo_root(repo_root)
-    if isinstance(paths, (str, bytes, bytearray, os.PathLike)) or not isinstance(paths, Sequence):
+    if isinstance(paths, (str, bytes, bytearray, memoryview, os.PathLike)) or not isinstance(paths, Sequence):
         raise UsageError("paths must be a non-empty sequence of file or directory paths")
     if not paths or len(paths) > MAX_ARTIFACTS:
         raise UsageError(
@@ -852,7 +852,7 @@ def verify_report_paths(
         )
     if handoffs_paths is not None:
         if (
-            isinstance(handoffs_paths, (str, bytes, bytearray, dict, os.PathLike))
+            isinstance(handoffs_paths, (str, bytes, bytearray, memoryview, dict, os.PathLike))
             or not isinstance(handoffs_paths, Sequence)
         ):
             raise UsageError("handoffs_paths must be a sequence of file paths")

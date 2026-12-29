@@ -106,7 +106,13 @@ def find_forbidden_privacy_keys(obj: Any, *, max_hits: int = 20) -> list[str]:
                     stack.append((f"{path}/{idx}", item, False))
     return hits
 
-_HOST_USER_TOKEN = r'(?:[^\s/\\"' + "'" + r"`,;:()\[\]{}<>?!]|[\x1c-\x1f\x85])+"
+# Single negated character class (exact 42 excluded Unicode scalar values: Python
+# \s minus [\x1c-\x1f\x85] == JS \s minus [\ufeff], plus 20 delimiters) so
+# CPython compiles to a single O(1)-stack REPEAT_ONE loop without backtracking DoS.
+_HOST_USER_TOKEN = (
+    "[^\t\n\x0b\x0c\r \xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000"
+    r'/\\"' + "'" + r"`,;:()\[\]{}<>?!]+"
+)
 LABELED_HOST_PATH_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("host workspace path", re.compile("/" + r"+workspace(?![A-Za-z0-9_-])")),
     ("host /home path", re.compile("/" + r"+home/+" + _HOST_USER_TOKEN)),
@@ -253,11 +259,12 @@ def sanitize_surrogates(text: str) -> str:
     )
 
 
+_CONTROL_CHAR_TRANS = dict.fromkeys((*range(32), 127, *range(0x80, 0xA0)), None)
+
+
 def strip_control_chars(text: str) -> str:
     """Remove ASCII C0 (< 0x20), DEL (0x7F), and C1 (0x80..0x9F) control characters."""
-    return "".join(
-        ch for ch in text if not (ord(ch) < 32 or ord(ch) == 127 or 0x80 <= ord(ch) <= 0x9F)
-    )
+    return text.translate(_CONTROL_CHAR_TRANS)
 
 
 def _has_redacted_token(text: str) -> bool:
