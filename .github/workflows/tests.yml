@@ -61,6 +61,8 @@ jobs:
         run: python -B artifact_bundle_series.py check
       - name: Check standalone offline Explorer meta-report and co-drop verifier
         run: python -B explorer_report_verify.py check
+      - name: Check differential DAG stress-fuzzer and decoupled congestion invariants
+        run: python -B stress_fuzz_harness.py check
       - name: Check repository integrity, 83 frozen pins, Python 3.9 AST, and hygiene
         run: python -B repo_integrity_audit.py static-check
       - name: Run the test suite

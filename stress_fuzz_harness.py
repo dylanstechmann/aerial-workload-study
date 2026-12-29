@@ -3,10 +3,11 @@
 
 Pure Python standard library (Python 3.9-3.13 compatible, zero third-party
 dependencies). Built strictly on public contracts of unmodified pinned
-:mod:`audit` plus :mod:`queue_lifecycle`, :mod:`explorer_payload`,
-:mod:`explorer_compaction`, :mod:`explorer_bundle_oracle`, :mod:`cli_hygiene`,
-and :mod:`safe_outputs` without mutating any of the 83 frozen files, any of the
-65 pinned JSON files, or ``docs/index.html``.
+:mod:`audit` plus :mod:`queue_lifecycle`, :mod:`review_triage`,
+:mod:`staffing_envelope`, :mod:`explorer_payload`, :mod:`explorer_compaction`,
+:mod:`explorer_bundle_oracle`, :mod:`explorer_report_verify`,
+:mod:`cli_hygiene`, and :mod:`safe_outputs` without mutating any of the 83
+frozen files, any of the 65 pinned JSON files, or ``docs/index.html``.
 
 Capabilities:
 1. **Differential DAG & delayed-evidence fuzzer:** generates valid and
@@ -16,19 +17,25 @@ Capabilities:
    cascades), verifying ``audit.validate_document``,
    ``queue_lifecycle.analyze_document``, monotonic receipt-latency sweep
    invariants, and exact brute-force minute-by-minute parity.
-2. **Payload-packing, compaction & oracle security fuzzer:** verifies
-   unconditional canonical idempotence and lossless round-trips on
+2. **Payload-packing, compaction, analytical engine & oracle security fuzzer:**
+   verifies unconditional canonical idempotence and lossless round-trips on
    :mod:`explorer_payload` (across both ``review_triage`` and ``queue_lifecycle``
    with optional-field omissions, shuffled column orders, and chained aliases),
-   compaction stability on :mod:`explorer_compaction`, and zero host-path /
+   compaction stability on :mod:`explorer_compaction`, zero host-path /
    username / control-char / lone-surrogate leaks across both bare and
-   suffixed host paths plus ``memoryview`` rejections on :mod:`cli_hygiene`
-   and :mod:`explorer_bundle_oracle`.
+   suffixed host paths plus ``memoryview`` and over-cap rejections on
+   :mod:`cli_hygiene`, :mod:`explorer_bundle_oracle`, and
+   :mod:`explorer_report_verify`, differential conservation and comparison
+   identity/antisymmetry across all 4 causal policies in :mod:`review_triage`,
+   and sweep/frontier/wait-parity/non-auto-clear invariants in
+   :mod:`staffing_envelope`.
 3. **Decoupled stochastic queue-congestion & delayed-evidence bottleneck sweep:**
    holds job count (``n_jobs=14``) and survey completion-delay distribution
    (``U[0, 15]`` min) constant while independently sweeping evidence-upload lag
    (``0/10/25/60`` min) and prerequisite cascade depth (``1/3/6/10``) through
-   unmodified :mod:`queue_lifecycle` / :mod:`audit`.
+   unmodified :mod:`queue_lifecycle` / :mod:`audit`, enforcing fail-closed
+   exact invariance of ``irreversible_violation_scenario_pct`` across evidence
+   lag for every cascade depth.
 
 AI-assisted personal hobby and learning prototype (agent-run; owner review
 pending). Strictly synthetic offline bookkeeping — never authorizes flight,
@@ -46,6 +53,7 @@ import copy
 import datetime as dt
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import platform
@@ -59,8 +67,11 @@ import cli_hygiene
 import explorer_bundle_oracle
 import explorer_compaction
 import explorer_payload
+import explorer_report_verify
 import queue_lifecycle
+import review_triage
 import safe_outputs
+import staffing_envelope
 
 SCHEMA = "synthetic-aerial-stress-fuzz/1"
 GENERATOR_NAME = "stress_fuzz_harness.py"
@@ -68,6 +79,9 @@ GENERATOR_VERSION = "1"
 REPO_ROOT = Path(__file__).resolve().parent
 MAX_OUTPUT_BYTES = 2 * 1024 * 1024
 MAX_COUNTEREXAMPLES = 10
+MAX_ERRORS = 50
+MAX_ERROR_CHARS = 400
+MAX_ERROR_TEXT_BYTES = 24 * 1024
 MAX_MINUTE = 10_080
 CONGESTION_FIXED_JOBS = 14
 CONGESTION_FIXED_SURVEY_LAG_MAX = 15
@@ -80,6 +94,22 @@ NOTES: tuple[str, ...] = (
     "synthetic offline bookkeeping only; no physical, flight, robot, site, or gate authorization",
     "BG-001..015 remain UNRESOLVED; human review remains required",
 )
+
+
+def _redact_cli_error(text: Any, repo_root: Path | None = None) -> str:
+    return cli_hygiene.redact_cli_text(text, extra_roots=(repo_root, REPO_ROOT))
+
+
+def _finalize_errors(
+    errors: Sequence[Any], repo_root: Path | None = None
+) -> tuple[list[str], bool]:
+    return cli_hygiene.finalize_redacted_errors(
+        errors,
+        extra_roots=(repo_root, REPO_ROOT),
+        limit=MAX_ERRORS,
+        max_chars=MAX_ERROR_CHARS,
+        max_text_bytes=MAX_ERROR_TEXT_BYTES,
+    )
 
 
 def _scenario_tag(seed: int) -> int:
@@ -98,7 +128,15 @@ def _record_counterexample(
 ) -> None:
     total_ref[0] += 1
     if len(samples) < MAX_COUNTEREXAMPLES:
-        safe_detail = cli_hygiene.redact_cli_text(detail, extra_roots=(REPO_ROOT,))[:200]
+        sanitized = _redact_cli_error(detail, REPO_ROOT)
+        bounded, _ = cli_hygiene.finalize_redacted_errors(
+            [sanitized],
+            extra_roots=(REPO_ROOT,),
+            limit=1,
+            max_chars=200,
+            max_text_bytes=MAX_ERROR_TEXT_BYTES,
+        )
+        safe_detail = bounded[0] if bounded else "<redacted>"
         samples.append({"kind": kind, id_key: ident, "detail": safe_detail})
 
 
@@ -491,13 +529,414 @@ def _random_explorer_payload(rng: random.Random) -> dict[str, Any]:
     return {"queue_lifecycle": ql}
 
 
+def _check_review_triage_fuzz_case(
+    index: int, seed: int, rng: random.Random
+) -> list[str]:
+    """Differential & conservation fuzz check on review_triage across all 4 causal policies."""
+    errs: list[str] = []
+    doc_a = generate_valid_dag_doc(
+        seed + 100_000 + index, num_jobs=rng.randint(3, 8), max_horizon=80
+    )
+    doc_b = generate_valid_dag_doc(
+        seed + 200_000 + index, num_jobs=rng.randint(3, 8), max_horizon=80
+    )
+    # Exercise both shared-scenario and added/removed-scenario differential comparisons.
+    if (index // 20) % 2 == 0:
+        doc_a["scenarios"][0]["id"] = "fuzz-shared"
+        doc_b["scenarios"][0]["id"] = "fuzz-shared"
+
+    rate = rng.choice((5, 10, 15))
+    mode = (index // 20) % 3
+    if mode == 0:
+        shifts: list[tuple[str, int, int]] = []
+    elif mode == 1:
+        start = rng.randint(10, 50)
+        dur = rng.randint(10, 30)
+        shifts = [("shift-1", start, start + dur)]
+    else:
+        s1 = rng.randint(10, 40)
+        d1 = rng.randint(10, 25)
+        gap = rng.randint(5, 15)
+        d2 = rng.randint(10, 25)
+        shifts = [("shift-1", s1, s1 + d1), ("shift-2", s1 + d1 + gap, s1 + d1 + gap + d2)]
+
+    total_declared_cap = sum(end - start for _, start, end in shifts)
+    base_pol_cmp: dict[str, Any] | None = None
+
+    for pol in review_triage.POLICIES:
+        rep = review_triage.simulate_review_triage(
+            doc_a,
+            shifts=shifts,
+            review_minutes_per_item=rate,
+            policy=pol,
+            include_policy_comparison=(pol == review_triage.POLICIES[0]),
+            input_name=f"triage-fuzz-{index}.json",
+        )
+        summ = rep["summary"]
+        inv = rep["invariants"]
+        if int(summ["audit_auto_cleared_count"]) != 0:
+            errs.append(f"{pol}: audit_auto_cleared_count={summ['audit_auto_cleared_count']} != 0")
+        for inv_key in (
+            "conservation_jobs_exact",
+            "conservation_shift_minutes_exact",
+            "all_triage_within_declared_shifts",
+            "no_overlapping_triage_slots",
+        ):
+            if inv.get(inv_key) is not True:
+                errs.append(f"{pol}: invariant {inv_key} != True")
+        if inv.get("software_auto_clears_unconfirmed_or_overdue") is not False:
+            errs.append(f"{pol}: software_auto_clears_unconfirmed_or_overdue != False")
+
+        tp = int(summ["triaged_persistent_count"])
+        tt = int(summ["triaged_transient_churn_count"])
+        up = int(summ["untriaged_persistent_count"])
+        oc = int(summ["organically_cleared_without_triage_count"])
+        eq = int(summ["ever_queued_job_count"])
+        nq = int(summ["never_queued_job_count"])
+        tj = int(summ["total_jobs"])
+        if tp + tt + up + oc != eq or eq + nq != tj:
+            errs.append(f"{pol}: job-count conservation failed")
+        t_min = int(summ["total_triage_minutes"])
+        idle_min = int(summ["idle_shift_minutes"])
+        cap_min = int(summ["total_shift_capacity_minutes"])
+        if t_min < 0 or idle_min < 0 or cap_min != total_declared_cap or t_min + idle_min != cap_min:
+            errs.append(f"{pol}: shift-minute conservation failed")
+        max_w = summ["max_wait_minutes"]
+        mean_w = summ["mean_wait_minutes"]
+        if max_w is not None and (type(max_w) is not int or max_w < 0):
+            errs.append(f"{pol}: invalid max_wait_minutes={max_w!r}")
+        if mean_w is not None and (
+            isinstance(mean_w, bool)
+            or not isinstance(mean_w, (int, float))
+            or not math.isfinite(float(mean_w))
+            or float(mean_w) < 0.0
+        ):
+            errs.append(f"{pol}: invalid mean_wait_minutes={mean_w!r}")
+        if pol == review_triage.POLICIES[0]:
+            base_pol_cmp = rep.get("policy_comparison")
+        elif base_pol_cmp is not None:
+            cmp_row = base_pol_cmp.get(pol, {})
+            if (
+                cmp_row.get("triaged_persistent_count") != tp
+                or cmp_row.get("untriaged_persistent_count") != up
+                or cmp_row.get("total_triage_minutes") != t_min
+            ):
+                errs.append(f"{pol}: policy_comparison mismatch vs direct run")
+
+    # Exact self-diff identity: compare_handoff_documents(a, a) must have zero deltas.
+    cmp_aa = review_triage.compare_handoff_documents(doc_a, doc_a)
+    if int(cmp_aa["changed_job_count"]) != 0:
+        errs.append(f"self-diff changed_job_count={cmp_aa['changed_job_count']} != 0")
+    for k, v in cmp_aa["document_deltas"]["deltas"].items():
+        if k == "dwell_by_reason":
+            if any(int(rv) != 0 for rv in v.values()):
+                errs.append(f"self-diff nonzero dwell_by_reason: {v}")
+        elif int(v) != 0:
+            errs.append(f"self-diff nonzero delta {k}={v}")
+
+    # Exact antisymmetry: compare(a, b) == -compare(b, a).
+    cmp_ab = review_triage.compare_handoff_documents(doc_a, doc_b)
+    cmp_ba = review_triage.compare_handoff_documents(doc_b, doc_a)
+    if int(cmp_ab["common_horizon_minute"]) != int(cmp_ba["common_horizon_minute"]):
+        errs.append("antisymmetry common_horizon_minute mismatch")
+    if int(cmp_ab["changed_job_count"]) != int(cmp_ba["changed_job_count"]):
+        errs.append("antisymmetry changed_job_count mismatch")
+    d_ab = cmp_ab["document_deltas"]["deltas"]
+    d_ba = cmp_ba["document_deltas"]["deltas"]
+    for k, v in d_ab.items():
+        if k == "dwell_by_reason":
+            for r, rv in v.items():
+                if int(d_ba[k][r]) != -int(rv):
+                    errs.append(f"antisymmetry dwell_by_reason[{r}] mismatch")
+        elif int(d_ba[k]) != -int(v):
+            errs.append(f"antisymmetry document delta {k} mismatch")
+
+    sc_ba = {row["scenario_id"]: row["deltas"] for row in cmp_ba["scenario_comparisons"]}
+    for row in cmp_ab["scenario_comparisons"]:
+        other = sc_ba.get(row["scenario_id"])
+        if other is None:
+            errs.append(f"antisymmetry missing scenario {row['scenario_id']}")
+            continue
+        for k, v in row["deltas"].items():
+            if k == "dwell_by_reason":
+                for r, rv in v.items():
+                    if int(other[k][r]) != -int(rv):
+                        errs.append(f"antisymmetry scenario {row['scenario_id']} dwell[{r}] mismatch")
+            elif int(other[k]) != -int(v):
+                errs.append(f"antisymmetry scenario {row['scenario_id']} delta {k} mismatch")
+    return errs
+
+
+def _check_staffing_envelope_fuzz_case(
+    index: int, seed: int, rng: random.Random
+) -> list[str]:
+    """Sweep, frontier, non-auto-clear, wait-parity, and SLA-feasibility check on staffing_envelope."""
+    errs: list[str] = []
+    sdoc = generate_valid_dag_doc(
+        seed + 300_000 + index, num_jobs=rng.randint(3, 6), max_horizon=60
+    )
+    early_start = 15
+    base_ss = queue_lifecycle.compute_steady_state_minute(sdoc)
+    steady_start = max(base_ss + 10, early_start + 15)
+    shift_starts = (early_start, steady_start)
+    shift_durations = (10, 20, 40)
+    review_minutes = (10,)
+    receipt_deltas = (0, 5)
+    sla_max_wait = rng.choice((15, 30, 60))
+
+    env_rep = staffing_envelope.sweep_document(
+        sdoc,
+        shift_starts=shift_starts,
+        shift_durations=shift_durations,
+        review_minutes=review_minutes,
+        receipt_deltas=receipt_deltas,
+        sla_max_wait=sla_max_wait,
+        policies=review_triage.POLICIES,
+        input_name=f"staffing-fuzz-{index}.json",
+    )
+    if int(env_rep["summary"]["audit_py_auto_cleared_total"]) != 0:
+        errs.append("audit_py_auto_cleared_total != 0")
+    inv = env_rep["invariants"]
+    if inv.get("all_cells_zero_audit_py_auto_clear") is not True:
+        errs.append("all_cells_zero_audit_py_auto_clear != True")
+    if inv.get("all_cells_four_way_job_conservation_exact") is not True:
+        errs.append("all_cells_four_way_job_conservation_exact != True")
+
+    cells = env_rep["document"]["cells"]
+    cell_map: dict[tuple[int, int, int, int, str], dict[str, Any]] = {}
+    for c in cells:
+        key = (
+            int(c["receipt_delta"]),
+            int(c["review_minutes_per_item"]),
+            int(c["shift_start"]),
+            int(c["shift_duration"]),
+            str(c["policy"]),
+        )
+        cell_map[key] = c
+        if int(c["audit_py_auto_cleared_count"]) != 0:
+            errs.append(f"cell {key}: audit_py_auto_cleared_count != 0")
+        if c.get("conservation_jobs_exact") is not True:
+            errs.append(f"cell {key}: conservation_jobs_exact != True")
+        up = int(c["untriaged_persistent_count"])
+        tm = int(c["total_triage_minutes"])
+        dur = int(c["shift_duration"])
+        util = float(c["shift_utilization_ratio"])
+        mw = c["max_triage_wait_minutes"]
+        if up < 0 or tm < 0 or tm > dur or not (0.0 <= util <= 1.0):
+            errs.append(f"cell {key}: wait/backlog/utilization out of bounds")
+        if mw is not None and (type(mw) is not int or mw < 0):
+            errs.append(f"cell {key}: invalid max_triage_wait_minutes={mw!r}")
+        if up > 0 and (mw is not None or c["sla_satisfied"] is not False):
+            errs.append(f"cell {key}: untriaged persistent > 0 must have null wait and sla=False")
+        if c["sla_satisfied"] is True and (up != 0 or mw is None or mw > sla_max_wait):
+            errs.append(f"cell {key}: sla_satisfied=True violates bounds")
+
+    max_ss = int(env_rep["parameters"]["max_steady_state_minute"])
+    for frontier in env_rep["document"]["frontiers"]:
+        delta = int(frontier["receipt_delta"])
+        rate = int(frontier["review_minutes_per_item"])
+        pol = str(frontier["policy"])
+        graham_wait_pairs = {
+            (int(g["shift_start"]), int(g["dur_small"]), int(g["dur_large"]))
+            for g in frontier["graham_anomalies"]
+            if "max_triage_wait_minutes" in g["metrics_worsened"]
+        }
+        for start in shift_starts:
+            row = [cell_map[(delta, rate, start, dur, pol)] for dur in shift_durations]
+            exp_zero = next(
+                (int(c["shift_duration"]) for c in row if int(c["untriaged_persistent_count"]) == 0),
+                None,
+            )
+            exp_sla = next(
+                (int(c["shift_duration"]) for c in row if c["sla_satisfied"] is True),
+                None,
+            )
+            if frontier["min_shift_duration_for_zero_carryover_by_start"].get(str(start)) != exp_zero:
+                errs.append(f"frontier zero-carryover mismatch at delta={delta} pol={pol} start={start}")
+            if frontier["min_shift_duration_for_sla_by_start"].get(str(start)) != exp_sla:
+                errs.append(f"frontier sla mismatch at delta={delta} pol={pol} start={start}")
+
+            for idx in range(len(row) - 1):
+                c_small, c_large = row[idx], row[idx + 1]
+                # Extending shift duration can never increase untriaged persistent backlog.
+                if int(c_large["untriaged_persistent_count"]) > int(c_small["untriaged_persistent_count"]):
+                    errs.append(f"backlog degraded on duration extension at delta={delta} pol={pol} start={start}")
+                # Any SLA degradation as duration grows must be an explicitly surfaced wait Graham anomaly,
+                # and at post-steady-state starts (zero transient churn) SLA must be strictly non-degrading.
+                sla_degraded = (c_small["sla_satisfied"] is True) and (c_large["sla_satisfied"] is False)
+                if start >= max_ss:
+                    if int(c_small["triaged_transient_churn_count"]) != 0 or int(c_large["triaged_transient_churn_count"]) != 0:
+                        errs.append(f"post-steady-state start={start} produced transient churn")
+                    if sla_degraded:
+                        errs.append(f"post-steady-state SLA degraded at delta={delta} pol={pol} start={start}")
+                elif sla_degraded and (
+                    start,
+                    int(c_small["shift_duration"]),
+                    int(c_large["shift_duration"]),
+                ) not in graham_wait_pairs:
+                    errs.append(f"undocumented SLA degradation at delta={delta} pol={pol} start={start}")
+
+    # Cross-verify minute-by-minute wait times against unmodified audit.py on a deterministic subset.
+    if index % 40 == 0:
+        bf_errs = staffing_envelope.verify_wait_times_against_audit(
+            sdoc,
+            shift_start=early_start,
+            shift_duration=20,
+            review_minutes_per_item=10,
+            policy=review_triage.POLICIES[(index // 40) % len(review_triage.POLICIES)],
+            horizon=int(env_rep["parameters"]["horizon_minute"]),
+        )
+        errs.extend(bf_errs)
+    return errs
+
+
+def _check_report_verify_fuzz_case(
+    index: int,
+    raw_name_no_surr: str,
+    raw_name_with_surr: str,
+    secret_tok: str,
+    oversized_artifact_bytes: bytes,
+) -> list[str]:
+    """Adversarial parity & leak-resistance fuzz check on explorer_report_verify vs oracle."""
+    errs: list[str] = []
+
+    # 1. Top-level memoryview must fail closed (UsageError in CLI module, usage_error in oracle).
+    try:
+        explorer_report_verify.verify_report_bundle_bytes(memoryview(b"abc"))  # type: ignore[arg-type]
+        errs.append("verify_report_bundle_bytes accepted top-level memoryview")
+    except explorer_report_verify.UsageError as exc:
+        msg = str(exc)
+        if cli_hygiene.has_surrogates(msg) or cli_hygiene.find_host_path_leak(msg) is not None:
+            errs.append("memoryview UsageError leaked surrogate or host path")
+
+    # 2. Item-level lone UTF-16 surrogate in name must fail closed cleanly with zero leaks.
+    try:
+        explorer_report_verify.verify_report_bundle_bytes([(raw_name_with_surr, b"{}")])
+        errs.append("verify_report_bundle_bytes accepted lone-surrogate item name")
+    except explorer_report_verify.UsageError as exc:
+        msg = str(exc)
+        if (
+            cli_hygiene.has_surrogates(msg)
+            or cli_hygiene.find_host_path_leak(msg) is not None
+            or (secret_tok and secret_tok in msg.lower())
+        ):
+            errs.append("surrogate-name UsageError leaked surrogate, host path, or secret token")
+
+    # 3. Adversarial host-path/username/control-char name + adversarial JSON body parity with oracle.
+    body_sample = raw_name_no_surr if ((index // 20) % 2 != 0) else cli_hygiene.strip_control_chars(raw_name_no_surr)
+    adv_payload = json.dumps(
+        {"schema": explorer_report_verify.SCHEMA_HANDOFFS, "bad": body_sample},
+        ensure_ascii=False,
+    ).encode("utf-8")
+    res_erv = explorer_report_verify.verify_report_bundle_bytes([(raw_name_no_surr, adv_payload)])
+    res_ora = explorer_bundle_oracle.verify_v8_bundle_bytes([(raw_name_no_surr, adv_payload)])
+    if res_erv["valid"] is not False or res_ora["valid"] is not False:
+        errs.append("adversarial bundle unexpectedly passed validation")
+    if bool(res_erv["unsafe_io"]) != bool(res_ora["unsafe_io"]):
+        errs.append(f"unsafe_io parity mismatch: erv={res_erv['unsafe_io']} ora={res_ora['unsafe_io']}")
+    erv_art_names = [a.get("name") for a in res_erv.get("artifacts", [])]
+    ora_art_names = [a.get("name") for a in res_ora.get("artifacts", [])]
+    if erv_art_names != ora_art_names:
+        errs.append(f"artifact display-name parity mismatch: {erv_art_names!r} != {ora_art_names!r}")
+    err_blob = json.dumps(res_erv.get("errors", []), ensure_ascii=False)
+    art_blob = json.dumps(res_erv.get("artifacts", []), ensure_ascii=False)
+    blob = err_blob + "\n" + art_blob
+    # Diagnostic labels legitimately name the pattern ("host workspace path");
+    # usernames/project tokens must never appear anywhere, and "workspace" must never appear in artifact names.
+    err_secret_tok = "" if secret_tok == ("work" + "space") else secret_tok
+    if (
+        cli_hygiene.find_host_path_leak(blob) is not None
+        or cli_hygiene.has_surrogates(blob)
+        or (secret_tok and secret_tok in art_blob.lower())
+        or (err_secret_tok and err_secret_tok in err_blob.lower())
+        or ("proj" in raw_name_no_surr.lower() and "proj" in blob.lower())
+    ):
+        errs.append("verify_report_bundle_bytes leaked host path, surrogate, or secret token")
+    for nm in erv_art_names:
+        if isinstance(nm, str) and cli_hygiene.strip_control_chars(nm) != nm:
+            errs.append("artifact display name retained control characters")
+
+    # 4. Item-level memoryview payload parity.
+    res_erv_mv = explorer_report_verify.verify_report_bundle_bytes(
+        [(raw_name_no_surr, memoryview(b"{}"))]  # type: ignore[list-item]
+    )
+    res_ora_mv = explorer_bundle_oracle.verify_v8_bundle_bytes(
+        [(raw_name_no_surr, memoryview(b"{}"))]  # type: ignore[list-item]
+    )
+    if (
+        res_erv_mv["valid"] is not False
+        or res_ora_mv["valid"] is not False
+        or res_erv_mv["unsafe_io"] is not True
+        or res_ora_mv["unsafe_io"] is not True
+    ):
+        errs.append("item-level memoryview parity failure")
+
+    # 5. Over-cap bundle & artifact size parity with zero leaks.
+    res_erv_cap = explorer_report_verify.verify_report_bundle_bytes(
+        [(raw_name_no_surr, b"{}")],
+        handoffs_sha256="0" * 64,
+        handoffs_bytes=explorer_report_verify.MAX_BUNDLE_BYTES + 1,
+    )
+    res_ora_cap = explorer_bundle_oracle.verify_v8_bundle_bytes(
+        [(raw_name_no_surr, b"{}")],
+        handoffs_sha256="0" * 64,
+        handoffs_bytes=explorer_bundle_oracle.MAX_BUNDLE_BYTES + 1,
+    )
+    if (
+        res_erv_cap["valid"] is not False
+        or res_ora_cap["valid"] is not False
+        or res_erv_cap["unsafe_io"] is not True
+        or res_ora_cap["unsafe_io"] is not True
+    ):
+        errs.append("over-MAX_BUNDLE_BYTES parity failure")
+    cap_blob = json.dumps(
+        {"errors": res_erv_cap.get("errors", []), "artifacts": res_erv_cap.get("artifacts", [])},
+        ensure_ascii=False,
+    )
+    if (
+        cli_hygiene.find_host_path_leak(cap_blob) is not None
+        or cli_hygiene.has_surrogates(cap_blob)
+        or (secret_tok and secret_tok in cap_blob.lower())
+    ):
+        errs.append("over-cap verify_report_bundle_bytes leaked host path, surrogate, or secret token")
+
+    if index % 40 == 0:
+        res_erv_big = explorer_report_verify.verify_report_bundle_bytes(
+            [(raw_name_no_surr, oversized_artifact_bytes)]
+        )
+        res_ora_big = explorer_bundle_oracle.verify_v8_bundle_bytes(
+            [(raw_name_no_surr, oversized_artifact_bytes)]
+        )
+        if (
+            res_erv_big["valid"] is not False
+            or res_ora_big["valid"] is not False
+            or res_erv_big["unsafe_io"] is not True
+            or res_ora_big["unsafe_io"] is not True
+        ):
+            errs.append("over-MAX_ARTIFACT_BYTES parity failure")
+        big_blob = json.dumps(
+            {"errors": res_erv_big.get("errors", []), "artifacts": res_erv_big.get("artifacts", [])},
+            ensure_ascii=False,
+        )
+        if (
+            cli_hygiene.find_host_path_leak(big_blob) is not None
+            or cli_hygiene.has_surrogates(big_blob)
+            or (secret_tok and secret_tok in big_blob.lower())
+        ):
+            errs.append("over-MAX_ARTIFACT_BYTES leaked host path, surrogate, or secret token")
+    return errs
+
+
 def run_aux_fuzz(count: int, *, seed: int = 2026) -> dict[str, Any]:
-    """Fuzz payload packing idempotence, JS/CSS/HTML compaction, and oracle/hygiene redaction."""
+    """Fuzz payload packing, compaction, oracle/verify hygiene, review_triage, and staffing_envelope."""
     t0 = time.perf_counter()
     rng = random.Random(seed ^ 0xBB67AE85)
     pack_checked = 0
     compact_checked = 0
     oracle_checked = 0
+    triage_checked = 0
+    staffing_checked = 0
+    report_verify_checked = 0
     counterexamples: list[dict[str, Any]] = []
     ce_total = [0]
 
@@ -509,7 +948,6 @@ def run_aux_fuzz(count: int, *, seed: int = 2026) -> dict[str, Any]:
     p_wsl = "/mnt/c/" + "Us" + "ers/"
     p_ws = "/" + "work" + "space/"
     # Include BOTH bare host-user paths (no trailing filename) AND suffixed paths
-    secret_tokens = ("alice", "bob", "carol", "dave", "eve", "proj")
     path_templates = [
         (p_home + "{c}alice", "alice"),
         (p_home + "{c}alice/secret.json", "alice"),
@@ -525,6 +963,9 @@ def run_aux_fuzz(count: int, *, seed: int = 2026) -> dict[str, Any]:
         (p_ws + "{c}proj/file.json", "work" + "space"),
         ("plain_{c}name.json", ""),
     ]
+    oversized_artifact_bytes = (
+        b"{" + b" " * explorer_report_verify.MAX_ARTIFACT_BYTES + b"}" if count > 0 else b""
+    )
 
     for i in range(count):
         # 1. Payload packing canonical idempotence + lossless round-trip (review_triage & queue_lifecycle)
@@ -570,9 +1011,8 @@ def run_aux_fuzz(count: int, *, seed: int = 2026) -> dict[str, Any]:
         # 3. Bare & suffixed display-name redaction + oracle full-output hygiene fuzzing
         c_ch = rng.choice(ctrl_pool)
         tmpl, secret_tok = rng.choice(path_templates)
-        raw_name = tmpl.format(c=c_ch)
-        if i % 11 == 0:
-            raw_name = raw_name + "\ud800"
+        raw_name_base = tmpl.format(c=c_ch)
+        raw_name = raw_name_base + "\ud800" if i % 11 == 0 else raw_name_base
         try:
             safe_name = cli_hygiene.safe_display_basename(raw_name)
             leak = cli_hygiene.find_host_path_leak(safe_name)
@@ -620,12 +1060,62 @@ def run_aux_fuzz(count: int, *, seed: int = 2026) -> dict[str, Any]:
                 counterexamples, ce_total, "oracle_exception", i, f"{type(exc).__name__}: {exc}", id_key="index"
             )
 
-    _ = secret_tokens
+        # 4. review_triage 4-policy conservation & comparison algebra fuzzing
+        if i % 20 == 0:
+            try:
+                rt_errs = _check_review_triage_fuzz_case(i, seed, rng)
+                if rt_errs:
+                    _record_counterexample(
+                        counterexamples, ce_total, "review_triage_invariant", i, "; ".join(rt_errs), id_key="index"
+                    )
+                triage_checked += 1
+            except Exception as exc:
+                _record_counterexample(
+                    counterexamples, ce_total, "review_triage_exception", i, f"{type(exc).__name__}: {exc}", id_key="index"
+                )
+
+        # 5. staffing_envelope sweep, frontier, non-auto-clear & wait-parity fuzzing
+        if i % 20 == 0:
+            try:
+                se_errs = _check_staffing_envelope_fuzz_case(i, seed, rng)
+                if se_errs:
+                    _record_counterexample(
+                        counterexamples, ce_total, "staffing_envelope_invariant", i, "; ".join(se_errs), id_key="index"
+                    )
+                staffing_checked += 1
+            except Exception as exc:
+                _record_counterexample(
+                    counterexamples, ce_total, "staffing_envelope_exception", i, f"{type(exc).__name__}: {exc}", id_key="index"
+                )
+
+        # 6. explorer_report_verify adversarial parity & zero-leak fuzzing
+        if i % 20 == 0:
+            try:
+                erv_errs = _check_report_verify_fuzz_case(
+                    i,
+                    raw_name_base,
+                    raw_name_base + "\ud800",
+                    secret_tok,
+                    oversized_artifact_bytes,
+                )
+                if erv_errs:
+                    _record_counterexample(
+                        counterexamples, ce_total, "report_verify_parity", i, "; ".join(erv_errs), id_key="index"
+                    )
+                report_verify_checked += 1
+            except Exception as exc:
+                _record_counterexample(
+                    counterexamples, ce_total, "report_verify_exception", i, f"{type(exc).__name__}: {exc}", id_key="index"
+                )
+
     return {
         "total_cases": count,
         "pack_idempotence_checked": pack_checked,
         "compaction_checked": compact_checked,
         "oracle_hygiene_checked": oracle_checked,
+        "triage_checked": triage_checked,
+        "staffing_checked": staffing_checked,
+        "report_verify_checked": report_verify_checked,
         "counterexample_count": ce_total[0],
         "counterexamples_truncated": ce_total[0] > len(counterexamples),
         "counterexamples": counterexamples,
@@ -822,12 +1312,55 @@ def evaluate_stress_report(
         workers=eff_workers,
     )
     aux_res = run_aux_fuzz(aux_count, seed=seed)
-    cong_res = run_congestion_sweep(congestion_count, seed=seed, workers=eff_workers)
+    cong_res = dict(run_congestion_sweep(congestion_count, seed=seed, workers=eff_workers))
+
+    # Fail-closed decoupled lag-invariance verification: for every cascade_depth,
+    # irreversible_violation_scenario_pct must stay exact-invariant across all
+    # evidence_lag_max_min regimes.
+    lag_ce_samples: list[dict[str, Any]] = []
+    lag_ce_total = [0]
+    if int(cong_res.get("regime_count", 0)) > 0:
+        regimes = cong_res.get("regimes", [])
+        if not regimes:
+            _record_counterexample(
+                lag_ce_samples,
+                lag_ce_total,
+                "congestion_lag_invariance",
+                0,
+                "regime_count > 0 but regimes list is empty",
+                id_key="cascade_depth",
+            )
+        else:
+            by_depth: dict[int, list[tuple[int, float]]] = {}
+            for row in regimes:
+                depth = int(row["cascade_depth"])
+                lag = int(row["evidence_lag_max_min"])
+                pct = float(row["irreversible_violation_scenario_pct"])
+                by_depth.setdefault(depth, []).append((lag, pct))
+            for depth in sorted(by_depth):
+                pairs = sorted(by_depth[depth])
+                distinct_pcts = sorted({pct for _, pct in pairs})
+                if len(distinct_pcts) > 1:
+                    _record_counterexample(
+                        lag_ce_samples,
+                        lag_ce_total,
+                        "congestion_lag_invariance",
+                        depth,
+                        f"cascade_depth={depth} irreversible_violation_scenario_pct varied across evidence_lag_max_min: {pairs}",
+                        id_key="cascade_depth",
+                    )
+    lag_invariance_verified = lag_ce_total[0] == 0
+    cong_res["lag_invariance_verified"] = lag_invariance_verified
+    cong_res["counterexample_count"] = lag_ce_total[0]
+    cong_res["counterexamples_truncated"] = lag_ce_total[0] > len(lag_ce_samples)
+    cong_res["counterexamples"] = lag_ce_samples
 
     total_counterexamples = (
-        int(dag_res["counterexample_count"]) + int(aux_res["counterexample_count"])
+        int(dag_res["counterexample_count"])
+        + int(aux_res["counterexample_count"])
+        + int(cong_res["counterexample_count"])
     )
-    status = "pass" if total_counterexamples == 0 else "fail"
+    status = "pass" if (total_counterexamples == 0 and lag_invariance_verified) else "fail"
     report: dict[str, Any] = {
         "schema": SCHEMA,
         "generator": GENERATOR_NAME,
@@ -866,7 +1399,7 @@ def build_parser() -> cli_hygiene.RedactingArgumentParser:
 
     p_check = sub.add_parser("check", help="Run fast deterministic local verification subset.")
     p_check.add_argument("--json", action="store_true", help="Emit canonical JSON report to stdout.")
-    p_check.add_argument("--out", default=None, help="Optional exclusive JSON output path.")
+    p_check.add_argument("--out", default=None, help="Optional atomic JSON output path.")
 
     p_run = sub.add_parser("run", help="Run custom-scale differential fuzz and congestion sweep.")
     p_run.add_argument("--dag-count", type=int, default=1000, help="Number of DAG fuzz cases.")
@@ -894,20 +1427,22 @@ def main(argv: Sequence[str] | None = None) -> int:
             or args.brute_force_every < 0
             or args.latency_sweep_every < 0
         ):
-            print("error: counts, strides, and workers must be non-negative", file=sys.stderr)
+            print(
+                f"USAGE_ERROR: {_redact_cli_error('counts, strides, and workers must be non-negative')}",
+                file=sys.stderr,
+            )
             return 2
 
     if args.out is not None:
         try:
-            safe_outputs.preflight_exclusive_target(args.out, label=SCHEMA)
-        except safe_outputs.SafeOutputError as exc:
-            print(
-                f"error: {safe_outputs.format_safe_output_error(exc, out_path=args.out, extra_roots=(REPO_ROOT,))}",
-                file=sys.stderr,
-            )
-            return 2
-        except (OSError, ValueError) as exc:
-            print(f"error: {cli_hygiene.redact_cli_text(str(exc), extra_roots=(REPO_ROOT,))}", file=sys.stderr)
+            if args.command == "check":
+                safe_outputs.preflight_atomic_target(
+                    args.out, label=SCHEMA, create_parents=True
+                )
+            else:
+                safe_outputs.preflight_exclusive_target(args.out, label=SCHEMA)
+        except (safe_outputs.SafeOutputError, OSError, ValueError) as exc:
+            print(f"REPORT_WRITE_FAILED: {_redact_cli_error(str(exc))}", file=sys.stderr)
             return 2
 
     if args.command == "check":
@@ -935,33 +1470,40 @@ def main(argv: Sequence[str] | None = None) -> int:
         raw_bytes = cli_hygiene.canonical_json_bytes(report)
         cli_hygiene.check_output_byte_limit(raw_bytes, max_bytes=MAX_OUTPUT_BYTES, label=SCHEMA)
         if args.out is not None:
-            safe_outputs.write_exclusive_new_bytes(
-                args.out,
-                raw_bytes,
-                max_bytes=MAX_OUTPUT_BYTES,
-                label=SCHEMA,
-                fsync=True,
-            )
-    except safe_outputs.SafeOutputError as exc:
-        print(
-            f"error: {safe_outputs.format_safe_output_error(exc, out_path=args.out, extra_roots=(REPO_ROOT,))}",
-            file=sys.stderr,
-        )
-        return 2
-    except (OSError, ValueError) as exc:
-        print(f"error: {cli_hygiene.redact_cli_text(str(exc), extra_roots=(REPO_ROOT,))}", file=sys.stderr)
+            if args.command == "check":
+                safe_outputs.write_atomic_bytes(
+                    args.out,
+                    raw_bytes,
+                    max_bytes=MAX_OUTPUT_BYTES,
+                    label=SCHEMA,
+                    create_parents=True,
+                    fsync=True,
+                )
+            else:
+                safe_outputs.write_exclusive_new_bytes(
+                    args.out,
+                    raw_bytes,
+                    max_bytes=MAX_OUTPUT_BYTES,
+                    label=SCHEMA,
+                    fsync=True,
+                )
+    except (safe_outputs.SafeOutputError, OSError, ValueError) as exc:
+        print(f"REPORT_WRITE_FAILED: {_redact_cli_error(str(exc))}", file=sys.stderr)
         return 2
 
     if args.json:
-        sys.stdout.buffer.write(raw_bytes)
+        sys.stdout.write(raw_bytes.decode("utf-8"))
     else:
         digest = hashlib.sha256(raw_bytes).hexdigest()
+        aux = report["aux_fuzz"]
         print(
             f"{report['status'].upper()}: dag={report['dag_fuzz']['total_cases']} "
             f"(valid={report['dag_fuzz']['valid_dags_checked']}, cyclic_rej={report['dag_fuzz']['cyclic_dags_rejected']}, "
             f"bf={report['dag_fuzz']['brute_force_parity_checked']}) | "
-            f"aux={report['aux_fuzz']['total_cases']} | "
-            f"congestion={report['congestion_sweep']['total_scenarios']} | "
+            f"aux={aux['total_cases']} (triage={aux['triage_checked']}, staffing={aux['staffing_checked']}, "
+            f"verify={aux['report_verify_checked']}) | "
+            f"congestion={report['congestion_sweep']['total_scenarios']} "
+            f"(lag_inv={report['congestion_sweep']['lag_invariance_verified']}) | "
             f"counterexamples={report['total_counterexamples']} | "
             f"elapsed={report['total_elapsed_s']}s | det_sha256={report['deterministic_results_sha256']} | sha256={digest}"
         )

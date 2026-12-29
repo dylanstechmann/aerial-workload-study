@@ -514,7 +514,7 @@ class TerminalSanitizeContainsFloatAndParserTests(unittest.TestCase):
         self.assertNotIn("\x9b", nested_out)
         self.assertIn("\\x9b", nested_out)
 
-    def test_all_19_unpinned_clis_redact_host_paths_on_invalid_flags(self) -> None:
+    def test_all_20_unpinned_clis_redact_host_paths_on_invalid_flags(self) -> None:
         bad_flag = "--bad-/" + "home/alice/secret"
         bad_cmd = "/" + "home/alice/secret"
         cli_invocations: list[tuple[str, list[str]]] = [
@@ -533,7 +533,7 @@ class TerminalSanitizeContainsFloatAndParserTests(unittest.TestCase):
             ("build_explorer.py", [bad_flag]),
             ("domain_rollup_v2.py", ["--receipt", "r.json", "--out", "o.json", bad_flag]),
             ("sensitivity_sweep.py", [bad_flag]),
-            # 4 analytical/audit CLIs
+            # 5 analytical/audit/fuzz CLIs
             ("queue_lifecycle.py", [bad_cmd]),
             ("queue_lifecycle.py", ["check", bad_flag]),
             ("review_triage.py", [bad_cmd]),
@@ -542,6 +542,9 @@ class TerminalSanitizeContainsFloatAndParserTests(unittest.TestCase):
             ("staffing_envelope.py", ["check", bad_flag]),
             ("repo_integrity_audit.py", [bad_cmd]),
             ("repo_integrity_audit.py", ["check", bad_flag]),
+            ("stress_fuzz_harness.py", [bad_cmd]),
+            ("stress_fuzz_harness.py", ["check", bad_flag]),
+            ("stress_fuzz_harness.py", ["run", bad_flag]),
             # 7 legacy & settlement unpinned CLIs
             ("oce_evidence.py", ["--manifest", "m.json", "--oce-result", "r.json", bad_flag]),
             ("survey_evidence.py", ["--manifest", "m.json", "--oce-result", "r.json", bad_flag]),
@@ -557,7 +560,7 @@ class TerminalSanitizeContainsFloatAndParserTests(unittest.TestCase):
             ("settlement_007_dispatch_audit.py", ["emit", bad_flag]),
         ]
         distinct_scripts = {script for script, _ in cli_invocations}
-        self.assertEqual(len(distinct_scripts), 19)
+        self.assertEqual(len(distinct_scripts), 20)
 
         for script, cli_args in cli_invocations:
             with self.subTest(script=script, args=cli_args):
@@ -961,6 +964,7 @@ class SurrogateSafetyAndFinalizeErrorsTests(unittest.TestCase):
         import queue_lifecycle
         import review_triage
         import staffing_envelope
+        import stress_fuzz_harness
 
         handoffs = str(ROOT / "handoffs.json")
         mods = (
@@ -969,6 +973,7 @@ class SurrogateSafetyAndFinalizeErrorsTests(unittest.TestCase):
             ("review_triage", review_triage),
             ("staffing_envelope", staffing_envelope),
             ("repo_integrity_audit", repo_integrity_audit),
+            ("stress_fuzz_harness", stress_fuzz_harness),
         )
         stderr_mods = mods + (
             ("artifact_bundle_verify", artifact_bundle_verify),
@@ -1023,6 +1028,8 @@ class SurrogateSafetyAndFinalizeErrorsTests(unittest.TestCase):
                     ],
                 ),
                 ("repo_integrity_audit", repo_integrity_audit, ["static-check", "--out", bad_out]),
+                ("stress_fuzz_harness", stress_fuzz_harness, ["check", "--out", bad_out]),
+                ("stress_fuzz_harness-run", stress_fuzz_harness, ["run", "--out", bad_out]),
             )
             for mod_name, mod, argv in cli_invocations:
                 with self.subTest(cli_surrogate_out=mod_name):

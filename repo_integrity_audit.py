@@ -39,13 +39,13 @@ repository offline without mutating any file or reading sibling repositories:
    subclassing ``argparse.ArgumentParser`` is exempt), and zero direct
    ``dedupe_and_bound_errors*`` calls outside ``cli_hygiene.py``.
 5. **Unified CLI gate execution (``check`` subcommand):**
-   Executes all 19 deterministic repository check gates (3 preflights, 5
+   Executes all 20 deterministic repository check gates (3 preflights, 5
    settlement contribution checks, 2 dispatch-audit checks,
    ``build_explorer.py --check``, ``queue_lifecycle.py check``,
    ``review_triage.py check``, ``staffing_envelope.py check``,
    ``artifact_bundle_verify.py check``, ``artifact_bundle_export.py check``,
    ``artifact_bundle_diff.py check``, ``artifact_bundle_series.py check``,
-   and ``explorer_report_verify.py check``)
+   ``explorer_report_verify.py check``, and ``stress_fuzz_harness.py check``)
    and records deterministic pass/fail statuses.
 
 AI-assisted personal hobby and learning prototype (agent-run; owner review
@@ -191,6 +191,7 @@ CLI_GATES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     ("artifact-bundle-diff", "artifact_bundle_diff.py", ("check",)),
     ("artifact-bundle-series", "artifact_bundle_series.py", ("check",)),
     ("explorer-report-verify", "explorer_report_verify.py", ("check",)),
+    ("stress-fuzz-harness", "stress_fuzz_harness.py", ("check",)),
 )
 
 # Authoritative 83-file frozen baseline:
@@ -1134,7 +1135,7 @@ def _generator_sha256() -> str | None:
 
 
 def _run_cli_gates(repo_root: Path, errors: list[str]) -> tuple[list[dict[str, Any]], bool, bool]:
-    """Execute all 19 repository CLI check gates and return (results, all_passed, unsafe_io)."""
+    """Execute all 20 repository CLI check gates and return (results, all_passed, unsafe_io)."""
     results: list[dict[str, Any]] = []
     all_passed = True
     unsafe_io = False
@@ -1699,7 +1700,7 @@ def build_parser() -> argparse.ArgumentParser:
         ),
         (
             "check",
-            "Run full repository audit (all 6 static checks plus all 19 CLI check gates).",
+            "Run full repository audit (all 6 static checks plus all 20 CLI check gates).",
             True,
         ),
     ):

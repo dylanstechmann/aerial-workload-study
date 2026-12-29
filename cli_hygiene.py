@@ -2,15 +2,16 @@
 """Shared fail-closed CLI hygiene, host-path redaction, and canonical JSON helpers.
 
 Pure Python standard library (Python 3.9-3.13 compatible). Centralizes shared
-unpinned CLI hygiene logic across all 19 unpinned CLIs (``queue_lifecycle.py``,
+unpinned CLI hygiene logic across all 20 unpinned CLIs (``queue_lifecycle.py``,
 ``review_triage.py``, ``staffing_envelope.py``, ``artifact_bundle_verify.py``,
 ``artifact_bundle_export.py``, ``artifact_bundle_diff.py``,
 ``artifact_bundle_series.py``, ``explorer_report_verify.py``,
-``repo_integrity_audit.py``, ``build_explorer.py``, ``domain_rollup_v2.py``,
-``sensitivity_sweep.py``, ``oce_evidence.py``, ``survey_evidence.py``,
-``settlement_operations_contribution.py``, ``settlement_006_contribution.py``,
-``settlement_007_contribution.py``, ``settlement_006_dispatch_audit.py``, and
-``settlement_007_dispatch_audit.py``) plus ``explorer_bundle_oracle.py``,
+``repo_integrity_audit.py``, ``stress_fuzz_harness.py``, ``build_explorer.py``,
+``domain_rollup_v2.py``, ``sensitivity_sweep.py``, ``oce_evidence.py``,
+``survey_evidence.py``, ``settlement_operations_contribution.py``,
+``settlement_006_contribution.py``, ``settlement_007_contribution.py``,
+``settlement_006_dispatch_audit.py``, and ``settlement_007_dispatch_audit.py``)
+plus ``explorer_bundle_oracle.py``,
 while leaving all 83 frozen files (82 immutable files + ``strict_inputs.py``) and
 the 65/65 JSON inventory byte-identical.
 

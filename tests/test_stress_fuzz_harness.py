@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import os
 from pathlib import Path
@@ -79,11 +81,17 @@ class StressFuzzHarnessTests(unittest.TestCase):
         self.assertEqual(aux["pack_idempotence_checked"], 60)
         self.assertEqual(aux["compaction_checked"], 60)
         self.assertEqual(aux["oracle_hygiene_checked"], 60)
+        self.assertGreater(aux["triage_checked"], 0)
+        self.assertGreater(aux["staffing_checked"], 0)
+        self.assertGreater(aux["report_verify_checked"], 0)
         self.assertEqual(aux["counterexample_count"], 0)
 
         cong = r1["congestion_sweep"]
         self.assertEqual(cong["regime_count"], 16)
         self.assertEqual(cong["total_scenarios"], 80)
+        self.assertIs(cong["lag_invariance_verified"], True)
+        self.assertEqual(cong["counterexample_count"], 0)
+        self.assertEqual(cong["counterexamples"], [])
         # Decoupled invariance check: irreversible_violation_scenario_pct must be invariant across lag_max for fixed depth
         by_depth: dict[int, set[float]] = {}
         for row in cong["regimes"]:
@@ -98,8 +106,12 @@ class StressFuzzHarnessTests(unittest.TestCase):
         self.assertEqual(r0["status"], "pass")
         self.assertEqual(r0["dag_fuzz"]["total_cases"], 0)
         self.assertEqual(r0["dag_fuzz"]["scaling_curve"], [])
+        self.assertEqual(r0["aux_fuzz"]["triage_checked"], 0)
+        self.assertEqual(r0["aux_fuzz"]["staffing_checked"], 0)
+        self.assertEqual(r0["aux_fuzz"]["report_verify_checked"], 0)
         self.assertEqual(r0["congestion_sweep"]["total_scenarios"], 0)
         self.assertEqual(r0["congestion_sweep"]["regimes"], [])
+        self.assertIs(r0["congestion_sweep"]["lag_invariance_verified"], True)
 
         # Counterexample failure path (exit code 1) + truncation beyond MAX_COUNTEREXAMPLES
         with mock.patch.object(sfh.explorer_compaction, "compact_js", side_effect=RuntimeError("boom")):
@@ -107,6 +119,187 @@ class StressFuzzHarnessTests(unittest.TestCase):
             self.assertEqual(aux_fail["counterexample_count"], 15)
             self.assertTrue(aux_fail["counterexamples_truncated"])
             self.assertEqual(len(aux_fail["counterexamples"]), sfh.MAX_COUNTEREXAMPLES)
+
+    def test_fail_closed_lag_invariance_mismatch_fails_report_and_cli(self) -> None:
+        bad_sweep = {
+            "total_scenarios": 4,
+            "regime_count": 2,
+            "regimes": [
+                {
+                    "evidence_lag_max_min": 0,
+                    "cascade_depth": 3,
+                    "fixed_job_count": sfh.CONGESTION_FIXED_JOBS,
+                    "fixed_survey_lag_max_min": sfh.CONGESTION_FIXED_SURVEY_LAG_MAX,
+                    "scenarios": 2,
+                    "peak_queue_p50": 2.0,
+                    "peak_queue_p95": 3.0,
+                    "peak_queue_max": 3,
+                    "queue_job_minutes_p50": 40.0,
+                    "queue_job_minutes_p95": 50.0,
+                    "irreversible_violation_scenario_pct": 50.0,
+                    "cascade_only_job_pct": 10.0,
+                    "strict_on_time_upstream_receipt_only_job_pct": 2.0,
+                },
+                {
+                    "evidence_lag_max_min": 60,
+                    "cascade_depth": 3,
+                    "fixed_job_count": sfh.CONGESTION_FIXED_JOBS,
+                    "fixed_survey_lag_max_min": sfh.CONGESTION_FIXED_SURVEY_LAG_MAX,
+                    "scenarios": 2,
+                    "peak_queue_p50": 4.0,
+                    "peak_queue_p95": 5.0,
+                    "peak_queue_max": 5,
+                    "queue_job_minutes_p50": 90.0,
+                    "queue_job_minutes_p95": 110.0,
+                    "irreversible_violation_scenario_pct": 75.0,
+                    "cascade_only_job_pct": 25.0,
+                    "strict_on_time_upstream_receipt_only_job_pct": 1.0,
+                },
+            ],
+            "elapsed_s": 0.001,
+        }
+        with mock.patch.object(sfh, "run_congestion_sweep", return_value=bad_sweep):
+            rep = sfh.evaluate_stress_report(
+                dag_count=0, aux_count=0, congestion_count=4, workers=1
+            )
+            self.assertEqual(rep["status"], "fail")
+            self.assertIs(rep["congestion_sweep"]["lag_invariance_verified"], False)
+            self.assertEqual(rep["congestion_sweep"]["counterexample_count"], 1)
+            self.assertEqual(rep["total_counterexamples"], 1)
+            self.assertEqual(
+                rep["congestion_sweep"]["counterexamples"][0]["kind"],
+                "congestion_lag_invariance",
+            )
+            self.assertEqual(
+                rep["congestion_sweep"]["counterexamples"][0]["cascade_depth"], 3
+            )
+
+            out_buf = io.StringIO()
+            with contextlib.redirect_stdout(out_buf):
+                rc = sfh.main(
+                    ["run", "--dag-count", "0", "--aux-count", "0", "--congestion-count", "4"]
+                )
+            self.assertEqual(rc, 1)
+            self.assertIn("FAIL:", out_buf.getvalue())
+            self.assertIn("lag_inv=False", out_buf.getvalue())
+
+    def test_expanded_aux_fuzz_engines_and_fail_closed_detection(self) -> None:
+        aux = sfh.run_aux_fuzz(25, seed=2026)
+        self.assertEqual(aux["triage_checked"], 2)
+        self.assertEqual(aux["staffing_checked"], 2)
+        self.assertEqual(aux["report_verify_checked"], 2)
+        self.assertEqual(aux["counterexample_count"], 0)
+
+        # Prove each new engine check catches injected violations fail-closed.
+        with mock.patch.object(
+            sfh.review_triage, "simulate_review_triage", side_effect=RuntimeError("triage boom")
+        ):
+            bad_rt = sfh.run_aux_fuzz(1, seed=2026)
+            self.assertEqual(bad_rt["counterexample_count"], 1)
+            self.assertEqual(bad_rt["counterexamples"][0]["kind"], "review_triage_exception")
+
+        with mock.patch.object(
+            sfh.staffing_envelope, "sweep_document", side_effect=RuntimeError("staffing boom")
+        ):
+            bad_se = sfh.run_aux_fuzz(1, seed=2026)
+            self.assertEqual(bad_se["counterexample_count"], 1)
+            self.assertEqual(bad_se["counterexamples"][0]["kind"], "staffing_envelope_exception")
+
+        with mock.patch.object(
+            sfh.explorer_report_verify,
+            "verify_report_bundle_bytes",
+            side_effect=RuntimeError("verify boom"),
+        ):
+            bad_erv = sfh.run_aux_fuzz(1, seed=2026)
+            self.assertEqual(bad_erv["counterexample_count"], 1)
+            self.assertEqual(bad_erv["counterexamples"][0]["kind"], "report_verify_exception")
+
+        # Hygiene helpers redact host paths, control chars, and lone surrogates.
+        sample = "err \x1b[31m\x9b\udcff at /" + "home/\udcffalice/secret.json"
+        cleaned = sfh._redact_cli_error(sample, REPO_ROOT)
+        self.assertNotIn("\x1b", cleaned)
+        self.assertNotIn("\x9b", cleaned)
+        self.assertFalse(cli_hygiene.has_surrogates(cleaned))
+        self.assertIsNone(cli_hygiene.find_host_path_leak(cleaned))
+        self.assertNotIn("alice", cleaned)
+        fin, trunc = sfh._finalize_errors([sample], REPO_ROOT)
+        self.assertFalse(trunc)
+        self.assertEqual(len(fin), 1)
+        self.assertFalse(cli_hygiene.has_surrogates(fin[0]))
+        self.assertIsNone(cli_hygiene.find_host_path_leak(fin[0]))
+
+    def test_cli_check_subprocess_deterministic_atomic_out_and_surrogate_rejection(self) -> None:
+        script = str(REPO_ROOT / "stress_fuzz_harness.py")
+        with tempfile.TemporaryDirectory() as td:
+            out_path = Path(td) / "nested" / "check-out.json"
+            p1 = subprocess.run(
+                [sys.executable, "-B", script, "check", "--json", "--out", str(out_path)],
+                cwd=str(REPO_ROOT),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(p1.returncode, 0, p1.stderr)
+            self.assertEqual(p1.stderr, "")
+            doc1 = json.loads(p1.stdout)
+            self.assertEqual(doc1, json.loads(out_path.read_text(encoding="utf-8")))
+            self.assertEqual(doc1["status"], "pass")
+            self.assertEqual(doc1["total_counterexamples"], 0)
+            self.assertIs(doc1["congestion_sweep"]["lag_invariance_verified"], True)
+            self.assertGreater(doc1["aux_fuzz"]["triage_checked"], 0)
+            self.assertGreater(doc1["aux_fuzz"]["staffing_checked"], 0)
+            self.assertGreater(doc1["aux_fuzz"]["report_verify_checked"], 0)
+            self.assertIsNone(cli_hygiene.find_host_path_leak(p1.stdout))
+            self.assertEqual(list(out_path.parent.glob("*.tmp")), [])
+
+            # check --out must atomically overwrite an existing regular file with identical det_sha256.
+            p2 = subprocess.run(
+                [sys.executable, "-B", script, "check", "--json", "--out", str(out_path)],
+                cwd=str(REPO_ROOT),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(p2.returncode, 0, p2.stderr)
+            self.assertEqual(p2.stderr, "")
+            doc2 = json.loads(p2.stdout)
+            self.assertEqual(doc1["deterministic_results_sha256"], doc2["deterministic_results_sha256"])
+            self.assertEqual(doc2, json.loads(out_path.read_text(encoding="utf-8")))
+
+            # check --out must reject symlinks, directories, trailing slash, and /. with REPORT_WRITE_FAILED:
+            sym_path = Path(td) / "sym-check.json"
+            os.symlink(str(out_path), str(sym_path))
+            for bad_out in (
+                str(sym_path),
+                str(Path(td)),
+                str(Path(td) / "slash_dir") + "/",
+                str(Path(td) / "dot_dir") + "/.",
+            ):
+                p_bad = subprocess.run(
+                    [sys.executable, "-B", script, "check", "--out", bad_out],
+                    cwd=str(REPO_ROOT),
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(p_bad.returncode, 2, f"expected rc=2 for {bad_out}: {p_bad.stderr}")
+                self.assertIn("REPORT_WRITE_FAILED:", p_bad.stderr)
+                self.assertNotIn("Traceback", p_bad.stderr)
+                self.assertFalse(cli_hygiene.has_surrogates(p_bad.stderr))
+                self.assertIsNone(cli_hygiene.find_host_path_leak(p_bad.stderr))
+
+            # Lone UTF-16 surrogate --out rejected at preflight for both check and run.
+            surr_out = f"{td}/bad\udcff.json"
+            for argv in (["check", "--out", surr_out], ["run", "--out", surr_out]):
+                err_buf = io.StringIO()
+                with contextlib.redirect_stderr(err_buf):
+                    rc = sfh.main(argv)
+                self.assertEqual(rc, 2)
+                err_txt = err_buf.getvalue()
+                self.assertIn("REPORT_WRITE_FAILED:", err_txt)
+                self.assertIn("surrogate", err_txt)
+                self.assertFalse(cli_hygiene.has_surrogates(err_txt))
+                self.assertIsNone(cli_hygiene.find_host_path_leak(err_txt))
 
     def test_cli_json_exclusive_out_trailing_slash_symlink_and_negative_flags(self) -> None:
         script = str(REPO_ROOT / "stress_fuzz_harness.py")
@@ -126,6 +319,7 @@ class StressFuzzHarnessTests(unittest.TestCase):
             self.assertEqual(stdout_doc, file_doc)
             self.assertEqual(file_doc["status"], "pass")
             self.assertEqual(file_doc["congestion_sweep"]["total_scenarios"], 0)
+            self.assertIs(file_doc["congestion_sweep"]["lag_invariance_verified"], True)
             self.assertIsNone(cli_hygiene.find_host_path_leak(out_path.read_text(encoding="utf-8")))
 
             # Existing file, trailing slash, trailing /., directory, and symlink must ALL exit 2 cleanly
@@ -148,11 +342,11 @@ class StressFuzzHarnessTests(unittest.TestCase):
                     check=False,
                 )
                 self.assertEqual(p_bad.returncode, 2, f"expected rc=2 for {bad_out}, got {p_bad.returncode}")
-                self.assertIn("error:", p_bad.stderr)
+                self.assertIn("REPORT_WRITE_FAILED:", p_bad.stderr)
                 self.assertNotIn("Traceback", p_bad.stderr)
                 self.assertIsNone(cli_hygiene.find_host_path_leak(p_bad.stderr))
 
-            # Negative counts, workers, and strides rejected fail-closed with rc=2
+            # Negative counts, workers, and strides rejected fail-closed with rc=2 and USAGE_ERROR:
             for bad_args in (
                 ["--dag-count", "-1"],
                 ["--workers", "-2"],
@@ -167,12 +361,17 @@ class StressFuzzHarnessTests(unittest.TestCase):
                     check=False,
                 )
                 self.assertEqual(p_neg.returncode, 2, f"expected rc=2 for {bad_args}")
+                self.assertIn("USAGE_ERROR:", p_neg.stderr)
                 self.assertNotIn("Traceback", p_neg.stderr)
+                self.assertIsNone(cli_hygiene.find_host_path_leak(p_neg.stderr))
 
-            # Plain OSError / ValueError in output handling returns clean rc=2 (no AttributeError)
+            # Plain OSError / ValueError in output handling returns clean rc=2 with REPORT_WRITE_FAILED:
+            err_buf = io.StringIO()
             with mock.patch.object(sfh.safe_outputs, "preflight_exclusive_target", side_effect=OSError("disk full")):
-                rc = sfh.main(["run", "--dag-count", "1", "--aux-count", "1", "--congestion-count", "0", "--out", "x.json"])
-                self.assertEqual(rc, 2)
+                with contextlib.redirect_stderr(err_buf):
+                    rc = sfh.main(["run", "--dag-count", "1", "--aux-count", "1", "--congestion-count", "0", "--out", "x.json"])
+            self.assertEqual(rc, 2)
+            self.assertIn("REPORT_WRITE_FAILED:", err_buf.getvalue())
 
 
 if __name__ == "__main__":
