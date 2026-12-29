@@ -165,9 +165,7 @@ _ESCAPED_HOST_USER_TOKEN = r"(?:" + _PY_ESCAPE_SEQ + r"|" + _ESCAPED_HOST_USER_C
 _WIN_SINGLE_BS_USER_TOKEN = (
     r"(?:" + _WIN_SINGLE_BS_ESCAPE_SEQ + r"|" + _ESCAPED_HOST_USER_CHAR + r")+"
 )
-_WIN_NON_ESC_SEP_LOOKAHEAD = (
-    r"(?=(?:/|\\(?!(?:x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8}))))"
-)
+_WIN_SEP_LOOKAHEAD = r"(?=(?:/|\\))"
 _ESCAPED_HOST_PATH_PATTERNS: tuple[re.Pattern[str], ...] = (
     # Windows patterns MUST precede macOS user-root pattern so drive-letter forward/mixed-slash
     # user paths never leave the drive letter or space-separated usernames behind.
@@ -179,7 +177,9 @@ _ESCAPED_HOST_PATH_PATTERNS: tuple[re.Pattern[str], ...] = (
         + _ESCAPED_HOST_USER_TOKEN
         + r"(?: +"
         + _ESCAPED_HOST_USER_TOKEN
-        + r")+(?=(?:\\\\|/))|"
+        + r")+"
+        + _WIN_SEP_LOOKAHEAD
+        + r"|"
         + _ESCAPED_HOST_USER_TOKEN
         + r")"
     ),
@@ -191,7 +191,7 @@ _ESCAPED_HOST_PATH_PATTERNS: tuple[re.Pattern[str], ...] = (
         + r"(?: +"
         + _WIN_SINGLE_BS_USER_TOKEN
         + r")+"
-        + _WIN_NON_ESC_SEP_LOOKAHEAD
+        + _WIN_SEP_LOOKAHEAD
         + r"|"
         + _WIN_SINGLE_BS_USER_TOKEN
         + r")"
@@ -204,7 +204,7 @@ _ESCAPED_HOST_PATH_PATTERNS: tuple[re.Pattern[str], ...] = (
         + r"(?: +"
         + _ESCAPED_HOST_USER_TOKEN
         + r")+"
-        + _WIN_NON_ESC_SEP_LOOKAHEAD
+        + _WIN_SEP_LOOKAHEAD
         + r"|"
         + _ESCAPED_HOST_USER_TOKEN
         + r")"

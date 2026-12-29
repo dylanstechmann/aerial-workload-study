@@ -276,6 +276,49 @@ class StressFuzzHarnessTests(unittest.TestCase):
             )
         )
 
+        class _BoomFloat(float):
+            def __repr__(self) -> str:
+                raise RuntimeError("boom float repr")
+
+        class _BoomStr(str):
+            def __str__(self) -> str:
+                raise RuntimeError("boom str str")
+
+        malformed_cases.extend(
+            [
+                (
+                    "oversized-int-lag-5000",
+                    {
+                        "total_scenarios": 32,
+                        "regime_count": 16,
+                        "regimes": [{**base_rows[0], "evidence_lag_max_min": 10**5000}]
+                        + [dict(r) for r in base_rows[1:]],
+                        "elapsed_s": 0.0,
+                    },
+                ),
+                (
+                    "oversized-int-extra-5000",
+                    {
+                        "total_scenarios": 32,
+                        "regime_count": 16,
+                        "regimes": [dict(r) for r in base_rows],
+                        "elapsed_s": 0.0,
+                        "extra": -(10**5000),
+                    },
+                ),
+                (
+                    "hostile-float-and-str-subclasses",
+                    {
+                        "total_scenarios": 32,
+                        "regime_count": 16,
+                        "regimes": [dict(r) for r in base_rows],
+                        "elapsed_s": 0.0,
+                        _BoomStr("k"): _BoomFloat("nan"),
+                    },
+                ),
+            ]
+        )
+
         deep_nan: dict[str, object] = {"leaf": float("nan")}
         for _ in range(1500):
             deep_nan = {"n": deep_nan}

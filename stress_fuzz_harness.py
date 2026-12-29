@@ -1387,13 +1387,14 @@ def _deterministic_results_view(report: dict[str, Any]) -> dict[str, Any]:
 
 
 MAX_CONGESTION_JSON_DEPTH = 64
+MAX_CONGESTION_JSON_INT_BITS = 1024
 
 
 def _find_non_json_issues(value: Any, *, max_issues: int = 5) -> list[str]:
-    """Iteratively detect cyclic containers, excessive nesting, non-finite floats, non-str dict keys, or non-JSON values."""
+    """Iteratively detect cyclic containers, excessive nesting, oversized ints, non-finite floats, or non-JSON values."""
     issues: list[str] = []
-    # Explicit DFS stack with enter/exit markers so shared DAG references are allowed
-    # while true ancestor cycles or deep nesting are flagged fail-closed without RecursionError.
+    # Explicit DFS stack with enter/exit markers and exact primitive type checks so
+    # hostile subclasses, oversized ints, deep trees, and ancestor cycles fail closed cleanly.
     active: set[int] = set()
     stack: list[tuple[bool, int, str, Any]] = [(True, 0, "$", value)]
     while stack and len(issues) < max_issues:
@@ -1401,13 +1402,18 @@ def _find_non_json_issues(value: Any, *, max_issues: int = 5) -> list[str]:
         if not entering:
             active.discard(id(current))
             continue
-        if current is None or isinstance(current, (bool, int, str)):
+        cur_type = type(current)
+        if current is None or cur_type is bool or cur_type is str:
             continue
-        if isinstance(current, float):
+        if cur_type is int:
+            if current.bit_length() > MAX_CONGESTION_JSON_INT_BITS:
+                issues.append(f"{path}: oversized int ({current.bit_length()}b)")
+            continue
+        if cur_type is float:
             if not math.isfinite(current):
-                issues.append(f"{path}: non-finite float {current!r}")
+                issues.append(f"{path}: non-finite float {_safe_short_repr(current)}")
             continue
-        if isinstance(current, dict):
+        if cur_type is dict:
             if depth >= MAX_CONGESTION_JSON_DEPTH:
                 issues.append(f"{path}: nesting depth exceeds {MAX_CONGESTION_JSON_DEPTH}")
                 continue
@@ -1418,33 +1424,33 @@ def _find_non_json_issues(value: Any, *, max_issues: int = 5) -> list[str]:
             active.add(obj_id)
             stack.append((False, depth, path, current))
             for k, v in reversed(list(current.items())):
-                if not isinstance(k, str):
+                if type(k) is not str:
                     issues.append(f"{path}: non-string dict key ({type(k).__name__})")
                     if len(issues) >= max_issues:
                         break
                     continue
                 stack.append((True, depth + 1, f"{path}.{k}", v))
             continue
-        if isinstance(current, (list, tuple)):
+        if cur_type in (list, tuple):
             if depth >= MAX_CONGESTION_JSON_DEPTH:
                 issues.append(f"{path}: nesting depth exceeds {MAX_CONGESTION_JSON_DEPTH}")
                 continue
             obj_id = id(current)
             if obj_id in active:
-                issues.append(f"{path}: cyclic {type(current).__name__} reference")
+                issues.append(f"{path}: cyclic {cur_type.__name__} reference")
                 continue
             active.add(obj_id)
             stack.append((False, depth, path, current))
             for idx in range(len(current) - 1, -1, -1):
                 stack.append((True, depth + 1, f"{path}[{idx}]", current[idx]))
             continue
-        issues.append(f"{path}: non-JSON value ({type(current).__name__})")
+        issues.append(f"{path}: non-JSON value ({cur_type.__name__})")
     return issues
 
 
 def _sanitize_json_key(raw_key: Any, existing: dict[str, Any]) -> str:
     """Derive a collision-free, host-path-free string key without invoking hostile __str__."""
-    if isinstance(raw_key, str):
+    if type(raw_key) is str:
         base = _redact_cli_error(raw_key, REPO_ROOT)
     else:
         base = _redact_cli_error(f"<non-str-key:{type(raw_key).__name__}>", REPO_ROOT)
@@ -1457,18 +1463,23 @@ def _sanitize_json_key(raw_key: Any, existing: dict[str, Any]) -> str:
 
 
 def _sanitize_json_value(value: Any) -> Any:
-    """Iterative, cycle-safe, depth-bounded sanitization of non-finite floats, non-str keys, or non-JSON types."""
+    """Iterative, cycle-safe, depth- and int-bit-bounded sanitization for fail-closed JSON emission."""
 
     def _sanitize_leaf(item: Any) -> Any:
-        if item is None or isinstance(item, (bool, int)):
+        item_type = type(item)
+        if item is None or item_type is bool:
             return item
-        if isinstance(item, str):
+        if item_type is int:
+            if item.bit_length() > MAX_CONGESTION_JSON_INT_BITS:
+                return f"<int:{item.bit_length()}b>"
+            return item
+        if item_type is str:
             return _redact_cli_error(item, REPO_ROOT)
-        if isinstance(item, float):
+        if item_type is float:
             return item if math.isfinite(item) else "<non-finite-float>"
-        return _redact_cli_error(f"<non-json:{type(item).__name__}>", REPO_ROOT)
+        return _redact_cli_error(f"<non-json:{item_type.__name__}>", REPO_ROOT)
 
-    if not isinstance(value, (dict, list, tuple)):
+    if type(value) not in (dict, list, tuple):
         return _sanitize_leaf(value)
 
     root_holder: list[Any] = [None]
@@ -1481,7 +1492,8 @@ def _sanitize_json_value(value: Any) -> Any:
             active.discard(id(current))
             continue
 
-        if isinstance(current, dict):
+        cur_type = type(current)
+        if cur_type is dict:
             obj_id = id(current)
             if depth >= MAX_CONGESTION_JSON_DEPTH:
                 sanitized_val: Any = "<max-depth-exceeded>"
@@ -1505,7 +1517,7 @@ def _sanitize_json_value(value: Any) -> Any:
                 for safe_k, raw_v in reversed(key_pairs):
                     stack.append((True, depth + 1, raw_v, out_dict, safe_k))
                 continue
-        elif isinstance(current, (list, tuple)):
+        elif cur_type in (list, tuple):
             obj_id = id(current)
             if depth >= MAX_CONGESTION_JSON_DEPTH:
                 sanitized_val = "<max-depth-exceeded>"

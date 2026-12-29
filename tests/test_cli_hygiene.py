@@ -1190,11 +1190,18 @@ class SurrogateSafetyAndFinalizeErrorsTests(unittest.TestCase):
                         self.assertIsNone(cli_hygiene.find_host_path_leak(out), out)
                         self.assertFalse(cli_hygiene.has_surrogates(out), out)
 
-        # Bare colon-terminated and mixed-slash error messages must also stay leak-free.
+        # Bare colon-terminated, mixed-slash, and hex/unicode-named leaf paths must stay leak-free.
         for msg in (
             "err: C:\\" + "Users\\al\tzelda: permission denied",
             "C:\\" + "Users\\al\tzelda/bad",
             "C:\\" + "Users\\al\nzelda",
+            "C:\\" + "Users\\First Zelda\\xab.txt",
+            "C:\\" + "Users\\First Zelda\\x01.json",
+            "C:\\" + "Users\\First Zelda\\u1234.txt",
+            "C:\\" + "Users\\First Zelda\\U00001234.txt",
+            "C:/" + "Users/First Zelda\\xab.txt",
+            "C:/" + "Users\\\\First Zelda\\bad",
+            "C:\\\\" + "Users\\\\First Zelda\\docs",
         ):
             out = cli_hygiene.redact_cli_text(msg)
             self.assertNotIn("zelda", out.lower(), f"{msg!r} -> {out!r}")
