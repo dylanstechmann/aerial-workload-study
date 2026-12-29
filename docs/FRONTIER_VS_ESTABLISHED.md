@@ -2163,6 +2163,15 @@ This remains synthetic offline bookkeeping. Every `BG-001..015` gate remains
 `BG-001..015 UNRESOLVED` (`resolves_human_gate: false`,
 `human_review_still_required: true`), and owner review remains pending.
 
+### Pure-Stdlib Differential Stress-Fuzz & Stochastic Queue-Congestion Study (`agy/colab-stress-fuzz-bottleneck-001`, 2026-12-29)
+
+- **Established (agent-run; owner review pending):** Added pure-stdlib Python `3.9`–`3.13` `stress_fuzz_harness.py` (`SCHEMA = synthetic-aerial-stress-fuzz/1`, zero third-party deps, zero private imports, `cli_hygiene.RedactingArgumentParser` + `safe_outputs`) and `tests/test_stress_fuzz_harness.py`, leaving all `83/83` frozen files (`82/82` immutable + `strict_inputs.py`), all `65/65` pinned JSON files (`0` new JSON files), and `docs/index.html` (`482,978` B) byte-identical.
+- Executed a full `170,000`-case campaign on an ephemeral 8-core Colab CPU High-RAM runtime (`Python 3.13.18`, `seed=2026`, `108.028 s`, receipt SHA-256 `721cc4c08a22aec955049b93c4abe6ee11eb930538706acf2d145b12e8e1929e`; full tables in [docs/colab-stress-fuzz-report.md](colab-stress-fuzz-report.md)):
+  - `100,000` DAG fuzz cases (`90,000` valid, `10,000` cyclic rejected `100%`, `1,885` exact brute-force parity audits, `4,000` 4-invariant receipt-latency sweeps, `2,000` `0`/`10,080` boundary DAGs, `500` 40-node chains, `N = 10..500` scaling `3.777 → 327.397 ms`): **`0` counterexamples**.
+  - `20,000` packing/compaction/oracle security fuzz cases (`explorer_payload` unconditional canonical idempotence, `explorer_compaction` idempotence, `cli_hygiene` + `explorer_bundle_oracle` control-char/surrogate/host-path/`memoryview` hygiene): **`0` leaks, `0` counterexamples**.
+  - `50,000` stochastic queue-congestion scenarios (`16` lag × depth regimes × `3,125` each) characterizing synthetic backlog amplification (`199 → 1,001` median job-minutes and `21.57% → 47.28%` cascade-only queued jobs across `0 → 60` min max evidence lag at `cascade_depth = 10`).
+- **Not established:** Synthetic uniform/correlated delay distributions are software bottleneck characterization only — not empirical field telemetry, staffing prescriptions, or authorization to relax human review or close any `BG-001..015` gate.
+
 ## Frontier / not established
 
 - **Flight, hardware, and physical operations:** No aircraft, drone, free-flyer, battery pack, ground control station, or robot is controlled, built, flown, or physically validated (`controls_flight: false`, `controls_robot: false`, `physical_flight_ready: false`, `physical_operation_authorized: false`).

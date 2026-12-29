@@ -281,6 +281,10 @@ python3 -B evidence_preflight.py check
 
 See `docs/evidence-preflight.md` for chains, checks, exit codes, canonical receipt digests, and non-claims.
 
+### Pure-stdlib differential stress-fuzzer and stochastic queue-congestion harness
+
+`stress_fuzz_harness.py` (schema `synthetic-aerial-stress-fuzz/1`) runs pure-stdlib Python `3.9`–`3.13` differential fuzzing across `audit.py`, `queue_lifecycle.py`, `explorer_payload.py`, `explorer_compaction.py`, `cli_hygiene.py`, and `explorer_bundle_oracle.py`, plus a 16-regime stochastic queue-congestion & delayed-evidence bottleneck sweep without modifying any frozen file or JSON fixture (`python3 -B stress_fuzz_harness.py check`). See [docs/colab-stress-fuzz-report.md](docs/colab-stress-fuzz-report.md) for the full `100,000`-DAG, `20,000`-auxiliary, and `50,000`-scenario Colab CPU High-RAM stress-fuzz results (`0` counterexamples; synthetic offline bookkeeping only, `BG-001..015 UNRESOLVED`).
+
 ## Synthetic and safety boundary
 
 The construction job IDs refer to the topographic survey, spoil-handling and surface-restoration packages in the Open Construction Equipment BUNKER-01 work breakdown. The dependencies describe fictional photo and parcel handoffs. Fictional photos would supply context to a human reviewer. An evidence flag or timestamp is only a synthetic receipt-availability marker: it is **not** real proof of delivery, inspection acceptance, specialist sign-off, survey control, construction acceptance, or closure of any BUNKER gate. Survey control, inspection and construction acceptance remain with the qualified specialists named in the work breakdown. All timestamps, confirmations and parcel records were generated for these examples. [Source work breakdown](https://github.com/dylanstechmann/open-construction-equipment/blob/42783cadb5fcb72f2dbd9dd56986a3050d8e8595/projects/bunker01/construction/work-breakdown.csv)

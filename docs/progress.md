@@ -1,5 +1,22 @@
 # Progress log
 
+## 2026-12-29 — Pure-stdlib differential stress-fuzzer & Colab 100,000-DAG / 50,000-scenario queue-congestion bottleneck study (`agy/colab-stress-fuzz-bottleneck-001`)
+
+### Plan
+
+1. Create branch `agy/colab-stress-fuzz-bottleneck-001` stacked on `agy/oracle-parity-assets-split-packing-001` (`1bfb005`), keeping `origin/main` untouched and preserving all 83 frozen files (82 immutable files + `strict_inputs.py`), all 65/65 canonical JSON files (`0` new JSON files), all 19/19 CLI check gates, and `docs/index.html` (`482,978` B) byte-identical.
+2. Add pure-stdlib Python `3.9`–`3.13` differential fuzzer and stochastic queue-congestion harness `stress_fuzz_harness.py` (`cli_hygiene.RedactingArgumentParser`, `safe_outputs`, zero private cross-module imports, zero third-party deps) with local unit tests (`tests/test_stress_fuzz_harness.py`).
+3. Execute a `100,000`-DAG + `20,000`-auxiliary (packing/compaction/oracle) + `50,000`-scenario stochastic queue-congestion campaign on an ephemeral 8-core Colab CPU High-RAM runtime (`seed=2026`), record exact scaling curves, 16-regime bottleneck phase transitions, and SHA-256 receipt in `docs/colab-stress-fuzz-report.md`, and sync `docs/progress.md`, `docs/FRONTIER_VS_ESTABLISHED.md`, and `README.md`.
+
+### Result
+
+- Added pure-stdlib `stress_fuzz_harness.py` (`SCHEMA = synthetic-aerial-stress-fuzz/1`, zero third-party deps, Python `3.9`–`3.13` AST-clean, `private_imports=0`, `cli_hygiene=0`) and `tests/test_stress_fuzz_harness.py`.
+- Executed full-scale Colab CPU High-RAM stress campaign (`Linux`, `8` CPUs, Python `3.13.18`, `108.028 s`, `seed=2026`, receipt SHA-256 `721cc4c08a22aec955049b93c4abe6ee11eb930538706acf2d145b12e8e1929e`) and recorded full tables in [docs/colab-stress-fuzz-report.md](colab-stress-fuzz-report.md):
+  - **`100,000` DAG fuzz cases (`61.597 s`):** `90,000` valid DAGs (`0` exceptions, `0` auto-cleared unconfirmed/missing jobs), `10,000` cyclic DAGs (`100%` rejected), `1,885` exact minute-by-minute brute-force parity checks (`0` mismatches), `4,000` latency sweeps (`100%` all-4 invariants), `2,000` `0`/`10,080` boundary DAGs, `500` 40-node deep chains, and `N = 10..500` scaling (`3.777 ms` → `327.397 ms` at `500` nodes / `824` critical minutes) — **`0` counterexamples**.
+  - **`20,000` Auxiliary fuzz cases (`17.797 s`):** `20,000` canonical `pack_explorer_payload`/`unpack_explorer_payload` round-trips, `20,000` `explorer_compaction` idempotence checks, and `20,000` adversarial control-char / lone-surrogate / host-path / `memoryview` checks on `cli_hygiene` & `explorer_bundle_oracle` — **`0` leaks, `0` counterexamples**.
+  - **`50,000`-Scenario queue-congestion study (`28.623 s`, `16` regimes × `3,125` scenarios):** raising max evidence-upload lag `0 → 60` min at `cascade_depth = 10` multiplies median queue workload `5.0×` (`199 → 1,001` job-minutes; `p95 = 1,274`), pushes median peak queue depth `5 → 12` (`max = 14`), increases cascade-only queued jobs `21.57% → 47.28%`, and saturates irreversible order-violation risk at `100.0%`.
+- Agent-run; owner review pending. `BG-001..015 UNRESOLVED`. All 83 frozen files, 65/65 JSONs, and `docs/index.html` (`482,978` B) remain byte-identical.
+
 ## 2026-12-28 — Python/JS security & 3-way parity hardening, 4-leaf `explorer_assets.py` split, ~20 KB lossless `DATA` packing reclamation & residual a11y polish (`agy/oracle-parity-assets-split-packing-001`)
 
 ### Plan
