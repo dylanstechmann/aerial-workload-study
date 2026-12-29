@@ -1565,8 +1565,16 @@ def _safe_short_repr(value: Any) -> str:
     return f"<{type(value).__name__}>"
 
 
+def _exact_str_lookup(mapping: dict[str, Any], key: str) -> tuple[bool, Any]:
+    """Lookup an exact ``str`` key without invoking hostile ``__eq__`` on subclass keys."""
+    for k, v in mapping.items():
+        if type(k) is str and k == key:
+            return True, v
+    return False, None
+
+
 def _verify_congestion_lag_invariance(
-    cong_res: dict[str, Any], congestion_count: int
+    cong_res: Any, congestion_count: int
 ) -> tuple[bool, list[dict[str, Any]], int]:
     """Fail-closed validation of the full 4x4 decoupled lag-invariance grid and JSON-safety."""
     lag_ce_samples: list[dict[str, Any]] = []
@@ -1582,10 +1590,20 @@ def _verify_congestion_lag_invariance(
             id_key="cascade_depth",
         )
 
-    has_regime_count = "regime_count" in cong_res
-    has_regimes = "regimes" in cong_res
-    raw_regime_count = cong_res.get("regime_count")
-    raw_regimes = cong_res.get("regimes")
+    if type(cong_res) is not dict:
+        if lag_ce_total[0] == 0:
+            _record_counterexample(
+                lag_ce_samples,
+                lag_ce_total,
+                "congestion_lag_invariance",
+                0,
+                f"congestion payload must be a plain dict, got {type(cong_res).__name__}",
+                id_key="cascade_depth",
+            )
+        return False, lag_ce_samples, lag_ce_total[0]
+
+    has_regime_count, raw_regime_count = _exact_str_lookup(cong_res, "regime_count")
+    has_regimes, raw_regimes = _exact_str_lookup(cong_res, "regimes")
 
     if congestion_count == 0:
         if not has_regime_count or type(raw_regime_count) is not int or raw_regime_count != 0:
@@ -1597,7 +1615,7 @@ def _verify_congestion_lag_invariance(
                 f"congestion_count==0 requires integer regime_count==0, got {_safe_short_repr(raw_regime_count)}",
                 id_key="cascade_depth",
             )
-        if not has_regimes or not isinstance(raw_regimes, list) or len(raw_regimes) != 0:
+        if not has_regimes or type(raw_regimes) is not list or len(raw_regimes) != 0:
             _record_counterexample(
                 lag_ce_samples,
                 lag_ce_total,
@@ -1623,7 +1641,7 @@ def _verify_congestion_lag_invariance(
             f"expected regime_count=={expected_count}, got {_safe_short_repr(raw_regime_count)}",
             id_key="cascade_depth",
         )
-    if not has_regimes or not isinstance(raw_regimes, list):
+    if not has_regimes or type(raw_regimes) is not list:
         _record_counterexample(
             lag_ce_samples,
             lag_ce_total,
@@ -1646,7 +1664,7 @@ def _verify_congestion_lag_invariance(
     seen_cells: set[tuple[int, int]] = set()
     by_depth: dict[int, list[tuple[int, float]]] = {}
     for row_idx, row in enumerate(raw_regimes):
-        if not isinstance(row, dict):
+        if type(row) is not dict:
             _record_counterexample(
                 lag_ce_samples,
                 lag_ce_total,
@@ -1656,9 +1674,9 @@ def _verify_congestion_lag_invariance(
                 id_key="cascade_depth",
             )
             continue
-        depth = row.get("cascade_depth")
-        lag = row.get("evidence_lag_max_min")
-        pct = row.get("irreversible_violation_scenario_pct")
+        _, depth = _exact_str_lookup(row, "cascade_depth")
+        _, lag = _exact_str_lookup(row, "evidence_lag_max_min")
+        _, pct = _exact_str_lookup(row, "irreversible_violation_scenario_pct")
         if type(depth) is not int or type(lag) is not int:
             _record_counterexample(
                 lag_ce_samples,
@@ -1777,16 +1795,23 @@ def evaluate_stress_report(
         workers=eff_workers,
     )
     aux_res = run_aux_fuzz(aux_count, seed=seed)
-    cong_res = dict(run_congestion_sweep(congestion_count, seed=seed, workers=eff_workers))
+    raw_cong = run_congestion_sweep(congestion_count, seed=seed, workers=eff_workers)
 
     # Fail-closed decoupled lag-invariance verification: require the exact 4x4
     # (CONGESTION_LAG_SCALES x CONGESTION_CASCADE_DEPTHS) grid with finite
     # percentages in [0, 100] and exact invariance across lags for every depth.
     lag_invariance_verified, lag_ce_samples, lag_ce_count = _verify_congestion_lag_invariance(
-        cong_res, congestion_count
+        raw_cong, congestion_count
     )
     if not lag_invariance_verified:
-        cong_res = _sanitize_json_value(cong_res)
+        sanitized = _sanitize_json_value(raw_cong)
+        cong_res: dict[str, Any] = (
+            sanitized
+            if type(sanitized) is dict
+            else {"total_scenarios": 0, "raw_payload": sanitized}
+        )
+    else:
+        cong_res = dict(raw_cong)
     cong_res["lag_invariance_verified"] = lag_invariance_verified
     cong_res["counterexample_count"] = lag_ce_count
     cong_res["counterexamples_truncated"] = lag_ce_count > len(lag_ce_samples)
@@ -1939,7 +1964,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             f"bf={report['dag_fuzz']['brute_force_parity_checked']}) | "
             f"aux={aux['total_cases']} (triage={aux['triage_checked']}, staffing={aux['staffing_checked']}, "
             f"verify={aux['report_verify_checked']}) | "
-            f"congestion={report['congestion_sweep']['total_scenarios']} "
+            f"congestion={report['congestion_sweep'].get('total_scenarios', 0)} "
             f"(lag_inv={report['congestion_sweep']['lag_invariance_verified']}) | "
             f"counterexamples={report['total_counterexamples']} | "
             f"elapsed={report['total_elapsed_s']}s | det_sha256={report['deterministic_results_sha256']} | sha256={digest}"

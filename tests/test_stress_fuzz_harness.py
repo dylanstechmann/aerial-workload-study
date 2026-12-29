@@ -284,6 +284,33 @@ class StressFuzzHarnessTests(unittest.TestCase):
             def __str__(self) -> str:
                 raise RuntimeError("boom str str")
 
+        class _BoomEqStr(str):
+            def __eq__(self, other: object) -> bool:
+                raise RuntimeError("boom str eq")
+
+            __hash__ = str.__hash__
+
+        class _BoomList(list):
+            def __len__(self) -> int:
+                raise RuntimeError("boom list len")
+
+            def __iter__(self):
+                raise RuntimeError("boom list iter")
+
+        class _BoomDict(dict):
+            def keys(self):
+                raise RuntimeError("boom dict keys")
+
+            def get(self, key: object, default: object = None) -> object:
+                raise RuntimeError("boom dict get")
+
+            def __contains__(self, key: object) -> bool:
+                raise RuntimeError("boom dict contains")
+
+        class _BoomDictGetOnly(dict):
+            def get(self, key: object, default: object = None) -> object:
+                raise RuntimeError("boom dict get")
+
         malformed_cases.extend(
             [
                 (
@@ -316,8 +343,65 @@ class StressFuzzHarnessTests(unittest.TestCase):
                         _BoomStr("k"): _BoomFloat("nan"),
                     },
                 ),
+                (
+                    "boom-list-regimes",
+                    {
+                        "total_scenarios": 32,
+                        "regime_count": 16,
+                        "regimes": _BoomList(base_rows),
+                        "elapsed_s": 0.0,
+                    },
+                ),
+                (
+                    "boom-dict-row",
+                    {
+                        "total_scenarios": 32,
+                        "regime_count": 16,
+                        "regimes": [_BoomDict(base_rows[0])] + [dict(r) for r in base_rows[1:]],
+                        "elapsed_s": 0.0,
+                    },
+                ),
+                ("boom-dict-top-level", _BoomDict(good_sweep)),
+                (
+                    "boom-eq-str-key",
+                    {
+                        _BoomEqStr("regime_count"): 16,
+                        "regimes": [dict(r) for r in base_rows],
+                    },
+                ),
+                ("empty-dict-missing-total-scenarios", {}),
             ]
         )
+
+        # CLI non-json mode must also survive empty/non-dict cong_res without KeyError.
+        with mock.patch.object(sfh, "run_congestion_sweep", return_value={}):
+            out_buf_empty = io.StringIO()
+            with contextlib.redirect_stdout(out_buf_empty):
+                rc_empty = sfh.main(
+                    ["run", "--dag-count", "0", "--aux-count", "0", "--congestion-count", "32"]
+                )
+            self.assertEqual(rc_empty, 1)
+            self.assertIn("FAIL:", out_buf_empty.getvalue())
+
+        # Top-level dict subclass with congestion_count=0 must NOT silently coerce to plain dict.
+        with mock.patch.object(
+            sfh,
+            "run_congestion_sweep",
+            return_value=_BoomDictGetOnly({"total_scenarios": 0, "regime_count": 0, "regimes": [], "elapsed_s": 0.0}),
+        ):
+            rep_sub0 = sfh.evaluate_stress_report(dag_count=0, aux_count=0, congestion_count=0, workers=1)
+            self.assertEqual(rep_sub0["status"], "fail")
+            self.assertIs(rep_sub0["congestion_sweep"]["lag_invariance_verified"], False)
+
+        # BoomList in regimes with congestion_count=0 must also fail closed without raising.
+        with mock.patch.object(
+            sfh,
+            "run_congestion_sweep",
+            return_value={"total_scenarios": 0, "regime_count": 0, "regimes": _BoomList(), "elapsed_s": 0.0},
+        ):
+            rep_list0 = sfh.evaluate_stress_report(dag_count=0, aux_count=0, congestion_count=0, workers=1)
+            self.assertEqual(rep_list0["status"], "fail")
+            self.assertIs(rep_list0["congestion_sweep"]["lag_invariance_verified"], False)
 
         deep_nan: dict[str, object] = {"leaf": float("nan")}
         for _ in range(1500):
