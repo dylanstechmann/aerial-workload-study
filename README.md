@@ -2,6 +2,26 @@
 
 An AI-assisted hobby prototype for reviewing handoffs from a fictional drone-assisted service to recipients. It runs on Python 3.9 or newer using only the standard library. The examples cover construction progress imagery and last-mile parcel delivery. They use anonymous job IDs, relative minutes and evidence-receipt fields. Flight and vehicle behavior are outside this model.
 
+## Live Explorer
+
+An interactive, single-file offline HTML explorer is generated deterministically at [`docs/index.html`](docs/index.html) by `build_explorer.py` (zero external CDN or network requests, strict Content Security Policy, adaptive light/dark theme toggle, and automated Python-to-Node parity checks against `audit.py`):
+
+- **GitHub Pages:** [https://dylanstechmann.github.io/aerial-workload-study/](https://dylanstechmann.github.io/aerial-workload-study/) *(deployed from `docs/` via `.github/workflows/pages.yml` on pushes to `main` and manual `workflow_dispatch` once GitHub Pages is enabled)*
+- **What you can inspect interactively:**
+  - `audit.py` timeline scrubber (`--as-of` / `--compare-from`) and prerequisite DAG across four synthetic fixtures (delayed receipts, prerequisite dependencies, baseline construction/delivery, and a 4-job sequential retrieval chain)
+  - 72-hour 3-day post-storm recovery queue carryover replay (`settlement-007`)
+  - 16-orbit LEO (`54 min` sunlit / `36 min` eclipse) free-flyer and telemetry downlink schedule
+  - Parameterized sensitivity matrices (storm outage duration, S3 review time, and orbital eclipse sweeps) and Domain Rollup v2 preview
+- **Scope note:** Personal hobby/learning prototype with AI-assisted development and agent-run checks (owner review pending). All views are strictly synthetic offline bookkeeping — they never control flights or robots, resolve human gates, or authorize physical operations.
+- **Verify or preview locally:**
+
+```bash
+python3 -B build_explorer.py --check
+python3 -m http.server --directory docs 8000
+```
+
+## CLI quickstart
+
 ```bash
 python3 audit.py handoffs.json
 python3 audit.py handoffs.json --as-of 50
