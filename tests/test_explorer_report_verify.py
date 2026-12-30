@@ -1079,13 +1079,13 @@ class ExplorerReportVerifyRound2HardeningTests(unittest.TestCase):
         long_msg = "x" * (cli_hygiene.MAX_ERROR_CHARS + 20)
         call_count = {"n": 0}
 
-        def expanding_redact(text, root=None):
+        def expanding_redact(text, *roots):
             call_count["n"] += 1
             if call_count["n"] == 2:
                 return text + "EXTRA_EXPANSION"
             return text
 
-        with mock.patch("explorer_report_verify._redact_host_paths", side_effect=expanding_redact):
+        with mock.patch("cli_hygiene.redact_host_paths", side_effect=expanding_redact):
             finalized, _ = erv._finalize_errors([long_msg], short_root)
 
         self.assertEqual(len(finalized), 1)

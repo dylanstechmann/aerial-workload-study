@@ -75,7 +75,7 @@ import staffing_envelope
 
 SCHEMA = "synthetic-aerial-stress-fuzz/1"
 GENERATOR_NAME = "stress_fuzz_harness.py"
-GENERATOR_VERSION = "1"
+GENERATOR_VERSION = "2"
 REPO_ROOT = Path(__file__).resolve().parent
 MAX_OUTPUT_BYTES = 2 * 1024 * 1024
 MAX_COUNTEREXAMPLES = 10
@@ -83,6 +83,7 @@ MAX_ERRORS = 50
 MAX_ERROR_CHARS = 400
 MAX_ERROR_TEXT_BYTES = 24 * 1024
 MAX_MINUTE = 10_080
+AUX_ENGINE_STRIDE = 20
 CONGESTION_FIXED_JOBS = 14
 CONGESTION_FIXED_SURVEY_LAG_MAX = 15
 CONGESTION_LAG_SCALES: tuple[int, ...] = (0, 10, 25, 60)
@@ -102,7 +103,10 @@ NOTES: tuple[str, ...] = (
 
 
 def _redact_cli_error(text: Any, repo_root: Path | None = None) -> str:
-    return cli_hygiene.redact_cli_text(text, extra_roots=(repo_root, REPO_ROOT))
+    roots: tuple[Path | None, ...] = (
+        (REPO_ROOT,) if (repo_root is None or repo_root == REPO_ROOT) else (repo_root, REPO_ROOT)
+    )
+    return cli_hygiene.redact_cli_text(text, extra_roots=roots)
 
 
 def _check_non_negative_int(value: Any, name: str) -> int:
@@ -115,6 +119,14 @@ def _check_int(value: Any, name: str) -> int:
     if isinstance(value, bool) or not isinstance(value, int):
         raise ValueError(f"{name} must be an integer, got {value!r}")
     return value
+
+
+def _resolve_workers(workers: int) -> int:
+    """Validate and cap worker count consistently across direct and aggregate entrypoints."""
+    workers = _check_non_negative_int(workers, "workers")
+    cpu_n = os.cpu_count() or 1
+    max_workers = max(1, cpu_n * 2)
+    return cpu_n if workers == 0 else min(workers, max_workers)
 
 
 def _finalize_errors(
@@ -385,7 +397,7 @@ def run_dag_fuzz(
     brute_force_every = _check_non_negative_int(brute_force_every, "brute_force_every")
     latency_sweep_every = _check_non_negative_int(latency_sweep_every, "latency_sweep_every")
     cyclic_ratio = _check_non_negative_int(cyclic_ratio, "cyclic_ratio")
-    workers = _check_non_negative_int(workers, "workers")
+    workers = _resolve_workers(workers)
     t0 = time.perf_counter()
     if count == 0:
         return {
@@ -551,7 +563,7 @@ def _random_explorer_payload(rng: random.Random) -> dict[str, Any]:
 
 
 def _check_review_triage_fuzz_case(
-    index: int, seed: int, rng: random.Random
+    index: int, engine_ord: int, seed: int, rng: random.Random
 ) -> list[str]:
     """Differential & conservation fuzz check on review_triage across all 4 causal policies."""
     errs: list[str] = []
@@ -562,12 +574,12 @@ def _check_review_triage_fuzz_case(
         seed + 200_000 + index, num_jobs=rng.randint(3, 8), max_horizon=80
     )
     # Exercise both shared-scenario and added/removed-scenario differential comparisons.
-    if (index // 20) % 2 == 0:
+    if engine_ord % 2 == 0:
         doc_a["scenarios"][0]["id"] = "fuzz-shared"
         doc_b["scenarios"][0]["id"] = "fuzz-shared"
 
     rate = rng.choice((5, 10, 15))
-    mode = (index // 20) % 3
+    mode = engine_ord % 3
     if mode == 0:
         shifts: list[tuple[str, int, int]] = []
     elif mode == 1:
@@ -718,7 +730,7 @@ def _check_review_triage_fuzz_case(
 
 
 def _check_staffing_envelope_fuzz_case(
-    index: int, seed: int, rng: random.Random
+    index: int, engine_ord: int, seed: int, rng: random.Random
 ) -> list[str]:
     """Sweep, frontier, non-auto-clear, wait-parity, and SLA-feasibility check on staffing_envelope."""
     errs: list[str] = []
@@ -851,29 +863,78 @@ def _check_staffing_envelope_fuzz_case(
                 ) not in graham_wait_pairs:
                     errs.append(f"undocumented SLA degradation at delta={delta} pol={pol} start={start}")
 
-    # Cross-verify minute-by-minute wait times against unmodified audit.py on a deterministic subset.
-    if index % 40 == 0:
+    # Cross-verify minute-by-minute wait times against unmodified audit.py on every other invocation.
+    if engine_ord % 2 == 0:
         bf_errs = staffing_envelope.verify_wait_times_against_audit(
             sdoc,
             shift_start=early_start,
             shift_duration=20,
             review_minutes_per_item=10,
-            policy=review_triage.POLICIES[(index // 40) % len(review_triage.POLICIES)],
+            policy=review_triage.POLICIES[(engine_ord // 2) % len(review_triage.POLICIES)],
             horizon=int(env_rep["parameters"]["horizon_minute"]),
         )
         errs.extend(bf_errs)
     return errs
 
 
+def _check_verify_vs_oracle_case(
+    label: str,
+    res_erv: dict[str, Any],
+    res_ora: dict[str, Any],
+    *,
+    require_unsafe_io: bool,
+    raw_name_no_surr: str,
+    secret_tok: str,
+    err_secret_tok: str,
+) -> list[str]:
+    """Uniform fail-closed parity and leak check for explorer_report_verify vs oracle."""
+    errs: list[str] = []
+    if res_erv.get("valid") is not False or res_ora.get("valid") is not False:
+        errs.append(f"{label}: adversarial bundle unexpectedly passed validation")
+    erv_unsafe = bool(res_erv.get("unsafe_io"))
+    ora_unsafe = bool(res_ora.get("unsafe_io"))
+    if require_unsafe_io and (res_erv.get("unsafe_io") is not True or res_ora.get("unsafe_io") is not True):
+        errs.append(f"{label}: expected unsafe_io=True on both verifier and oracle")
+    elif erv_unsafe != ora_unsafe:
+        errs.append(f"{label}: unsafe_io parity mismatch (erv={erv_unsafe}, ora={ora_unsafe})")
+
+    erv_art_names = [a.get("name") for a in res_erv.get("artifacts", [])]
+    ora_art_names = [a.get("name") for a in res_ora.get("artifacts", [])]
+    if erv_art_names != ora_art_names:
+        errs.append(
+            f"{label}: artifact display-name parity mismatch "
+            f"(erv_count={len(erv_art_names)}, ora_count={len(ora_art_names)})"
+        )
+    err_blob = json.dumps(res_erv.get("errors", []), ensure_ascii=False)
+    art_blob = json.dumps(res_erv.get("artifacts", []), ensure_ascii=False)
+    blob = err_blob + "\n" + art_blob
+    if (
+        cli_hygiene.find_host_path_leak(blob) is not None
+        or cli_hygiene.has_surrogates(blob)
+        or (secret_tok and secret_tok in art_blob.lower())
+        or (err_secret_tok and err_secret_tok in err_blob.lower())
+        or ("proj" in raw_name_no_surr.lower() and "proj" in blob.lower())
+    ):
+        errs.append(f"{label}: leaked host path, surrogate, or secret token")
+    for nm in erv_art_names:
+        if isinstance(nm, str) and cli_hygiene.strip_control_chars(nm) != nm:
+            errs.append(f"{label}: artifact display name retained control characters")
+            break
+    return errs
+
+
 def _check_report_verify_fuzz_case(
-    index: int,
+    engine_ord: int,
     raw_name_no_surr: str,
     raw_name_with_surr: str,
     secret_tok: str,
-    oversized_artifact_bytes: bytes,
+    get_oversized_bytes: Any,
 ) -> list[str]:
     """Adversarial parity & leak-resistance fuzz check on explorer_report_verify vs oracle."""
     errs: list[str] = []
+    # Diagnostic labels legitimately name the pattern ("host workspace path");
+    # usernames/project tokens must never appear anywhere, and "workspace" must never appear in artifact names.
+    err_secret_tok = "" if secret_tok == ("work" + "space") else secret_tok
 
     # 1. Top-level memoryview must fail closed (UsageError in CLI module, usage_error in oracle).
     try:
@@ -898,125 +959,74 @@ def _check_report_verify_fuzz_case(
             errs.append("surrogate-name UsageError leaked surrogate, host path, or secret token")
 
     # 3. Adversarial host-path/username/control-char name + adversarial JSON body parity with oracle.
-    body_sample = raw_name_no_surr if ((index // 20) % 2 != 0) else cli_hygiene.strip_control_chars(raw_name_no_surr)
+    body_sample = raw_name_no_surr if (engine_ord % 2 != 0) else cli_hygiene.strip_control_chars(raw_name_no_surr)
     adv_payload = json.dumps(
         {"schema": explorer_report_verify.SCHEMA_HANDOFFS, "bad": body_sample},
         ensure_ascii=False,
     ).encode("utf-8")
-    res_erv = explorer_report_verify.verify_report_bundle_bytes([(raw_name_no_surr, adv_payload)])
-    res_ora = explorer_bundle_oracle.verify_v8_bundle_bytes([(raw_name_no_surr, adv_payload)])
-    if res_erv["valid"] is not False or res_ora["valid"] is not False:
-        errs.append("adversarial bundle unexpectedly passed validation")
-    if bool(res_erv["unsafe_io"]) != bool(res_ora["unsafe_io"]):
-        errs.append(f"unsafe_io parity mismatch: erv={res_erv['unsafe_io']} ora={res_ora['unsafe_io']}")
-    erv_art_names = [a.get("name") for a in res_erv.get("artifacts", [])]
-    ora_art_names = [a.get("name") for a in res_ora.get("artifacts", [])]
-    if erv_art_names != ora_art_names:
-        errs.append(f"artifact display-name parity mismatch: {erv_art_names!r} != {ora_art_names!r}")
-    err_blob = json.dumps(res_erv.get("errors", []), ensure_ascii=False)
-    art_blob = json.dumps(res_erv.get("artifacts", []), ensure_ascii=False)
-    blob = err_blob + "\n" + art_blob
-    # Diagnostic labels legitimately name the pattern ("host workspace path");
-    # usernames/project tokens must never appear anywhere, and "workspace" must never appear in artifact names.
-    err_secret_tok = "" if secret_tok == ("work" + "space") else secret_tok
-    if (
-        cli_hygiene.find_host_path_leak(blob) is not None
-        or cli_hygiene.has_surrogates(blob)
-        or (secret_tok and secret_tok in art_blob.lower())
-        or (err_secret_tok and err_secret_tok in err_blob.lower())
-        or ("proj" in raw_name_no_surr.lower() and "proj" in blob.lower())
-    ):
-        errs.append("verify_report_bundle_bytes leaked host path, surrogate, or secret token")
-    for nm in erv_art_names:
-        if isinstance(nm, str) and cli_hygiene.strip_control_chars(nm) != nm:
-            errs.append("artifact display name retained control characters")
+    errs.extend(
+        _check_verify_vs_oracle_case(
+            "adversarial_body",
+            explorer_report_verify.verify_report_bundle_bytes([(raw_name_no_surr, adv_payload)]),
+            explorer_bundle_oracle.verify_v8_bundle_bytes([(raw_name_no_surr, adv_payload)]),
+            require_unsafe_io=False,
+            raw_name_no_surr=raw_name_no_surr,
+            secret_tok=secret_tok,
+            err_secret_tok=err_secret_tok,
+        )
+    )
 
     # 4. Item-level memoryview payload parity + leak/display-name hygiene.
-    res_erv_mv = explorer_report_verify.verify_report_bundle_bytes(
-        [(raw_name_no_surr, memoryview(b"{}"))]  # type: ignore[list-item]
+    errs.extend(
+        _check_verify_vs_oracle_case(
+            "item_memoryview",
+            explorer_report_verify.verify_report_bundle_bytes(
+                [(raw_name_no_surr, memoryview(b"{}"))]  # type: ignore[list-item]
+            ),
+            explorer_bundle_oracle.verify_v8_bundle_bytes(
+                [(raw_name_no_surr, memoryview(b"{}"))]  # type: ignore[list-item]
+            ),
+            require_unsafe_io=True,
+            raw_name_no_surr=raw_name_no_surr,
+            secret_tok=secret_tok,
+            err_secret_tok=err_secret_tok,
+        )
     )
-    res_ora_mv = explorer_bundle_oracle.verify_v8_bundle_bytes(
-        [(raw_name_no_surr, memoryview(b"{}"))]  # type: ignore[list-item]
-    )
-    if (
-        res_erv_mv["valid"] is not False
-        or res_ora_mv["valid"] is not False
-        or res_erv_mv["unsafe_io"] is not True
-        or res_ora_mv["unsafe_io"] is not True
-    ):
-        errs.append("item-level memoryview parity failure")
-    erv_mv_names = [a.get("name") for a in res_erv_mv.get("artifacts", [])]
-    ora_mv_names = [a.get("name") for a in res_ora_mv.get("artifacts", [])]
-    if erv_mv_names != ora_mv_names:
-        errs.append(f"item-level memoryview display-name parity mismatch: {erv_mv_names!r} != {ora_mv_names!r}")
-    mv_err_blob = json.dumps(res_erv_mv.get("errors", []), ensure_ascii=False)
-    mv_art_blob = json.dumps(res_erv_mv.get("artifacts", []), ensure_ascii=False)
-    mv_blob = mv_err_blob + "\n" + mv_art_blob
-    if (
-        cli_hygiene.find_host_path_leak(mv_blob) is not None
-        or cli_hygiene.has_surrogates(mv_blob)
-        or (secret_tok and secret_tok in mv_art_blob.lower())
-        or (err_secret_tok and err_secret_tok in mv_err_blob.lower())
-        or ("proj" in raw_name_no_surr.lower() and "proj" in mv_blob.lower())
-    ):
-        errs.append("item-level memoryview leaked host path, surrogate, or secret token")
-    for nm in erv_mv_names:
-        if isinstance(nm, str) and cli_hygiene.strip_control_chars(nm) != nm:
-            errs.append("item-level memoryview display name retained control characters")
 
     # 5. Over-cap bundle & artifact size parity with zero leaks.
-    res_erv_cap = explorer_report_verify.verify_report_bundle_bytes(
-        [(raw_name_no_surr, b"{}")],
-        handoffs_sha256="0" * 64,
-        handoffs_bytes=explorer_report_verify.MAX_BUNDLE_BYTES + 1,
+    errs.extend(
+        _check_verify_vs_oracle_case(
+            "over_max_bundle_bytes",
+            explorer_report_verify.verify_report_bundle_bytes(
+                [(raw_name_no_surr, b"{}")],
+                handoffs_sha256="0" * 64,
+                handoffs_bytes=explorer_report_verify.MAX_BUNDLE_BYTES + 1,
+            ),
+            explorer_bundle_oracle.verify_v8_bundle_bytes(
+                [(raw_name_no_surr, b"{}")],
+                handoffs_sha256="0" * 64,
+                handoffs_bytes=explorer_bundle_oracle.MAX_BUNDLE_BYTES + 1,
+            ),
+            require_unsafe_io=True,
+            raw_name_no_surr=raw_name_no_surr,
+            secret_tok=secret_tok,
+            err_secret_tok=err_secret_tok,
+        )
     )
-    res_ora_cap = explorer_bundle_oracle.verify_v8_bundle_bytes(
-        [(raw_name_no_surr, b"{}")],
-        handoffs_sha256="0" * 64,
-        handoffs_bytes=explorer_bundle_oracle.MAX_BUNDLE_BYTES + 1,
-    )
-    if (
-        res_erv_cap["valid"] is not False
-        or res_ora_cap["valid"] is not False
-        or res_erv_cap["unsafe_io"] is not True
-        or res_ora_cap["unsafe_io"] is not True
-    ):
-        errs.append("over-MAX_BUNDLE_BYTES parity failure")
-    cap_blob = json.dumps(
-        {"errors": res_erv_cap.get("errors", []), "artifacts": res_erv_cap.get("artifacts", [])},
-        ensure_ascii=False,
-    )
-    if (
-        cli_hygiene.find_host_path_leak(cap_blob) is not None
-        or cli_hygiene.has_surrogates(cap_blob)
-        or (secret_tok and secret_tok in cap_blob.lower())
-    ):
-        errs.append("over-cap verify_report_bundle_bytes leaked host path, surrogate, or secret token")
 
-    if index % 40 == 0:
-        res_erv_big = explorer_report_verify.verify_report_bundle_bytes(
-            [(raw_name_no_surr, oversized_artifact_bytes)]
+    if engine_ord % 2 == 0:
+        oversized = get_oversized_bytes()
+        errs.extend(
+            _check_verify_vs_oracle_case(
+                "over_max_artifact_bytes",
+                explorer_report_verify.verify_report_bundle_bytes([(raw_name_no_surr, oversized)]),
+                explorer_bundle_oracle.verify_v8_bundle_bytes([(raw_name_no_surr, oversized)]),
+                require_unsafe_io=True,
+                raw_name_no_surr=raw_name_no_surr,
+                secret_tok=secret_tok,
+                err_secret_tok=err_secret_tok,
+            )
         )
-        res_ora_big = explorer_bundle_oracle.verify_v8_bundle_bytes(
-            [(raw_name_no_surr, oversized_artifact_bytes)]
-        )
-        if (
-            res_erv_big["valid"] is not False
-            or res_ora_big["valid"] is not False
-            or res_erv_big["unsafe_io"] is not True
-            or res_ora_big["unsafe_io"] is not True
-        ):
-            errs.append("over-MAX_ARTIFACT_BYTES parity failure")
-        big_blob = json.dumps(
-            {"errors": res_erv_big.get("errors", []), "artifacts": res_erv_big.get("artifacts", [])},
-            ensure_ascii=False,
-        )
-        if (
-            cli_hygiene.find_host_path_leak(big_blob) is not None
-            or cli_hygiene.has_surrogates(big_blob)
-            or (secret_tok and secret_tok in big_blob.lower())
-        ):
-            errs.append("over-MAX_ARTIFACT_BYTES leaked host path, surrogate, or secret token")
     return errs
 
 
@@ -1058,9 +1068,14 @@ def run_aux_fuzz(count: int, *, seed: int = 2026) -> dict[str, Any]:
         (p_ws + "{c}proj/file.json", "work" + "space"),
         ("plain_{c}name.json", ""),
     ]
-    oversized_artifact_bytes = (
-        b"{" + b" " * explorer_report_verify.MAX_ARTIFACT_BYTES + b"}" if count > 0 else b""
-    )
+    oversized_cache: list[bytes] = []
+
+    def _get_oversized_artifact_bytes() -> bytes:
+        if not oversized_cache:
+            oversized_cache.append(b" " * (explorer_report_verify.MAX_ARTIFACT_BYTES + 1))
+        return oversized_cache[0]
+
+    engine_ord = 0
 
     for i in range(count):
         # 1. Payload packing canonical idempotence + lossless round-trip (review_triage & queue_lifecycle)
@@ -1155,10 +1170,10 @@ def run_aux_fuzz(count: int, *, seed: int = 2026) -> dict[str, Any]:
                 counterexamples, ce_total, "oracle_exception", i, f"{type(exc).__name__}: {exc}", id_key="index"
             )
 
-        # 4. review_triage 4-policy conservation & comparison algebra fuzzing
-        if i % 20 == 0:
+        # 4-6. review_triage, staffing_envelope, and explorer_report_verify fuzzing on shared stride
+        if i % AUX_ENGINE_STRIDE == 0:
             try:
-                rt_errs = _check_review_triage_fuzz_case(i, seed, rng)
+                rt_errs = _check_review_triage_fuzz_case(i, engine_ord, seed, rng)
                 if rt_errs:
                     _record_counterexample(
                         counterexamples, ce_total, "review_triage_invariant", i, "; ".join(rt_errs), id_key="index"
@@ -1169,10 +1184,8 @@ def run_aux_fuzz(count: int, *, seed: int = 2026) -> dict[str, Any]:
                     counterexamples, ce_total, "review_triage_exception", i, f"{type(exc).__name__}: {exc}", id_key="index"
                 )
 
-        # 5. staffing_envelope sweep, frontier, non-auto-clear & wait-parity fuzzing
-        if i % 20 == 0:
             try:
-                se_errs = _check_staffing_envelope_fuzz_case(i, seed, rng)
+                se_errs = _check_staffing_envelope_fuzz_case(i, engine_ord, seed, rng)
                 if se_errs:
                     _record_counterexample(
                         counterexamples, ce_total, "staffing_envelope_invariant", i, "; ".join(se_errs), id_key="index"
@@ -1183,15 +1196,13 @@ def run_aux_fuzz(count: int, *, seed: int = 2026) -> dict[str, Any]:
                     counterexamples, ce_total, "staffing_envelope_exception", i, f"{type(exc).__name__}: {exc}", id_key="index"
                 )
 
-        # 6. explorer_report_verify adversarial parity & zero-leak fuzzing
-        if i % 20 == 0:
             try:
                 erv_errs = _check_report_verify_fuzz_case(
-                    i,
+                    engine_ord,
                     raw_name_base,
                     raw_name_base + "\ud800",
                     secret_tok,
-                    oversized_artifact_bytes,
+                    _get_oversized_artifact_bytes,
                 )
                 if erv_errs:
                     _record_counterexample(
@@ -1202,6 +1213,7 @@ def run_aux_fuzz(count: int, *, seed: int = 2026) -> dict[str, Any]:
                 _record_counterexample(
                     counterexamples, ce_total, "report_verify_exception", i, f"{type(exc).__name__}: {exc}", id_key="index"
                 )
+            engine_ord += 1
 
     return {
         "total_cases": count,
@@ -1335,7 +1347,7 @@ def run_congestion_sweep(
     """Run decoupled stochastic queue-congestion & delayed-evidence bottleneck sweep via unmodified queue_lifecycle."""
     total_scenarios = _check_non_negative_int(total_scenarios, "total_scenarios")
     seed = _check_int(seed, "seed")
-    workers = _check_non_negative_int(workers, "workers")
+    workers = _resolve_workers(workers)
     t0 = time.perf_counter()
     if total_scenarios == 0:
         return {
@@ -1377,6 +1389,7 @@ def _deterministic_results_view(report: dict[str, Any]) -> dict[str, Any]:
     cong_clean = {k: v for k, v in report["congestion_sweep"].items() if k != "elapsed_s"}
     return {
         "schema": report["schema"],
+        "generator_version": report["generator_version"],
         "status": report["status"],
         "seed": report["seed"],
         "total_counterexamples": report["total_counterexamples"],
@@ -1388,14 +1401,26 @@ def _deterministic_results_view(report: dict[str, Any]) -> dict[str, Any]:
 
 MAX_CONGESTION_JSON_DEPTH = 64
 MAX_CONGESTION_JSON_INT_BITS = 1024
+MAX_CONGESTION_JSON_NODES = 10_000
+
+
+def _string_has_unsafe_content(text: str) -> str | None:
+    if cli_hygiene.has_surrogates(text):
+        return "lone UTF-16 surrogate"
+    if _redact_cli_error(text, REPO_ROOT) != text:
+        return "host path or control sequence"
+    return None
 
 
 def _find_non_json_issues(value: Any, *, max_issues: int = 5) -> list[str]:
-    """Iteratively detect cyclic containers, excessive nesting, oversized ints, non-finite floats, or non-JSON values."""
+    """Iteratively detect cycles, shared-DAG/wide-container explosions, deep nesting, oversized ints, leaks, or non-JSON values."""
     issues: list[str] = []
-    # Explicit DFS stack with enter/exit markers and exact primitive type checks so
-    # hostile subclasses, oversized ints, deep trees, and ancestor cycles fail closed cleanly.
+    # Explicit DFS stack with enter/exit markers, enqueued-node budget enforced BEFORE
+    # iterating wide containers, and exact primitive checks so hostile subclasses,
+    # wide lists/dicts, shared DAGs, oversized ints, surrogates, host-path leaks,
+    # deep trees, and ancestor cycles all fail closed in O(min(nodes, MAX_CONGESTION_JSON_NODES)).
     active: set[int] = set()
+    nodes_queued = 1
     stack: list[tuple[bool, int, str, Any]] = [(True, 0, "$", value)]
     while stack and len(issues) < max_issues:
         entering, depth, path, current = stack.pop()
@@ -1403,7 +1428,12 @@ def _find_non_json_issues(value: Any, *, max_issues: int = 5) -> list[str]:
             active.discard(id(current))
             continue
         cur_type = type(current)
-        if current is None or cur_type is bool or cur_type is str:
+        if current is None or cur_type is bool:
+            continue
+        if cur_type is str:
+            reason = _string_has_unsafe_content(current)
+            if reason is not None:
+                issues.append(f"{path}: {reason} in string")
             continue
         if cur_type is int:
             if current.bit_length() > MAX_CONGESTION_JSON_INT_BITS:
@@ -1423,13 +1453,29 @@ def _find_non_json_issues(value: Any, *, max_issues: int = 5) -> list[str]:
                 continue
             active.add(obj_id)
             stack.append((False, depth, path, current))
-            for k, v in reversed(list(current.items())):
+            remaining = MAX_CONGESTION_JSON_NODES - nodes_queued
+            if len(current) > remaining:
+                issues.append(f"{path}: node count exceeds {MAX_CONGESTION_JSON_NODES}")
+                continue
+            children: list[tuple[str, Any]] = []
+            for k, v in current.items():
+                nodes_queued += 1
                 if type(k) is not str:
                     issues.append(f"{path}: non-string dict key ({type(k).__name__})")
                     if len(issues) >= max_issues:
                         break
                     continue
-                stack.append((True, depth + 1, f"{path}.{k}", v))
+                k_reason = _string_has_unsafe_content(k)
+                if k_reason is not None:
+                    issues.append(f"{path}: {k_reason} in dict key")
+                    if len(issues) >= max_issues:
+                        break
+                    continue
+                safe_seg = k[:40] + ("..." if len(k) > 40 else "")
+                children.append((f"{path}.{safe_seg}", v))
+            if len(issues) < max_issues:
+                for child_path, child_val in reversed(children):
+                    stack.append((True, depth + 1, child_path, child_val))
             continue
         if cur_type in (list, tuple):
             if depth >= MAX_CONGESTION_JSON_DEPTH:
@@ -1441,29 +1487,50 @@ def _find_non_json_issues(value: Any, *, max_issues: int = 5) -> list[str]:
                 continue
             active.add(obj_id)
             stack.append((False, depth, path, current))
-            for idx in range(len(current) - 1, -1, -1):
-                stack.append((True, depth + 1, f"{path}[{idx}]", current[idx]))
+            remaining = MAX_CONGESTION_JSON_NODES - nodes_queued
+            if len(current) > remaining:
+                issues.append(f"{path}: node count exceeds {MAX_CONGESTION_JSON_NODES}")
+                take = max(0, remaining)
+            else:
+                take = len(current)
+            nodes_queued += take
+            if len(issues) < max_issues:
+                for idx in range(take - 1, -1, -1):
+                    stack.append((True, depth + 1, f"{path}[{idx}]", current[idx]))
             continue
         issues.append(f"{path}: non-JSON value ({cur_type.__name__})")
     return issues
 
 
-def _sanitize_json_key(raw_key: Any, existing: dict[str, Any]) -> str:
-    """Derive a collision-free, host-path-free string key without invoking hostile __str__."""
+def _sanitize_json_key(
+    raw_key: Any, existing: dict[str, Any], next_suffix: dict[str, int]
+) -> str:
+    """Derive a collision-free, host-path-free string key in O(1) amortized time without hostile __str__."""
     if type(raw_key) is str:
         base = _redact_cli_error(raw_key, REPO_ROOT)
     else:
         base = _redact_cli_error(f"<non-str-key:{type(raw_key).__name__}>", REPO_ROOT)
-    candidate = base
-    suffix = 2
+    if base not in existing:
+        next_suffix.setdefault(base, 2)
+        return base
+    suffix = next_suffix.get(base, 2)
+    candidate = f"{base}#{suffix}"
     while candidate in existing:
-        candidate = f"{base}#{suffix}"
         suffix += 1
+        candidate = f"{base}#{suffix}"
+    next_suffix[base] = suffix + 1
     return candidate
 
 
+def _attach_slot(parent: Any, slot: Any, item: Any) -> None:
+    if slot is None and isinstance(parent, list):
+        parent.append(item)
+    else:
+        parent[slot] = item
+
+
 def _sanitize_json_value(value: Any) -> Any:
-    """Iterative, cycle-safe, depth- and int-bit-bounded sanitization for fail-closed JSON emission."""
+    """Iterative, cycle-safe, depth-, node-, and int-bit-bounded sanitization for fail-closed JSON emission."""
 
     def _sanitize_leaf(item: Any) -> Any:
         item_type = type(item)
@@ -1484,6 +1551,7 @@ def _sanitize_json_value(value: Any) -> Any:
 
     root_holder: list[Any] = [None]
     active: set[int] = set()
+    nodes_queued = 1
     # Stack entries: (entering, depth, raw_obj, parent_container, slot_key)
     stack: list[tuple[bool, int, Any, Any, Any]] = [(True, 0, value, root_holder, 0)]
     while stack:
@@ -1501,19 +1569,23 @@ def _sanitize_json_value(value: Any) -> Any:
                 sanitized_val = "<cyclic-ref>"
             else:
                 out_dict: dict[str, Any] = {}
-                if isinstance(parent, dict):
-                    parent[slot] = out_dict
-                elif slot is None:
-                    parent.append(out_dict)
-                else:
-                    parent[slot] = out_dict
+                _attach_slot(parent, slot, out_dict)
                 active.add(obj_id)
                 stack.append((False, depth, current, None, None))
                 key_pairs: list[tuple[str, Any]] = []
+                next_suffix: dict[str, int] = {}
+                truncated_dict = False
                 for raw_k, raw_v in current.items():
-                    safe_k = _sanitize_json_key(raw_k, out_dict)
+                    if nodes_queued >= MAX_CONGESTION_JSON_NODES:
+                        truncated_dict = True
+                        break
+                    nodes_queued += 1
+                    safe_k = _sanitize_json_key(raw_k, out_dict, next_suffix)
                     out_dict[safe_k] = None
                     key_pairs.append((safe_k, raw_v))
+                if truncated_dict:
+                    trunc_k = _sanitize_json_key("<truncated>", out_dict, next_suffix)
+                    out_dict[trunc_k] = "<max-nodes-exceeded>"
                 for safe_k, raw_v in reversed(key_pairs):
                     stack.append((True, depth + 1, raw_v, out_dict, safe_k))
                 continue
@@ -1525,26 +1597,22 @@ def _sanitize_json_value(value: Any) -> Any:
                 sanitized_val = "<cyclic-ref>"
             else:
                 out_list: list[Any] = []
-                if isinstance(parent, dict):
-                    parent[slot] = out_list
-                elif slot is None:
-                    parent.append(out_list)
-                else:
-                    parent[slot] = out_list
+                _attach_slot(parent, slot, out_list)
                 active.add(obj_id)
                 stack.append((False, depth, current, None, None))
-                for idx in range(len(current) - 1, -1, -1):
+                remaining = MAX_CONGESTION_JSON_NODES - nodes_queued
+                truncated_list = len(current) > remaining
+                take = max(0, remaining) if truncated_list else len(current)
+                nodes_queued += take
+                if truncated_list:
+                    stack.append((True, depth + 1, "<max-nodes-exceeded>", out_list, None))
+                for idx in range(take - 1, -1, -1):
                     stack.append((True, depth + 1, current[idx], out_list, None))
                 continue
         else:
             sanitized_val = _sanitize_leaf(current)
 
-        if isinstance(parent, dict):
-            parent[slot] = sanitized_val
-        elif slot is None:
-            parent.append(sanitized_val)
-        else:
-            parent[slot] = sanitized_val
+        _attach_slot(parent, slot, sanitized_val)
 
     return root_holder[0]
 
@@ -1580,7 +1648,16 @@ def _verify_congestion_lag_invariance(
     lag_ce_samples: list[dict[str, Any]] = []
     lag_ce_total = [0]
 
-    for issue in _find_non_json_issues(cong_res):
+    max_json_issues = 5
+    json_issues = _find_non_json_issues(cong_res, max_issues=max_json_issues)
+    structural_exhausted = False
+    for issue in json_issues:
+        if (
+            "node count exceeds" in issue
+            or "nesting depth exceeds" in issue
+            or "cyclic " in issue
+        ):
+            structural_exhausted = True
         _record_counterexample(
             lag_ce_samples,
             lag_ce_total,
@@ -1589,6 +1666,8 @@ def _verify_congestion_lag_invariance(
             f"invalid congestion payload field: {issue}",
             id_key="cascade_depth",
         )
+    if structural_exhausted or len(json_issues) >= max_json_issues:
+        return False, lag_ce_samples, lag_ce_total[0]
 
     if type(cong_res) is not dict:
         if lag_ce_total[0] == 0:
@@ -1601,11 +1680,31 @@ def _verify_congestion_lag_invariance(
                 id_key="cascade_depth",
             )
         return False, lag_ce_samples, lag_ce_total[0]
+    if len(cong_res) > MAX_CONGESTION_JSON_NODES:
+        _record_counterexample(
+            lag_ce_samples,
+            lag_ce_total,
+            "congestion_lag_invariance",
+            0,
+            f"congestion payload key count exceeds {MAX_CONGESTION_JSON_NODES}",
+            id_key="cascade_depth",
+        )
+        return False, lag_ce_samples, lag_ce_total[0]
 
+    has_total_scenarios, raw_total_scenarios = _exact_str_lookup(cong_res, "total_scenarios")
     has_regime_count, raw_regime_count = _exact_str_lookup(cong_res, "regime_count")
     has_regimes, raw_regimes = _exact_str_lookup(cong_res, "regimes")
 
     if congestion_count == 0:
+        if not has_total_scenarios or type(raw_total_scenarios) is not int or raw_total_scenarios != 0:
+            _record_counterexample(
+                lag_ce_samples,
+                lag_ce_total,
+                "congestion_lag_invariance",
+                0,
+                f"congestion_count==0 requires integer total_scenarios==0, got {_safe_short_repr(raw_total_scenarios)}",
+                id_key="cascade_depth",
+            )
         if not has_regime_count or type(raw_regime_count) is not int or raw_regime_count != 0:
             _record_counterexample(
                 lag_ce_samples,
@@ -1632,6 +1731,19 @@ def _verify_congestion_lag_invariance(
         for depth in CONGESTION_CASCADE_DEPTHS
     }
     expected_count = len(expected_cells)
+    if (
+        not has_total_scenarios
+        or type(raw_total_scenarios) is not int
+        or raw_total_scenarios < expected_count
+    ):
+        _record_counterexample(
+            lag_ce_samples,
+            lag_ce_total,
+            "congestion_lag_invariance",
+            0,
+            f"expected integer total_scenarios>={expected_count}, got {_safe_short_repr(raw_total_scenarios)}",
+            id_key="cascade_depth",
+        )
     if not has_regime_count or type(raw_regime_count) is not int or raw_regime_count != expected_count:
         _record_counterexample(
             lag_ce_samples,
@@ -1660,6 +1772,8 @@ def _verify_congestion_lag_invariance(
             f"expected {expected_count} regime rows, got {len(raw_regimes)}",
             id_key="cascade_depth",
         )
+        if len(raw_regimes) > expected_count * 4:
+            return False, lag_ce_samples, lag_ce_total[0]
 
     seen_cells: set[tuple[int, int]] = set()
     by_depth: dict[int, list[tuple[int, float]]] = {}
@@ -1671,6 +1785,16 @@ def _verify_congestion_lag_invariance(
                 "congestion_lag_invariance",
                 0,
                 f"regime row {row_idx} is not a dict ({type(row).__name__})",
+                id_key="cascade_depth",
+            )
+            continue
+        if len(row) > MAX_CONGESTION_JSON_NODES:
+            _record_counterexample(
+                lag_ce_samples,
+                lag_ce_total,
+                "congestion_lag_invariance",
+                0,
+                f"regime row {row_idx} key count exceeds {MAX_CONGESTION_JSON_NODES}",
                 id_key="cascade_depth",
             )
             continue
@@ -1783,10 +1907,8 @@ def evaluate_stress_report(
     seed = _check_int(seed, "seed")
     brute_force_every = _check_non_negative_int(brute_force_every, "brute_force_every")
     latency_sweep_every = _check_non_negative_int(latency_sweep_every, "latency_sweep_every")
-    workers = _check_non_negative_int(workers, "workers")
+    eff_workers = _resolve_workers(workers)
     t0 = time.perf_counter()
-    max_workers = max(1, (os.cpu_count() or 1) * 2)
-    eff_workers = (os.cpu_count() or 1) if workers == 0 else min(workers, max_workers)
     dag_res = run_dag_fuzz(
         dag_count,
         seed=seed,
@@ -1797,9 +1919,9 @@ def evaluate_stress_report(
     aux_res = run_aux_fuzz(aux_count, seed=seed)
     raw_cong = run_congestion_sweep(congestion_count, seed=seed, workers=eff_workers)
 
-    # Fail-closed decoupled lag-invariance verification: require the exact 4x4
-    # (CONGESTION_LAG_SCALES x CONGESTION_CASCADE_DEPTHS) grid with finite
-    # percentages in [0, 100] and exact invariance across lags for every depth.
+    # Fail-closed decoupled lag-invariance verification (bounded O(nodes) validation +
+    # sanitization specifically guarding the 4x4 congestion contract while dag_res/aux_res
+    # are directly constructed by run_dag_fuzz/run_aux_fuzz).
     lag_invariance_verified, lag_ce_samples, lag_ce_count = _verify_congestion_lag_invariance(
         raw_cong, congestion_count
     )
@@ -1851,6 +1973,52 @@ def evaluate_stress_report(
     return report
 
 
+def _emit_failure_diagnostics(report: dict[str, Any]) -> None:
+    """Emit bounded, redacted failure details to stderr for non-JSON CLI runs and CI Gate #20."""
+    section_names = ("dag_fuzz", "aux_fuzz", "congestion_sweep")
+    per_section_lines: list[list[str]] = []
+    any_section_truncated = False
+    for section_name in section_names:
+        section = report.get(section_name, {})
+        if bool(section.get("counterexamples_truncated")):
+            any_section_truncated = True
+        sec_lines: list[str] = []
+        for ce in section.get("counterexamples", ()):
+            kind = str(ce.get("kind", "unknown"))
+            detail = str(ce.get("detail", ""))
+            id_parts = [
+                f"{k}={v}"
+                for k, v in ce.items()
+                if k not in ("kind", "detail")
+            ]
+            header = f"{kind} {' '.join(id_parts)}".strip()
+            sec_lines.append(f"- {section_name} [{header}]: {detail}")
+        if sec_lines:
+            per_section_lines.append(sec_lines)
+
+    # Interleave failing sections round-robin so no section starves others within MAX_COUNTEREXAMPLES.
+    lines: list[str] = []
+    max_len = max((len(sec) for sec in per_section_lines), default=0)
+    for idx in range(max_len):
+        for sec in per_section_lines:
+            if idx < len(sec):
+                lines.append(sec[idx])
+
+    if not lines:
+        lines.append(
+            f"- stress_fuzz_harness: status={report.get('status')} "
+            f"lag_invariance_verified={report.get('congestion_sweep', {}).get('lag_invariance_verified')}"
+        )
+    finalized, truncated = _finalize_errors(lines, REPO_ROOT, limit=MAX_COUNTEREXAMPLES, max_chars=240)
+    for line in finalized:
+        print(_redact_cli_error(line, REPO_ROOT), file=sys.stderr)
+    if truncated or any_section_truncated:
+        print(
+            f"- ... additional counterexamples truncated (total={report['total_counterexamples']})",
+            file=sys.stderr,
+        )
+
+
 def build_parser() -> cli_hygiene.RedactingArgumentParser:
     parser = cli_hygiene.RedactingArgumentParser(
         prog=GENERATOR_NAME,
@@ -1865,7 +2033,12 @@ def build_parser() -> cli_hygiene.RedactingArgumentParser:
 
     p_run = sub.add_parser("run", help="Run custom-scale differential fuzz and congestion sweep.")
     p_run.add_argument("--dag-count", type=int, default=1000, help="Number of DAG fuzz cases.")
-    p_run.add_argument("--aux-count", type=int, default=500, help="Number of packing/compaction/oracle cases.")
+    p_run.add_argument(
+        "--aux-count",
+        type=int,
+        default=500,
+        help="Number of auxiliary fuzz cases (packing/compaction/oracle each case; review_triage/staffing_envelope/explorer_report_verify every 20 cases).",
+    )
     p_run.add_argument("--congestion-count", type=int, default=1600, help="Number of stochastic congestion scenarios.")
     p_run.add_argument("--seed", type=int, default=2026, help="Deterministic PRNG seed.")
     p_run.add_argument("--brute-force-every", type=int, default=25, help="Brute-force parity sampling stride.")
@@ -1957,18 +2130,29 @@ def main(argv: Sequence[str] | None = None) -> int:
         sys.stdout.write(raw_bytes.decode("utf-8"))
     else:
         digest = hashlib.sha256(raw_bytes).hexdigest()
+        dag = report["dag_fuzz"]
         aux = report["aux_fuzz"]
+        cong = report["congestion_sweep"]
+        ce_breakdown = ""
+        if report["status"] != "pass":
+            ce_breakdown = (
+                f" (dag={dag['counterexample_count']}, "
+                f"aux={aux['counterexample_count']}, "
+                f"congestion={cong['counterexample_count']})"
+            )
         print(
-            f"{report['status'].upper()}: dag={report['dag_fuzz']['total_cases']} "
-            f"(valid={report['dag_fuzz']['valid_dags_checked']}, cyclic_rej={report['dag_fuzz']['cyclic_dags_rejected']}, "
-            f"bf={report['dag_fuzz']['brute_force_parity_checked']}) | "
+            f"{report['status'].upper()}: dag={dag['total_cases']} "
+            f"(valid={dag['valid_dags_checked']}, cyclic_rej={dag['cyclic_dags_rejected']}, "
+            f"bf={dag['brute_force_parity_checked']}) | "
             f"aux={aux['total_cases']} (triage={aux['triage_checked']}, staffing={aux['staffing_checked']}, "
             f"verify={aux['report_verify_checked']}) | "
-            f"congestion={report['congestion_sweep'].get('total_scenarios', 0)} "
-            f"(lag_inv={report['congestion_sweep']['lag_invariance_verified']}) | "
-            f"counterexamples={report['total_counterexamples']} | "
+            f"congestion={cong.get('total_scenarios', 0)} "
+            f"(lag_inv={cong['lag_invariance_verified']}) | "
+            f"counterexamples={report['total_counterexamples']}{ce_breakdown} | "
             f"elapsed={report['total_elapsed_s']}s | det_sha256={report['deterministic_results_sha256']} | sha256={digest}"
         )
+        if report["status"] != "pass":
+            _emit_failure_diagnostics(report)
     return 0 if report["status"] == "pass" else 1
 
 

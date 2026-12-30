@@ -10,6 +10,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -183,13 +184,20 @@ class StressFuzzHarnessTests(unittest.TestCase):
             )
 
             out_buf = io.StringIO()
-            with contextlib.redirect_stdout(out_buf):
+            err_buf = io.StringIO()
+            with contextlib.redirect_stdout(out_buf), contextlib.redirect_stderr(err_buf):
                 rc = sfh.main(
                     ["run", "--dag-count", "0", "--aux-count", "0", "--congestion-count", "32"]
                 )
             self.assertEqual(rc, 1)
             self.assertIn("FAIL:", out_buf.getvalue())
             self.assertIn("lag_inv=False", out_buf.getvalue())
+            self.assertIn("(dag=0, aux=0, congestion=1)", out_buf.getvalue())
+            stderr_fail = err_buf.getvalue()
+            self.assertIn("- congestion_sweep [congestion_lag_invariance cascade_depth=3]:", stderr_fail)
+            self.assertNotIn("elapsed=", stderr_fail)
+            self.assertNotIn("sha256=", stderr_fail)
+            self.assertIsNone(cli_hygiene.find_host_path_leak(stderr_fail))
 
         # Partial, single-lag, duplicate, zero-regime, missing-key, bool, out-of-range,
         # non-numeric, non-list, and non-finite (NaN/Inf) grids must ALL fail closed cleanly
@@ -370,18 +378,168 @@ class StressFuzzHarnessTests(unittest.TestCase):
                     },
                 ),
                 ("empty-dict-missing-total-scenarios", {}),
+                ("none-payload", None),
+                ("list-payload", []),
+                ("bool-total-scenarios", {"total_scenarios": True, "regime_count": 16, "regimes": [dict(r) for r in base_rows], "elapsed_s": 0.0}),
+                ("negative-total-scenarios", {"total_scenarios": -5, "regime_count": 16, "regimes": [dict(r) for r in base_rows], "elapsed_s": 0.0}),
+                ("under-count-total-scenarios", {"total_scenarios": 15, "regime_count": 16, "regimes": [dict(r) for r in base_rows], "elapsed_s": 0.0}),
+                ("surrogate-string-value", {"total_scenarios": 32, "regime_count": 16, "regimes": [dict(r) for r in base_rows], "elapsed_s": 0.0, "extra": "bad\udcff"}),
+                ("host-leak-string-value", {"total_scenarios": 32, "regime_count": 16, "regimes": [dict(r) for r in base_rows], "elapsed_s": 0.0, "extra": "/" + "home/alice/secret"}),
+                ("unc-leak-string-value", {"total_scenarios": 32, "regime_count": 16, "regimes": [dict(r) for r in base_rows], "elapsed_s": 0.0, "extra": "\\\\" + "server\\share\\Users\\dave\\secret.json"}),
+                ("tab-leak-string-value", {"total_scenarios": 32, "regime_count": 16, "regimes": [dict(r) for r in base_rows], "elapsed_s": 0.0, "extra": "/" + "home/\talice/secret.json"}),
+                ("surrogate-str-key", {"total_scenarios": 32, "regime_count": 16, "regimes": [dict(r) for r in base_rows], "elapsed_s": 0.0, "bad\udcff": 1}),
+                ("host-leak-str-key", {"total_scenarios": 32, "regime_count": 16, "regimes": [dict(r) for r in base_rows], "elapsed_s": 0.0, "/" + "home/alice/k": 1}),
             ]
         )
 
-        # CLI non-json mode must also survive empty/non-dict cong_res without KeyError.
+        cyclic_list: list[object] = []
+        cyclic_list.append(cyclic_list)
+        malformed_cases.append(
+            (
+                "cyclic-list",
+                {
+                    "total_scenarios": 32,
+                    "regime_count": 16,
+                    "regimes": [dict(r) for r in base_rows],
+                    "elapsed_s": 0.0,
+                    "cyc": cyclic_list,
+                },
+            )
+        )
+
+        # Shared-reference exponential DAG (depth 25 -> 2^25 paths), wide list/dict (50k-100k items),
+        # and colliding keys must stay fast, retain keys, and emit bounded JSON << MAX_OUTPUT_BYTES.
+        shared_dag: dict[str, object] = {"leaf": 1}
+        for _ in range(25):
+            shared_dag = {"a": shared_dag, "b": shared_dag}
+        t0_dag = time.perf_counter()
+        with mock.patch.object(
+            sfh,
+            "run_congestion_sweep",
+            return_value={
+                "total_scenarios": 32,
+                "regime_count": 16,
+                "regimes": [dict(r) for r in base_rows],
+                "elapsed_s": 0.0,
+                "dag": shared_dag,
+            },
+        ):
+            rep_dag = sfh.evaluate_stress_report(dag_count=0, aux_count=0, congestion_count=32, workers=1)
+        self.assertLess(time.perf_counter() - t0_dag, 3.0)
+        self.assertEqual(rep_dag["status"], "fail")
+        self.assertIs(rep_dag["congestion_sweep"]["lag_invariance_verified"], False)
+        dag_bytes = cli_hygiene.canonical_json_bytes(rep_dag)
+        self.assertLess(len(dag_bytes), sfh.MAX_OUTPUT_BYTES)
+        self.assertIsInstance(json.loads(dag_bytes.decode("utf-8")), dict)
+
+        for wide_label, wide_payload in (
+            ("wide-100k-list", {"total_scenarios": 32, "regime_count": 16, "regimes": [0] * 100_000, "elapsed_s": 0.0}),
+            ("wide-50k-dict", {f"k{i}": i for i in range(50_000)}),
+        ):
+            t0_w = time.perf_counter()
+            with mock.patch.object(sfh, "run_congestion_sweep", return_value=wide_payload):
+                rep_w = sfh.evaluate_stress_report(dag_count=0, aux_count=0, congestion_count=32, workers=1)
+            self.assertLess(time.perf_counter() - t0_w, 3.0, wide_label)
+            self.assertEqual(rep_w["status"], "fail", wide_label)
+            w_bytes = cli_hygiene.canonical_json_bytes(rep_w)
+            self.assertLess(len(w_bytes), sfh.MAX_OUTPUT_BYTES, wide_label)
+
+        class _CollidingKey:
+            pass
+
+        colliding_dict: dict[object, object] = {
+            "total_scenarios": 32,
+            "regime_count": 16,
+            "regimes": [dict(r) for r in base_rows],
+            "elapsed_s": 0.0,
+        }
+        for idx_k in range(1500):
+            colliding_dict[_CollidingKey()] = idx_k
+        with mock.patch.object(sfh, "run_congestion_sweep", return_value=colliding_dict):
+            rep_col = sfh.evaluate_stress_report(dag_count=0, aux_count=0, congestion_count=32, workers=1)
+        self.assertEqual(rep_col["status"], "fail")
+        col_keys = [k for k in rep_col["congestion_sweep"] if k.startswith("<non-str-key:_CollidingKey>")]
+        self.assertEqual(len(col_keys), 1500)
+        self.assertIsInstance(json.loads(cli_hygiene.canonical_json_bytes(rep_col).decode("utf-8")), dict)
+
+        # Deterministic O(1) amortized lookup check on _sanitize_json_key() via counting dict.
+        class _CountingDict(dict):
+            def __init__(self) -> None:
+                super().__init__()
+                self.lookups = 0
+
+            def __contains__(self, key: object) -> bool:
+                self.lookups += 1
+                return super().__contains__(key)
+
+        cd = _CountingDict()
+        ns: dict[str, int] = {}
+        for idx_c in range(500):
+            sk = sfh._sanitize_json_key(_CollidingKey(), cd, ns)
+            cd[sk] = idx_c
+        self.assertEqual(len(cd), 500)
+        self.assertLessEqual(cd.lookups, 1500)
+
+        # _emit_failure_diagnostics() redacts hostile details, interleaves sections round-robin,
+        # and emits truncation footer when any single section hit counterexamples_truncated=True.
+        synth_report = {
+            "status": "fail",
+            "total_counterexamples": 13,
+            "dag_fuzz": {
+                "counterexample_count": 12,
+                "counterexamples_truncated": True,
+                "counterexamples": [
+                    {"kind": "dag_err", "seed": s, "detail": f"err \x1b[31m /" + f"home/alice/f{s}.json"}
+                    for s in range(10)
+                ],
+            },
+            "aux_fuzz": {
+                "counterexample_count": 1,
+                "counterexamples_truncated": False,
+                "counterexamples": [
+                    {"kind": "aux_err", "index": 0, "detail": "aux fail \\\\" + "server\\share\\Users\\dave\\x.json"}
+                ],
+            },
+            "congestion_sweep": {"counterexample_count": 0, "counterexamples_truncated": False, "counterexamples": [], "lag_invariance_verified": True},
+        }
+        diag_buf = io.StringIO()
+        with contextlib.redirect_stderr(diag_buf):
+            sfh._emit_failure_diagnostics(synth_report)
+        diag_txt = diag_buf.getvalue()
+        self.assertIn("- dag_fuzz [dag_err seed=0]:", diag_txt)
+        self.assertIn("- aux_fuzz [aux_err index=0]:", diag_txt)
+        self.assertIn("additional counterexamples truncated (total=13)", diag_txt)
+        for forbidden in ("alice", "dave", "server", "\x1b"):
+            self.assertNotIn(forbidden, diag_txt)
+
+        # Single-section >10 truncation (len(lines) == 10 <= limit) MUST still print truncation footer.
+        single_sec_report = {
+            "status": "fail",
+            "total_counterexamples": 15,
+            "dag_fuzz": {
+                "counterexample_count": 15,
+                "counterexamples_truncated": True,
+                "counterexamples": [{"kind": "dag_err", "seed": s, "detail": f"d{s}"} for s in range(10)],
+            },
+            "aux_fuzz": {"counterexample_count": 0, "counterexamples_truncated": False, "counterexamples": []},
+            "congestion_sweep": {"counterexample_count": 0, "counterexamples_truncated": False, "counterexamples": [], "lag_invariance_verified": True},
+        }
+        diag_single = io.StringIO()
+        with contextlib.redirect_stderr(diag_single):
+            sfh._emit_failure_diagnostics(single_sec_report)
+        self.assertIn("additional counterexamples truncated (total=15)", diag_single.getvalue())
+
+        # CLI non-json mode must also survive empty/non-dict cong_res without KeyError and emit stderr diagnostics.
         with mock.patch.object(sfh, "run_congestion_sweep", return_value={}):
             out_buf_empty = io.StringIO()
-            with contextlib.redirect_stdout(out_buf_empty):
+            err_buf_empty = io.StringIO()
+            with contextlib.redirect_stdout(out_buf_empty), contextlib.redirect_stderr(err_buf_empty):
                 rc_empty = sfh.main(
                     ["run", "--dag-count", "0", "--aux-count", "0", "--congestion-count", "32"]
                 )
             self.assertEqual(rc_empty, 1)
             self.assertIn("FAIL:", out_buf_empty.getvalue())
+            self.assertIn("- congestion_sweep", err_buf_empty.getvalue())
 
         # Top-level dict subclass with congestion_count=0 must NOT silently coerce to plain dict.
         with mock.patch.object(
@@ -439,6 +597,9 @@ class StressFuzzHarnessTests(unittest.TestCase):
         zero_count_malformed = [
             ("zero-with-16-rows", json.loads(json.dumps(good_sweep))),
             ("zero-with-bool-count", {"total_scenarios": 0, "regime_count": False, "regimes": [], "elapsed_s": 0.0}),
+            ("zero-with-nonzero-total", {"total_scenarios": 5, "regime_count": 0, "regimes": [], "elapsed_s": 0.0}),
+            ("zero-with-bool-total", {"total_scenarios": False, "regime_count": 0, "regimes": [], "elapsed_s": 0.0}),
+            ("zero-with-missing-total", {"regime_count": 0, "regimes": [], "elapsed_s": 0.0}),
             ("zero-with-none-regimes", {"total_scenarios": 0, "regime_count": 0, "regimes": None, "elapsed_s": 0.0}),
             ("zero-with-dict-regimes", {"total_scenarios": 0, "regime_count": 0, "regimes": {}, "elapsed_s": 0.0}),
             ("zero-with-tuple-regimes", {"total_scenarios": 0, "regime_count": 0, "regimes": (), "elapsed_s": 0.0}),
@@ -488,7 +649,8 @@ class StressFuzzHarnessTests(unittest.TestCase):
             self.assertEqual(bad_erv["counterexample_count"], 1)
             self.assertEqual(bad_erv["counterexamples"][0]["kind"], "report_verify_exception")
 
-        # Return-value invariant mutations (non-exception paths) must trigger invariant counterexamples.
+        # Return-value invariant mutations (both structural and deep non-early-return paths)
+        # must trigger invariant/parity counterexamples without leaking raw paths.
         orig_triage = sfh.review_triage.simulate_review_triage
 
         def _drop_pol_cmp(*a, **kw):
@@ -501,30 +663,102 @@ class StressFuzzHarnessTests(unittest.TestCase):
             self.assertEqual(inv_rt["counterexample_count"], 1)
             self.assertEqual(inv_rt["counterexamples"][0]["kind"], "review_triage_invariant")
 
-        orig_sweep = sfh.staffing_envelope.sweep_document
+        orig_cmp = sfh.review_triage.compare_handoff_documents
 
-        def _empty_frontiers(*a, **kw):
-            out = orig_sweep(*a, **kw)
-            out["document"]["frontiers"] = []
+        def _flip_self_diff(doc_a, doc_b, *a, **kw):
+            out = orig_cmp(doc_a, doc_b, *a, **kw)
+            if doc_a is doc_b:
+                out["changed_job_count"] = 1
             return out
 
-        with mock.patch.object(sfh.staffing_envelope, "sweep_document", side_effect=_empty_frontiers):
+        with mock.patch.object(sfh.review_triage, "compare_handoff_documents", side_effect=_flip_self_diff):
+            inv_cmp = sfh.run_aux_fuzz(1, seed=2026)
+            self.assertEqual(inv_cmp["counterexample_count"], 1)
+            self.assertEqual(inv_cmp["counterexamples"][0]["kind"], "review_triage_invariant")
+            self.assertIn("self-diff", inv_cmp["counterexamples"][0]["detail"])
+
+        orig_sweep = sfh.staffing_envelope.sweep_document
+
+        def _corrupt_frontier_threshold(*a, **kw):
+            out = orig_sweep(*a, **kw)
+            first_f = out["document"]["frontiers"][0]
+            first_key = next(iter(first_f["min_shift_duration_for_zero_carryover_by_start"]))
+            first_f["min_shift_duration_for_zero_carryover_by_start"][first_key] = 99999
+            return out
+
+        with mock.patch.object(sfh.staffing_envelope, "sweep_document", side_effect=_corrupt_frontier_threshold):
             inv_se = sfh.run_aux_fuzz(1, seed=2026)
             self.assertEqual(inv_se["counterexample_count"], 1)
             self.assertEqual(inv_se["counterexamples"][0]["kind"], "staffing_envelope_invariant")
+            self.assertIn("frontier zero-carryover mismatch", inv_se["counterexamples"][0]["detail"])
+
+        with mock.patch.object(
+            sfh.staffing_envelope,
+            "verify_wait_times_against_audit",
+            return_value=["synthetic wait mismatch"],
+        ):
+            inv_wait = sfh.run_aux_fuzz(1, seed=2026)
+            self.assertEqual(inv_wait["counterexample_count"], 1)
+            self.assertEqual(inv_wait["counterexamples"][0]["kind"], "staffing_envelope_invariant")
+            self.assertIn("synthetic wait mismatch", inv_wait["counterexamples"][0]["detail"])
 
         orig_verify = sfh.explorer_report_verify.verify_report_bundle_bytes
+        mutated_artifacts = {"hits": 0}
 
-        def _leak_mv_item(items, *a, **kw):
+        def _flip_unsafe_io_and_name(items, *a, **kw):
             out = orig_verify(items, *a, **kw)
-            if isinstance(items, list) and items and isinstance(items[0][1], memoryview):
-                out["errors"] = list(out.get("errors", [])) + ["leaked /" + "home/alice/x.json"]
+            if (
+                not kw
+                and isinstance(items, list)
+                and items
+                and isinstance(items[0][1], bytes)
+                and len(items[0][1]) < 1024
+            ):
+                out["unsafe_io"] = not bool(out.get("unsafe_io"))
+                self.assertTrue(out.get("artifacts"), "expected non-empty artifacts in mocked verifier output")
+                mutated_artifacts["hits"] += 1
+                out["artifacts"][0]["name"] = "\\\\" + "server\\share\\Users\\dave\\leak.json"
             return out
 
-        with mock.patch.object(sfh.explorer_report_verify, "verify_report_bundle_bytes", side_effect=_leak_mv_item):
+        with mock.patch.object(
+            sfh.explorer_report_verify, "verify_report_bundle_bytes", side_effect=_flip_unsafe_io_and_name
+        ):
             inv_erv = sfh.run_aux_fuzz(1, seed=2026)
+            self.assertGreaterEqual(mutated_artifacts["hits"], 1)
             self.assertEqual(inv_erv["counterexample_count"], 1)
             self.assertEqual(inv_erv["counterexamples"][0]["kind"], "report_verify_parity")
+            detail_erv = inv_erv["counterexamples"][0]["detail"]
+            self.assertIn("unsafe_io parity mismatch", detail_erv)
+            self.assertIn("artifact display-name parity mismatch", detail_erv)
+            self.assertNotIn("dave", detail_erv.lower())
+
+        # Direct entrypoints wire _resolve_workers() into ProcessPoolExecutor for workers=0 and absurdly large values.
+        seen_pool_workers: list[int] = []
+
+        class _SpyPool:
+            def __init__(self, *, max_workers: int) -> None:
+                seen_pool_workers.append(max_workers)
+
+            def __enter__(self) -> "_SpyPool":
+                return self
+
+            def __exit__(self, *exc: object) -> bool:
+                return False
+
+            def map(self, fn, iterable):
+                return [fn(item) for item in iterable]
+
+        cpu_n = os.cpu_count() or 1
+        max_w = max(1, cpu_n * 2)
+        with mock.patch.object(sfh, "ProcessPoolExecutor", _SpyPool):
+            sfh.run_congestion_sweep(16, seed=2026, workers=0)
+            sfh.run_congestion_sweep(16, seed=2026, workers=10_000)
+            sfh.run_dag_fuzz(max_w * 4, seed=2026, brute_force_every=0, latency_sweep_every=0, workers=10_000)
+        if cpu_n > 1:
+            self.assertIn(min(cpu_n, 16), seen_pool_workers)
+        self.assertIn(min(max_w, 16), seen_pool_workers)
+        self.assertIn(max_w, seen_pool_workers)
+        self.assertEqual(sfh.GENERATOR_VERSION, "2")
 
         # Direct Python APIs must reject negative or bool counts fail-closed.
         for bad_val in (-1, True, False):
@@ -576,16 +810,13 @@ class StressFuzzHarnessTests(unittest.TestCase):
             self.assertEqual(list(out_path.parent.glob("*.tmp")), [])
 
             # check --out must atomically overwrite an existing regular file with identical det_sha256.
-            p2 = subprocess.run(
-                [sys.executable, "-B", script, "check", "--json", "--out", str(out_path)],
-                cwd=str(REPO_ROOT),
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            self.assertEqual(p2.returncode, 0, p2.stderr)
-            self.assertEqual(p2.stderr, "")
-            doc2 = json.loads(p2.stdout)
+            out_buf2 = io.StringIO()
+            err_buf2 = io.StringIO()
+            with contextlib.redirect_stdout(out_buf2), contextlib.redirect_stderr(err_buf2):
+                rc2 = sfh.main(["check", "--json", "--out", str(out_path)])
+            self.assertEqual(rc2, 0, err_buf2.getvalue())
+            self.assertEqual(err_buf2.getvalue(), "")
+            doc2 = json.loads(out_buf2.getvalue())
             self.assertEqual(doc1["deterministic_results_sha256"], doc2["deterministic_results_sha256"])
             self.assertEqual(doc2, json.loads(out_path.read_text(encoding="utf-8")))
 
@@ -598,18 +829,15 @@ class StressFuzzHarnessTests(unittest.TestCase):
                 str(Path(td) / "slash_dir") + "/",
                 str(Path(td) / "dot_dir") + "/.",
             ):
-                p_bad = subprocess.run(
-                    [sys.executable, "-B", script, "check", "--out", bad_out],
-                    cwd=str(REPO_ROOT),
-                    capture_output=True,
-                    text=True,
-                    check=False,
-                )
-                self.assertEqual(p_bad.returncode, 2, f"expected rc=2 for {bad_out}: {p_bad.stderr}")
-                self.assertIn("REPORT_WRITE_FAILED:", p_bad.stderr)
-                self.assertNotIn("Traceback", p_bad.stderr)
-                self.assertFalse(cli_hygiene.has_surrogates(p_bad.stderr))
-                self.assertIsNone(cli_hygiene.find_host_path_leak(p_bad.stderr))
+                err_bad = io.StringIO()
+                with contextlib.redirect_stderr(err_bad):
+                    rc_bad = sfh.main(["check", "--out", bad_out])
+                self.assertEqual(rc_bad, 2, f"expected rc=2 for {bad_out}: {err_bad.getvalue()}")
+                err_txt_bad = err_bad.getvalue()
+                self.assertIn("REPORT_WRITE_FAILED:", err_txt_bad)
+                self.assertNotIn("Traceback", err_txt_bad)
+                self.assertFalse(cli_hygiene.has_surrogates(err_txt_bad))
+                self.assertIsNone(cli_hygiene.find_host_path_leak(err_txt_bad))
 
             # Lone UTF-16 surrogate --out rejected at preflight for both check and run.
             surr_out = f"{td}/bad\udcff.json"
@@ -656,18 +884,16 @@ class StressFuzzHarnessTests(unittest.TestCase):
                 str(symlink_target),
             ]
             for bad_out in bad_outs:
-                p_bad = subprocess.run(
-                    [sys.executable, "-B", script, "run", "--dag-count", "1", "--aux-count", "1",
-                     "--congestion-count", "0", "--out", bad_out],
-                    cwd=str(REPO_ROOT),
-                    capture_output=True,
-                    text=True,
-                    check=False,
-                )
-                self.assertEqual(p_bad.returncode, 2, f"expected rc=2 for {bad_out}, got {p_bad.returncode}")
-                self.assertIn("REPORT_WRITE_FAILED:", p_bad.stderr)
-                self.assertNotIn("Traceback", p_bad.stderr)
-                self.assertIsNone(cli_hygiene.find_host_path_leak(p_bad.stderr))
+                err_bad = io.StringIO()
+                with contextlib.redirect_stderr(err_bad):
+                    rc_bad = sfh.main(
+                        ["run", "--dag-count", "1", "--aux-count", "1", "--congestion-count", "0", "--out", bad_out]
+                    )
+                self.assertEqual(rc_bad, 2, f"expected rc=2 for {bad_out}, got {rc_bad}")
+                err_txt_bad = err_bad.getvalue()
+                self.assertIn("REPORT_WRITE_FAILED:", err_txt_bad)
+                self.assertNotIn("Traceback", err_txt_bad)
+                self.assertIsNone(cli_hygiene.find_host_path_leak(err_txt_bad))
 
             # Symlink-parent and non-directory-parent --out rejected cleanly for both check and run.
             sym_parent = Path(td) / "sym_parent"
@@ -692,17 +918,14 @@ class StressFuzzHarnessTests(unittest.TestCase):
                 ["--brute-force-every", "-1"],
                 ["--latency-sweep-every", "-1"],
             ):
-                p_neg = subprocess.run(
-                    [sys.executable, "-B", script, "run", *bad_args],
-                    cwd=str(REPO_ROOT),
-                    capture_output=True,
-                    text=True,
-                    check=False,
-                )
-                self.assertEqual(p_neg.returncode, 2, f"expected rc=2 for {bad_args}")
-                self.assertIn("USAGE_ERROR:", p_neg.stderr)
-                self.assertNotIn("Traceback", p_neg.stderr)
-                self.assertIsNone(cli_hygiene.find_host_path_leak(p_neg.stderr))
+                err_neg = io.StringIO()
+                with contextlib.redirect_stderr(err_neg):
+                    rc_neg = sfh.main(["run", *bad_args])
+                self.assertEqual(rc_neg, 2, f"expected rc=2 for {bad_args}")
+                err_txt_neg = err_neg.getvalue()
+                self.assertIn("USAGE_ERROR:", err_txt_neg)
+                self.assertNotIn("Traceback", err_txt_neg)
+                self.assertIsNone(cli_hygiene.find_host_path_leak(err_txt_neg))
 
             # Non-integer --seed and leading/mid-username control-split / repr()-escaped host paths never leak usernames.
             for adv_argv in (
@@ -781,6 +1004,26 @@ class StressFuzzHarnessTests(unittest.TestCase):
                     rc = sfh.main(["run", "--dag-count", "1", "--aux-count", "1", "--congestion-count", "0", "--out", "x.json"])
             self.assertEqual(rc, 2)
             self.assertIn("REPORT_WRITE_FAILED:", err_buf.getvalue())
+
+            # Wide dict starting with 6 non-string keys must trigger upfront MAX_CONGESTION_JSON_NODES bound
+            # and return early WITHOUT ever invoking _exact_str_lookup; a non-oversized dict starting with
+            # 6 non-string keys must also return early on len(json_issues) >= max_json_issues without scanning.
+            wide_early_bad = {i: i for i in range(6)}
+            for j in range(sfh.MAX_CONGESTION_JSON_NODES + 500):
+                wide_early_bad[f"k{j}"] = 0
+            narrow_early_bad = {i: i for i in range(6)}
+            for j in range(100):
+                narrow_early_bad[f"k{j}"] = 0
+            with mock.patch.object(sfh, "_exact_str_lookup", side_effect=AssertionError("must not scan")):
+                ok_wide, ce_wide, tot_wide = sfh._verify_congestion_lag_invariance(wide_early_bad, 16)
+                self.assertFalse(ok_wide)
+                self.assertEqual(tot_wide, 1)
+                self.assertTrue(any("node count exceeds" in c.get("detail", "") for c in ce_wide), ce_wide)
+
+                ok_narrow, ce_narrow, tot_narrow = sfh._verify_congestion_lag_invariance(narrow_early_bad, 16)
+                self.assertFalse(ok_narrow)
+                self.assertEqual(tot_narrow, 5)
+                self.assertEqual(len(ce_narrow), 5)
 
 
 if __name__ == "__main__":

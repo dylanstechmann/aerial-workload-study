@@ -202,7 +202,7 @@ def _finalize_errors(
     """Redact host paths before AND after error bounding so truncation cannot synthesize leaks."""
     return cli_hygiene.finalize_redacted_errors(
         errors,
-        redactor=lambda msg: _redact_host_paths(msg, resolved_root),
+        extra_roots=(resolved_root, REPO_ROOT),
     )
 
 
