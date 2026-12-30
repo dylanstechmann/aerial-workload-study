@@ -1,0 +1,72 @@
+name: Deploy Offline Audit Explorer to GitHub Pages
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - docs/index.html
+      - build_explorer.py
+      - audit.py
+      - domain_rollup_v2.py
+      - domain_survey_evidence.py
+      - oce_evidence.py
+      - sensitivity_sweep.py
+      - handoffs.json
+      - handoffs-with-dependencies.json
+      - handoffs-with-delayed-evidence.json
+      - examples/**
+      - .github/workflows/pages.yml
+  pull_request:
+    paths:
+      - docs/index.html
+      - build_explorer.py
+      - .github/workflows/pages.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Verify offline explorer and stage Pages artifact
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify deterministic docs/index.html build
+        run: python3 -B build_explorer.py --check
+      - name: Verify explorer tests and Node parity
+        run: python3 -B -m unittest -v test_explorer
+      - name: Verify docs/index.html is a non-symlink regular file
+        run: |
+          test -f docs/index.html && test ! -L docs/index.html
+      - name: Upload GitHub Pages artifact from docs/
+        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: docs
+
+  deploy:
+    name: Deploy to GitHub Pages
+    needs: build
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
