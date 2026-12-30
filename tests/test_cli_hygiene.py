@@ -3,6 +3,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import io
+import json
 import os
 from pathlib import Path
 import re
@@ -10,6 +11,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -93,6 +95,64 @@ class CliHygieneConstantsAndJsonTests(unittest.TestCase):
             ),
             ["/a~1b~0c/gps", "/a~1b~0c/gps/lat"],
         )
+        # Host paths inside ancestor JSON keys (including raw newline-split / trailing-space /
+        # pre-escaped bare keys), cross-key host-path synthesis, oversized post-redaction keys,
+        # lone-surrogate keys, and post-truncation leak-synthesizing keys must all be bounded
+        # and redacted BEFORE RFC 6901 ~1 escaping in O(depth) memory.
+        synth_key = ("x" * (cli_hygiene.MAX_ERROR_CHARS - 13)) + "/" + "work" + "spaceXYZ1"
+        host_key_hits = cli_hygiene.find_forbidden_privacy_keys(
+            {
+                "/" + "home/alice/secret": {"lat": 0},
+                "/" + "home/\nsecretalice": {"lat": 1},
+                "/" + "home/\n   secretalice": {"lat": 2},
+                "/" + "home/\n   secretalice\n   ": {"lat": 3},
+                "/" + "home/\\x0a   secretalice": {"lat": 4},
+                "/" + "Users/\nsecretbob": {"lat": 5},
+                "//" + "secretserver/secretshare/Users/\nsecretdave": {"lat": 6},
+                "//" + "secretserver/secretshare/Users/\n   secretdave ": {"lat": 7},
+                "/" + "home/al\nsecretice": {"lat": 8},
+                "C:/" + "Users/\nsecretcarol": {"lat": 9},
+                "C:\\" + "Users\\\nsecretcarol": {"lat": 10},
+                "/" + "home/alice/" + ("a" * 50_000): {"lon": 1},
+                "bad\ud800key": {"lon": 2},
+                synth_key: {"lon": 3},
+                "home": {"\nsecretalice": {"lat": 11}},
+                "Users": {"\tsecretbob": {"lat": 12}},
+                "work" + "space": {"lat": 13},
+                "C:\\" + "Users\\First Zelda": {"lat": 14},
+                "\\\\" + "secretserver\\secretshare\\Users\\First Zelda": {"lat": 15},
+                "/" + "home/al\\x0a   secretice": {"lat": 16},
+                "C:\\" + "Users\\al\\x0a   secretcarol": {"lat": 17},
+                "\\\\" + "secretserver\\secretshare\\Users": {"secretdave": {"lat": 18}},
+                "\\\\" + "secretserver\\secretshare\\Users\\": {"secretdave": {"lat": 19}},
+            },
+            max_hits=30,
+        )
+        self.assertEqual(len(host_key_hits), 23)
+        for ptr in host_key_hits:
+            for secret in ("alice", "bob", "dave", "carol", "zelda", "secretice", "secretserver", "secretshare"):
+                self.assertNotIn(secret, ptr.lower(), ptr)
+            self.assertLessEqual(len(ptr), cli_hygiene.MAX_ERROR_CHARS + 32, ptr)
+            self.assertFalse(cli_hygiene.has_surrogates(ptr), ptr)
+            self.assertIsNone(cli_hygiene.find_host_path_leak(ptr), ptr)
+            self.assertIsNone(cli_hygiene.find_host_path_leak(repr(ptr)), ptr)
+        # Verify the post-redaction oversized key actually truncated and cross-key/control keys collapsed.
+        self.assertTrue(any("..." in ptr and ptr.endswith("/lon") for ptr in host_key_hits), host_key_hits)
+        self.assertGreaterEqual(sum(1 for ptr in host_key_hits if ptr.startswith("/<redacted>/")), 21, host_key_hits)
+
+        # Ancestor-segment memoization must avoid O(max_hits * len(ancestor)) CPU amplification.
+        t_memo = time.monotonic()
+        memo_hits = cli_hygiene.find_forbidden_privacy_keys(
+            {"\x01" + ("k" * 200_000): [{"lat": i} for i in range(50)]}, max_hits=50
+        )
+        self.assertEqual(len(memo_hits), 50)
+        self.assertLess(time.monotonic() - t_memo, 2.0)
+
+        # Deep nested wide structure (O(depth) lazy pointer memory, zero O(width*depth) amplification).
+        deep_wide: dict = {"a": [[] for _ in range(2_000)]}
+        for _ in range(55):
+            deep_wide = {"~" * 400: deep_wide}
+        self.assertEqual(cli_hygiene.find_forbidden_privacy_keys(deep_wide), [])
         self.assertEqual(
             cli_hygiene.find_forbidden_privacy_keys({"lat": 1}, max_hits=0),
             [],
@@ -166,8 +226,12 @@ class HostPathLeakAndRedactionTests(unittest.TestCase):
                 self.assertIsNotNone(cli_hygiene.find_host_path_leak(sample))
                 redacted = cli_hygiene.redact_host_paths(sample, repo_root)
                 self.assertIsNone(cli_hygiene.find_host_path_leak(redacted), redacted)
-                for secret in ("alice", "bob", "u@host", "first last", "First Last"):
-                    self.assertNotIn(secret, redacted)
+                for secret in ("alice", "bob", "u@host", "first", "last", "First", "Last"):
+                    self.assertNotIn(secret, redacted, f"{label}: {redacted!r}")
+        self.assertEqual(
+            cli_hygiene.redact_host_paths("err: C:/" + "Users/First Last/file.json", repo_root),
+            "err: <host>/file.json",
+        )
 
         # Sibling directory sharing repo_root as prefix must NOT collapse to '<repo>-copy'.
         sibling = f"dir: {repo_root}-copy/a.json"
@@ -514,7 +578,7 @@ class TerminalSanitizeContainsFloatAndParserTests(unittest.TestCase):
         self.assertNotIn("\x9b", nested_out)
         self.assertIn("\\x9b", nested_out)
 
-    def test_all_19_unpinned_clis_redact_host_paths_on_invalid_flags(self) -> None:
+    def test_all_20_unpinned_clis_redact_host_paths_on_invalid_flags(self) -> None:
         bad_flag = "--bad-/" + "home/alice/secret"
         bad_cmd = "/" + "home/alice/secret"
         cli_invocations: list[tuple[str, list[str]]] = [
@@ -533,7 +597,7 @@ class TerminalSanitizeContainsFloatAndParserTests(unittest.TestCase):
             ("build_explorer.py", [bad_flag]),
             ("domain_rollup_v2.py", ["--receipt", "r.json", "--out", "o.json", bad_flag]),
             ("sensitivity_sweep.py", [bad_flag]),
-            # 4 analytical/audit CLIs
+            # 5 analytical/audit/fuzz CLIs
             ("queue_lifecycle.py", [bad_cmd]),
             ("queue_lifecycle.py", ["check", bad_flag]),
             ("review_triage.py", [bad_cmd]),
@@ -542,6 +606,9 @@ class TerminalSanitizeContainsFloatAndParserTests(unittest.TestCase):
             ("staffing_envelope.py", ["check", bad_flag]),
             ("repo_integrity_audit.py", [bad_cmd]),
             ("repo_integrity_audit.py", ["check", bad_flag]),
+            ("stress_fuzz_harness.py", [bad_cmd]),
+            ("stress_fuzz_harness.py", ["check", bad_flag]),
+            ("stress_fuzz_harness.py", ["run", bad_flag]),
             # 7 legacy & settlement unpinned CLIs
             ("oce_evidence.py", ["--manifest", "m.json", "--oce-result", "r.json", bad_flag]),
             ("survey_evidence.py", ["--manifest", "m.json", "--oce-result", "r.json", bad_flag]),
@@ -557,7 +624,7 @@ class TerminalSanitizeContainsFloatAndParserTests(unittest.TestCase):
             ("settlement_007_dispatch_audit.py", ["emit", bad_flag]),
         ]
         distinct_scripts = {script for script, _ in cli_invocations}
-        self.assertEqual(len(distinct_scripts), 19)
+        self.assertEqual(len(distinct_scripts), 20)
 
         for script, cli_args in cli_invocations:
             with self.subTest(script=script, args=cli_args):
@@ -903,11 +970,13 @@ class SurrogateSafetyAndFinalizeErrorsTests(unittest.TestCase):
                 self.assertFalse(cli_hygiene.has_surrogates(fin_r[0]))
                 self.assertIsNone(cli_hygiene.find_host_path_leak(fin_r[0]), fin_r[0])
 
-        # Stubborn / identity redactor with roots=() emitting a surrogate-bearing host path fails closed to "<redacted>".
+        # Stubborn / identity redactor with roots=() emitting a surrogate- or plain-host path fails closed to "<redacted>"
+        # BEFORE truncation (so max_chars=5 returns "<reda", never a truncated leak prefix like "/h..." or "/w...").
         for lbl, sample, bad_redactor in (
             ("identity-prefix", "/" + "home/\udcffalice/stubborn", lambda s: s),
             ("stubborn-prefix", "/" + "home/\udcffalice/stubborn", lambda _s: "/" + "home/\udcffalice/stubborn"),
             ("stubborn-mid", "/" + "home/al\udcffice/stubborn", lambda _s: "/" + "home/al\udcffice/stubborn"),
+            ("stubborn-plain-ws", "any", lambda _s: "/" + "workspace/always"),
         ):
             with self.subTest(stubborn_surrogate_redactor=lbl):
                 fin_st, _ = cli_hygiene.finalize_redacted_errors(
@@ -961,6 +1030,7 @@ class SurrogateSafetyAndFinalizeErrorsTests(unittest.TestCase):
         import queue_lifecycle
         import review_triage
         import staffing_envelope
+        import stress_fuzz_harness
 
         handoffs = str(ROOT / "handoffs.json")
         mods = (
@@ -969,6 +1039,7 @@ class SurrogateSafetyAndFinalizeErrorsTests(unittest.TestCase):
             ("review_triage", review_triage),
             ("staffing_envelope", staffing_envelope),
             ("repo_integrity_audit", repo_integrity_audit),
+            ("stress_fuzz_harness", stress_fuzz_harness),
         )
         stderr_mods = mods + (
             ("artifact_bundle_verify", artifact_bundle_verify),
@@ -976,7 +1047,7 @@ class SurrogateSafetyAndFinalizeErrorsTests(unittest.TestCase):
             ("artifact_bundle_series", artifact_bundle_series),
         )
 
-        # 1. All 5 newly migrated CLIs share two-pass surrogate-safe error finalization (host paths with
+        # 1. All 6 CLIs share two-pass surrogate-safe error finalization (host paths with
         #    embedded surrogates redacted BEFORE surrogate escape, and truncation cannot synthesize leaks).
         surr_root = Path("/opt/repo\udcff")
         samples = [
@@ -994,7 +1065,7 @@ class SurrogateSafetyAndFinalizeErrorsTests(unittest.TestCase):
                     self.assertIsNone(cli_hygiene.find_host_path_leak(item), item)
                     self.assertIsInstance(item.encode("utf-8"), bytes)
 
-        # 2. All 8 CLIs reject surrogate --out at preflight (exit 2) and sanitize control chars +
+        # 2. All 10 CLI invocations reject surrogate --out at preflight (exit 2) and sanitize control chars +
         #    surrogates on stderr via cli_hygiene.redact_cli_text().
         with tempfile.TemporaryDirectory() as directory:
             tmp = Path(directory).resolve()
@@ -1023,6 +1094,8 @@ class SurrogateSafetyAndFinalizeErrorsTests(unittest.TestCase):
                     ],
                 ),
                 ("repo_integrity_audit", repo_integrity_audit, ["static-check", "--out", bad_out]),
+                ("stress_fuzz_harness", stress_fuzz_harness, ["check", "--out", bad_out]),
+                ("stress_fuzz_harness-run", stress_fuzz_harness, ["run", "--out", bad_out]),
             )
             for mod_name, mod, argv in cli_invocations:
                 with self.subTest(cli_surrogate_out=mod_name):
@@ -1075,6 +1148,402 @@ class SurrogateSafetyAndFinalizeErrorsTests(unittest.TestCase):
                     self.assertIn("\\x7f", cleaned)
                     self.assertIn("\\x9b", cleaned)
                     self.assertIn("\\udcff", cleaned)
+
+    def test_control_split_and_repr_escaped_host_paths_never_leak_usernames(self) -> None:
+        samples = [
+            "/" + "home/\\udcffalice/bad",
+            "/" + "home/\\talice/bad",
+            "/" + "home/\talice/bad",
+            "/" + "home/\nalice/bad",
+            "/" + "home/al\udcffice/bad.txt",
+            "/" + "home/al\tice/bad.txt",
+            "/" + "home/al\nzelda/bad.txt",
+            "/" + "home/al\x1bice/bad.txt",
+            "/" + "home/al\x7fice/bad.txt",
+            "/" + "home/al\x85ice/bad.txt",
+            "/" + "home/al\x9bice/bad.txt",
+            "/" + "home/al\x00ice/bad.txt",
+            "/" + "home/al\\udcffice/bad.txt",
+            "/" + "home/al\\tice/bad.txt",
+            "/" + "Users/\\udcffalice/work",
+            "/" + "Users/al\udcffice/work",
+            "/" + "Users/al\nzelda/work",
+            "/" + "Users/al\\tice/work",
+            "C:\\" + "Users\\\talice\\bad",
+            "C:\\" + "Users\\\nalice\\bad",
+            "C:\\" + "Users\\al\tice\\bad.txt",
+            "C:\\" + "Users\\al\nzelda\\bad",
+            "C:\\" + "Users\\al \nzelda\\bad",
+            "C:\\" + "Users\\al\x09ice\\bad.txt",
+            "C:\\" + "Users\\al\udcffice\\bad.txt",
+            "C:\\" + "Users\\al\x9bice\\bad.txt",
+            "C:\\\\" + "Users\\\\al\\tice\\\\bad.txt",
+            "C:\\\\" + "Users\\\\al\nzelda\\\\bad",
+            "C:\\\\" + "Users\\\\al\\udcffice\\\\bad.txt",
+            "C:/" + "Users/\\udcffalice/bad",
+            "C:/" + "Users/al\udcffice/bad",
+            "C:/" + "Users/al\nzelda/bad",
+            "C:/" + "Users/al\\tice/bad",
+            "C:\\" + "Users/al\tzelda/bad",
+            "C:/" + "Users\\al\tzelda\\bad",
+        ]
+        for raw in samples:
+            with self.subTest(sample=raw):
+                cleaned = cli_hygiene.redact_cli_text(raw)
+                for secret in ("alice", "ice", "zelda"):
+                    self.assertNotIn(secret, cleaned, f"{raw!r} -> {cleaned!r}")
+                self.assertNotIn("C:<host>", cleaned, f"{raw!r} -> {cleaned!r}")
+                self.assertIsNone(cli_hygiene.find_host_path_leak(cleaned), cleaned)
+                self.assertFalse(cli_hygiene.has_surrogates(cleaned), cleaned)
+
+        self.assertEqual(
+            cli_hygiene.redact_cli_text("C:/" + "Users/al\udcffzelda/bad"),
+            "<host>/bad",
+        )
+        self.assertEqual(
+            cli_hygiene.redact_cli_text("C:/" + "Users/First Last/file.json"),
+            "<host>/file.json",
+        )
+        self.assertEqual(
+            cli_hygiene.redact_cli_text("err: C:\\" + "Users\\alice is bad"),
+            "err: <host> is bad",
+        )
+
+        # Full Windows slash x username x (raw, repr) matrix (272 suffixed + 112 bare single-token cases).
+        seps = ("\\", "/")
+        win_users_suffixed = [
+            "zelda",
+            "First Zelda",
+            "\tzelda",
+            "\nzelda",
+            "\rzelda",
+            "\udcffzelda",
+            "al\tzelda",
+            "al\nzelda",
+            "al\rzelda",
+            "al\x00zelda",
+            "al\x1bzelda",
+            "al\x7fzelda",
+            "al\x85zelda",
+            "al\x9bzelda",
+            "al\udcffzelda",
+            "al \tzelda",
+            "al \nzelda",
+        ]
+        for s1 in seps:
+            for s2 in seps:
+                for s3 in seps:
+                    for uname in win_users_suffixed:
+                        raw_p = f"C:{s1}Users{s2}{uname}{s3}bad"
+                        for text in (raw_p, repr(raw_p)):
+                            out = cli_hygiene.redact_cli_text(text)
+                            self.assertNotIn("zelda", out.lower(), f"{text!r} -> {out!r}")
+                            self.assertIsNone(cli_hygiene.find_host_path_leak(out), out)
+                            self.assertFalse(cli_hygiene.has_surrogates(out), out)
+
+        bare_users = [u for u in win_users_suffixed if " " not in u]
+        for s1 in seps:
+            for s2 in seps:
+                for uname in bare_users:
+                    raw_bare = f"C:{s1}Users{s2}{uname}"
+                    for text in (raw_bare, repr(raw_bare)):
+                        out = cli_hygiene.redact_cli_text(text)
+                        self.assertNotIn("zelda", out.lower(), f"{text!r} -> {out!r}")
+                        self.assertIsNone(cli_hygiene.find_host_path_leak(out), out)
+                        self.assertFalse(cli_hygiene.has_surrogates(out), out)
+
+        # Bare colon-terminated, mixed-slash, and hex/unicode-named leaf paths must stay leak-free.
+        for msg in (
+            "err: C:\\" + "Users\\al\tzelda: permission denied",
+            "C:\\" + "Users\\al\tzelda/bad",
+            "C:\\" + "Users\\al\nzelda",
+            "C:\\" + "Users\\First Zelda\\xab.txt",
+            "C:\\" + "Users\\First Zelda\\x01.json",
+            "C:\\" + "Users\\First Zelda\\u1234.txt",
+            "C:\\" + "Users\\First Zelda\\U00001234.txt",
+            "C:/" + "Users/First Zelda\\xab.txt",
+            "C:/" + "Users\\\\First Zelda\\bad",
+            "C:\\\\" + "Users\\\\First Zelda\\docs",
+        ):
+            out = cli_hygiene.redact_cli_text(msg)
+            self.assertNotIn("zelda", out.lower(), f"{msg!r} -> {out!r}")
+            self.assertIsNone(cli_hygiene.find_host_path_leak(out), out)
+
+        # Normal multiline text and non-control Windows backslash subpaths (including printable \x64) stay intact.
+        self.assertEqual(
+            cli_hygiene.redact_host_paths("err: /" + "home/alice\nnext line"),
+            "err: <host>\nnext line",
+        )
+        self.assertEqual(
+            cli_hygiene.redact_host_paths("C:\\" + "Users\\alice\\temp.txt"),
+            "<host>\\temp.txt",
+        )
+        self.assertEqual(
+            cli_hygiene.redact_host_paths("C:\\" + "Users\\alice\\x64\\out.json"),
+            "<host>\\x64\\out.json",
+        )
+        self.assertEqual(
+            cli_hygiene.redact_cli_text("C:\\" + "Users\\alice\\x64\\out.json"),
+            "<host>\\x64\\out.json",
+        )
+        self.assertEqual(
+            cli_hygiene.redact_host_paths("'C:\\\\" + "Users\\\\alice\\\\temp.txt'"),
+            "'<host>\\\\temp.txt'",
+        )
+
+        # ReDoS regression guard: repeated octal escapes, slash runs, and backslash runs scan in O(n).
+        for prefix in ("C:/" + "Users/", "C:\\\\" + "Users\\\\", "//server/share/" + "Users/"):
+            attack = prefix + "\\000" * 50 + " a"
+            t0 = time.perf_counter()
+            red = cli_hygiene.redact_cli_text(attack)
+            elapsed = time.perf_counter() - t0
+            self.assertEqual(red, "<host> a")
+            self.assertLess(elapsed, 0.25, f"ReDoS regression for {prefix}: {elapsed:.3f}s")
+
+        for long_run in (
+            "/" * 20_000 + "home" + "/" * 20_000,
+            "/" * 20_000 + "x",
+            "\\" * 20_000 + "Users" + "\\" * 20_000,
+        ):
+            t0 = time.perf_counter()
+            _ = cli_hygiene.redact_cli_text(long_run)
+            _ = cli_hygiene.find_host_path_leak(long_run)
+            elapsed = time.perf_counter() - t0
+            self.assertLess(elapsed, 0.5, f"Slash/backslash O(n^2) regression: {elapsed:.3f}s")
+
+        # UNC user-root paths (1..4 segments, extended-length, raw/repr/forward-slash) and multi-newline /
+        # space+newline usernames across redact_host_paths(), redact_cli_text(), finalize_redacted_errors(),
+        # and explorer_report_verify._finalize_errors().
+        unc_exact_cases = [
+            ("\\\\" + "server\\share\\Users\\dave\\out.json", "<host>\\out.json"),
+            (repr("\\\\" + "server\\share\\Users\\dave\\out.json"), "'<host>\\\\out.json'"),
+            ("//server/share/" + "Users/dave/out.json", "<host>/out.json"),
+            ("\\\\" + "server\\Users\\dave\\out.json", "<host>\\out.json"),
+            ("\\\\?\\UNC\\server\\share\\Users\\dave\\out.json", "<host>\\out.json"),
+            ("\\\\" + "server\\share\\sub\\Users\\dave\\out.json", "<host>\\out.json"),
+            ("\\\\" + "server\\share\\Users\\al\ndave\\out.json", "<host>\\out.json"),
+        ]
+        for raw_unc, expected_unc in unc_exact_cases:
+            with self.subTest(unc_exact=raw_unc):
+                self.assertEqual(cli_hygiene.redact_host_paths(raw_unc), expected_unc)
+                self.assertEqual(cli_hygiene.redact_cli_text(raw_unc), expected_unc)
+                fin_unc, _ = cli_hygiene.finalize_redacted_errors([raw_unc])
+                self.assertEqual(fin_unc, [expected_unc])
+                for forbidden in ("dave", "server", "share"):
+                    self.assertNotIn(forbidden, fin_unc[0].lower())
+
+        for sample in (
+            "/" + "home/al\nzelda/secret.json",
+            "/" + "home/\nalice/secret.json",
+            "/" + "home/al \nzelda/secret.json",
+            "/" + "Users/al \nzelda/secret.json",
+            "/" + "home/al\n\nzelda/secret.json",
+            "/" + "home/a\nb\nc/secret.json",
+            "/" + "home/\n\nalice/secret.json",
+            "C:\\" + "Users\\al\nzelda\\secret.json",
+            "C:\\" + "Users\\al \nzelda\\secret.json",
+            "C:\\" + "Users\\alice bob\nzelda\\secret.json",
+            "C:\\" + "Users\\alice\nbob zelda\\secret.json",
+        ):
+            with self.subTest(cli_or_finalize=sample):
+                cli_out = cli_hygiene.redact_cli_text(sample)
+                fin_out, _ = cli_hygiene.finalize_redacted_errors([sample])
+                for candidate in (cli_out, fin_out[0]):
+                    for secret in ("dave", "zelda", "alice", "bob"):
+                        self.assertNotIn(secret, candidate.lower(), f"{sample!r} -> {candidate!r}")
+                    self.assertIsNone(cli_hygiene.find_host_path_leak(candidate), candidate)
+        self.assertEqual(
+            cli_hygiene.finalize_redacted_errors(["err: /" + "home/alice\nnext line"])[0],
+            ["err: <host>\nnext line"],
+        )
+
+        # Two-stage pre-redaction & explorer_report_verify._finalize_errors() must never leak UNC or control-split users.
+        import explorer_report_verify
+
+        for adv_err in (
+            "invalid path: \\\\" + "server\\share\\Users\\dave\\secret.json",
+            "parent dir missing: /" + "home/al\tzelda/secret.json",
+            "parent dir missing: /" + "home/al \nzelda/secret.json",
+            # Lowercase extended UNC, 3+/4+ leading separators, RFC 8089 UNC file URI, WSL UNC / SMB home & workspace,
+            # and argparse.HelpFormatter wrapped-line indentation spaces after newlines.
+            "\\\\" + "?\\unc\\server\\share\\Users\\dave\\out.json",
+            "\\\\" + "?\\Unc\\server\\share\\Users\\dave\\out.json",
+            "\\\\\\" + "server\\share\\Users\\dave\\out.json",
+            "\\\\\\\\" + "server\\share\\Users\\dave\\out.json",
+            "file:////server/share/Users/dave/out.json",
+            "///server/share/Users/dave/out.json",
+            "//?/unc/server/share/Users/dave/out.json",
+            "\\\\" + "wsl$\\Ubuntu\\home\\alice\\file.json",
+            "\\\\" + "wsl.localhost\\Ubuntu-22.04\\home\\alice\\file.json",
+            "\\\\" + "wsl.localhost\\Ubuntu-22.04\\workspace\\file.json",
+            "\\\\" + "fileserver\\share\\home\\alice\\file.json",
+            "usage: tool.py [-h]\n   C:\\" + "Users\\Alice\n   Zelda\\repo\\data.json",
+            "usage: tool.py /" + "home/\n   alice/file.json",
+            "usage: tool.py /" + "home/al\n   zelda/file.json",
+            "usage: tool.py /" + "home/al\\x0a   zelda/file.json",
+            "usage: tool.py /" + "home/\\x0a   alice/file.json",
+            # Leading-newline multi-word and multi-wrap Windows/UNC/POSIX usernames (Iter 4 correctness).
+            "\\\\" + "server\\share\\Users\\\n   Alice Zelda\\file.json",
+            "//" + "server/share/Users/\n   Alice Zelda/file.json",
+            "\\\\" + "wsl$\\Ubuntu\\home\\\n   Alice Zelda\\file.json",
+            "\\\\" + "server\\share\\Users\\\n   al\n   zelda\\file.json",
+            "C:\\" + "Users\\\n   Alice Zelda\\file.json",
+            "/" + "home/\n   al\n   zelda/file.json",
+            "/" + "Users/\n   al\n   zelda/file.json",
+            "/" + "home/\\x0a   al\\x0a   zelda/file.json",
+            repr("/" + "home/\n   al\n   zelda/file.json"),
+            # Final scanner hardening: greedy UNC trailing Users/home retry, single-bs nl_esc boundaries,
+            # max(best_sep_end, best_bare_end), trailing newline/indent before sep, blank lines, and terminal-escape backslash stepback.
+            "\\\\" + "server\\share\\Users\\dave\\Users\\",
+            "\\\\" + "server\\share\\Users\\dave\\Users\\ out.json",
+            "\\\\" + "server\\share\\Users\\dave\\home\\",
+            "\\\\" + "wsl$\\Ubuntu\\home\\alice\\home\\",
+            "\\\\" + "wsl.localhost\\Ubuntu-22.04\\work" + "space\\home\\",
+            "\\\\" + "server\\home\\Users\\alice\\out.json",
+            "\\\\" + "?\\UNC\\server\\share\\Users\\dave\\Users\\",
+            "\\\\\\\\" + "server\\\\share\\\\Users\\\\dave\\\\Users\\\\",
+            "//" + "server/share/Users/dave/Users/",
+            "//" + "server/share/HOME/alice/users/",
+            "C:/" + "Users/First Zelda\\notes.txt",
+            "//" + "server/share/Users/First Zelda\\notes.txt",
+            "C:\\\\" + "Users\\\\First Zelda\\notes.txt",
+            "C:\\" + "Users\\First Zelda\\x0a.txt",
+            "\\\\" + "server\\share\\Users\\First Zelda\\x0a.txt",
+            "C:/" + "Users/\nAlice\\notes.txt",
+            "\\\\" + "server\\share\\Users\\\n   alice\\x0a.txt",
+            repr("C:\\" + "Users\\Alice\nZelda\tDave"),
+            "/" + "home/\n   alice\n   /out.json",
+            "/" + "home/al\nzelda\n/out.json",
+            "/" + "home/\n   \n   alice/out.json",
+            "C:\\" + "Users\\\n   Alice Zelda\n   \\out.json",
+            "\\\\" + "server\\share\\Users\\\n   Alice Zelda\n   \\out.json",
+            "C:\\" + "Users\\First Zelda \\out.json",
+            "C:/" + "Users\\\n   alice\\notes.txt",
+            # Sign-off edge cases: trailing space/newline before escape-prefixed filenames,
+            # pure double-backslash repr()/json.dumps() x86/u1234/uface usernames, and post-newline tab indent.
+            "C:/" + "Users/First Zelda \\temp.txt",
+            "C:/" + "Users/First Zelda \\notes.txt",
+            "C:\\" + "Users\\First Zelda \\x0a.txt",
+            "C:\\" + "Users\\First Zelda \\x09.txt",
+            "C:\\" + "Users\\First Zelda \\x01.txt",
+            "C:/" + "Users/\n   Alice\n   \\temp.txt",
+            "\\\\" + "server\\share\\Users\\\n   Alice\n   \\x0a.txt",
+            "\\\\" + "server\\share\\Users\\\n   First Zelda\n   \\x01.txt",
+            "//" + "server/share/Users/\n   Alice \\temp.txt",
+            "C:\\" + "Users\\First Zelda \n   \\x0a.txt",
+            repr("C:\\" + "Users\\u1234\tzelda\\out.json"),
+            repr("C:\\" + "Users\\u1234\nzelda\\out.json"),
+            repr("\\\\" + "server\\share\\Users\\u1234\tzelda\\out.json"),
+            repr("C:\\" + "Users\\x86\tdave\\out.json"),
+            repr("C:\\" + "Users\\x86\ndave\\out.json"),
+            repr("\\\\" + "server\\share\\Users\\x86\ndave\\out.json"),
+            json.dumps("C:\\" + "Users\\uface\tdave\\out.json"),
+            "\\\\\\\\" + "server\\\\share\\\\Users\\\\x0a next",
+            "/" + "home/\n\t   alice/out.json",
+            repr("/" + "home/\n\t   alice/out.json"),
+        ):
+            with self.subTest(adv_unc_or_wrapped=adv_err):
+                pre = cli_hygiene.redact_host_paths(adv_err)
+                cli_s = cli_hygiene.redact_cli_text(adv_err)
+                fin_two, _ = cli_hygiene.finalize_redacted_errors([pre])
+                fin_erv, _ = explorer_report_verify._finalize_errors([adv_err], ROOT)
+                for out_s in (pre, cli_s, fin_two[0], fin_erv[0]):
+                    for secret in ("dave", "zelda", "alice", "server", "share", "wsl$", "ubuntu", "fileserver"):
+                        self.assertNotIn(secret, out_s.lower(), f"{adv_err!r} -> {out_s!r}")
+
+        # Single-line terminal sanitization (redact_cli_text) escapes raw newlines before scanning,
+        # so bare newline+escaped-control username tails never leak via shorter mixed_sep truncation.
+        for cli_bare_err in (
+            "C:\\" + "Users\\Alice\nZelda\tDave",
+            "C:/" + "Users/\nAlice\x01Zelda",
+            "C:\\" + "Users\\Alice\nZelda\ud800Dave",
+            "\\\\" + "server\\Users\\Alice\nZelda\tDave",
+            "/" + "home/\n\talice",
+        ):
+            with self.subTest(cli_bare_esc_tail=cli_bare_err):
+                cli_out = cli_hygiene.redact_cli_text(cli_bare_err)
+                self.assertEqual(cli_out, "<host>")
+
+        # Prose preservation and Windows single-backslash filename preservation.
+        self.assertEqual(
+            cli_hygiene.redact_host_paths("err: /" + "home/alice\n   next\\x0afoo"),
+            "err: <host>\n   next\\x0afoo",
+        )
+        self.assertEqual(
+            cli_hygiene.redact_host_paths("C:\\" + "Users\\alice\\notes.txt"),
+            "<host>\\notes.txt",
+        )
+        self.assertEqual(
+            cli_hygiene.redact_cli_text("C:/" + "Users\\\talice\\temp.txt"),
+            "<host>\\temp.txt",
+        )
+        self.assertEqual(
+            cli_hygiene.redact_host_paths("C:\\" + "Users\\alice /tmp/foo"),
+            "<host> /tmp/foo",
+        )
+
+        # Iterative O(n)-time, O(1)-memory scanner handles high-segment multi-word/wrapped/escape inputs
+        # without CPython sre REPEAT backtracking stack amplification.
+        for label, payload, expected in (
+            ("win-500k-plain", "C:\\" + "Users\\" + ("a" * 500_000) + "\\out.json", "<host>\\out.json"),
+            ("win-200k-words", "C:\\" + "Users\\" + ("a " * 200_000) + "z\\x", "<host>\\x"),
+            ("posix-200k-nl", "/" + "home/" + ("a\n" * 200_000) + "z/x", "<host>/x"),
+            ("posix-200k-esc", "/" + "home/" + ("a\\t" * 200_000) + "/x", "<host>/x"),
+        ):
+            with self.subTest(o1_mem_scanner=label):
+                t_big = time.monotonic()
+                big_out = cli_hygiene.redact_host_paths(payload)
+                self.assertEqual(big_out, expected)
+                self.assertLess(time.monotonic() - t_big, 2.0)
+
+        # Stubborn custom redactor emitting a UNC leak still triggers fail-closed '<redacted>'.
+        fin_stub_unc, _ = cli_hygiene.finalize_redacted_errors(
+            ["x"], redactor=lambda _s: "\\\\" + "server\\share\\Users\\dave\\secret.json"
+        )
+        self.assertEqual(fin_stub_unc, ["<redacted>"])
+
+        # RedactingArgumentParser.error() sanitizes self.prog, custom usage, and message before formatting/splitting.
+        evil_prog = "/" + "home/\nalice/tool.py"
+        evil_msg = "bad \\\\" + "server\\share\\Users\\dave\\x.json"
+        for sanitize_term in (True, False):
+            with self.subTest(prog_sanitize_terminal=sanitize_term):
+                p_prog = cli_hygiene.RedactingArgumentParser(
+                    prog=evil_prog,
+                    usage="%(prog)s --cfg /" + "home/\nzelda/cfg.json",
+                    sanitize_terminal=sanitize_term,
+                )
+                buf_prog = io.StringIO()
+                with contextlib.redirect_stderr(buf_prog):
+                    with self.assertRaises(SystemExit) as prog_cm:
+                        p_prog.error(evil_msg)
+                self.assertEqual(prog_cm.exception.code, 2)
+                self.assertEqual(p_prog.prog, evil_prog)
+                prog_txt = buf_prog.getvalue()
+                for secret in ("alice", "zelda", "dave", "server", "share"):
+                    self.assertNotIn(secret, prog_txt.lower(), prog_txt)
+                self.assertIsNone(cli_hygiene.find_host_path_leak(prog_txt), prog_txt)
+                self.assertTrue(prog_txt.startswith("usage: <host>/tool.py"), prog_txt)
+
+        parser = cli_hygiene.RedactingArgumentParser(prog="probe.py")
+        parser.add_argument("--seed", type=int)
+        for bad_arg in (
+            "/" + "home/\udcffalice/bad",
+            "/" + "home/\talice/bad",
+            "/" + "home/al\udcffzelda/bad",
+            "/" + "home/al\tzelda/bad",
+            "C:\\" + "Users\\al\tzelda\\bad",
+            "C:\\" + "Users\\al\udcffzelda\\bad",
+        ):
+            err_buf = io.StringIO()
+            with contextlib.redirect_stderr(err_buf):
+                with self.assertRaises(SystemExit) as cm:
+                    parser.parse_args(["--seed", bad_arg])
+            self.assertEqual(cm.exception.code, 2)
+            txt = err_buf.getvalue()
+            for secret in ("alice", "zelda"):
+                self.assertNotIn(secret, txt, f"{bad_arg!r} -> {txt!r}")
+            self.assertIsNone(cli_hygiene.find_host_path_leak(txt), txt)
+            self.assertFalse(cli_hygiene.has_surrogates(txt), txt)
 
 
 if __name__ == "__main__":
