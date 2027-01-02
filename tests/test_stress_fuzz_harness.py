@@ -758,7 +758,7 @@ class StressFuzzHarnessTests(unittest.TestCase):
             self.assertIn(min(cpu_n, 16), seen_pool_workers)
         self.assertIn(min(max_w, 16), seen_pool_workers)
         self.assertIn(max_w, seen_pool_workers)
-        self.assertEqual(sfh.GENERATOR_VERSION, "2")
+        self.assertEqual(sfh.GENERATOR_VERSION, "3")
 
         # Direct Python APIs must reject negative or bool counts fail-closed.
         for bad_val in (-1, True, False):
@@ -767,9 +767,13 @@ class StressFuzzHarnessTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 sfh.run_aux_fuzz(bad_val)  # type: ignore[arg-type]
             with self.assertRaises(ValueError):
+                sfh.run_aux_fuzz(1, bundle_pipeline_every=bad_val)  # type: ignore[arg-type]
+            with self.assertRaises(ValueError):
                 sfh.run_congestion_sweep(bad_val)  # type: ignore[arg-type]
             with self.assertRaises(ValueError):
                 sfh.evaluate_stress_report(dag_count=bad_val, aux_count=0, congestion_count=0)  # type: ignore[arg-type]
+            with self.assertRaises(ValueError):
+                sfh.evaluate_stress_report(dag_count=0, aux_count=0, congestion_count=0, bundle_pipeline_every=bad_val)  # type: ignore[arg-type]
 
         # Hygiene helpers redact host paths, control chars, and lone surrogates.
         sample = "err \x1b[31m\x9b\udcff at /" + "home/\udcffalice/secret.json"
@@ -1024,6 +1028,85 @@ class StressFuzzHarnessTests(unittest.TestCase):
                 self.assertFalse(ok_narrow)
                 self.assertEqual(tot_narrow, 5)
                 self.assertEqual(len(ce_narrow), 5)
+
+    def test_wave29_v3_bundle_pipeline_cli_hygiene_deep_and_oracle_roundtrip(self) -> None:
+        import explorer_bundle_oracle as ebo
+        import explorer_report_verify as erv
+
+        self.assertEqual(sfh.GENERATOR_VERSION, "3")
+        rep = sfh.evaluate_stress_report(
+            dag_count=20,
+            aux_count=20,
+            congestion_count=32,
+            seed=2026,
+            brute_force_every=10,
+            latency_sweep_every=10,
+            bundle_pipeline_every=20,
+            workers=1,
+        )
+        self.assertEqual(rep["status"], "pass")
+        self.assertEqual(rep["generator_version"], "3")
+        self.assertEqual(rep["aux_fuzz"]["bundle_pipeline_checked"], 1)
+        self.assertEqual(rep["aux_fuzz"]["cli_hygiene_deep_checked"], 20)
+        self.assertEqual(rep["total_counterexamples"], 0)
+
+        # Round-trip real v3 stress-fuzz report through both Python Oracle and CLI report verifier.
+        raw = cli_hygiene.canonical_json_bytes(rep)
+        o_res = ebo.verify_v8_bundle_bytes([("stress-v3.json", raw)])
+        v_res = erv.verify_report_bundle_bytes([("stress-v3.json", raw)], repo_root=REPO_ROOT)
+        self.assertIs(o_res["valid"], True, o_res["errors"])
+        self.assertIs(v_res["valid"], True, v_res["errors"])
+        self.assertIs(o_res["artifacts"][0]["summary"]["deterministic_results_sha256_verified"], True)
+        self.assertIs(o_res["artifacts"][0]["summary"]["lag_invariance_verified"], True)
+        self.assertFalse(cli_hygiene.contains_float(v_res))
+
+        # Negative --bundle-pipeline-every rejected fail-closed with rc=2 and USAGE_ERROR:.
+        err_neg = io.StringIO()
+        with contextlib.redirect_stderr(err_neg):
+            rc_neg = sfh.main(["run", "--bundle-pipeline-every", "-1"])
+        self.assertEqual(rc_neg, 2)
+        self.assertIn("USAGE_ERROR:", err_neg.getvalue())
+        self.assertIsNone(cli_hygiene.find_host_path_leak(err_neg.getvalue()))
+
+        # Mocked failure returns & exceptions in v3 fuzzers record counterexamples, advance bundle_ord, and fail-close status.
+        seen_ords: list[int] = []
+        def _fake_bp(case_ord: int, _seed: int) -> list[str]:
+            seen_ords.append(case_ord)
+            if case_ord == 0:
+                raise RuntimeError("boom0")
+            return [f"case_ord={case_ord}: synthetic mismatch"]
+
+        with (
+            mock.patch.object(sfh, "_check_bundle_pipeline_fuzz_case", side_effect=_fake_bp),
+            mock.patch.object(sfh, "_check_cli_hygiene_deep_fuzz_case", return_value=["sample=0 leaked"]),
+        ):
+            fail_rep = sfh.evaluate_stress_report(
+                dag_count=0,
+                aux_count=2,
+                congestion_count=0,
+                seed=11,
+                bundle_pipeline_every=1,
+                workers=1,
+            )
+        self.assertEqual(seen_ords, [0, 1])
+        self.assertEqual(fail_rep["status"], "fail")
+        self.assertEqual(fail_rep["aux_fuzz"]["bundle_pipeline_checked"], 1)
+        kinds = [c["kind"] for c in fail_rep["aux_fuzz"]["counterexamples"]]
+        self.assertIn("cli_hygiene_deep_invariant", kinds)
+        self.assertIn("bundle_pipeline_exception", kinds)
+        self.assertIn("bundle_pipeline_invariant", kinds)
+        o_fail = ebo.verify_v8_bundle_bytes([("fail.json", cli_hygiene.canonical_json_bytes(fail_rep))])
+        self.assertIs(o_fail["valid"], True, o_fail["errors"])
+
+        # Multi-worker run_aux_fuzz parity for bundle_pipeline_every > 0
+        r_w1 = sfh.evaluate_stress_report(
+            dag_count=0, aux_count=2, congestion_count=0, seed=19, bundle_pipeline_every=1, workers=1
+        )
+        r_w2 = sfh.evaluate_stress_report(
+            dag_count=0, aux_count=2, congestion_count=0, seed=19, bundle_pipeline_every=1, workers=2
+        )
+        self.assertEqual(r_w1["deterministic_results_sha256"], r_w2["deterministic_results_sha256"])
+        self.assertEqual(r_w2["aux_fuzz"]["bundle_pipeline_checked"], 2)
 
 
 if __name__ == "__main__":

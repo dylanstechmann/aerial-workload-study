@@ -197,7 +197,13 @@ def find_forbidden_privacy_keys(obj: Any, *, max_hits: int = 20) -> list[str]:
 
 # Single negated character class (exact 42 excluded Unicode scalar values: Python
 # \s minus [\x1c-\x1f\x85] == JS \s minus [\ufeff], plus 20 delimiters) so
-# CPython compiles to a single O(1)-stack REPEAT_ONE loop without backtracking DoS.
+# CPython compiles each quantifier in these O(1)-stack leak-detection patterns
+# to a single REPEAT_ONE loop without backtracking DoS (symmetric with the JS
+# mirror _R_HOST_PATS).
+# NOTE: These patterns are for leak detection (`find_host_path_leak()`). Callers
+# performing host-path redaction (including multi-word Windows usernames, UNC,
+# and control-split paths) MUST use `redact_host_paths()` / `redact_cli_text()`
+# rather than calling `HOST_PATH_PATTERNS[i].sub()` directly.
 _HOST_USER_TOKEN = (
     "[^\t\n\x0b\x0c\r \xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000"
     r'/\\"' + "'" + r"`,;:()\[\]{}<>?!]+"
@@ -210,23 +216,11 @@ LABELED_HOST_PATH_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
         re.compile(
             r"[A-Za-z]:(?:\\+|/+)"
             + "[Uu][Ss][Ee][Rr][Ss]"
-            + r"(?:"
-            + r"\\+(?:"
+            + r"(?:\\+"
             + _HOST_USER_TOKEN
-            + r"(?: +"
+            + r"|/+"
             + _HOST_USER_TOKEN
-            + r")*(?=\\)|"
-            + _HOST_USER_TOKEN
-            + r")"
-            + r"|/+(?:"
-            + _HOST_USER_TOKEN
-            + r"(?: +"
-            + _HOST_USER_TOKEN
-            + r")*(?=/)|"
-            + _HOST_USER_TOKEN
-            + r")"
-            + r"|(?![A-Za-z0-9_-])"
-            + r")"
+            + r"|(?![A-Za-z0-9_-]))"
         ),
     ),
     ("host /Users path", re.compile(r"(?<!/)/+Users/+" + _HOST_USER_TOKEN)),
@@ -241,10 +235,11 @@ HOST_PATH_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
 # (\t, non-printable \x.., \u...., \U........, single-digit octal \0..\7), and UNC
 # (single-share, multi-segment, and extended-length) user-root paths.
 # Kept separate from LABELED_HOST_PATH_PATTERNS / find_host_path_leak() so the core
-# detector remains strictly symmetric with the frozen JS mirror, while redact_host_paths(),
-# finalize_redacted_errors(), redact_cli_text(), and RedactingArgumentParser.error()
-# use a bounded-prefix + iterative O(n)-time, O(1)-memory scanner (zero unbounded
-# multi-character regex quantifiers, zero sre REPEAT stack amplification).
+# detector uses exclusively O(1)-stack REPEAT_ONE patterns symmetric with the JS
+# mirror (_R_HOST_PATS), while redact_host_paths(), finalize_redacted_errors(),
+# redact_cli_text(), and RedactingArgumentParser.error() use a bounded-prefix +
+# iterative O(n)-time, O(1)-memory scanner (zero unbounded multi-character regex
+# quantifiers, zero sre REPEAT stack amplification).
 _NON_PRINTABLE_NON_NL_HEX_ESC = r"x(?:0[0-9b-fB-F]|[189a-fA-F][0-9a-fA-F]|7[fF])"
 _PY_NON_NL_ESC_AT_RE = re.compile(
     r"\\(?:[abfrtv]|"

@@ -11,8 +11,9 @@ Provides :func:`verify_v8_bundle_bytes` (aliased as
 ``artifact_bundle_verify.verify_bundle(..., replay=False)`` and the browser
 verifier in :mod:`explorer_inspector_engine` across all 7 analytical schemas
 plus ``synthetic-aerial-artifact-bundle-export/1``,
-``synthetic-aerial-artifact-bundle-diff/1``, and
-``synthetic-aerial-artifact-bundle-series/1``.
+``synthetic-aerial-artifact-bundle-diff/1``,
+``synthetic-aerial-artifact-bundle-series/1``, and
+``synthetic-aerial-stress-fuzz/1``.
 
 AI-assisted personal hobby and learning prototype (agent-run; owner review
 pending). Synthetic offline bookkeeping only — never authorizes flight,
@@ -59,6 +60,7 @@ SCHEMA_LOCAL_INSPECTOR_RECEIPT = "synthetic-aerial-local-inspector-receipt/1"
 SCHEMA_BUNDLE_EXPORT = "synthetic-aerial-artifact-bundle-export/1"
 SCHEMA_BUNDLE_DIFF = "synthetic-aerial-artifact-bundle-diff/1"
 SCHEMA_BUNDLE_SERIES = "synthetic-aerial-artifact-bundle-series/1"
+SCHEMA_STRESS_FUZZ = "synthetic-aerial-stress-fuzz/1"
 
 ANALYTICAL_SCHEMAS: tuple[str, ...] = (
     SCHEMA_STRICT_AUDIT,
@@ -73,6 +75,7 @@ SUPPORTED_REPORT_SCHEMAS: tuple[str, ...] = ANALYTICAL_SCHEMAS + (
     SCHEMA_BUNDLE_EXPORT,
     SCHEMA_BUNDLE_DIFF,
     SCHEMA_BUNDLE_SERIES,
+    SCHEMA_STRESS_FUZZ,
 )
 _ANALYTICAL_SET = frozenset(ANALYTICAL_SCHEMAS)
 _SUPPORTED_SET = frozenset(SUPPORTED_REPORT_SCHEMAS)
@@ -2899,6 +2902,475 @@ def compute_bundle_total_bytes(
     return total_bytes
 
 
+_STRESS_FUZZ_TOP_KEYS = frozenset(
+    {
+        "authorizes",
+        "aux_fuzz",
+        "bg_gates_status",
+        "congestion_sweep",
+        "construction_authorized",
+        "controls_flight",
+        "controls_robot",
+        "dag_fuzz",
+        "deterministic_results_sha256",
+        "environment",
+        "generated_utc",
+        "generator",
+        "generator_version",
+        "human_review_still_required",
+        "notes",
+        "physical_operation_authorized",
+        "resolves_human_gate",
+        "schema",
+        "seed",
+        "site_approved",
+        "software_auto_clears_unconfirmed_or_overdue",
+        "status",
+        "synthetic",
+        "total_counterexamples",
+        "total_elapsed_s",
+        "workers",
+    }
+)
+_STRESS_FUZZ_VERSIONS = frozenset({"1", "2", "3"})
+_STRESS_FUZZ_LAGS: tuple[int, ...] = (0, 10, 25, 60)
+_STRESS_FUZZ_DEPTHS: tuple[int, ...] = (1, 3, 6, 10)
+_STRESS_FUZZ_EXPECTED_CELLS = frozenset(
+    (lag, depth) for lag in _STRESS_FUZZ_LAGS for depth in _STRESS_FUZZ_DEPTHS
+)
+_STRESS_FUZZ_MAX_LIST_LEN = 64
+_STRESS_FUZZ_MAX_CE_KEYS = 16
+_STRESS_FUZZ_MAX_CE_KEY_LEN = 64
+_STRESS_FUZZ_MAX_CE_STR_LEN = 2048
+_STRESS_FUZZ_DAG_KEYS = frozenset(
+    (
+        "boundary_0_10080_checked",
+        "brute_force_parity_checked",
+        "counterexample_count",
+        "counterexamples",
+        "counterexamples_truncated",
+        "cyclic_dags_rejected",
+        "deep_chain_checked",
+        "elapsed_s",
+        "latency_sweeps_checked",
+        "scaling_curve",
+        "total_cases",
+        "valid_dags_checked",
+    )
+)
+_STRESS_FUZZ_SCALING_KEYS = frozenset(
+    (
+        "analyze_ms",
+        "critical_minutes_count",
+        "horizon_minute",
+        "nodes",
+        "peak_queue_size",
+    )
+)
+_STRESS_FUZZ_AUX_V1_KEYS = frozenset(
+    (
+        "compaction_checked",
+        "counterexample_count",
+        "counterexamples",
+        "counterexamples_truncated",
+        "elapsed_s",
+        "oracle_hygiene_checked",
+        "pack_idempotence_checked",
+        "total_cases",
+    )
+)
+_STRESS_FUZZ_AUX_V2_KEYS = _STRESS_FUZZ_AUX_V1_KEYS | frozenset(
+    ("report_verify_checked", "staffing_checked", "triage_checked")
+)
+_STRESS_FUZZ_AUX_V3_KEYS = _STRESS_FUZZ_AUX_V2_KEYS | frozenset(
+    ("bundle_pipeline_checked", "cli_hygiene_deep_checked")
+)
+_STRESS_FUZZ_CONG_V1_KEYS = frozenset(
+    ("elapsed_s", "regime_count", "regimes", "total_scenarios")
+)
+_STRESS_FUZZ_CONG_V23_KEYS = _STRESS_FUZZ_CONG_V1_KEYS | frozenset(
+    (
+        "counterexample_count",
+        "counterexamples",
+        "counterexamples_truncated",
+        "lag_invariance_verified",
+    )
+)
+_STRESS_FUZZ_REGIME_KEYS = frozenset(
+    (
+        "cascade_depth",
+        "cascade_only_job_pct",
+        "evidence_lag_max_min",
+        "fixed_job_count",
+        "fixed_survey_lag_max_min",
+        "irreversible_violation_scenario_pct",
+        "peak_queue_max",
+        "peak_queue_p50",
+        "peak_queue_p95",
+        "queue_job_minutes_p50",
+        "queue_job_minutes_p95",
+        "scenarios",
+        "strict_on_time_upstream_receipt_only_job_pct",
+    )
+)
+
+
+def _py_is_valid_sf_counterexamples(val: Any) -> bool:
+    if not isinstance(val, list) or len(val) > _STRESS_FUZZ_MAX_LIST_LEN:
+        return False
+    for item in val:
+        if not isinstance(item, dict) or not (1 <= len(item) <= _STRESS_FUZZ_MAX_CE_KEYS):
+            return False
+        for k, v in item.items():
+            if not isinstance(k, str) or not k or len(k) > _STRESS_FUZZ_MAX_CE_KEY_LEN:
+                return False
+            if v is None or type(v) is bool or _py_is_int(v):
+                continue
+            if _py_is_fin(v):
+                continue
+            if isinstance(v, str) and len(v) <= _STRESS_FUZZ_MAX_CE_STR_LEN:
+                continue
+            return False
+    return True
+
+
+def stress_fuzz_deterministic_view(art: dict[str, Any]) -> dict[str, Any]:
+    """Return canonical timing- and environment-free view hashed for deterministic_results_sha256."""
+    dag = art["dag_fuzz"]
+    dag_clean = {k: v for k, v in dag.items() if k != "elapsed_s"}
+    dag_clean["scaling_curve"] = [
+        {k: v for k, v in row.items() if k != "analyze_ms"}
+        for row in dag["scaling_curve"]
+    ]
+    aux_clean = {k: v for k, v in art["aux_fuzz"].items() if k != "elapsed_s"}
+    cong_clean = {k: v for k, v in art["congestion_sweep"].items() if k != "elapsed_s"}
+    view: dict[str, Any] = {
+        "schema": art["schema"],
+        "status": art["status"],
+        "seed": art["seed"],
+        "total_counterexamples": art["total_counterexamples"],
+        "dag_fuzz": dag_clean,
+        "aux_fuzz": aux_clean,
+        "congestion_sweep": cong_clean,
+    }
+    if art.get("generator_version") != "1":
+        view["generator_version"] = art["generator_version"]
+    return view
+
+
+_py_stress_det_view = stress_fuzz_deterministic_view
+
+
+def _py_val_stress_fuzz(art: dict[str, Any], lbl: str) -> dict[str, Any]:
+    s_errs: list[str] = []
+    c_errs: list[str] = []
+    _py_chk_fc9(art, lbl, s_errs)
+    if set(art.keys()) != _STRESS_FUZZ_TOP_KEYS:
+        s_errs.append(f"{lbl}: stress-fuzz/1 top-level keys invalid")
+    if art.get("generator") != "stress_fuzz_harness.py":
+        s_errs.append(f"{lbl}: generator must be 'stress_fuzz_harness.py'")
+    gver = art.get("generator_version")
+    if not isinstance(gver, str) or gver not in _STRESS_FUZZ_VERSIONS:
+        s_errs.append(f"{lbl}: generator_version must be '1', '2', or '3'")
+    gen_utc = art.get("generated_utc")
+    if not isinstance(gen_utc, str) or not gen_utc:
+        s_errs.append(f"{lbl}: generated_utc must be a non-empty string")
+    st = art.get("status")
+    if st not in ("pass", "fail"):
+        s_errs.append(f"{lbl}: status must be 'pass' or 'fail'")
+    if not _py_is_int(art.get("seed")):
+        s_errs.append(f"{lbl}: seed must be an integer")
+    if not _py_is_nonneg(art.get("workers")) or art.get("workers", 0) < 1:
+        s_errs.append(f"{lbl}: workers must be a positive integer")
+    if not _py_is_nonneg(art.get("total_counterexamples")):
+        s_errs.append(f"{lbl}: total_counterexamples must be a non-negative integer")
+    if not (_py_is_fin(art.get("total_elapsed_s")) and art["total_elapsed_s"] >= 0):
+        s_errs.append(f"{lbl}: total_elapsed_s must be a finite non-negative number")
+    notes = art.get("notes")
+    if (
+        not isinstance(notes, list)
+        or not notes
+        or len(notes) > _STRESS_FUZZ_MAX_LIST_LEN
+        or not all(isinstance(n, str) and n for n in notes)
+    ):
+        s_errs.append(f"{lbl}: notes must be a non-empty list of <= 64 strings")
+    env = art.get("environment")
+    if (
+        not isinstance(env, dict)
+        or set(env.keys()) != {"cpu_count", "platform", "python"}
+        or not isinstance(env.get("python"), str)
+        or not env["python"]
+        or not isinstance(env.get("platform"), str)
+        or not env["platform"]
+        or not (_py_is_nonneg(env.get("cpu_count")) and env["cpu_count"] >= 1)
+    ):
+        s_errs.append(f"{lbl}: environment object invalid")
+    claimed_det = art.get("deterministic_results_sha256")
+    if not _py_is_sha(claimed_det):
+        s_errs.append(f"{lbl}: deterministic_results_sha256 must be 64-hex SHA-256")
+
+    dag = art.get("dag_fuzz")
+    dag_ok = isinstance(dag, dict)
+    if not dag_ok:
+        s_errs.append(f"{lbl}: dag_fuzz must be an object")
+    else:
+        if set(dag.keys()) != _STRESS_FUZZ_DAG_KEYS:
+            s_errs.append(f"{lbl}: dag_fuzz keys invalid")
+            dag_ok = False
+        for k in (
+            "total_cases",
+            "valid_dags_checked",
+            "cyclic_dags_rejected",
+            "brute_force_parity_checked",
+            "latency_sweeps_checked",
+            "boundary_0_10080_checked",
+            "deep_chain_checked",
+            "counterexample_count",
+        ):
+            if not _py_is_nonneg(dag.get(k)):
+                s_errs.append(f"{lbl}: dag_fuzz.{k} must be a non-negative integer")
+                dag_ok = False
+        if type(dag.get("counterexamples_truncated")) is not bool:
+            s_errs.append(f"{lbl}: dag_fuzz.counterexamples_truncated must be a boolean")
+            dag_ok = False
+        if not _py_is_valid_sf_counterexamples(dag.get("counterexamples")):
+            s_errs.append(f"{lbl}: dag_fuzz.counterexamples must be a bounded list of flat objects")
+            dag_ok = False
+        if not (_py_is_fin(dag.get("elapsed_s")) and dag["elapsed_s"] >= 0):
+            s_errs.append(f"{lbl}: dag_fuzz.elapsed_s must be finite non-negative")
+            dag_ok = False
+        sc_list = dag.get("scaling_curve")
+        if not isinstance(sc_list, list) or len(sc_list) > _STRESS_FUZZ_MAX_LIST_LEN:
+            s_errs.append(f"{lbl}: dag_fuzz.scaling_curve must be a bounded list")
+            dag_ok = False
+        else:
+            for idx_r, row in enumerate(sc_list):
+                if not isinstance(row, dict) or set(row.keys()) != _STRESS_FUZZ_SCALING_KEYS:
+                    s_errs.append(f"{lbl}: dag_fuzz.scaling_curve[{idx_r}] keys invalid")
+                    dag_ok = False
+                    break
+                for rk in ("nodes", "horizon_minute", "critical_minutes_count", "peak_queue_size"):
+                    if not _py_is_nonneg(row.get(rk)):
+                        s_errs.append(f"{lbl}: dag_fuzz.scaling_curve[{idx_r}].{rk} invalid")
+                        dag_ok = False
+                if not (_py_is_fin(row.get("analyze_ms")) and row["analyze_ms"] >= 0):
+                    s_errs.append(f"{lbl}: dag_fuzz.scaling_curve[{idx_r}].analyze_ms invalid")
+                    dag_ok = False
+        if dag_ok:
+            if dag["total_cases"] != dag["valid_dags_checked"] + dag["cyclic_dags_rejected"]:
+                c_errs.append(f"{lbl}: dag_fuzz.total_cases != valid_dags_checked + cyclic_dags_rejected")
+            if len(dag["counterexamples"]) > dag["counterexample_count"]:
+                c_errs.append(f"{lbl}: dag_fuzz.counterexamples exceeds counterexample_count")
+            if dag["counterexamples_truncated"] is not (
+                dag["counterexample_count"] > len(dag["counterexamples"])
+            ):
+                c_errs.append(f"{lbl}: dag_fuzz.counterexamples_truncated mismatch")
+
+    aux = art.get("aux_fuzz")
+    aux_ok = isinstance(aux, dict)
+    if not aux_ok:
+        s_errs.append(f"{lbl}: aux_fuzz must be an object")
+    else:
+        exp_aux_keys = (
+            _STRESS_FUZZ_AUX_V1_KEYS
+            if gver == "1"
+            else (_STRESS_FUZZ_AUX_V2_KEYS if gver == "2" else _STRESS_FUZZ_AUX_V3_KEYS)
+        )
+        if gver in _STRESS_FUZZ_VERSIONS and set(aux.keys()) != exp_aux_keys:
+            s_errs.append(f"{lbl}: aux_fuzz keys invalid")
+            aux_ok = False
+        aux_req = [
+            "total_cases",
+            "pack_idempotence_checked",
+            "compaction_checked",
+            "oracle_hygiene_checked",
+            "counterexample_count",
+        ]
+        if gver in ("2", "3"):
+            aux_req.extend(["triage_checked", "staffing_checked", "report_verify_checked"])
+        if gver == "3":
+            aux_req.extend(["bundle_pipeline_checked", "cli_hygiene_deep_checked"])
+        for k in aux_req:
+            if not _py_is_nonneg(aux.get(k)):
+                s_errs.append(f"{lbl}: aux_fuzz.{k} must be a non-negative integer")
+                aux_ok = False
+        if type(aux.get("counterexamples_truncated")) is not bool:
+            s_errs.append(f"{lbl}: aux_fuzz.counterexamples_truncated must be a boolean")
+            aux_ok = False
+        if not _py_is_valid_sf_counterexamples(aux.get("counterexamples")):
+            s_errs.append(f"{lbl}: aux_fuzz.counterexamples must be a bounded list of flat objects")
+            aux_ok = False
+        if not (_py_is_fin(aux.get("elapsed_s")) and aux["elapsed_s"] >= 0):
+            s_errs.append(f"{lbl}: aux_fuzz.elapsed_s must be finite non-negative")
+            aux_ok = False
+        if aux_ok:
+            if len(aux["counterexamples"]) > aux["counterexample_count"]:
+                c_errs.append(f"{lbl}: aux_fuzz.counterexamples exceeds counterexample_count")
+            if aux["counterexamples_truncated"] is not (
+                aux["counterexample_count"] > len(aux["counterexamples"])
+            ):
+                c_errs.append(f"{lbl}: aux_fuzz.counterexamples_truncated mismatch")
+
+    cong = art.get("congestion_sweep")
+    cong_ok = isinstance(cong, dict)
+    computed_lag_inv: bool | None = None
+    cong_ce = 0
+    if not cong_ok:
+        s_errs.append(f"{lbl}: congestion_sweep must be an object")
+    else:
+        exp_cong_keys = _STRESS_FUZZ_CONG_V1_KEYS if gver == "1" else _STRESS_FUZZ_CONG_V23_KEYS
+        if gver in _STRESS_FUZZ_VERSIONS and set(cong.keys()) != exp_cong_keys:
+            s_errs.append(f"{lbl}: congestion_sweep keys invalid")
+            cong_ok = False
+        for k in ("total_scenarios", "regime_count"):
+            if not _py_is_nonneg(cong.get(k)):
+                s_errs.append(f"{lbl}: congestion_sweep.{k} must be a non-negative integer")
+                cong_ok = False
+        if not (_py_is_fin(cong.get("elapsed_s")) and cong["elapsed_s"] >= 0):
+            s_errs.append(f"{lbl}: congestion_sweep.elapsed_s must be finite non-negative")
+            cong_ok = False
+        if not isinstance(cong.get("regimes"), list) or len(cong["regimes"]) > _STRESS_FUZZ_MAX_LIST_LEN:
+            s_errs.append(f"{lbl}: congestion_sweep.regimes must be a bounded list")
+            cong_ok = False
+        if gver in ("2", "3"):
+            if type(cong.get("lag_invariance_verified")) is not bool:
+                s_errs.append(f"{lbl}: congestion_sweep.lag_invariance_verified must be a boolean")
+                cong_ok = False
+            if not _py_is_nonneg(cong.get("counterexample_count")):
+                s_errs.append(f"{lbl}: congestion_sweep.counterexample_count must be non-negative int")
+                cong_ok = False
+            else:
+                cong_ce = cong["counterexample_count"]
+            if type(cong.get("counterexamples_truncated")) is not bool:
+                s_errs.append(f"{lbl}: congestion_sweep.counterexamples_truncated must be a boolean")
+                cong_ok = False
+            if not _py_is_valid_sf_counterexamples(cong.get("counterexamples")):
+                s_errs.append(f"{lbl}: congestion_sweep.counterexamples must be a bounded list of flat objects")
+                cong_ok = False
+        if cong_ok:
+            if gver in ("2", "3"):
+                if len(cong["counterexamples"]) > cong["counterexample_count"]:
+                    c_errs.append(f"{lbl}: congestion_sweep.counterexamples exceeds counterexample_count")
+                if cong["counterexamples_truncated"] is not (
+                    cong["counterexample_count"] > len(cong["counterexamples"])
+                ):
+                    c_errs.append(f"{lbl}: congestion_sweep.counterexamples_truncated mismatch")
+            tot_sc = cong["total_scenarios"]
+            reg_cnt = cong["regime_count"]
+            regs = cong["regimes"]
+            if tot_sc == 0:
+                if reg_cnt != 0 or len(regs) != 0:
+                    c_errs.append(f"{lbl}: congestion_sweep total_scenarios==0 requires empty regimes")
+                    computed_lag_inv = False
+                else:
+                    computed_lag_inv = True
+            else:
+                if reg_cnt != len(_STRESS_FUZZ_EXPECTED_CELLS) or len(regs) != len(_STRESS_FUZZ_EXPECTED_CELLS):
+                    c_errs.append(f"{lbl}: congestion_sweep must have 16 (4x4) regimes")
+                    computed_lag_inv = False
+                else:
+                    seen_cells: set[tuple[int, int]] = set()
+                    by_depth: dict[int, set[float]] = {}
+                    sum_sc = 0
+                    rows_valid = True
+                    for r_idx, row in enumerate(regs):
+                        if not isinstance(row, dict) or set(row.keys()) != _STRESS_FUZZ_REGIME_KEYS:
+                            s_errs.append(f"{lbl}: congestion_sweep.regimes[{r_idx}] keys invalid")
+                            rows_valid = False
+                            break
+                        lag_v = row.get("evidence_lag_max_min")
+                        dep_v = row.get("cascade_depth")
+                        sc_v = row.get("scenarios")
+                        irr_v = row.get("irreversible_violation_scenario_pct")
+                        if not (_py_is_int(lag_v) and _py_is_int(dep_v)):
+                            s_errs.append(f"{lbl}: congestion_sweep.regimes[{r_idx}] lag/depth must be ints")
+                            rows_valid = False
+                            break
+                        cell = (lag_v, dep_v)
+                        if cell not in _STRESS_FUZZ_EXPECTED_CELLS or cell in seen_cells:
+                            c_errs.append(f"{lbl}: congestion_sweep invalid or duplicate cell {cell}")
+                            rows_valid = False
+                            break
+                        seen_cells.add(cell)
+                        if not (
+                            _py_is_nonneg(sc_v)
+                            and sc_v >= 1
+                            and _py_is_nonneg(row.get("fixed_job_count"))
+                            and _py_is_nonneg(row.get("fixed_survey_lag_max_min"))
+                            and _py_is_nonneg(row.get("peak_queue_max"))
+                        ):
+                            s_errs.append(f"{lbl}: congestion_sweep.regimes[{r_idx}] integer metrics invalid")
+                            rows_valid = False
+                            break
+                        sum_sc += sc_v
+                        if not (
+                            _py_is_fin(irr_v)
+                            and 0.0 <= irr_v <= 100.0
+                            and _py_is_fin(row.get("cascade_only_job_pct"))
+                            and 0.0 <= row["cascade_only_job_pct"] <= 100.0
+                            and _py_is_fin(row.get("strict_on_time_upstream_receipt_only_job_pct"))
+                            and 0.0 <= row["strict_on_time_upstream_receipt_only_job_pct"] <= 100.0
+                            and _py_is_fin(row.get("peak_queue_p50"))
+                            and row["peak_queue_p50"] >= 0
+                            and _py_is_fin(row.get("peak_queue_p95"))
+                            and row["peak_queue_p95"] >= 0
+                            and _py_is_fin(row.get("queue_job_minutes_p50"))
+                            and row["queue_job_minutes_p50"] >= 0
+                            and _py_is_fin(row.get("queue_job_minutes_p95"))
+                            and row["queue_job_minutes_p95"] >= 0
+                        ):
+                            s_errs.append(f"{lbl}: congestion_sweep.regimes[{r_idx}] float metrics invalid")
+                            rows_valid = False
+                            break
+                        by_depth.setdefault(dep_v, set()).add(float(irr_v))
+                    if rows_valid:
+                        if sum_sc != tot_sc:
+                            c_errs.append(f"{lbl}: congestion_sweep scenario sum ({sum_sc}) != total_scenarios ({tot_sc})")
+                        computed_lag_inv = all(
+                            len(by_depth.get(d, set())) == 1 for d in _STRESS_FUZZ_DEPTHS
+                        )
+                    else:
+                        computed_lag_inv = False
+            if gver in ("2", "3") and computed_lag_inv is not None:
+                if cong["lag_invariance_verified"] is not computed_lag_inv:
+                    c_errs.append(
+                        f"{lbl}: congestion_sweep.lag_invariance_verified ({cong['lag_invariance_verified']}) "
+                        f"!= computed ({computed_lag_inv})"
+                    )
+
+    if dag_ok and aux_ok and cong_ok and _py_is_nonneg(art.get("total_counterexamples")):
+        exp_ce = dag["counterexample_count"] + aux["counterexample_count"] + cong_ce
+        if art["total_counterexamples"] != exp_ce:
+            c_errs.append(f"{lbl}: total_counterexamples ({art['total_counterexamples']}) != sum ({exp_ce})")
+        if computed_lag_inv is not None and st in ("pass", "fail"):
+            exp_st = "pass" if (exp_ce == 0 and computed_lag_inv) else "fail"
+            if st != exp_st:
+                c_errs.append(f"{lbl}: status ({st!r}) != expected ({exp_st!r})")
+
+    det_ok: bool | None = None
+    if not s_errs and dag_ok and aux_ok and cong_ok:
+        try:
+            det_bytes = cli_hygiene.canonical_json_bytes(stress_fuzz_deterministic_view(art))
+            if len(det_bytes) > MAX_ARTIFACT_BYTES:
+                det_ok = False
+                c_errs.append(f"{lbl}: deterministic_results view exceeds byte cap")
+            else:
+                recomp = hashlib.sha256(det_bytes).hexdigest()
+                det_ok = recomp == claimed_det
+                if not det_ok:
+                    c_errs.append(f"{lbl}: deterministic_results_sha256 mismatch")
+        except (TypeError, ValueError, KeyError, OverflowError):
+            det_ok = False
+            c_errs.append(f"{lbl}: failed to recompute deterministic_results_sha256")
+
+    summary: dict[str, Any] = {
+        "deterministic_results_sha256_verified": det_ok,
+        "lag_invariance_verified": computed_lag_inv,
+    }
+    lineage = {"kind": "stress_fuzz"} if _py_is_sha(claimed_det) else None
+    return {"schema_errs": s_errs, "cons_errs": c_errs, "lineage": lineage, "summary": summary}
+
+
 def verify_v8_bundle_bytes(
     items: Sequence[tuple[str, bytes] | dict[str, Any]],
     *,
@@ -3029,6 +3501,7 @@ def verify_v8_bundle_bytes(
     exports_list: list[dict[str, Any]] = []
     diffs_list: list[dict[str, Any]] = []
     series_list: list[dict[str, Any]] = []
+    stress_fuzz_list: list[dict[str, Any]] = []
     analytical_recs: list[dict[str, Any]] = []
 
     for idx, raw_item in enumerate(items):
@@ -3098,6 +3571,8 @@ def verify_v8_bundle_bytes(
             v_res = _py_val_bundle_diff(p_obj, lbl)
         elif sc == SCHEMA_BUNDLE_SERIES:
             v_res = _py_val_bundle_series(p_obj, lbl)
+        elif sc == SCHEMA_STRESS_FUZZ:
+            v_res = _py_val_stress_fuzz(p_obj, lbl)
         else:
             v_res = _py_val_analytical_light(sc, p_obj, lbl)
 
@@ -3122,6 +3597,8 @@ def verify_v8_bundle_bytes(
             exports_list.append({"idx": idx, "lbl": lbl, "rec": rec, "sha": v_lin["sha256"], "bytes": v_lin["bytes"], "b_sha": v_lin["baseline_sha"], "b_bytes": v_lin["baseline_bytes"]})
         elif v_lin["kind"] == "diff":
             diffs_list.append({"idx": idx, "lbl": lbl, "rec": rec, "hld": v_lin["hld"], "inv": v_lin["inv"]})
+        elif v_lin["kind"] == "stress_fuzz":
+            stress_fuzz_list.append(idx)
         else:
             series_list.append({"idx": idx, "lbl": lbl, "rec": rec, "slots": v_lin["slots"], "transitions": v_lin["transitions"]})
         parsed_arts.append({"idx": idx, "rec": rec, "base_ok": hyg_ok and not v_res["schema_errs"] and not v_res["cons_errs"] and v_lin is not None})
@@ -3609,11 +4086,27 @@ def verify_v8_bundle_bytes(
                 if isinstance(df["rec"]["summary"], dict):
                     df["rec"]["summary"]["series_matched_transition"] = m_tag
 
+    if (
+        stress_fuzz_list
+        and not (singles or compares or exports_list or diffs_list or series_list)
+        and (
+            expected_handoffs_sha256 is not None
+            or opt_h_sha is not None
+            or opt_b_sha is not None
+            or opt_c_sha is not None
+            or bool(opt_h_files)
+        )
+    ):
+        lin_f += 1
+        for sf_idx in stress_fuzz_list:
+            bad_lin.add(sf_idx)
+        errs.append("lineage: stress-fuzz/1 report has no handoffs SHA-256 lineage to bind against handoffs inputs")
+
     for pa in parsed_arts:
         pa["rec"]["valid"] = pa["base_ok"] and (pa["idx"] not in bad_lin)
 
     all_ok = len(parsed_arts) == len(items) and not saw_unsafe_file and not saw_json_err
-    has_lin = bool(singles or compares or exports_list or diffs_list or series_list)
+    has_lin = bool(singles or compares or exports_list or diffs_list or series_list or stress_fuzz_list)
     checks["strict_json"] = "fail" if saw_json_err else ("pass" if eval_json else "not_evaluated")
     checks["schema_and_fail_closed"] = "fail" if schema_f > 0 else ("pass" if all_ok else "not_evaluated")
     checks["hygiene_and_privacy"] = "fail" if hyg_f > 0 else ("pass" if (hyg_cnt == len(items) and not saw_json_err) else "not_evaluated")

@@ -9,21 +9,23 @@ CLI ([explorer_report_verify.py](../explorer_report_verify.py), Python
 (82 immutable files plus `strict_inputs.py`) and all **65/65 JSON files** 100%
 byte-identical, with `cross_module_private_import_count == 0` and zero circular
 imports, and pairs directly with Offline Audit Explorer v8 Section 10's
-local-only `Blob` JSON downloads (`docs/index.html`, `482,978` bytes
-`<= 485,000` B `< 500,000` B via extended lossless `DATA` packing +
+local-only `Blob` JSON downloads (`docs/index.html`, `494,628` bytes
+`<= 495,000` B `< 500,000` B via extended lossless `DATA` packing +
 `unpackExplorerData()`,
-`sha256=1a54a42d57217a95087ac35804c8748472b7035106e2f450d6600b42930b2fe4`).
+`sha256=95d63c6507b7bc63d0ee397405f6f72a790e4c1eb2ad1727f7eb79275e87dda5`).
 
 ## Purpose & architecture
 
 While `artifact_bundle_verify.py` verifies the 7 analytical schemas (with
 optional cryptographic `--replay`) and `explorer_bundle_oracle.py` validates
-meta-reports (`bundle-export/1`, `bundle-diff/1`, `bundle-series/1`) plus
-shallow analytical co-drop headers without circular imports,
-`explorer_report_verify.py` provides a **single standalone offline CLI** to
-verify exported meta-reports and mixed directories of meta-reports + analytical
-reports + raw `synthetic-aerial-handoffs/1` logs on disk at **full analytical
-depth**:
+meta-reports (`bundle-export/1`, `bundle-diff/1`, `bundle-series/1`,
+`synthetic-aerial-stress-fuzz/1`) plus shallow analytical co-drop headers
+without circular imports, `explorer_report_verify.py` provides a **single
+standalone offline CLI** to verify exported meta-reports, stress-fuzz reports,
+and mixed directories of meta-reports + analytical reports + raw
+`synthetic-aerial-handoffs/1` logs on disk at **full analytical depth**
+(covering all **12 offline verified schemas**: `11` report schemas +
+`synthetic-aerial-handoffs/1`):
 
 1. **Single-read zero-TOCTOU strict I/O:**
    - Accepts `1..32` positional paths (regular `.json` files and/or directories
@@ -95,7 +97,8 @@ depth**:
      never re-runs analytical engines, and emits a deterministic `replay_hint`
      listing the matching `artifact_bundle_{verify,diff,series}.py --replay`
      commands (including exact `--before-dir` / `--after-dir` flags for
-     `bundle-diff/1`) for cryptographic recomputation.
+     `bundle-diff/1`) and `python3 -B stress_fuzz_harness.py check` for
+     `synthetic-aerial-stress-fuzz/1` reports.
    - Section 10 (`#inspectorReceiptHint` and `#inspectorReplayHint`) emits
      matching `python3 -B explorer_report_verify.py verify <safe-file> [--handoffs <safe-handoffs>] --json`
      CLI commands (with DOM-only 1-click `Copy CLI` buttons) alongside offline
@@ -123,11 +126,12 @@ depth**:
     directory/receipt co-drop + diff/series transition co-drop),
     `deep_analytical_delegation` (proving an inner `04-review-triage.json`
     conservation tamper missed by raw `explorer_bundle_oracle` is caught by
-    `explorer_report_verify`), `adversarial_rejections` (symlink,
+    `explorer_report_verify`), `adversarial_rejections` (`7/7`: symlink,
     symlinked-parent/FIFO, `--out` overlap, host-path leak, float in
-    meta-report, oversize > cap), and `determinism_and_safety` (double-run
-    byte-identical canonical JSON, zero floats, zero host paths, all 9
-    fail-closed governance flags).
+    meta-report, oversize > cap, and tampered `synthetic-aerial-stress-fuzz/1`
+    `deterministic_results_sha256` rejection), and
+    `determinism_and_safety` (double-run byte-identical canonical JSON, zero
+    floats, zero host paths, all 9 fail-closed governance flags).
 - Exit codes:
   - `0`: verification / self-check passed (`valid: true`).
   - `1`: validation, schema, hygiene, conservation, or lineage failure
