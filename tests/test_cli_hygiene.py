@@ -1563,19 +1563,32 @@ class SurrogateSafetyAndFinalizeErrorsTests(unittest.TestCase):
             "<host>/doc.json",
         )
         self.assertEqual(
+            cli_hygiene.redact_host_paths("C:\\" + "Users\\First Last/doc.json"),
+            "<host>/doc.json",
+        )
+        self.assertEqual(
+            cli_hygiene.redact_host_paths("C:/" + "Users/First Last\\doc.json"),
+            "<host>\\doc.json",
+        )
+        self.assertEqual(
             cli_hygiene.redact_host_paths("C:\\" + "Users\\Alice Bob plain prose"),
             "<host> Bob plain prose",
         )
 
-        # 1 MB adversarial multi-word Windows payload: O(n) time and bounded memory in both
-        # find_host_path_leak() and redact_host_paths().
+        # 1 MB adversarial multi-word Windows payloads (with AND without trailing separator):
+        # O(n) time and bounded memory in both find_host_path_leak() and redact_host_paths().
         adv_1mb = "C:\\" + "Users\\" + ("a " * 250_000) + "z\\out.json"
+        adv_nosep = "C:\\" + "Users\\" + ("a " * 50_000) + "z"
         t0 = time.monotonic()
         leak = cli_hygiene.find_host_path_leak(adv_1mb)
         red = cli_hygiene.redact_host_paths(adv_1mb)
+        leak_ns = cli_hygiene.find_host_path_leak(adv_nosep)
+        red_ns = cli_hygiene.redact_host_paths(adv_nosep)
         elapsed = time.monotonic() - t0
         self.assertEqual(leak, win_label)
         self.assertEqual(red, "<host>\\out.json")
+        self.assertEqual(leak_ns, win_label)
+        self.assertTrue(red_ns.startswith("<host> a "))
         self.assertLess(elapsed, 2.0)
 
         # Measure peak traced heap separately (tracemalloc adds pure-Python hook overhead)
@@ -1585,6 +1598,8 @@ class SurrogateSafetyAndFinalizeErrorsTests(unittest.TestCase):
         try:
             self.assertEqual(cli_hygiene.find_host_path_leak(adv_mem), win_label)
             self.assertEqual(cli_hygiene.redact_host_paths(adv_mem), "<host>\\out.json")
+            self.assertEqual(cli_hygiene.find_host_path_leak(adv_nosep), win_label)
+            self.assertTrue(cli_hygiene.redact_host_paths(adv_nosep).startswith("<host> a "))
             _cur, peak = tracemalloc.get_traced_memory()
         finally:
             tracemalloc.stop()

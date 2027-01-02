@@ -9,10 +9,10 @@ CLI ([explorer_report_verify.py](../explorer_report_verify.py), Python
 (82 immutable files plus `strict_inputs.py`) and all **65/65 JSON files** 100%
 byte-identical, with `cross_module_private_import_count == 0` and zero circular
 imports, and pairs directly with Offline Audit Explorer v8 Section 10's
-local-only `Blob` JSON downloads (`docs/index.html`, `494,233` bytes
+local-only `Blob` JSON downloads (`docs/index.html`, `494,628` bytes
 `<= 495,000` B `< 500,000` B via extended lossless `DATA` packing +
 `unpackExplorerData()`,
-`sha256=1c95b36ad1cedc311d82e12b881fc8a74d45e35c9e364dca138a97c3d0e445a2`).
+`sha256=95d63c6507b7bc63d0ee397405f6f72a790e4c1eb2ad1727f7eb79275e87dda5`).
 
 ## Purpose & architecture
 
@@ -97,7 +97,8 @@ and mixed directories of meta-reports + analytical reports + raw
      never re-runs analytical engines, and emits a deterministic `replay_hint`
      listing the matching `artifact_bundle_{verify,diff,series}.py --replay`
      commands (including exact `--before-dir` / `--after-dir` flags for
-     `bundle-diff/1`) for cryptographic recomputation.
+     `bundle-diff/1`) and `python3 -B stress_fuzz_harness.py check` for
+     `synthetic-aerial-stress-fuzz/1` reports.
    - Section 10 (`#inspectorReceiptHint` and `#inspectorReplayHint`) emits
      matching `python3 -B explorer_report_verify.py verify <safe-file> [--handoffs <safe-handoffs>] --json`
      CLI commands (with DOM-only 1-click `Copy CLI` buttons) alongside offline
@@ -121,14 +122,14 @@ and mixed directories of meta-reports + analytical reports + raw
   `synthetic-aerial-explorer-report-verify-check/1`
   - 5 checks (`SELF_CHECK_KEYS`): `pinned_inputs` (7 pins from
     `artifact_bundle_verify.PINNED_CHECK_FILES`),
-    `meta_and_codrop_verification` (standalone export/diff/series/stress-fuzz +
+    `meta_and_codrop_verification` (standalone export/diff/series +
     directory/receipt co-drop + diff/series transition co-drop),
     `deep_analytical_delegation` (proving an inner `04-review-triage.json`
     conservation tamper missed by raw `explorer_bundle_oracle` is caught by
     `explorer_report_verify`), `adversarial_rejections` (`7/7`: symlink,
     symlinked-parent/FIFO, `--out` overlap, host-path leak, float in
     meta-report, oversize > cap, and tampered `synthetic-aerial-stress-fuzz/1`
-    `deterministic_results_sha256` / `lag_invariance_verified` rejection), and
+    `deterministic_results_sha256` rejection), and
     `determinism_and_safety` (double-run byte-identical canonical JSON, zero
     floats, zero host paths, all 9 fail-closed governance flags).
 - Exit codes:

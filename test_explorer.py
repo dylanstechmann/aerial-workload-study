@@ -4579,8 +4579,9 @@ class ExplorerTests(unittest.TestCase):
         html = INDEX_HTML.read_text(encoding="utf-8")
         for marker in (
             "Explorer v8",
-            "all 11 synthetic schemas",
+            "all 12 synthetic schemas",
             "synthetic-aerial-artifact-bundle-series/1",
+            "synthetic-aerial-stress-fuzz/1",
             "seriesTrajFilter",
             "seriesMetricSelect",
             "seriesSvgFrame",
@@ -4589,7 +4590,7 @@ class ExplorerTests(unittest.TestCase):
             "Non-Monotonic / Graham Oscillations",
             "Boolean SLA Cell Summary",
             "artifact_bundle_series.py analyze",
-            "For cryptographic deterministic --replay verification, bundle diffing, or series analysis against unmodified Python engines, run locally:",
+            "For cryptographic deterministic --replay verification, bundle diffing, series analysis, or stress-fuzz checking against unmodified Python engines, run locally:",
             "10000n",
             "fmtVals",
         ):
@@ -7832,7 +7833,7 @@ class ExplorerTests(unittest.TestCase):
             ["Copy CLI bundle verify command", "Copy CLI replay command"],
         )
         self.assertIn(
-            "For cryptographic deterministic --replay verification, bundle diffing, or series analysis against unmodified Python engines, run locally:",
+            "For cryptographic deterministic --replay verification, bundle diffing, series analysis, or stress-fuzz checking against unmodified Python engines, run locally:",
             res["replayIntro"],
         )
         self.assertEqual(res["execCalls"], 4)
@@ -8283,10 +8284,17 @@ class ExplorerTests(unittest.TestCase):
     def test_wave29_stress_fuzz_schema_3way_parity_ui_and_win_redaction(self):
         import base64
         import copy
+        import hashlib
         import cli_hygiene
         import explorer_bundle_oracle as ebo
         import explorer_report_verify as erv
         import stress_fuzz_harness as sfh
+
+        def _resign(doc):
+            doc["deterministic_results_sha256"] = hashlib.sha256(
+                cli_hygiene.canonical_json_bytes(ebo.stress_fuzz_deterministic_view(doc))
+            ).hexdigest()
+            return doc
 
         html = INDEX_HTML.read_text(encoding="utf-8")
         rep = sfh.evaluate_stress_report(
@@ -8298,30 +8306,137 @@ class ExplorerTests(unittest.TestCase):
             workers=1,
         )
         raw_ok = cli_hygiene.canonical_json_bytes(rep)
+
+        # Valid generator_version "1" (7-key deterministic view without generator_version) and "2"
+        rep_v1 = copy.deepcopy(rep)
+        rep_v1["generator_version"] = "1"
+        for k in ("triage_checked", "staffing_checked", "report_verify_checked", "bundle_pipeline_checked", "cli_hygiene_deep_checked"):
+            rep_v1["aux_fuzz"].pop(k, None)
+        for k in ("lag_invariance_verified", "counterexample_count", "counterexamples_truncated", "counterexamples"):
+            rep_v1["congestion_sweep"].pop(k, None)
+        _resign(rep_v1)
+        raw_v1 = cli_hygiene.canonical_json_bytes(rep_v1)
+
+        rep_v2 = copy.deepcopy(rep)
+        rep_v2["generator_version"] = "2"
+        for k in ("bundle_pipeline_checked", "cli_hygiene_deep_checked"):
+            rep_v2["aux_fuzz"].pop(k, None)
+        _resign(rep_v2)
+        raw_v2 = cli_hygiene.canonical_json_bytes(rep_v2)
+
+        # Valid status == "fail" report with scientific-notation floats, astral/BMP keys, RFC-6901 escaped key, & 64-code-point astral key
+        rep_fail_valid = copy.deepcopy(rep)
+        rep_fail_valid["status"] = "fail"
+        rep_fail_valid["total_counterexamples"] = 1
+        rep_fail_valid["aux_fuzz"]["counterexample_count"] = 1
+        rep_fail_valid["aux_fuzz"]["counterexamples"] = [
+            {
+                "kind": "sci_float_probe",
+                "index": 3,
+                "delta_small": 5e-5,
+                "delta_tiny": 1e-7,
+                "delta_big": 1e16,
+                "delta_huge": 1e21,
+                "\U0001f600": -0.0,
+                "\uff00": -5e-5,
+                "a/b~c": -1e16,
+                "\U0001f600" + "k" * 63: "ok",
+                "detail": "synthetic fail",
+            }
+        ]
+        rep_fail_valid["congestion_sweep"]["regimes"][0]["irreversible_violation_scenario_pct"] = (
+            round((rep_fail_valid["congestion_sweep"]["regimes"][0]["irreversible_violation_scenario_pct"] + 1.0) % 100.0, 3)
+        )
+        rep_fail_valid["congestion_sweep"]["lag_invariance_verified"] = False
+        _resign(rep_fail_valid)
+        raw_fail_valid = cli_hygiene.canonical_json_bytes(rep_fail_valid)
+
+        # Valid 0-scenario congestion report
+        rep_zero_cong = sfh.evaluate_stress_report(
+            dag_count=4, aux_count=4, congestion_count=0, seed=7, bundle_pipeline_every=0, workers=1
+        )
+        raw_zero_cong = cli_hygiene.canonical_json_bytes(rep_zero_cong)
+
+        # Tamper cases (re-signed where checking conservation rules directly!)
         bad_det = copy.deepcopy(rep)
         bad_det["deterministic_results_sha256"] = "0" * 64
         raw_bad_det = cli_hygiene.canonical_json_bytes(bad_det)
 
         bad_lag = copy.deepcopy(rep)
         bad_lag["congestion_sweep"]["lag_invariance_verified"] = False
+        _resign(bad_lag)
         raw_bad_lag = cli_hygiene.canonical_json_bytes(bad_lag)
+
+        bad_ce = copy.deepcopy(rep)
+        bad_ce["total_counterexamples"] = 2
+        _resign(bad_ce)
+        raw_bad_ce = cli_hygiene.canonical_json_bytes(bad_ce)
+
+        bad_status = copy.deepcopy(rep)
+        bad_status["status"] = "fail"
+        _resign(bad_status)
+        raw_bad_status = cli_hygiene.canonical_json_bytes(bad_status)
 
         bad_leak = copy.deepcopy(rep)
         bad_leak["notes"] = list(bad_leak["notes"]) + ["/" + "home/alice/secret.json"]
         raw_bad_leak = cli_hygiene.canonical_json_bytes(bad_leak)
 
+        # Security/Abuse tamper cases: __proto__ injection, 10**400 OverflowError int, nested counterexample bomb
+        bad_proto = copy.deepcopy(rep)
+        bad_proto["dag_fuzz"]["__proto__"] = {"polluted": True}
+        raw_bad_proto = cli_hygiene.canonical_json_bytes(bad_proto)
+
+        bad_huge_int = copy.deepcopy(rep)
+        bad_huge_int["congestion_sweep"]["regimes"][0]["irreversible_violation_scenario_pct"] = 10**400
+        raw_bad_huge_int = cli_hygiene.canonical_json_bytes(bad_huge_int)
+
+        bad_nested_ce = copy.deepcopy(rep)
+        bad_nested_ce["status"] = "fail"
+        bad_nested_ce["total_counterexamples"] = 1
+        bad_nested_ce["aux_fuzz"]["counterexample_count"] = 1
+        bad_nested_ce["aux_fuzz"]["counterexamples"] = [{"kind": "bomb", "nested": {"a": [1, 2, 3]}}]
+        _resign(bad_nested_ce)
+        raw_bad_nested_ce = cli_hygiene.canonical_json_bytes(bad_nested_ce)
+
+        bad_gver4 = copy.deepcopy(rep_v1)
+        bad_gver4["generator_version"] = "4"
+        bad_gver4["total_counterexamples"] = 999
+        raw_bad_gver4 = cli_hygiene.canonical_json_bytes(bad_gver4)
+
+        handoffs_raw = (ROOT / "handoffs.json").read_bytes()
+        handoffs_sha = hashlib.sha256(handoffs_raw).hexdigest()
+        import queue_lifecycle as ql
+        strict_audit_raw = cli_hygiene.canonical_json_bytes(
+            ql.run_strict_audit_file(ROOT / "handoffs.json")
+        )
+
         o_ok = ebo.verify_v8_bundle_bytes([("stress-fuzz.json", raw_ok)])
         v_ok = erv.verify_report_bundle_bytes([("stress-fuzz.json", raw_ok)], repo_root=ROOT)
         self.assertIs(o_ok["valid"], True, o_ok["errors"])
         self.assertIs(v_ok["valid"], True, v_ok["errors"])
+        self.assertEqual(set(o_ok["artifacts"][0]["summary"].keys()), {"deterministic_results_sha256_verified", "lag_invariance_verified"})
         self.assertFalse(cli_hygiene.contains_float(v_ok))
         self.assertIn("python3 -B stress_fuzz_harness.py check", v_ok["replay_hint"]["commands"])
+
+        # Standalone stress-fuzz/1 must fail closed when bound to ANY handoffs input
+        for label_hf, kw in (
+            ("expected_sha", {"expected_handoffs_sha256": handoffs_sha}),
+            ("handoffs_sha", {"handoffs_sha256": handoffs_sha, "handoffs_bytes": len(handoffs_raw)}),
+            ("handoff_files", {"handoff_files": [{"name": "handoffs.json", "bytes": len(handoffs_raw), "sha256": handoffs_sha}]}),
+        ):
+            o_hf = ebo.verify_v8_bundle_bytes([("stress-fuzz.json", raw_ok)], **kw)
+            self.assertIs(o_hf["valid"], False, label_hf)
+            self.assertEqual(o_hf["checks"]["lineage_consistency"], "fail", label_hf)
 
         win_cases = [
             "C:\\" + "Users\\First Mid Last\\secret.json",
             "C:/" + "Users/First Last/out.json",
+            "C:\\" + "Users\\First Last/doc.json",
+            "C:/" + "Users/First Last\\doc.json",
+            "C:\\" + "Users\\Alice   \\f.json",
             "C:\\" + "Users\\Alice Bob and plain prose",
             "C:\\" + "Users\\" + ("a " * 25_000) + "z\\x",
+            "C:\\" + "Users\\" + ("a " * 25_000) + "z",
         ]
 
         engine_js = _extract_audit_engine_js(html)
@@ -8336,33 +8451,72 @@ class ExplorerTests(unittest.TestCase):
             + ui_src
             + "\n"
             + "const dec = b => new Uint8Array(Buffer.from(b, 'base64'));\n"
-            + "const bOk = dec(inp.ok), bBadDet = dec(inp.badDet), bBadLag = dec(inp.badLag), bBadLeak = dec(inp.badLeak);\n"
+            + "const bOk = dec(inp.ok), bV1 = dec(inp.v1), bV2 = dec(inp.v2), bFailV = dec(inp.failValid), bZero = dec(inp.zeroCong), bHf = dec(inp.hf), bSa = dec(inp.sa);\n"
             + "const jOk = verifyReportBundle([{name: 'stress-fuzz.json', bytes: bOk}], {});\n"
-            + "const jBadDet = verifyReportBundle([{name: 'bad-det.json', bytes: bBadDet}], {});\n"
-            + "const jBadLag = verifyReportBundle([{name: 'bad-lag.json', bytes: bBadLag}], {});\n"
-            + "const jBadLeak = verifyReportBundle([{name: 'bad-leak.json', bytes: bBadLeak}], {});\n"
+            + "const jV1 = verifyReportBundle([{name: 'sf-v1.json', bytes: bV1}], {});\n"
+            + "const jV2 = verifyReportBundle([{name: 'sf-v2.json', bytes: bV2}], {});\n"
+            + "const jFailV = verifyReportBundle([{name: 'sf-fail.json', bytes: bFailV}], {});\n"
+            + "const jZero = verifyReportBundle([{name: 'sf-zero.json', bytes: bZero}], {});\n"
+            + "const jHfSha = verifyReportBundle([{name: 'stress-fuzz.json', bytes: bOk}], {handoffsSha256: inp.hfSha, handoffsBytes: bHf.byteLength});\n"
+            + "const jHfFiles = verifyReportBundle([{name: 'stress-fuzz.json', bytes: bOk}], {handoffFiles: [{name: 'handoffs.json', bytes: bHf.byteLength, sha256: inp.hfSha}]});\n"
+            + "const jTampers = {};\n"
+            + "for (const [k, v] of Object.entries(inp.tampers)) jTampers[k] = verifyReportBundle([{name: k + '.json', bytes: dec(v)}], {});\n"
             + "const hint = buildBundleReplayCliHint(jOk);\n"
+            + "const mixedHint = buildBundleReplayCliHint({ artifacts: [{ name: '01-strict-audit.json', schema: REPORT_SCHEMA_STRICT_AUDIT, valid: true }, { name: 'stress-fuzz.json', schema: REPORT_SCHEMA_STRESS_FUZZ, valid: true }], lineage: { single_source_artifact_count: 1, compare_artifact_count: 0 } }, [{ name: 'handoffs.json' }], {});\n"
+            + "const t0 = Date.now();\n"
+            + "const slashLeak = _rFindHostPathLeak('/'.repeat(20000) + 'nope');\n"
+            + "const slashMs = Date.now() - t0;\n"
             + "const winRed = inp.winCases.map(s => _rRedactHostPaths(s));\n"
             + "const fileInput = document.getElementById('inspector-file');\n"
-            + "fileInput.files = [{ name: 'stress-fuzz.json', size: bOk.byteLength, arrayBuffer: async () => bOk.buffer.slice(bOk.byteOffset, bOk.byteOffset + bOk.byteLength) }];\n"
+            + "const mkF = (nm, buf) => ({ name: nm, size: buf.byteLength, arrayBuffer: async () => buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength) });\n"
             + "function collectText(node) { if (!node) return ''; if (typeof node === 'string') return node; let s = node.textContent || ''; for (const c of (node.children || [])) s += ' ' + collectText(c); return s; }\n"
-            + "async function run() {\n"
+            + "async function drop(files) {\n"
+            + "  fileInput.files = files;\n"
             + "  for (const fn of (fileInput.listeners.change || [])) fn();\n"
             + "  await new Promise(r => setImmediate(r));\n"
-            + "  const detailTxt = collectText(document.getElementById('inspectorReportDetail'));\n"
-            + "  const lineageTxt = collectText(document.getElementById('inspectorLineageBanner'));\n"
-            + "  process.stdout.write(JSON.stringify({ jOk, jBadDet, jBadLag, jBadLeak, hint, winRed, detailTxt, lineageTxt }, (_, x) => typeof x === 'bigint' ? Number(x) : x));\n"
+            + "  await new Promise(r => setImmediate(r));\n"
+            + "  return { detail: collectText(document.getElementById('inspectorReportDetail')), lineage: collectText(document.getElementById('inspectorLineageBanner')), status: document.getElementById('inspectorStatusBadge').textContent, hint: collectText(document.getElementById('inspectorReplayHint')) };\n"
+            + "}\n"
+            + "async function run() {\n"
+            + "  const uiOk = await drop([mkF('stress-fuzz.json', bOk)]);\n"
+            + "  const uiFail = await drop([mkF('sf-fail.json', bFailV)]);\n"
+            + "  const uiZero = await drop([mkF('sf-zero.json', bZero)]);\n"
+            + "  const uiHfAfterSf = await drop([mkF('handoffs.json', bHf)]);\n"
+            + "  const uiSeq = await drop([mkF('stress-fuzz.json', bOk)]);\n"
+            + "  const uiCoDrop = await drop([mkF('handoffs.json', bHf), mkF('stress-fuzz.json', bOk)]);\n"
+            + "  const uiBadSchema = await drop([mkF('bad-nested.json', dec(inp.tampers.bad_nested_ce))]);\n"
+            + "  await drop([mkF('handoffs.json', bHf), mkF('01-strict-audit.json', bSa), mkF('stress-fuzz.json', bOk)]);\n"
+            + "  const sfTab = document.getElementById('inspectorBundleTab-1');\n"
+            + "  for (const fn of (sfTab && sfTab.listeners && sfTab.listeners.click ? sfTab.listeners.click : [])) fn();\n"
+            + "  const uiMixedSfHint = collectText(document.getElementById('inspectorReplayHint'));\n"
+            + "  process.stdout.write(JSON.stringify({ jOk, jV1, jV2, jFailV, jZero, jHfSha, jHfFiles, jTampers, hint, mixedHint, slashLeak, slashMs, winRed, uiOk, uiFail, uiZero, uiHfAfterSf, uiSeq, uiCoDrop, uiBadSchema, uiMixedSfHint }, (_, x) => typeof x === 'bigint' ? Number(x) : x));\n"
             + "}\n"
             + "run();\n"
         )
+        tampers = {
+            "bad_det": raw_bad_det,
+            "bad_lag": raw_bad_lag,
+            "bad_ce": raw_bad_ce,
+            "bad_status": raw_bad_status,
+            "bad_leak": raw_bad_leak,
+            "bad_proto": raw_bad_proto,
+            "bad_huge_int": raw_bad_huge_int,
+            "bad_nested_ce": raw_bad_nested_ce,
+            "bad_gver4": raw_bad_gver4,
+        }
         proc = _node_harness.run_node_script(
             script,
             stdin_text=json.dumps(
                 {
                     "ok": base64.b64encode(raw_ok).decode("ascii"),
-                    "badDet": base64.b64encode(raw_bad_det).decode("ascii"),
-                    "badLag": base64.b64encode(raw_bad_lag).decode("ascii"),
-                    "badLeak": base64.b64encode(raw_bad_leak).decode("ascii"),
+                    "v1": base64.b64encode(raw_v1).decode("ascii"),
+                    "v2": base64.b64encode(raw_v2).decode("ascii"),
+                    "failValid": base64.b64encode(raw_fail_valid).decode("ascii"),
+                    "zeroCong": base64.b64encode(raw_zero_cong).decode("ascii"),
+                    "hf": base64.b64encode(handoffs_raw).decode("ascii"),
+                    "sa": base64.b64encode(strict_audit_raw).decode("ascii"),
+                    "hfSha": handoffs_sha,
+                    "tampers": {k: base64.b64encode(v).decode("ascii") for k, v in tampers.items()},
                     "winCases": win_cases,
                 }
             ),
@@ -8370,32 +8524,89 @@ class ExplorerTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         res = json.loads(proc.stdout)
 
-        self.assertIs(res["jOk"]["valid"], True, res["jOk"]["errors"])
-        self.assertEqual(res["jOk"]["checks"], o_ok["checks"])
-        self.assertEqual(res["jOk"]["artifacts"][0]["summary"], o_ok["artifacts"][0]["summary"])
-        self.assertIn("python3 -B stress_fuzz_harness.py check", res["hint"])
+        # Valid v1, v2, v3, valid-fail (with scientific-notation floats), and 0-scenario reports pass 3-way parity
+        for lbl_v, raw_v, j_v in (
+            ("v3", raw_ok, res["jOk"]),
+            ("v1", raw_v1, res["jV1"]),
+            ("v2", raw_v2, res["jV2"]),
+            ("fail_valid", raw_fail_valid, res["jFailV"]),
+            ("zero_cong", raw_zero_cong, res["jZero"]),
+        ):
+            with self.subTest(stress_fuzz_valid=lbl_v):
+                o_v = ebo.verify_v8_bundle_bytes([(f"{lbl_v}.json", raw_v)])
+                v_v = erv.verify_report_bundle_bytes([(f"{lbl_v}.json", raw_v)], repo_root=ROOT)
+                self.assertIs(o_v["valid"], True, (lbl_v, o_v["errors"]))
+                self.assertIs(v_v["valid"], True, (lbl_v, v_v["errors"]))
+                self.assertIs(j_v["valid"], True, (lbl_v, j_v["errors"]))
+                self.assertEqual(j_v["checks"], o_v["checks"])
+                self.assertEqual(j_v["artifacts"][0]["summary"], o_v["artifacts"][0]["summary"])
 
-        for label, raw_bad, j_bad, fail_chk in (
-            ("bad_det", raw_bad_det, res["jBadDet"], "internal_conservation"),
-            ("bad_lag", raw_bad_lag, res["jBadLag"], "internal_conservation"),
-            ("bad_leak", raw_bad_leak, res["jBadLeak"], "hygiene_and_privacy"),
+        self.assertIn("python3 -B stress_fuzz_harness.py check", res["hint"])
+        self.assertNotIn("stress-fuzz.json", res["mixedHint"])
+        self.assertIn("01-strict-audit.json", res["mixedHint"])
+        self.assertIs(res["jHfSha"]["valid"], False)
+        self.assertEqual(res["jHfSha"]["checks"]["lineage_consistency"], "fail")
+        self.assertIs(res["jHfFiles"]["valid"], False)
+        self.assertEqual(res["jHfFiles"]["checks"]["lineage_consistency"], "fail")
+        self.assertIsNone(res["slashLeak"])
+        self.assertLess(res["slashMs"], 500)
+
+        for label, raw_bad, fail_chk, expected_err, expected_det in (
+            ("bad_det", raw_bad_det, "internal_conservation", "deterministic_results_sha256", False),
+            ("bad_lag", raw_bad_lag, "internal_conservation", "lag_inv", True),
+            ("bad_ce", raw_bad_ce, "internal_conservation", "total_c", True),
+            ("bad_status", raw_bad_status, "internal_conservation", "status", True),
+            ("bad_leak", raw_bad_leak, "hygiene_and_privacy", "home", True),
+            ("bad_proto", raw_bad_proto, "schema_and_fail_closed", "dag", None),
+            ("bad_huge_int", raw_bad_huge_int, "schema_and_fail_closed", "reg", None),
+            ("bad_nested_ce", raw_bad_nested_ce, "schema_and_fail_closed", "counterexamples", None),
+            ("bad_gver4", raw_bad_gver4, "schema_and_fail_closed", "generator_version", None),
         ):
             with self.subTest(stress_fuzz_tamper=label):
                 o_b = ebo.verify_v8_bundle_bytes([("bad.json", raw_bad)])
                 v_b = erv.verify_report_bundle_bytes([("bad.json", raw_bad)], repo_root=ROOT)
+                j_bad = res["jTampers"][label]
                 self.assertIs(o_b["valid"], False)
                 self.assertIs(v_b["valid"], False)
                 self.assertIs(j_bad["valid"], False)
                 self.assertEqual(o_b["checks"][fail_chk], "fail")
                 self.assertEqual(v_b["checks"][fail_chk], "fail")
                 self.assertEqual(j_bad["checks"][fail_chk], "fail")
+                self.assertEqual(j_bad["checks"], o_b["checks"])
+                self.assertEqual(j_bad["artifacts"][0]["summary"], o_b["artifacts"][0]["summary"])
+                self.assertIs(o_b["artifacts"][0]["summary"]["deterministic_results_sha256_verified"], expected_det)
+                self.assertTrue(
+                    any(expected_err in e.lower() for e in o_b["errors"]),
+                    (label, o_b["errors"]),
+                )
 
-        # Section 10 UI Stress-Fuzz Scorecard rendering
-        self.assertIn("Stress-Fuzz Provenance & Coverage", res["detailTxt"])
-        self.assertIn("Decoupled Queue-Congestion Regimes (16)", res["detailTxt"])
-        self.assertIn("MATCHED", res["detailTxt"])
-        self.assertIn("VERIFIED", res["detailTxt"])
-        self.assertIn("deterministic_results_sha256", res["lineageTxt"])
+        # Section 10 UI Stress-Fuzz Scorecard, counterexamples, banner accuracy, & handoffs isolation
+        self.assertIn("Stress-Fuzz Provenance & Coverage", res["uiOk"]["detail"])
+        self.assertIn("Decoupled Queue-Congestion Regimes (16)", res["uiOk"]["detail"])
+        self.assertIn("Regime (Lag / Depth)", res["uiOk"]["detail"])
+        self.assertIn("MATCHED", res["uiOk"]["detail"])
+        self.assertIn("VERIFIED", res["uiOk"]["detail"])
+        self.assertIn("4x4 lag invariance verified", res["uiOk"]["lineage"])
+
+        self.assertIn("Stress-Fuzz Counterexamples (1)", res["uiFail"]["detail"])
+        self.assertIn("sci_float_probe", res["uiFail"]["detail"])
+        self.assertIn("lag invariance failed", res["uiFail"]["lineage"])
+        self.assertNotIn("4x4 lag invariance verified", res["uiFail"]["lineage"])
+
+        self.assertIn("0 congestion regimes", res["uiZero"]["lineage"])
+        self.assertNotIn("4x4 lag invariance verified", res["uiZero"]["lineage"])
+
+        self.assertEqual(res["uiHfAfterSf"]["status"].strip(), "VALID")
+        self.assertEqual(res["uiHfAfterSf"]["detail"].strip(), "")
+        self.assertEqual(res["uiSeq"]["status"].strip(), "VALID")
+        self.assertNotIn("matched against loaded handoffs/1", res["uiSeq"]["lineage"])
+        self.assertEqual(res["uiCoDrop"]["status"].strip(), "REJECTED")
+        self.assertIn("NOT EVALUATED", res["uiBadSchema"]["detail"])
+        self.assertNotIn("MISMATCH", res["uiBadSchema"]["detail"])
+        self.assertIn("explorer_report_verify.py verify stress-fuzz.json --json", res["uiMixedSfHint"])
+        self.assertNotIn("verify stress-fuzz.json --handoffs", res["uiMixedSfHint"])
+        self.assertIn("artifact_bundle_verify.py verify 01-strict-audit.json --handoffs handoffs.json --replay", res["uiMixedSfHint"])
+        self.assertIn("python3 -B stress_fuzz_harness.py check", res["uiMixedSfHint"])
 
         # Multi-word Windows username redaction parity (Python vs JS)
         for idx_w, raw_w in enumerate(win_cases):

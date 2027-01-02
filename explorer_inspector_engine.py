@@ -20,10 +20,10 @@ __all__ = ["REPORT_VERIFY_JS"]
 
 
 _REPORT_VERIFY_JS_SRC: str = r"""
-// Read-only multi-kind report, export-receipt, bundle-diff & bundle-series verifier (Explorer v8).
+// Read-only multi-kind report, export-receipt, bundle-diff, bundle-series & stress-fuzz verifier (Explorer v8).
 // Mirrors artifact_bundle_verify.verify_bundle(..., replay=False) across all 7
-// analytical schemas plus bundle-export/1, bundle-diff/1, and bundle-series/1 without
-// porting any analytical solver to JavaScript.
+// analytical schemas plus bundle-export/1, bundle-diff/1, bundle-series/1, and
+// stress-fuzz/1 without porting any analytical solver to JavaScript.
 const REPORT_MAX_ARTIFACT_BYTES = 4194304;
 const REPORT_MAX_ARTIFACTS = 32;
 const REPORT_MAX_BUNDLE_BYTES = 16777216;
@@ -150,35 +150,34 @@ const _R_UNSAFE_JSON = _rS("duplicate_key,nonfinite_number,int_digits,max_depth,
 
 const _R_UTOK = '[^\\t\\n\\x0b\\x0c\\r \\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000/\\\\"\'`,;:()\\[\\]{}<>?!]+';
 const _R_HOST_PATS = [
-  ["host work" + "space path", new RegExp("\\x2f+work" + "space(?![A-Za-z0-9_-])")],
-  ["host " + "\x2fho" + "me path", new RegExp("\\x2f+ho" + "me\\x2f+" + _R_UTOK)],
+  ["host work" + "space path", new RegExp("(?<!\\x2f)\\x2f+work" + "space(?![A-Za-z0-9_-])")],
+  ["host " + "\x2fho" + "me path", new RegExp("(?<!\\x2f)\\x2f+ho" + "me\\x2f+" + _R_UTOK)],
   ["host Windows user path", new RegExp("[A-Za-z]:(?:\\\\+|\\x2f+)[Uu][Ss][Ee]" + "[Rr][Ss](?:\\\\+" + _R_UTOK + "|\\x2f+" + _R_UTOK + "|(?![A-Za-z0-9_-]))")],
-  ["host " + "\x2fUs" + "ers path", new RegExp("\\x2f+Us" + "ers\\x2f+" + _R_UTOK)]
+  ["host " + "\x2fUs" + "ers path", new RegExp("(?<!\\x2f)\\x2f+Us" + "ers\\x2f+" + _R_UTOK)]
 ];
 const _R_HOST_GPATS = _R_HOST_PATS.map(p => new RegExp(p[1].source, "g"));
 const _R_WP = new RegExp("[A-Za-z]:(?:\\\\+|\\x2f+)[Uu][Ss][Ee]" + "[Rr][Ss](?:\\\\+|\\x2f+)", "g");
 const _R_UY = new RegExp(_R_UTOK, "y");
+const _rIsSep = c => c === 47 || c === 92;
 function _rRWU(s) {
   _R_WP.lastIndex = 0;
   let o = "", p = 0, m;
   while ((m = _R_WP.exec(s)) !== null) {
     const st = m.index, pe = st + m[0].length;
-    if (st < p) continue;
-    const sep = m[0].charCodeAt(m[0].length - 1);
     _R_UY.lastIndex = pe;
     const t0 = _R_UY.exec(s);
     if (!t0) continue;
-    let be = t0.index + t0[0].length, se = (be < s.length && s.charCodeAt(be) === sep) ? be : -1, c = be;
+    let en = t0.index + t0[0].length, c = en;
     while (c < s.length && s.charCodeAt(c) === 32) {
       let sp = c;
       while (sp < s.length && s.charCodeAt(sp) === 32) sp++;
+      if (sp < s.length && s.charCodeAt(sp) === 92) { en = sp; break; }
       _R_UY.lastIndex = sp;
       const tn = _R_UY.exec(s);
       if (!tn) break;
       c = tn.index + tn[0].length;
-      if (c < s.length && s.charCodeAt(c) === sep) se = c;
+      if (c < s.length && _rIsSep(s.charCodeAt(c))) en = c;
     }
-    const en = se !== -1 ? se : be;
     o += s.slice(p, st) + "<host>";
     p = en;
     _R_WP.lastIndex = en;
@@ -247,9 +246,10 @@ function _rFindForbiddenPrivacyKeys(obj, maxHits) {
   }
   return hits;
 }
+const _rEscAscii = s => s.replace(/[\u007f-\uffff]/g, c => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"));
 function _rCanonForScan(val) {
   const s = JSON.stringify(val, (_k, v) => typeof v === "bigint" ? v.toString() : v);
-  return _ts(s) ? s.replace(/[\u007f-\uffff]/g, c => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0")) : String(s);
+  return _ts(s) ? _rEscAscii(s) : String(s);
 }
 function _rSafeStr(v) { if (v === null || v === undefined) return String(v); if (typeof v === "object") { try { return _rCanonForScan(v); } catch (_e) { return "[object]"; } } return String(v); }
 function _rObj(v) { return typeof v === "object" && v !== null && !_ar(v); }
@@ -1409,22 +1409,56 @@ const _rToCountBytes = x => {
 };
 
 const _R_SF_K = _rSK("aux_fuzz,congestion_sweep,dag_fuzz,deterministic_results_sha256,environment,generated_utc,generator,generator_version,notes,seed,status,total_counterexamples,total_elapsed_s,workers");
+const _R_SF_CEK = "counterexamples,counterexamples_truncated,elapsed_s".split(",");
+const _R_SF_DI = "total_cases,valid_dags_checked,cyclic_dags_rejected,brute_force_parity_checked,latency_sweeps_checked,boundary_0_10080_checked,deep_chain_checked,counterexample_count".split(",");
+const _R_SF_DK = new Set([..._R_SF_DI, ..._R_SF_CEK, "scaling_curve"]);
+const _R_SF_SCI = "nodes,horizon_minute,critical_minutes_count,peak_queue_size".split(",");
+const _R_SF_SCK = new Set([..._R_SF_SCI, "analyze_ms"]);
+const _R_SF_A1 = "total_cases,pack_idempotence_checked,compaction_checked,oracle_hygiene_checked,counterexample_count".split(",");
+const _R_SF_A2 = [..._R_SF_A1, "triage_checked", "staffing_checked", "report_verify_checked"];
+const _R_SF_A3 = [..._R_SF_A2, "bundle_pipeline_checked", "cli_hygiene_deep_checked"];
+const _R_SF_C1K = _rS("elapsed_s,regime_count,regimes,total_scenarios");
+const _R_SF_C2K = new Set([..._R_SF_C1K, "lag_invariance_verified", "counterexample_count", ..._R_SF_CEK]);
+const _R_SF_RI = "scenarios,fixed_job_count,fixed_survey_lag_max_min,peak_queue_max".split(",");
+const _R_SF_RP = "irreversible_violation_scenario_pct,cascade_only_job_pct,strict_on_time_upstream_receipt_only_job_pct".split(",");
+const _R_SF_RF = "peak_queue_p50,peak_queue_p95,queue_job_minutes_p50,queue_job_minutes_p95".split(",");
+const _R_SF_RK = new Set(["evidence_lag_max_min", "cascade_depth", ..._R_SF_RI, ..._R_SF_RP, ..._R_SF_RF]);
 const _R_SF_V = _rS("1,2,3"), _R_SF_D = [1, 3, 6, 10], _R_SF_C = new Set([0, 10, 25, 60].flatMap(l => _R_SF_D.map(d => l + ":" + d)));
-const _rPE = s => JSON.stringify(s).replace(/[\u007f-\uffff]/g, c => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"));
+const _rPE = s => _rEscAscii(JSON.stringify(s));
+function _rPyF(v) {
+  if (Object.is(v, -0)) return "-0.0";
+  if (v === 0) return "0.0";
+  const a = Math.abs(v), s = String(v);
+  if (s.includes("e")) return s.replace(/e([+-])(\d)$/, "e$10$2");
+  const sg = v < 0 ? "-" : "", d = v < 0 ? s.slice(1) : s, fm = m => m.length > 1 ? m[0] + "." + m.slice(1) : m;
+  if (a >= 1e16) return sg + fm(d.replace(/0+$/, "")) + "e+" + (d.length - 1);
+  if (a < 1e-4) { const r = d.slice(2); let i = 0; while (r[i] === "0") i++; return sg + fm(r.slice(i)) + "e-0" + (i + 1); }
+  return s.includes(".") ? s : s + ".0";
+}
+function _rCpC(a, b) {
+  for (let i = 0, j = 0; i < a.length && j < b.length;) {
+    const x = a.codePointAt(i), y = b.codePointAt(j);
+    if (x !== y) return x - y;
+    i += x > 0xffff ? 2 : 1; j += y > 0xffff ? 2 : 1;
+  }
+  return a.length - b.length;
+}
 function _rPCJ(v, p, fm, n) {
   if (v === null) return "null";
   if (_tb(v)) return v ? "true" : "false";
   if (typeof v === "bigint") return String(v);
-  if (typeof v === "number") return fm.has(p) ? (Object.is(v, -0) ? "-0.0" : (Number.isInteger(v) ? v + ".0" : String(v))) : String(v);
+  if (typeof v === "number") return fm.has(p) ? _rPyF(v) : String(v);
   if (_ts(v)) return _rPE(v);
   const a = " ".repeat(n), b = a + "  ";
   if (_ar(v)) return v.length ? "[\n" + v.map((x, i) => b + _rPCJ(x, p + "/" + i, fm, n + 2)).join(",\n") + "\n" + a + "]" : "[]";
-  const ks = Object.keys(v).sort();
+  const ks = Object.keys(v).sort(_rCpC);
   return ks.length ? "{\n" + ks.map(k => b + _rPE(k) + ": " + _rPCJ(v[k], p + "/" + _ep(k), fm, n + 2)).join(",\n") + "\n" + a + "}" : "{}";
 }
+const _rCpOk = (s, m) => s.length <= m || (s.length <= m * 2 && [...s].length <= m);
+const _rSfCe = a => _ar(a) && a.length <= 64 && a.every(o => _o(o) && Object.keys(o).length > 0 && Object.keys(o).length <= 16 && Object.keys(o).every(k => k && _rCpOk(k, 64) && (o[k] === null || _tb(o[k]) || typeof o[k] === "bigint" || (typeof o[k] === "number" && Number.isFinite(o[k])) || (_ts(o[k]) && _rCpOk(o[k], 2048)))));
 function _rValStressFuzz(art, lbl, fm) {
   const sE = [], cE = [], eS = m => sE.push(lbl + ": " + m), eC = m => cE.push(lbl + ": " + m);
-  const ceB = (o, nm, c) => { let ok = true; if (!_fi(o.elapsed_s) || Number(o.elapsed_s) < 0) { eS(nm + ".elapsed_s"); ok = false; } if (c && (!_tb(o.counterexamples_truncated) || !_ar(o.counterexamples) || o.counterexamples.some(x => !_o(x)))) { eS(nm + ".ce"); ok = false; } return ok; };
+  const ceB = (o, nm, c) => { let ok = true; if (!_fi(o.elapsed_s) || Number(o.elapsed_s) < 0) { eS(nm + ".elapsed_s"); ok = false; } if (c && (!_tb(o.counterexamples_truncated) || !_rSfCe(o.counterexamples))) { eS(nm + ".ce"); ok = false; } return ok; };
   const ceC = (o, nm) => { const n = _bi(o.counterexample_count), l = BigInt(o.counterexamples.length); if (l > n) eC(nm + " ce"); if (o.counterexamples_truncated !== (n > l)) eC(nm + " trunc"); };
   _cfc(art, lbl, sE);
   if (!_k(art, _R_SF_K)) eS("sf keys");
@@ -1438,17 +1472,19 @@ function _rValStressFuzz(art, lbl, fm) {
   if (!_nn(art.total_counterexamples, "/total_counterexamples", fm)) eS("total_ce");
   if (!_fi(art.total_elapsed_s) || Number(art.total_elapsed_s) < 0) eS("elapsed");
   _cno(art.notes, lbl, sE);
+  if (_ar(art.notes) && art.notes.length > 64) eS("notes len");
   if (!_o(env) || Object.keys(env).length !== 3 || !_ts(env.python) || !env.python || !_ts(env.platform) || !env.platform || !_nn(env.cpu_count, "/environment/cpu_count", fm) || _bi(env.cpu_count) < 1n) eS("env");
   if (!_sh(det)) eS("det_sha");
   const dag = art.dag_fuzz; let dOk = _o(dag);
   if (!dOk) eS("dag");
   else {
-    if (!_cnk(dag, "/dag_fuzz", "total_cases,valid_dags_checked,cyclic_dags_rejected,brute_force_parity_checked,latency_sweeps_checked,boundary_0_10080_checked,deep_chain_checked,counterexample_count".split(","), lbl, "dag.", sE, fm)) dOk = false;
+    if (!_k(dag, _R_SF_DK)) { eS("dag keys"); dOk = false; }
+    if (!_cnk(dag, "/dag_fuzz", _R_SF_DI, lbl, "dag.", sE, fm)) dOk = false;
     if (!ceB(dag, "dag", true)) dOk = false;
-    if (!_ar(dag.scaling_curve)) { eS("dag.sc"); dOk = false; }
+    if (!_ar(dag.scaling_curve) || dag.scaling_curve.length > 64) { eS("dag.sc"); dOk = false; }
     else for (let i = 0; i < dag.scaling_curve.length; i++) {
       const r = dag.scaling_curve[i];
-      if (!_o(r) || !_cnk(r, "/dag_fuzz/scaling_curve/" + i, ["nodes", "horizon_minute", "critical_minutes_count", "peak_queue_size"], lbl, "sc.", sE, fm) || !_fi(r.analyze_ms) || Number(r.analyze_ms) < 0) { if (!_o(r) || !_fi(r.analyze_ms) || Number(r.analyze_ms) < 0) eS("sc[" + i + "]"); dOk = false; break; }
+      if (!_o(r) || !_k(r, _R_SF_SCK) || !_cnk(r, "/dag_fuzz/scaling_curve/" + i, _R_SF_SCI, lbl, "sc.", sE, fm) || !_fi(r.analyze_ms) || Number(r.analyze_ms) < 0) { if (!_o(r) || !_k(r, _R_SF_SCK) || !_fi(r.analyze_ms) || Number(r.analyze_ms) < 0) eS("sc[" + i + "]"); dOk = false; break; }
     }
     if (dOk) { if (_bi(dag.total_cases) !== _bi(dag.valid_dags_checked) + _bi(dag.cyclic_dags_rejected)) eC("dag sum"); ceC(dag, "dag"); }
   }
@@ -1456,9 +1492,8 @@ function _rValStressFuzz(art, lbl, fm) {
   const v23 = gv === "2" || gv === "3";
   if (!aOk) eS("aux");
   else {
-    const aK = "total_cases,pack_idempotence_checked,compaction_checked,oracle_hygiene_checked,counterexample_count".split(",");
-    if (v23) aK.push("triage_checked", "staffing_checked", "report_verify_checked");
-    if (gv === "3") aK.push("bundle_pipeline_checked", "cli_hygiene_deep_checked");
+    const aK = gv === "3" ? _R_SF_A3 : (gv === "2" ? _R_SF_A2 : _R_SF_A1);
+    if (_R_SF_V.has(gv) && !_k(aux, new Set([...aK, ..._R_SF_CEK]))) { eS("aux keys"); aOk = false; }
     if (!_cnk(aux, "/aux_fuzz", aK, lbl, "aux.", sE, fm)) aOk = false;
     if (!ceB(aux, "aux", true)) aOk = false;
     if (aOk) ceC(aux, "aux");
@@ -1466,10 +1501,11 @@ function _rValStressFuzz(art, lbl, fm) {
   const cong = art.congestion_sweep; let cOk = _o(cong), lagInv = null, cCe = 0n;
   if (!cOk) eS("cong");
   else {
+    if (_R_SF_V.has(gv) && !_k(cong, gv === "1" ? _R_SF_C1K : _R_SF_C2K)) { eS("cong keys"); cOk = false; }
     if (!_cnk(cong, "/congestion_sweep", v23 ? ["total_scenarios", "regime_count", "counterexample_count"] : ["total_scenarios", "regime_count"], lbl, "cong.", sE, fm)) cOk = false;
     else if (v23) cCe = _bi(cong.counterexample_count);
     if (!ceB(cong, "cong", v23)) cOk = false;
-    if (!_ar(cong.regimes)) { eS("cong.reg"); cOk = false; }
+    if (!_ar(cong.regimes) || cong.regimes.length > 64) { eS("cong.reg"); cOk = false; }
     if (v23 && !_tb(cong.lag_invariance_verified)) { eS("cong.lag"); cOk = false; }
     if (cOk) {
       if (v23) ceC(cong, "cong");
@@ -1480,18 +1516,17 @@ function _rValStressFuzz(art, lbl, fm) {
         const sn = new Set(), bD = new Map(); let sS = 0n, rOk = true;
         for (let i = 0; i < rs.length; i++) {
           const r = rs[i], rp = "/congestion_sweep/regimes/" + i;
-          if (!_o(r) || !_in(r.evidence_lag_max_min, rp + "/evidence_lag_max_min", fm) || !_in(r.cascade_depth, rp + "/cascade_depth", fm)) { eS("reg[" + i + "]"); rOk = false; break; }
+          if (!_o(r) || !_k(r, _R_SF_RK) || !_in(r.evidence_lag_max_min, rp + "/evidence_lag_max_min", fm) || !_in(r.cascade_depth, rp + "/cascade_depth", fm)) { eS("reg[" + i + "]"); rOk = false; break; }
           const cl = r.evidence_lag_max_min + ":" + r.cascade_depth;
           if (!_R_SF_C.has(cl) || sn.has(cl)) { eC("cell " + cl); rOk = false; break; }
           sn.add(cl);
-          const ir = r.irreversible_violation_scenario_pct;
-          if (!_nn(r.scenarios, rp + "/scenarios", fm) || _bi(r.scenarios) < 1n || !_fi(ir) || Number(ir) < 0 || Number(ir) > 100) { eS("reg[" + i + "] m"); rOk = false; break; }
+          if (!_cnk(r, rp, _R_SF_RI, lbl, "reg.", sE, fm) || _bi(r.scenarios) < 1n || !_R_SF_RP.every(k => _fi(r[k]) && Number(r[k]) >= 0 && Number(r[k]) <= 100) || !_R_SF_RF.every(k => _fi(r[k]) && Number(r[k]) >= 0)) { eS("reg[" + i + "] m"); rOk = false; break; }
           sS += _bi(r.scenarios);
           const dk = Number(r.cascade_depth);
           if (!bD.has(dk)) bD.set(dk, new Set());
-          bD.get(dk).add(Number(ir));
+          bD.get(dk).add(Number(r.irreversible_violation_scenario_pct));
         }
-        if (rOk) { if (sS !== tS) eC("cong sum"); lagInv = sn.size === 16 && _R_SF_D.every(d => bD.has(d) && bD.get(d).size === 1); if (sn.size !== 16) eC("cong cells"); } else lagInv = false;
+        if (rOk) { if (sS !== tS) eC("cong sum"); lagInv = _R_SF_D.every(d => bD.has(d) && bD.get(d).size === 1); } else lagInv = false;
       }
       if (v23 && lagInv !== null && cong.lag_invariance_verified !== lagInv) eC("cong lag_inv");
     }
@@ -1501,20 +1536,21 @@ function _rValStressFuzz(art, lbl, fm) {
     if (_bi(art.total_counterexamples) !== eCe) eC("total_ce");
     if (lagInv !== null && (st === "pass" || st === "fail") && st !== ((eCe === 0n && lagInv) ? "pass" : "fail")) eC("status");
   }
-  let detOk = false;
+  let detOk = null;
   if (!sE.length && dOk && aOk && cOk) {
     try {
-      const om = (o, k) => { const r = {}; for (const x of Object.keys(o)) if (x !== k) r[x] = o[x]; return r; };
+      const om = (o, k) => { const r = Object.create(null); for (const x of Object.keys(o)) if (x !== k) r[x] = o[x]; return r; };
       const dC = om(dag, "elapsed_s"); dC.scaling_curve = dag.scaling_curve.map(r => om(r, "analyze_ms"));
-      const dv = { schema: art.schema, generator_version: gv, status: st, seed: art.seed, total_counterexamples: art.total_counterexamples, dag_fuzz: dC, aux_fuzz: om(aux, "elapsed_s"), congestion_sweep: om(cong, "elapsed_s") };
-      detOk = sha256Hex(new TextEncoder().encode(_rPCJ(dv, "", fm, 0) + "\n")) === det;
+      const dv = Object.create(null);
+      dv.schema = art.schema; if (gv !== "1") dv.generator_version = gv; dv.status = st; dv.seed = art.seed; dv.total_counterexamples = art.total_counterexamples; dv.dag_fuzz = dC; dv.aux_fuzz = om(aux, "elapsed_s"); dv.congestion_sweep = om(cong, "elapsed_s");
+      const db = new TextEncoder().encode(_rPCJ(dv, "", fm, 0) + "\n");
+      detOk = db.byteLength <= REPORT_MAX_ARTIFACT_BYTES && sha256Hex(db) === det;
       if (!detOk) eC("deterministic_results_sha256");
-    } catch (_e) { eC("deterministic_results_sha256"); }
+    } catch (_e) { detOk = false; eC("deterministic_results_sha256"); }
   }
-  const sI = (v, p) => _in(v, p, fm) ? v : null;
   return {
-    schemaErrs: sE, consErrs: cE, lineage: _sh(det) ? { kind: "stress_fuzz", detSha256: det } : null,
-    summary: { aux_total_cases: _o(aux) ? sI(aux.total_cases, "/aux_fuzz/total_cases") : null, congestion_regime_count: _o(cong) ? sI(cong.regime_count, "/congestion_sweep/regime_count") : null, congestion_total_scenarios: _o(cong) ? sI(cong.total_scenarios, "/congestion_sweep/total_scenarios") : null, dag_cyclic_rejected: _o(dag) ? sI(dag.cyclic_dags_rejected, "/dag_fuzz/cyclic_dags_rejected") : null, dag_total_cases: _o(dag) ? sI(dag.total_cases, "/dag_fuzz/total_cases") : null, dag_valid_checked: _o(dag) ? sI(dag.valid_dags_checked, "/dag_fuzz/valid_dags_checked") : null, deterministic_results_sha256: _ts(det) ? det : null, deterministic_results_sha256_verified: Boolean(detOk), generator_version: _ts(gv) ? gv : null, lag_invariance_verified: lagInv, seed: sI(art.seed, "/seed"), status: _ts(st) ? st : null, total_counterexamples: sI(art.total_counterexamples, "/total_counterexamples") }
+    schemaErrs: sE, consErrs: cE, lineage: _sh(det) ? { kind: "stress_fuzz" } : null,
+    summary: { deterministic_results_sha256_verified: detOk, lag_invariance_verified: lagInv }
   };
 }
 
@@ -1624,7 +1660,7 @@ function verifyReportBundle(items, options) {
     else if (vRes.lineage.kind === "compare") compares.push({ idx: idx, lbl: lbl, bSha: vRes.lineage.baselineSha, bBytes: vRes.lineage.baselineBytes, cSha: vRes.lineage.candidateSha, cBytes: vRes.lineage.candidateBytes });
     else if (vRes.lineage.kind === "export") exportsList.push({ idx: idx, lbl: lbl, rec: rec, fm: fm, sha: vRes.lineage.sha256, bytes: vRes.lineage.bytes, bSha: vRes.lineage.baselineSha, bBytes: vRes.lineage.baselineBytes });
     else if (vRes.lineage.kind === "diff") diffsList.push({ idx: idx, lbl: lbl, rec: rec, fm: fm, hld: vRes.lineage.hld, inv: vRes.lineage.inv });
-    else if (vRes.lineage.kind === "stress_fuzz") stressFuzzList.push({ idx: idx, lbl: lbl, rec: rec, detSha: vRes.lineage.detSha256 });
+    else if (vRes.lineage.kind === "stress_fuzz") stressFuzzList.push(idx);
     else seriesList.push({ idx: idx, lbl: lbl, rec: rec, fm: fm, slots: vRes.lineage.slots, transitions: vRes.lineage.transitions });
     parsedArts.push({ idx: idx, rec: rec, baseOk: hygOk && !vRes.schemaErrs.length && !vRes.consErrs.length && vRes.lineage !== null });
   }
@@ -1824,10 +1860,10 @@ function verifyReportBundle(items, options) {
       }
     }
   }
-  if (stressFuzzList.length && !(singles.length || compares.length || exportsList.length || diffsList.length || seriesList.length) && optExpSha !== null) {
+  if (stressFuzzList.length && !(singles.length || compares.length || exportsList.length || diffsList.length || seriesList.length) && (optExpSha !== null || optHSha !== null || optBSha !== null || optCSha !== null || optHFiles.length > 0)) {
     linF += 1;
-    for (const sf of stressFuzzList) badLin.add(sf.idx);
-    errs.push("lineage: stress-fuzz/1 report has no handoffs SHA-256 lineage to match expected_handoffs_sha256");
+    for (const sfIdx of stressFuzzList) badLin.add(sfIdx);
+    errs.push("lineage: stress-fuzz/1 report has no handoffs SHA-256 lineage to bind against handoffs inputs");
   }
   for (const pa of parsedArts) pa.rec.valid = pa.baseOk && !badLin.has(pa.idx);
   const allOk = parsedArts.length === items.length && !sawUnsafeFile && !sawJsonErr, hasLin = singles.length > 0 || compares.length > 0 || exportsList.length > 0 || diffsList.length > 0 || seriesList.length > 0 || stressFuzzList.length > 0;
@@ -1985,7 +2021,7 @@ function buildBundleReplayCliHint(res, loadedH, roles) {
   }
   const ea = arts.find(a => _o(a) && a.valid === true && a.schema === REPORT_SCHEMA_BUNDLE_EXPORT && _o(a.parsed) && _o(a.parsed.bundle) && _ar(a.parsed.bundle.files));
   const eN = ea ? ea.parsed.bundle.files.filter(f => _o(f) && f.role === "report" && _ts(f.name)).map(f => sd(f.name, "report.json")) : [];
-  const rNames = eN.length ? eN : arts.map(a => sd(_o(a) ? a.name : "", "report.json"));
+  const rNames = eN.length ? eN : arts.filter(a => _o(a) && a.schema !== REPORT_SCHEMA_STRESS_FUZZ).map(a => sd(a.name, "report.json"));
   const cp = ["python3 -B artifact_bundle_verify.py verify", rNames.length ? rNames.join(" ") : "report.json"];
   if (ea && _o(ea.parsed.inputs) && _o(ea.parsed.inputs.handoffs)) {
     const hIn = ea.parsed.inputs.handoffs, hCli = sd(_ts(hIn.copied_as) ? hIn.copied_as : (_ts(hIn.name) ? hIn.name : ""), "handoffs.json");

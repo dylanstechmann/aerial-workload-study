@@ -197,7 +197,13 @@ def find_forbidden_privacy_keys(obj: Any, *, max_hits: int = 20) -> list[str]:
 
 # Single negated character class (exact 42 excluded Unicode scalar values: Python
 # \s minus [\x1c-\x1f\x85] == JS \s minus [\ufeff], plus 20 delimiters) so
-# CPython compiles to a single O(1)-stack REPEAT_ONE loop without backtracking DoS.
+# CPython compiles each quantifier in these O(1)-stack leak-detection patterns
+# to a single REPEAT_ONE loop without backtracking DoS (symmetric with the JS
+# mirror _R_HOST_PATS).
+# NOTE: These patterns are for leak detection (`find_host_path_leak()`). Callers
+# performing host-path redaction (including multi-word Windows usernames, UNC,
+# and control-split paths) MUST use `redact_host_paths()` / `redact_cli_text()`
+# rather than calling `HOST_PATH_PATTERNS[i].sub()` directly.
 _HOST_USER_TOKEN = (
     "[^\t\n\x0b\x0c\r \xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000"
     r'/\\"' + "'" + r"`,;:()\[\]{}<>?!]+"

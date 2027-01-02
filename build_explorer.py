@@ -625,7 +625,7 @@ def render_explorer_html(payload: dict[str, Any] | None = None) -> str:
       <section id="inspector" class="card" aria-labelledby="h-inspector">
         <h2 id="h-inspector">10. Offline Local Handoff &amp; Analytical Report Bundle Inspector (Local Browser Only)</h2>
         <div class="local-notice" role="region" aria-label="Local browser privacy and non-authorization boundary">
-          <strong>Local-only offline sandbox:</strong> Runs 100% in local browser memory — zero uploads, zero network requests. Inspects single or multi-file bundles (<code>&lt;= 32</code> files) across all 11 synthetic schemas: <code>synthetic-aerial-handoffs/1</code> (<code>&lt;= 1,000,000</code> UTF-8 bytes) plus all 7 read-only analytical report schemas, <code>synthetic-aerial-artifact-bundle-export/1</code> receipts, <code>synthetic-aerial-artifact-bundle-diff/1</code> reports, and <code>synthetic-aerial-artifact-bundle-series/1</code> multi-step campaign series (<code>&lt;= 4,194,304</code> UTF-8 bytes each). Mirrors <code>artifact_bundle_verify.py</code> non-replay checks (strict RFC 8259 JSON, fail-closed flags, privacy/host-path hygiene, internal conservation, telescoping audit, and cross-file SHA-256 lineage); cryptographic <code>--replay</code> runs in Python CLI. Synthetic offline bookkeeping only; does not auto-clear jobs or resolve <code>BG-001..015</code>.
+          <strong>Local-only offline sandbox:</strong> Runs 100% in local browser memory — zero uploads, zero network requests. Inspects single or multi-file bundles (<code>&lt;= 32</code> files) across all 12 synthetic schemas: <code>synthetic-aerial-handoffs/1</code> (<code>&lt;= 1,000,000</code> UTF-8 bytes) plus all 7 read-only analytical report schemas, <code>synthetic-aerial-artifact-bundle-export/1</code> receipts, <code>synthetic-aerial-artifact-bundle-diff/1</code> reports, <code>synthetic-aerial-artifact-bundle-series/1</code> multi-step campaign series, and <code>synthetic-aerial-stress-fuzz/1</code> differential fuzz reports (<code>&lt;= 4,194,304</code> UTF-8 bytes each). Mirrors <code>artifact_bundle_verify.py</code> non-replay checks (strict RFC 8259 JSON, fail-closed flags, privacy/host-path hygiene, internal conservation, telescoping audit, and cross-file SHA-256 lineage); cryptographic <code>--replay</code> runs in Python CLI. Synthetic offline bookkeeping only; does not auto-clear jobs or resolve <code>BG-001..015</code>.
         </div>
 
         <div id="inspectorDropzone" class="dropzone">
@@ -643,7 +643,7 @@ def render_explorer_html(payload: dict[str, Any] | None = None) -> str:
         </div>
 
         <div class="control" style="margin-bottom:8px;">
-          <label for="inspector-json">Local JSON Editor (UTF-8, strict RFC 8259 — handoffs, 7 analytical reports, bundle-export/1, bundle-diff/1, or bundle-series/1)</label>
+          <label for="inspector-json">Local JSON Editor (UTF-8, strict RFC 8259 — handoffs, 7 analytical reports, bundle-export/1, bundle-diff/1, bundle-series/1, or stress-fuzz/1)</label>
           <textarea id="inspector-json" class="inspector-textarea" spellcheck="false" placeholder="Drop local handoffs/report JSON file(s) above, select a canonical fixture template, or paste any supported synthetic-aerial-* JSON here..."></textarea>
         </div>
 

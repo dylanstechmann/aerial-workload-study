@@ -89,7 +89,10 @@ REPORT_INSPECTOR_HTML: str = r"""        <div id="inspectorPreviewBanner" class=
 
 REPORT_INSPECTOR_UI_JS: str = r"""// Section 10: Offline Local Handoff & Multi-Kind Report Bundle Inspector (Local Browser Only)
 (function renderLocalInspector() {
-  const $ = function (id) { return document.getElementById(id); };
+  const $ = id => document.getElementById(id), on = (n, e, f) => n.addEventListener(e, f);
+  const _MAB = REPORT_MAX_ARTIFACT_BYTES, _MLB = AUDIT_MAX_LOG_BYTES, _MBB = REPORT_MAX_BUNDLE_BYTES;
+  const _SFD = REPORT_SCHEMA_BUNDLE_DIFF, _SFS = REPORT_SCHEMA_BUNDLE_SERIES, _SFZ = REPORT_SCHEMA_STRESS_FUZZ;
+  const _errMsg = e => (e && e.kind ? "[" + e.kind + "] " : "") + _rRedactHostPaths(e && typeof e.message === "string" ? e.message : _rSafeStr(e));
   const fileInput = $("inspector-file"), dropzone = $("inspectorDropzone"), templateSelect = $("inspector-template");
   const jsonArea = $("inspector-json"), validateBtn = $("inspectorValidateBtn"), clearBtn = $("inspectorClearBtn");
   const statusBadge = $("inspectorStatusBadge"), statusLive = $("inspectorStatusLive"), schemaBadge = $("inspectorSchemaBadge"), bytesEl = $("inspectorBytes"), shaEl = $("inspectorSha256"), errorBox = $("inspectorErrorBox");
@@ -913,6 +916,7 @@ REPORT_INSPECTOR_UI_JS: str = r"""// Section 10: Offline Local Handoff & Multi-K
     } else if (artRec.schema === REPORT_SCHEMA_STRESS_FUZZ) {
       const sm = _rObj(artRec.summary) ? artRec.summary : {}, dag = _rObj(p.dag_fuzz) ? p.dag_fuzz : {}, aux = _rObj(p.aux_fuzz) ? p.aux_fuzz : {}, cong = _rObj(p.congestion_sweep) ? p.congestion_sweep : {};
       head.appendChild(el("span", { class: "badge " + (p.status === "pass" ? "ok" : "danger") }, p.status === "pass" ? "PASS" : "FAIL"));
+      const detLbl = sm.deterministic_results_sha256_verified === true ? "MATCHED" : (sm.deterministic_results_sha256_verified === false ? "MISMATCH" : "NOT EVALUATED");
       kpis([
         ["Generator Version", "v" + T(p.generator_version)],
         ["Seed", T(p.seed)],
@@ -920,7 +924,7 @@ REPORT_INSPECTOR_UI_JS: str = r"""// Section 10: Offline Local Handoff & Multi-K
         ["Aux Cases", T(aux.total_cases)],
         ["Congestion", T(cong.total_scenarios) + " (" + T(cong.regime_count) + " regimes)"],
         ["Lag Invariance", sm.lag_invariance_verified === true ? "VERIFIED" : (sm.lag_invariance_verified === false ? "FAILED" : "\u2014")],
-        ["Det SHA-256", sm.deterministic_results_sha256_verified === true ? "MATCHED" : "MISMATCH"],
+        ["Det SHA-256", detLbl],
         ["Counterexamples", T(p.total_counterexamples)]
       ]);
       h4("Stress-Fuzz Provenance & Coverage");
@@ -930,10 +934,24 @@ REPORT_INSPECTOR_UI_JS: str = r"""// Section 10: Offline Local Handoff & Multi-K
         ["aux_checks", "pack=" + T(aux.pack_idempotence_checked) + " | cmp=" + T(aux.compaction_checked) + " | orc=" + T(aux.oracle_hygiene_checked) + (aux.triage_checked !== undefined ? (" | tri=" + T(aux.triage_checked) + " | stf=" + T(aux.staffing_checked) + " | ver=" + T(aux.report_verify_checked)) : "") + (aux.bundle_pipeline_checked !== undefined ? (" | bun=" + T(aux.bundle_pipeline_checked) + " | cli=" + T(aux.cli_hygiene_deep_checked)) : "")],
         ["environment", _rObj(p.environment) ? (T(p.environment.platform) + " / Py " + T(p.environment.python) + " / " + T(p.environment.cpu_count) + " CPU") : "\u2014"]
       ]);
+      const ceR = []; let ceT = false;
+      for (const [sn, so] of [["dag_fuzz", dag], ["aux_fuzz", aux], ["congestion_sweep", cong]]) {
+        if (so.counterexamples_truncated === true) ceT = true;
+        for (const c of (Array.isArray(so.counterexamples) ? so.counterexamples.filter(_rObj) : [])) {
+          if (ceR.length >= 64) { ceT = true; break; }
+          ceR.push([sn, T(c.kind), c.seed !== undefined ? "seed=" + T(c.seed) : (c.index !== undefined ? "index=" + T(c.index) : (c.cascade_depth !== undefined ? "depth=" + T(c.cascade_depth) : "\u2014")), T(c.detail)]);
+        }
+      }
+      if (ceR.length || Number(p.total_counterexamples) > 0) {
+        const ceLbl = ceT && ceR.length ? ("showing " + ceR.length + " of " + T(p.total_counterexamples) + ", truncated") : (T(p.total_counterexamples) + (ceT ? ", truncated" : ""));
+        h4("Stress-Fuzz Counterexamples (" + ceLbl + ")");
+        if (ceR.length) tbl("Stress-fuzz counterexamples", ["Section", "Kind", "Case / ID", "Detail"], ceR);
+        else reportDetail.appendChild(el("p", { class: "mono" }, "Counterexample count > 0 (no inline samples)."));
+      }
       const regs = Array.isArray(cong.regimes) ? cong.regimes.filter(_rObj) : [];
       if (regs.length) {
         h4("Decoupled Queue-Congestion Regimes (" + regs.length + ")");
-        tbl("Decoupled queue-congestion regimes", ["Max Lag (m)", "Depth", "Scenarios", "Peak p50 / p95", "Job-Min p50 / p95", "Irrev Order %", "Cascade-Only %"], regs.slice(0, 64).map(r => [T(r.evidence_lag_max_min), T(r.cascade_depth), T(r.scenarios), T(r.peak_queue_p50) + " / " + T(r.peak_queue_p95), T(r.queue_job_minutes_p50) + " / " + T(r.queue_job_minutes_p95), T(r.irreversible_violation_scenario_pct) + "%", T(r.cascade_only_job_pct) + "%"]));
+        tbl("Decoupled queue-congestion regimes", ["Regime (Lag / Depth)", "Scenarios", "Peak p50 / p95", "Job-Min p50 / p95", "Irrev Order %", "Cascade-Only %"], regs.slice(0, 64).map(r => [T(r.evidence_lag_max_min) + "m / d=" + T(r.cascade_depth), T(r.scenarios), T(r.peak_queue_p50) + " / " + T(r.peak_queue_p95), T(r.queue_job_minutes_p50) + " / " + T(r.queue_job_minutes_p95), safeUnit(r.irreversible_violation_scenario_pct, "%"), safeUnit(r.cascade_only_job_pct, "%")]));
       }
     }
   }
@@ -966,11 +984,15 @@ REPORT_INSPECTOR_UI_JS: str = r"""// Section 10: Offline Local Handoff & Multi-K
     const hasExpArt = bundleRes.artifacts.some(a => a.valid === true && a.schema === REPORT_SCHEMA_BUNDLE_EXPORT);
     const hasDiffArt = bundleRes.artifacts.some(a => a.valid === true && a.schema === REPORT_SCHEMA_BUNDLE_DIFF);
     const hasSeriesArt = bundleRes.artifacts.some(a => a.valid === true && a.schema === REPORT_SCHEMA_BUNDLE_SERIES);
-    const hasStressArt = bundleRes.artifacts.some(a => a.valid === true && a.schema === REPORT_SCHEMA_STRESS_FUZZ);
+    const sfA = bundleRes.artifacts.filter(a => a.valid === true && a.schema === REPORT_SCHEMA_STRESS_FUZZ);
+    const hasSf = sfA.length > 0, onlySf = bundleRes.artifacts.length > 0 && bundleRes.artifacts.every(a => a.schema === REPORT_SCHEMA_STRESS_FUZZ);
     if (hasExpArt && linOk) parts.push("export manifest verified");
     if (hasDiffArt && !parts.length && linOk) parts.push("bundle-diff/1 internal before/after lineage verified");
     if (hasSeriesArt && !parts.length && linOk) parts.push("bundle-series/1 internal N-bundle lineage & telescoping verified");
-    if (hasStressArt && !parts.length && linOk) parts.push("stress-fuzz/1 deterministic_results_sha256 & 4x4 lag invariance verified");
+    if (hasSf && !parts.length && linOk) {
+      const okL = sfA.every(a => _rObj(a.summary) && a.summary.lag_invariance_verified === true && _rObj(a.parsed) && _rObj(a.parsed.congestion_sweep) && Number(a.parsed.congestion_sweep.regime_count) === 16);
+      parts.push("stress-fuzz/1 deterministic_results_sha256 verified" + (okL ? " & 4x4 lag invariance verified" : (sfA.some(a => _rObj(a.summary) && a.summary.lag_invariance_verified === false) ? " (lag invariance failed)" : " (0 congestion regimes)")));
+    }
     const linVerified = linOk && parts.length > 0 && bundleRes.valid === true;
     const linCheckedInvalid = linOk && parts.length > 0 && bundleRes.valid !== true;
     lineageBanner.className = "lineage-banner " + (linFail ? "lineage-danger" : (linVerified ? "lineage-ok" : "lineage-warn"));
@@ -986,7 +1008,7 @@ REPORT_INSPECTOR_UI_JS: str = r"""// Section 10: Offline Local Handoff & Multi-K
     bundleTray.textContent = "";
     if (selectedArtifactIdx >= bundleRes.artifacts.length) selectedArtifactIdx = 0;
     const roles = handoffRoles || {}, replayCmd = buildBundleReplayCliHint(bundleRes, loadedHandoffs, roles);
-    const verifyH = roles.primary ? rawCliName(roles.primary.rawName || roles.primary.name) : (loadedHandoffs && loadedHandoffs.length ? rawCliName(loadedHandoffs[0].rawName || loadedHandoffs[0].name) : null);
+    const verifyH = onlySf ? null : (roles.primary ? rawCliName(roles.primary.rawName || roles.primary.name) : (loadedHandoffs && loadedHandoffs.length ? rawCliName(loadedHandoffs[0].rawName || loadedHandoffs[0].name) : null));
     function syncBundleSelectionAndHints() {
       setBDl(selectDownloadableArtifact(activeBundleState, selectedArtifactIdx));
       const sa = bundleRes.artifacts[selectedArtifactIdx] || bundleRes.artifacts[0] || null;
@@ -995,9 +1017,10 @@ REPORT_INSPECTOR_UI_JS: str = r"""// Section 10: Offline Local Handoff & Multi-K
       const cliArtName = isSent ? sa.name : (rawCliName(rawIt && rawIt.name) || (sa ? sa.name : "report.json"));
       clearCopyTimersIn(replayHint);
       replayHint.textContent = "";
-      replayHint.appendChild(document.createTextNode("Read-only offline check (no analytical solver ported to JS). Verify offline with Python CLI. For cryptographic deterministic --replay verification, bundle diffing, or series analysis against unmodified Python engines, run locally:"));
-      appendCliHintRow(replayHint, buildBundleVerifyCliHint(cliArtName, verifyH), "Copy CLI bundle verify command");
+      replayHint.appendChild(document.createTextNode("Read-only offline check (no analytical solver ported to JS). Verify offline with Python CLI. For cryptographic deterministic --replay verification, bundle diffing, series analysis, or stress-fuzz checking against unmodified Python engines, run locally:"));
+      appendCliHintRow(replayHint, buildBundleVerifyCliHint(cliArtName, sa && sa.schema === _SFZ ? null : verifyH), "Copy CLI bundle verify command");
       appendCliHintRow(replayHint, replayCmd, "Copy CLI replay command");
+      if (bundleRes.artifacts.some(a => a.schema === _SFZ) && !onlySf) appendCliHintRow(replayHint, "python3 -B stress_fuzz_harness.py check", "Copy CLI stress-fuzz check command");
     }
     function selectTab(nextIdx, moveFocus) {
       if (!bundleRes.artifacts.length) return;
@@ -1038,113 +1061,78 @@ REPORT_INSPECTOR_UI_JS: str = r"""// Section 10: Offline Local Handoff & Multi-K
   }
 
   function extractSingleSha(p) {
-    if (!_rObj(p) || typeof p.schema !== "string" || !_R_SUPPORTED.has(p.schema) || p.schema === REPORT_SCHEMA_LIFECYCLE_COMPARISON || p.schema === REPORT_SCHEMA_BUNDLE_DIFF || p.schema === REPORT_SCHEMA_BUNDLE_SERIES || p.schema === REPORT_SCHEMA_STRESS_FUZZ) return null;
+    if (!_rObj(p) || typeof p.schema !== "string" || !_R_SUPPORTED.has(p.schema) || p.schema === REPORT_SCHEMA_LIFECYCLE_COMPARISON || p.schema === _SFD || p.schema === _SFS || p.schema === _SFZ) return null;
     if (p.schema === REPORT_SCHEMA_BUNDLE_EXPORT) return (_rObj(p.inputs) && _rObj(p.inputs.handoffs) && _rIsSha(p.inputs.handoffs.sha256)) ? p.inputs.handoffs.sha256 : null;
     if (_rObj(p.input) && _rIsSha(p.input.sha256)) return p.input.sha256;
-    if (_rIsSha(p.queue_sha256)) return p.queue_sha256;
-    if (_rIsSha(p.input_sha256)) return p.input_sha256;
-    return null;
+    return _rIsSha(p.queue_sha256) ? p.queue_sha256 : (_rIsSha(p.input_sha256) ? p.input_sha256 : null);
   }
+  const rej = (b, cap, dig, sc, msg, fc) => { resetInspectorResults(); setDiagnostic("REJECTED", "danger", b, cap, dig, sc, msg, fc); };
 
   function inspectSingleBytes(bytes, sourceName, singleOpts) {
-    const isTpl = Boolean(singleOpts && singleOpts.isTemplateClone);
-    const isPrev = Boolean(singleOpts && singleOpts.isSyntheticPreview);
+    const isTpl = Boolean(singleOpts && singleOpts.isTemplateClone), isPrev = Boolean(singleOpts && singleOpts.isSyntheticPreview);
     if (!isPrev) setPreviewBanner(null);
-    const byteLen = bytes.byteLength;
-    if (byteLen > REPORT_MAX_ARTIFACT_BYTES) {
-      resetInspectorResults();
-      setDiagnostic("REJECTED", "danger", byteLen, REPORT_MAX_ARTIFACT_BYTES, null, "schema: \u2014", "[too_large] input is " + byteLen + " bytes, above the " + REPORT_MAX_ARTIFACT_BYTES + "-byte limit");
-      return;
-    }
+    const bLen = bytes.byteLength;
+    if (bLen > _MAB) { rej(bLen, _MAB, null, "schema: \u2014", "[too_large] input is " + bLen + " bytes, above the " + _MAB + "-byte limit"); return; }
     const digest = sha256Hex(bytes);
     let parsed;
-    try { parsed = parseStrictJsonBytes(bytes, REPORT_MAX_ARTIFACT_BYTES); }
-    catch (err) {
-      resetInspectorResults();
-      setDiagnostic("REJECTED", "danger", byteLen, REPORT_MAX_ARTIFACT_BYTES, digest, "schema: \u2014", (err && err.kind ? "[" + err.kind + "] " : "") + _rRedactHostPaths(err && typeof err.message === "string" ? err.message : _rSafeStr(err)));
-      return;
-    }
+    try { parsed = parseStrictJsonBytes(bytes, _MAB); }
+    catch (err) { rej(bLen, _MAB, digest, "schema: \u2014", _errMsg(err)); return; }
     const val = parsed.value, schema = _rObj(val) && typeof val.schema === "string" ? val.schema : null;
     if (schema === AUDIT_SCHEMA_ID) {
-      if (byteLen > AUDIT_MAX_LOG_BYTES) {
-        resetInspectorResults();
-        setDiagnostic("REJECTED", "danger", byteLen, AUDIT_MAX_LOG_BYTES, digest, "schema: " + AUDIT_SCHEMA_ID, "[too_large] handoffs input exceeds " + AUDIT_MAX_LOG_BYTES + "-byte limit");
-        return;
-      }
+      if (bLen > _MLB) { rej(bLen, _MLB, digest, "schema: " + AUDIT_SCHEMA_ID, "[too_large] handoffs input exceeds " + _MLB + "-byte limit"); return; }
       try {
         validateDocument(val, parsed.floatMarkers);
         const prior = (!isTpl && activeBundleState && !activeBundleState.isSyntheticPreview && Array.isArray(activeBundleState.reportItems) && activeBundleState.reportItems.length) ? activeBundleState.reportItems : null;
-        if (prior) {
-          let priorTotal = byteLen;
-          for (const pi of prior) priorTotal += (pi && pi.bytes && typeof pi.bytes.byteLength === "number") ? pi.bytes.byteLength : 0;
-          if (priorTotal > REPORT_MAX_BUNDLE_BYTES) {
-            resetInspectorResults();
-            setDiagnostic("REJECTED", "danger", priorTotal, REPORT_MAX_BUNDLE_BYTES, digest, "bundle: rejected", "[too_large] total bundle size " + priorTotal + " bytes exceeds the " + REPORT_MAX_BUNDLE_BYTES + "-byte bundle limit", prior.length + 1);
-            return;
-          }
+        const pA = prior && activeBundleState && activeBundleState.res ? activeBundleState.res.artifacts : [];
+        const priorOnlySf = Boolean(pA.length && pA.every(a => a.schema === _SFZ));
+        const priorOnlyDS = Boolean(pA.length && pA.every(a => a.schema === _SFD || a.schema === _SFS));
+        if (prior && !priorOnlySf) {
+          let tot = bLen;
+          for (const pi of prior) tot += (pi && pi.bytes && typeof pi.bytes.byteLength === "number") ? pi.bytes.byteLength : 0;
+          if (tot > _MBB) { rej(tot, _MBB, digest, "bundle: rejected", "[too_large] total bundle size " + tot + " bytes exceeds the " + _MBB + "-byte bundle limit", prior.length + 1); return; }
         }
-        const priorOnlyDiffOrSer = Boolean(prior && activeBundleState && activeBundleState.res && activeBundleState.res.artifacts.length && activeBundleState.res.artifacts.every(function (a) { return a.schema === REPORT_SCHEMA_BUNDLE_DIFF || a.schema === REPORT_SCHEMA_BUNDLE_SERIES; }));
         activateHandoffDoc(val, parsed.floatMarkers, bytes, sourceName, digest, isTpl);
-        if (prior) {
-          const hEnt = { name: _rSafeDisplayName(sourceName), rawName: rawCliName(sourceName), sha256: digest, byteLen: byteLen };
-          const linked = verifyReportBundle(prior, priorOnlyDiffOrSer
-            ? { handoffFiles: [{ name: hEnt.name, bytes: byteLen, sha256: digest }] }
-            : { handoffsSha256: digest, handoffsBytes: byteLen });
-          setDiagnostic(linked.valid ? "VALID" : "REJECTED", linked.valid ? "ok" : "danger", byteLen, AUDIT_MAX_LOG_BYTES, digest, "schema: " + AUDIT_SCHEMA_ID + " + " + prior.length + " report(s)", linked.valid ? null : fmtBundleErrs(linked.errors, linked.errors_truncated));
-          renderBundleView(linked, [hEnt], prior, { primary: hEnt, baseline: null, candidate: null });
-        } else {
-          resetBundleResults();
-          setDiagnostic("VALID", "ok", byteLen, AUDIT_MAX_LOG_BYTES, digest, "schema: " + AUDIT_SCHEMA_ID, null);
-        }
-      } catch (err) {
-        resetInspectorResults();
-        setDiagnostic("REJECTED", "danger", byteLen, AUDIT_MAX_LOG_BYTES, digest, "schema: " + AUDIT_SCHEMA_ID, (err && err.kind ? "[" + err.kind + "] " : "") + _rRedactHostPaths(err && typeof err.message === "string" ? err.message : _rSafeStr(err)));
-      }
+        if (prior && !priorOnlySf) {
+          const hEnt = { name: _rSafeDisplayName(sourceName), rawName: rawCliName(sourceName), sha256: digest, byteLen: bLen };
+          const lnk = verifyReportBundle(prior, priorOnlyDS ? { handoffFiles: [{ name: hEnt.name, bytes: bLen, sha256: digest }] } : { handoffsSha256: digest, handoffsBytes: bLen });
+          setDiagnostic(lnk.valid ? "VALID" : "REJECTED", lnk.valid ? "ok" : "danger", bLen, _MLB, digest, "schema: " + AUDIT_SCHEMA_ID + " + " + prior.length + " report(s)", lnk.valid ? null : fmtBundleErrs(lnk.errors, lnk.errors_truncated));
+          renderBundleView(lnk, [hEnt], prior, { primary: hEnt, baseline: null, candidate: null });
+        } else { resetBundleResults(); setDiagnostic("VALID", "ok", bLen, _MLB, digest, "schema: " + AUDIT_SCHEMA_ID, null); }
+      } catch (err) { rej(bLen, _MLB, digest, "schema: " + AUDIT_SCHEMA_ID, _errMsg(err)); }
       return;
     }
     if (schema && _R_SUPPORTED.has(schema)) {
-      const singleItems = [{ name: sourceName, bytes: bytes }];
+      const sItems = [{ name: sourceName, bytes: bytes }], isDS = schema === _SFD || schema === _SFS;
       let linkedH = [], roles = { primary: null, baseline: null, candidate: null }, res;
-      if (activeState && activeState.isTemplateClone) {
-        const probe = verifyReportBundle(singleItems, {});
-        const hEnt = { name: _rSafeDisplayName(activeState.sourceName), rawName: rawCliName(activeState.sourceName), sha256: activeState.sha256, byteLen: activeState.byteLen };
-        let matchesClone = false;
-        if (schema === REPORT_SCHEMA_BUNDLE_DIFF || schema === REPORT_SCHEMA_BUNDLE_SERIES) {
-          const dProbe = verifyReportBundle(singleItems, { handoffFiles: [{ name: hEnt.name, bytes: activeState.byteLen, sha256: activeState.sha256 }] });
-          matchesClone = dProbe.valid && Boolean(dProbe.lineage && (schema === REPORT_SCHEMA_BUNDLE_DIFF ? dProbe.lineage.diff_matched_side : (Array.isArray(dProbe.lineage.series_matched_bundles) && dProbe.lineage.series_matched_bundles.length)));
-          if (matchesClone) { linkedH = [hEnt]; roles.primary = hEnt; res = dProbe; }
-        } else {
-          const pSha = probe.lineage ? probe.lineage.primary_handoffs_sha256 : null;
-          const pBytes = probe.lineage ? probe.lineage.primary_handoffs_bytes : null;
-          matchesClone = pSha === activeState.sha256 && (pBytes === null || _rBig(pBytes) === BigInt(activeState.byteLen));
-          if (matchesClone) {
-            linkedH = [hEnt]; roles.primary = hEnt;
-            res = verifyReportBundle(singleItems, { handoffsSha256: activeState.sha256, handoffsBytes: activeState.byteLen });
-          }
-        }
-        if (!matchesClone) {
-          resetHandoffResults();
-          res = probe;
-        }
+      if (schema === _SFZ) {
+        if (activeState) resetHandoffResults();
+        res = verifyReportBundle(sItems, {});
       } else if (activeState) {
         const hEnt = { name: _rSafeDisplayName(activeState.sourceName), rawName: rawCliName(activeState.sourceName), sha256: activeState.sha256, byteLen: activeState.byteLen };
-        linkedH = [hEnt]; roles.primary = hEnt;
-        res = verifyReportBundle(singleItems, (schema === REPORT_SCHEMA_BUNDLE_DIFF || schema === REPORT_SCHEMA_BUNDLE_SERIES)
-          ? { handoffFiles: [{ name: hEnt.name, bytes: activeState.byteLen, sha256: activeState.sha256 }] }
-          : { handoffsSha256: activeState.sha256, handoffsBytes: activeState.byteLen });
-      } else {
-        res = verifyReportBundle(singleItems, {});
-      }
+        const hOpt = isDS ? { handoffFiles: [{ name: hEnt.name, bytes: activeState.byteLen, sha256: activeState.sha256 }] } : { handoffsSha256: activeState.sha256, handoffsBytes: activeState.byteLen };
+        if (activeState.isTemplateClone) {
+          const probe = verifyReportBundle(sItems, {});
+          let okC = false;
+          if (isDS) {
+            const dp = verifyReportBundle(sItems, hOpt);
+            okC = dp.valid && Boolean(dp.lineage && (schema === _SFD ? dp.lineage.diff_matched_side : (Array.isArray(dp.lineage.series_matched_bundles) && dp.lineage.series_matched_bundles.length)));
+            if (okC) { linkedH = [hEnt]; roles.primary = hEnt; res = dp; }
+          } else {
+            const pSha = probe.lineage ? probe.lineage.primary_handoffs_sha256 : null, pB = probe.lineage ? probe.lineage.primary_handoffs_bytes : null;
+            okC = pSha === activeState.sha256 && (pB === null || _rBig(pB) === BigInt(activeState.byteLen));
+            if (okC) { linkedH = [hEnt]; roles.primary = hEnt; res = verifyReportBundle(sItems, hOpt); }
+          }
+          if (!okC) { resetHandoffResults(); res = probe; }
+        } else { linkedH = [hEnt]; roles.primary = hEnt; res = verifyReportBundle(sItems, hOpt); }
+      } else res = verifyReportBundle(sItems, {});
       selectedArtifactIdx = 0;
-      setDiagnostic(res.valid ? "VALID" : "REJECTED", res.valid ? "ok" : "danger", byteLen, REPORT_MAX_ARTIFACT_BYTES, digest, "schema: " + schema, res.valid ? null : fmtBundleErrs(res.errors, res.errors_truncated));
-      renderBundleView(res, linkedH, singleItems, roles, isPrev);
+      setDiagnostic(res.valid ? "VALID" : "REJECTED", res.valid ? "ok" : "danger", bLen, _MAB, digest, "schema: " + schema, res.valid ? null : fmtBundleErrs(res.errors, res.errors_truncated));
+      renderBundleView(res, linkedH, sItems, roles, isPrev);
       if (isPrev) setPreviewBanner({ kind: singleOpts.previewKind, filename: sourceName, label: singleOpts.previewLabel || singleOpts.previewKind });
       return;
     }
-    resetInspectorResults();
     const probe = verifyReportBundle([{ name: sourceName, bytes: bytes }], {});
-    const lines = ["expected '" + AUDIT_SCHEMA_ID + "' or one of the 11 supported report/export/diff/series/stress-fuzz schemas"].concat(probe.errors);
-    setDiagnostic("REJECTED", "danger", byteLen, REPORT_MAX_ARTIFACT_BYTES, digest, "schema: unsupported", fmtBundleErrs(lines, probe.errors_truncated));
+    rej(bLen, _MAB, digest, "schema: unsupported", fmtBundleErrs(["expected '" + AUDIT_SCHEMA_ID + "' or one of the 11 supported report/export/diff/series/stress-fuzz schemas"].concat(probe.errors), probe.errors_truncated));
   }
 
   function inspectMultipleEntries(entries) {
@@ -1152,36 +1140,35 @@ REPORT_INSPECTOR_UI_JS: str = r"""// Section 10: Offline Local Handoff & Multi-K
     if (entries.length === 1) { inspectSingleBytes(entries[0].bytes, entries[0].name); return; }
     resetInspectorResults();
     let totalBytes = 0;
-    const handoffValid = [], handoffErrors = [], reportItems = [];
-    for (const entry of entries) {
-      totalBytes += entry.bytes.byteLength;
-      const safeName = _rSafeDisplayName(entry.name);
+    const hValid = [], hErrs = [], rItems = [];
+    for (const e of entries) {
+      totalBytes += e.bytes.byteLength;
+      const sn = _rSafeDisplayName(e.name);
       let sniff = null, sc = null;
-      if (entry.bytes.byteLength <= REPORT_MAX_ARTIFACT_BYTES) {
-        try { sniff = parseStrictJsonBytes(entry.bytes, REPORT_MAX_ARTIFACT_BYTES); if (_rObj(sniff.value) && typeof sniff.value.schema === "string") sc = sniff.value.schema; } catch (_e) { sniff = null; }
+      if (e.bytes.byteLength <= _MAB) {
+        try { sniff = parseStrictJsonBytes(e.bytes, _MAB); if (_rObj(sniff.value) && typeof sniff.value.schema === "string") sc = sniff.value.schema; } catch (_e) { sniff = null; }
       }
       if (sc === AUDIT_SCHEMA_ID) {
-        const hSha = sha256Hex(entry.bytes);
-        if (entry.bytes.byteLength > AUDIT_MAX_LOG_BYTES) handoffErrors.push(safeName + ": handoffs input exceeds " + AUDIT_MAX_LOG_BYTES + "-byte limit");
+        const hSha = sha256Hex(e.bytes);
+        if (e.bytes.byteLength > _MLB) hErrs.push(sn + ": handoffs input exceeds " + _MLB + "-byte limit");
         else {
-          try {
-            validateDocument(sniff.value, sniff.floatMarkers);
-            handoffValid.push({ name: safeName, rawName: rawCliName(entry.name), bytes: entry.bytes, byteLen: entry.bytes.byteLength, sha256: hSha, doc: sniff.value, floatMarkers: sniff.floatMarkers });
-          } catch (err) { handoffErrors.push(safeName + ": invalid handoffs document: " + _rRedactHostPaths(err && typeof err.message === "string" ? err.message : _rSafeStr(err))); }
+          try { validateDocument(sniff.value, sniff.floatMarkers); hValid.push({ name: sn, rawName: rawCliName(e.name), bytes: e.bytes, byteLen: e.bytes.byteLength, sha256: hSha, doc: sniff.value, floatMarkers: sniff.floatMarkers }); }
+          catch (err) { hErrs.push(sn + ": invalid handoffs document: " + _rRedactHostPaths(err && typeof err.message === "string" ? err.message : _rSafeStr(err))); }
         }
-      } else reportItems.push({ name: entry.name, bytes: entry.bytes, parsedSniff: sniff ? sniff.value : null });
+      } else rItems.push({ name: e.name, bytes: e.bytes, parsedSniff: sniff ? sniff.value : null });
     }
-    if (!reportItems.length) {
-      if (handoffValid.length === 1 && !handoffErrors.length) { inspectSingleBytes(handoffValid[0].bytes, handoffValid[0].rawName || handoffValid[0].name); return; }
-      setDiagnostic("REJECTED", "danger", totalBytes, REPORT_MAX_ARTIFACT_BYTES, null, "bundle: " + entries.length + " files", handoffErrors.length ? handoffErrors.join("\n") : "multiple handoffs/1 logs without analytical reports; select one handoffs log or add reports", entries.length);
+    if (!rItems.length) {
+      if (hValid.length === 1 && !hErrs.length) { inspectSingleBytes(hValid[0].bytes, hValid[0].rawName || hValid[0].name); return; }
+      setDiagnostic("REJECTED", "danger", totalBytes, _MAB, null, "bundle: " + entries.length + " files", hErrs.length ? hErrs.join("\n") : "multiple handoffs/1 logs without analytical reports; select one handoffs log or add reports", entries.length);
       return;
     }
     const singleShas = new Set(), baseShas = new Set(), candShas = new Set();
     let hasCompare = false, hasDiff = false, hasNonDiff = false;
-    for (const ri of reportItems) {
+    for (const ri of rItems) {
       const p = ri.parsedSniff;
       if (!_rObj(p) || typeof p.schema !== "string") continue;
-      if (p.schema === REPORT_SCHEMA_BUNDLE_DIFF || p.schema === REPORT_SCHEMA_BUNDLE_SERIES) { hasDiff = true; continue; }
+      if (p.schema === _SFD || p.schema === _SFS) { hasDiff = true; continue; }
+      if (p.schema === _SFZ) continue;
       hasNonDiff = true;
       if (p.schema === REPORT_SCHEMA_LIFECYCLE_COMPARISON) {
         hasCompare = true;
@@ -1190,135 +1177,87 @@ REPORT_INSPECTOR_UI_JS: str = r"""// Section 10: Offline Local Handoff & Multi-K
       } else if (p.schema === REPORT_SCHEMA_BUNDLE_EXPORT) {
         if (_rObj(p.inputs) && _rObj(p.inputs.handoffs) && _rIsSha(p.inputs.handoffs.sha256)) singleShas.add(p.inputs.handoffs.sha256);
         if (_rObj(p.inputs) && _rObj(p.inputs.baseline) && _rIsSha(p.inputs.baseline.sha256)) {
-          hasCompare = true;
-          baseShas.add(p.inputs.baseline.sha256);
+          hasCompare = true; baseShas.add(p.inputs.baseline.sha256);
           if (_rObj(p.inputs.handoffs) && _rIsSha(p.inputs.handoffs.sha256)) candShas.add(p.inputs.handoffs.sha256);
         }
-      } else {
-        const sSha = extractSingleSha(p);
-        if (sSha) singleShas.add(sSha);
-      }
+      } else { const sSha = extractSingleSha(p); if (sSha) singleShas.add(sSha); }
     }
-    const opts = {}, handoffRoles = { primary: null, baseline: null, candidate: null };
-    if (handoffValid.length) opts.handoffFiles = handoffValid.map(function (h) { return { name: h.name, bytes: h.byteLen, sha256: h.sha256 }; });
-    if (handoffErrors.length) opts.handoffsFailed = true;
-    if (handoffValid.length === 1) {
-      const h = handoffValid[0];
+    const opts = {}, roles = { primary: null, baseline: null, candidate: null };
+    if (hValid.length) opts.handoffFiles = hValid.map(h => ({ name: h.name, bytes: h.byteLen, sha256: h.sha256 }));
+    if (hErrs.length) opts.handoffsFailed = true;
+    if (hValid.length === 1) {
+      const h = hValid[0];
       if (!hasDiff || hasNonDiff) { opts.handoffsSha256 = h.sha256; opts.handoffsBytes = h.byteLen; }
-      handoffRoles.primary = h;
-      if (hasCompare) {
-        if (baseShas.has(h.sha256)) handoffRoles.baseline = h;
-        if (candShas.has(h.sha256)) handoffRoles.candidate = h;
-      }
-    } else if (handoffValid.length > 1) {
-      if (hasDiff && !hasNonDiff) {
-        handoffRoles.primary = handoffValid[0];
-      } else if (!hasCompare) {
-        handoffErrors.push("multiple handoffs/1 logs (" + handoffValid.length + ") loaded without a lifecycle-comparison/1 artifact; cannot bind extra handoffs logs");
+      roles.primary = h;
+      if (hasCompare) { if (baseShas.has(h.sha256)) roles.baseline = h; if (candShas.has(h.sha256)) roles.candidate = h; }
+    } else if (hValid.length > 1) {
+      if (hasDiff && !hasNonDiff) roles.primary = hValid[0];
+      else if (!hasCompare) {
+        hErrs.push("multiple handoffs/1 logs (" + hValid.length + ") loaded without a lifecycle-comparison/1 artifact; cannot bind extra handoffs logs");
         opts.handoffsFailed = true;
-        const pm = handoffValid.filter(function (h) { return singleShas.has(h.sha256); });
-        if (pm.length === 1) { handoffRoles.primary = pm[0]; opts.handoffsSha256 = pm[0].sha256; opts.handoffsBytes = pm[0].byteLen; }
+        const pm = hValid.filter(h => singleShas.has(h.sha256));
+        if (pm.length === 1) { roles.primary = pm[0]; opts.handoffsSha256 = pm[0].sha256; opts.handoffsBytes = pm[0].byteLen; }
       } else {
-        const primaryMatches = [], baseMatches = [], candMatches = [];
-        for (const h of handoffValid) {
-          let matched = false;
-          if (singleShas.has(h.sha256)) { primaryMatches.push(h); matched = true; }
-          if (baseShas.has(h.sha256)) { baseMatches.push(h); matched = true; }
-          if (candShas.has(h.sha256)) { candMatches.push(h); matched = true; }
-          if (!matched) {
-            handoffErrors.push(h.name + ": unmatched/extraneous handoffs/1 log not referenced by bundle reports");
-            opts.handoffsFailed = true;
-          }
+        const pm = [], bm = [], cm = [];
+        for (const h of hValid) {
+          let m = false;
+          if (singleShas.has(h.sha256)) { pm.push(h); m = true; }
+          if (baseShas.has(h.sha256)) { bm.push(h); m = true; }
+          if (candShas.has(h.sha256)) { cm.push(h); m = true; }
+          if (!m) { hErrs.push(h.name + ": unmatched/extraneous handoffs/1 log not referenced by bundle reports"); opts.handoffsFailed = true; }
         }
-        if (primaryMatches.length > 1) {
-          handoffErrors.push("conflicting/duplicate primary handoffs/1 matches (" + primaryMatches.map(function (h) { return h.name; }).join(", ") + ")");
-          opts.handoffsFailed = true;
-        } else if (primaryMatches.length === 1) {
-          handoffRoles.primary = primaryMatches[0];
-          opts.handoffsSha256 = primaryMatches[0].sha256; opts.handoffsBytes = primaryMatches[0].byteLen;
-        }
-        if (baseMatches.length > 1) {
-          handoffErrors.push("conflicting/duplicate baseline handoffs/1 matches (" + baseMatches.map(function (h) { return h.name; }).join(", ") + ")");
-          opts.baselineFailed = true; opts.handoffsFailed = true;
-        } else if (baseMatches.length === 1) {
-          handoffRoles.baseline = baseMatches[0];
-          opts.baselineSha256 = baseMatches[0].sha256; opts.baselineBytes = baseMatches[0].byteLen;
-        }
-        if (candMatches.length > 1) {
-          handoffErrors.push("conflicting/duplicate candidate handoffs/1 matches (" + candMatches.map(function (h) { return h.name; }).join(", ") + ")");
-          opts.candidateFailed = true; opts.handoffsFailed = true;
-        } else if (candMatches.length === 1) {
-          handoffRoles.candidate = candMatches[0];
-          opts.candidateSha256 = candMatches[0].sha256; opts.candidateBytes = candMatches[0].byteLen;
-        }
+        const bind = (arr, rk, sk, bk, fk, lbl) => {
+          if (arr.length > 1) { hErrs.push("conflicting/duplicate " + lbl + " handoffs/1 matches (" + arr.map(h => h.name).join(", ") + ")"); opts.handoffsFailed = true; if (fk) opts[fk] = true; }
+          else if (arr.length === 1) { roles[rk] = arr[0]; opts[sk] = arr[0].sha256; opts[bk] = arr[0].byteLen; }
+        };
+        bind(pm, "primary", "handoffsSha256", "handoffsBytes", null, "primary");
+        bind(bm, "baseline", "baselineSha256", "baselineBytes", "baselineFailed", "baseline");
+        bind(cm, "candidate", "candidateSha256", "candidateBytes", "candidateFailed", "candidate");
       }
     }
-    const cleanItems = reportItems.map(function (ri) { return { name: ri.name, bytes: ri.bytes }; });
-    const res = verifyReportBundle(cleanItems, opts);
-    const allErrors = handoffErrors.concat(res.errors), ok = res.valid && !handoffErrors.length;
-    if (handoffValid.length) {
-      const ph = handoffRoles.primary || handoffRoles.baseline || handoffValid[0];
+    const cleanItems = rItems.map(ri => ({ name: ri.name, bytes: ri.bytes }));
+    const res = verifyReportBundle(cleanItems, opts), allE = hErrs.concat(res.errors), ok = res.valid && !hErrs.length;
+    if (hValid.length) {
+      const ph = roles.primary || roles.baseline || hValid[0];
       activateHandoffDoc(ph.doc, ph.floatMarkers, ph.bytes, ph.rawName || ph.name, ph.sha256, false);
     }
     selectedArtifactIdx = 0;
-    setDiagnostic(ok ? "VALID" : "REJECTED", ok ? "ok" : "danger", totalBytes, REPORT_MAX_ARTIFACT_BYTES, res.lineage.primary_handoffs_sha256 || (res.artifacts[0] ? res.artifacts[0].sha256 : null), "bundle: " + cleanItems.length + " report(s)" + (handoffValid.length ? " + " + handoffValid.length + " handoffs" : ""), ok ? null : fmtBundleErrs(allErrors, res.errors_truncated), entries.length);
-    renderBundleView(res, handoffValid, cleanItems, handoffRoles);
+    setDiagnostic(ok ? "VALID" : "REJECTED", ok ? "ok" : "danger", totalBytes, _MAB, res.lineage.primary_handoffs_sha256 || (res.artifacts[0] ? res.artifacts[0].sha256 : null), "bundle: " + cleanItems.length + " report(s)" + (hValid.length ? " + " + hValid.length + " handoffs" : ""), ok ? null : fmtBundleErrs(allE, res.errors_truncated), entries.length);
+    renderBundleView(res, hValid, cleanItems, roles);
   }
 
   function readFileToBytes(file) {
-    return new Promise(function (resolve, reject) {
-      if (typeof file.arrayBuffer === "function") {
-        file.arrayBuffer().then(function (buf) { resolve({ name: file.name || "local-file.json", bytes: new Uint8Array(buf) }); }).catch(reject);
-      } else {
-        const reader = new FileReader();
-        reader.onload = function () { resolve({ name: file.name || "local-file.json", bytes: new Uint8Array(reader.result) }); };
-        reader.onerror = function () { reject(new Error("could not read local file bytes")); };
-        reader.readAsArrayBuffer(file);
-      }
+    return new Promise((resolve, reject) => {
+      if (typeof file.arrayBuffer === "function") file.arrayBuffer().then(b => resolve({ name: file.name || "local-file.json", bytes: new Uint8Array(b) })).catch(reject);
+      else { const r = new FileReader(); r.onload = () => resolve({ name: file.name || "local-file.json", bytes: new Uint8Array(r.result) }); r.onerror = () => reject(new Error("could not read local file bytes")); r.readAsArrayBuffer(file); }
     });
   }
   function rejectIfOversize(items, getLen) {
-    let total = 0;
-    for (const item of items) {
-      const sz = getLen(item);
+    let tot = 0;
+    for (const it of items) {
+      const sz = getLen(it);
       if (typeof sz === "number") {
-        if (sz > REPORT_MAX_ARTIFACT_BYTES) {
-          jsonArea.value = ""; resetInspectorResults();
-          setDiagnostic("REJECTED", "danger", sz, REPORT_MAX_ARTIFACT_BYTES, null, "schema: \u2014", "[too_large] " + _rSafeDisplayName(item.name || "file") + " is " + sz + " bytes, above the " + REPORT_MAX_ARTIFACT_BYTES + "-byte limit");
-          return true;
-        }
-        if (sz > 0) total += sz;
+        if (sz > _MAB) { jsonArea.value = ""; rej(sz, _MAB, null, "schema: \u2014", "[too_large] " + _rSafeDisplayName(it.name || "file") + " is " + sz + " bytes, above the " + _MAB + "-byte limit"); return true; }
+        if (sz > 0) tot += sz;
       }
     }
-    if (total > REPORT_MAX_BUNDLE_BYTES) {
-      jsonArea.value = ""; resetInspectorResults();
-      setDiagnostic("REJECTED", "danger", total, REPORT_MAX_BUNDLE_BYTES, null, "bundle: rejected", "[too_large] total bundle size " + total + " bytes exceeds the " + REPORT_MAX_BUNDLE_BYTES + "-byte bundle limit", items.length);
-      return true;
-    }
+    if (tot > _MBB) { jsonArea.value = ""; rej(tot, _MBB, null, "bundle: rejected", "[too_large] total bundle size " + tot + " bytes exceeds the " + _MBB + "-byte bundle limit", items.length); return true; }
     return false;
   }
   function readLocalFiles(fileList) {
     if (!fileList || !fileList.length) return;
     const files = Array.from(fileList), token = ++readSeq;
     templateSelect.value = "";
-    if (files.length > REPORT_MAX_ARTIFACTS) {
-      jsonArea.value = ""; resetInspectorResults();
-      setDiagnostic("REJECTED", "danger", 0, REPORT_MAX_ARTIFACT_BYTES, null, "bundle: rejected", "[too_many_files] loaded " + files.length + " files, above the " + REPORT_MAX_ARTIFACTS + "-file bundle limit");
-      return;
-    }
+    if (files.length > REPORT_MAX_ARTIFACTS) { jsonArea.value = ""; rej(0, _MAB, null, "bundle: rejected", "[too_many_files] loaded " + files.length + " files, above the " + REPORT_MAX_ARTIFACTS + "-file bundle limit"); return; }
     if (rejectIfOversize(files, f => f.size)) return;
-    Promise.all(files.map(readFileToBytes)).then(function (entries) {
+    Promise.all(files.map(readFileToBytes)).then(entries => {
       if (token !== readSeq) return;
       if (rejectIfOversize(entries, e => e.bytes.byteLength)) return;
-      if (entries.length === 1 && entries[0].bytes.byteLength <= AUDIT_MAX_LOG_BYTES) {
+      if (entries.length === 1 && entries[0].bytes.byteLength <= _MLB) {
         try { jsonArea.value = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(entries[0].bytes); } catch (_e) { jsonArea.value = ""; }
       } else jsonArea.value = "";
       inspectMultipleEntries(entries);
-    }).catch(function () {
-      if (token !== readSeq) return;
-      jsonArea.value = ""; resetInspectorResults();
-      setDiagnostic("REJECTED", "danger", 0, REPORT_MAX_ARTIFACT_BYTES, null, "schema: \u2014", "could not read local file bytes");
-    });
+    }).catch(() => { if (token !== readSeq) return; jsonArea.value = ""; rej(0, _MAB, null, "schema: \u2014", "could not read local file bytes"); });
   }
 
   function loadSyntheticPreview(kind) {
@@ -1328,42 +1267,34 @@ REPORT_INSPECTOR_UI_JS: str = r"""// Section 10: Offline Local Handoff & Multi-K
     jsonArea.value = text;
     inspectSingleBytes(new TextEncoder().encode(text), s.filename, { isSyntheticPreview: true, previewKind: kind, previewLabel: s.label });
   }
-  for (const [k, btn] of previewBtns) if (btn) btn.addEventListener("click", () => loadSyntheticPreview(k));
+  for (const [k, btn] of previewBtns) if (btn) on(btn, "click", () => loadSyntheticPreview(k));
 
-  templateSelect.addEventListener("change", function () {
-    readSeq += 1;
-    setPreviewBanner(null);
+  on(templateSelect, "change", () => {
+    readSeq += 1; setPreviewBanner(null);
     if (!templateSelect.value) return;
     fileInput.value = "";
-    const fx = DATA.fixtures.find(function (f) { return f.id === templateSelect.value; });
+    const fx = DATA.fixtures.find(f => f.id === templateSelect.value);
     if (!fx) return;
     const text = JSON.stringify({ schema: AUDIT_SCHEMA_ID, scenarios: fx.scenarios }, null, 2) + "\n";
-    jsonArea.value = text;
-    resetInspectorResults();
+    jsonArea.value = text; resetInspectorResults();
     inspectSingleBytes(new TextEncoder().encode(text), fx.path, { isTemplateClone: true });
   });
-  validateBtn.addEventListener("click", function () { readSeq += 1; setPreviewBanner(null); inspectSingleBytes(new TextEncoder().encode(jsonArea.value), "local-editor.json"); });
+  on(validateBtn, "click", () => { readSeq += 1; setPreviewBanner(null); inspectSingleBytes(new TextEncoder().encode(jsonArea.value), "local-editor.json"); });
   function retainClearFocus() {
     const ae = document.activeElement;
     const lost = !ae || ae === document.body || ae === document.documentElement || ae.isConnected === false || ae.disabled || ae.hidden || (typeof ae.closest === "function" && ae.closest(".hidden,[hidden]")) || [resultsWrap, bundlePanel, errorBox, previewBanner].some(p => p && typeof p.contains === "function" && p.contains(ae));
     if (lost && clearBtn && typeof clearBtn.focus === "function") clearBtn.focus();
   }
-  clearBtn.addEventListener("click", function () {
+  on(clearBtn, "click", () => {
     readSeq += 1; fileInput.value = ""; templateSelect.value = ""; jsonArea.value = "";
-    resetInspectorResults(); setDiagnostic("IDLE", "info", null, AUDIT_MAX_LOG_BYTES, null, "schema: \u2014", null, undefined, "IDLE \u2014 local data cleared");
+    resetInspectorResults(); setDiagnostic("IDLE", "info", null, _MLB, null, "schema: \u2014", null, undefined, "IDLE \u2014 local data cleared");
     retainClearFocus();
   });
-  fileInput.addEventListener("change", function () { if (fileInput.files && fileInput.files.length) readLocalFiles(fileInput.files); });
-  dropzone.addEventListener("dragover", function (ev) { ev.preventDefault(); dropzone.classList.add("drag-over"); });
-  dropzone.addEventListener("dragleave", function () { dropzone.classList.remove("drag-over"); });
-  dropzone.addEventListener("drop", function (ev) {
-    ev.preventDefault(); dropzone.classList.remove("drag-over");
-    if (ev.dataTransfer && ev.dataTransfer.files && ev.dataTransfer.files.length) {
-      fileInput.value = "";
-      readLocalFiles(ev.dataTransfer.files);
-    }
-  });
-  scenarioSelect.addEventListener("change", function () {
+  on(fileInput, "change", () => { if (fileInput.files && fileInput.files.length) readLocalFiles(fileInput.files); });
+  on(dropzone, "dragover", ev => { ev.preventDefault(); dropzone.classList.add("drag-over"); });
+  on(dropzone, "dragleave", () => dropzone.classList.remove("drag-over"));
+  on(dropzone, "drop", ev => { ev.preventDefault(); dropzone.classList.remove("drag-over"); if (ev.dataTransfer && ev.dataTransfer.files && ev.dataTransfer.files.length) { fileInput.value = ""; readLocalFiles(ev.dataTransfer.files); } });
+  on(scenarioSelect, "change", () => {
     if (!activeState) return;
     const idx = Math.max(0, Math.min(Number(scenarioSelect.value) || 0, activeState.lifecycles.length - 1));
     const steady = activeState.lifecycles[idx].steady_state_minute, maxS = String(Math.max(steady, 10));

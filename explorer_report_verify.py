@@ -3,8 +3,9 @@
 
 Pure Python standard library (Python 3.9-3.13 compatible). Verifies exported
 ``synthetic-aerial-artifact-bundle-export/1``,
-``synthetic-aerial-artifact-bundle-diff/1``, and
-``synthetic-aerial-artifact-bundle-series/1`` meta-reports alongside any of the
+``synthetic-aerial-artifact-bundle-diff/1``,
+``synthetic-aerial-artifact-bundle-series/1``, and
+``synthetic-aerial-stress-fuzz/1`` meta-reports alongside any of the
 7 analytical schemas and ``synthetic-aerial-handoffs/1`` files (individually or
 as mixed directories + receipt co-drops) without mutating any input file, any
 of the 83 frozen files, the 65/65 JSON inventory, or ``docs/index.html``.
@@ -19,8 +20,8 @@ shallow analytical co-drop boundary without introducing circular imports).
 This CLI is strictly non-replay: it verifies schemas, fail-closed flags,
 hygiene/privacy, full-depth conservation, and SHA-256 lineage without
 re-running analytical engines, and emits a deterministic ``replay_hint``
-pointing to ``artifact_bundle_{verify,diff,series}.py --replay`` for
-cryptographic recomputation.
+pointing to ``artifact_bundle_{verify,diff,series}.py --replay`` or
+``stress_fuzz_harness.py check`` for cryptographic recomputation.
 
 AI-assisted personal hobby and learning prototype (agent-run; owner review
 pending). Strictly synthetic offline bookkeeping — never authorizes flight,
@@ -146,9 +147,9 @@ UNSAFE_JSON_KINDS: frozenset[str] = frozenset(
 )
 
 NOTES: tuple[str, ...] = (
-    "standalone offline meta-report and co-drop verifier across all 10 report schemas (3 meta + 7 analytical) plus handoffs/1",
+    "standalone offline meta-report and co-drop verifier across all 11 report schemas (4 meta including stress-fuzz/1 + 7 analytical) plus handoffs/1",
     "single-read zero-TOCTOU strict file/directory I/O with full-depth analytical delegation via artifact_bundle_verify.validate_analytical_artifact()",
-    "non-replay boundary: emits deterministic replay_hint pointing to artifact_bundle_{verify,diff,series}.py --replay for cryptographic recomputation",
+    "non-replay boundary: emits deterministic replay_hint pointing to artifact_bundle_{verify,diff,series}.py --replay or stress_fuzz_harness.py check for cryptographic recomputation",
     "AI-assisted personal hobby and learning prototype (agent-run; owner review pending)",
     "synthetic offline bookkeeping only; no physical, flight, robot, construction, site, or staffing authorization",
     "BG-001..015 remain UNRESOLVED; human review remains required",
@@ -1123,8 +1124,11 @@ def verify_report_paths(
         if not isinstance(p, dict) or not isinstance(p.get("schema"), str):
             continue
         sc = p["schema"]
-        if sc in (SCHEMA_BUNDLE_DIFF, SCHEMA_BUNDLE_SERIES, SCHEMA_STRESS_FUZZ):
+        if sc in (SCHEMA_BUNDLE_DIFF, SCHEMA_BUNDLE_SERIES):
             has_diff_or_series = True
+            continue
+        if sc == SCHEMA_STRESS_FUZZ:
+            # Handoff-free schema: neither multi-handoff (diff/series) nor single-handoff bound.
             continue
         has_non_diff_series = True
         s_sha, b_sha, c_sha, inc_h, man_h_names = _extract_sniffed_report_lineage(p)
@@ -1819,24 +1823,7 @@ def evaluate_check(repo_root: Path | str | None = None) -> dict[str, Any]:
                     "notes": ["synthetic self-check fixture"],
                     **FAIL_CLOSED_FLAGS,
                 }
-                sf_det_view = {
-                    "schema": sf_sample["schema"],
-                    "generator_version": sf_sample["generator_version"],
-                    "status": sf_sample["status"],
-                    "seed": sf_sample["seed"],
-                    "total_counterexamples": sf_sample["total_counterexamples"],
-                    "dag_fuzz": {
-                        **{k: v for k, v in sf_sample["dag_fuzz"].items() if k != "elapsed_s"},
-                        "scaling_curve": [
-                            {k: v for k, v in row.items() if k != "analyze_ms"}
-                            for row in sf_sample["dag_fuzz"]["scaling_curve"]
-                        ],
-                    },
-                    "aux_fuzz": {k: v for k, v in sf_sample["aux_fuzz"].items() if k != "elapsed_s"},
-                    "congestion_sweep": {
-                        k: v for k, v in sf_sample["congestion_sweep"].items() if k != "elapsed_s"
-                    },
-                }
+                sf_det_view = explorer_bundle_oracle.stress_fuzz_deterministic_view(sf_sample)
                 sf_sample["deterministic_results_sha256"] = hashlib.sha256(
                     canonical_json_bytes(sf_det_view)
                 ).hexdigest()

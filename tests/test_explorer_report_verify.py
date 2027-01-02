@@ -2436,7 +2436,7 @@ class ExplorerReportVerifyThreeWayParityTests(unittest.TestCase):
             self.assertEqual(r_sf["summary"]["meta_artifact_count"], 1)
             self.assertIn("python3 -B stress_fuzz_harness.py check", r_sf["replay_hint"]["commands"])
 
-            # 2. Co-drop stress-fuzz/1 alongside an exported bundle receipt
+            # 2. Co-drop stress-fuzz/1 alongside an exported bundle receipt (with and without include_handoffs + --baseline)
             dir_a = tmp / "bundle-a"
             rcpt_a = tmp / "receipt-a.json"
             _export_fast_bundle(handoffs_path=ROOT / "handoffs.json", out_dir=dir_a, receipt_out=rcpt_a)
@@ -2446,7 +2446,45 @@ class ExplorerReportVerifyThreeWayParityTests(unittest.TestCase):
             self.assertEqual(r_co["summary"]["meta_artifact_count"], 2)
             self.assertIn("python3 -B stress_fuzz_harness.py check", r_co["replay_hint"]["commands"])
 
-            # 3. Tampered deterministic_results_sha256 fails closed
+            dir_b = tmp / "bundle-b"
+            rcpt_b = tmp / "receipt-b.json"
+            _export_fast_bundle(
+                handoffs_path=ROOT / "handoffs-with-dependencies.json",
+                baseline_path=ROOT / "handoffs.json",
+                out_dir=dir_b,
+                receipt_out=rcpt_b,
+                include_handoffs=True,
+            )
+            r_co_base = erv.verify_report_paths(
+                [rcpt_b, sf_path],
+                handoffs_paths=[ROOT / "handoffs-with-dependencies.json"],
+                baseline_path=ROOT / "handoffs.json",
+                repo_root=ROOT,
+            )
+            self.assertIs(r_co_base["valid"], True, r_co_base["errors"])
+
+            # 3. Standalone stress-fuzz/1 with --handoffs, co-dropped handoffs, or 2 handoffs MUST fail closed
+            for label_hf, r_hf in (
+                (
+                    "flag_handoffs",
+                    erv.verify_report_paths([sf_path], handoffs_paths=[ROOT / "handoffs.json"], repo_root=ROOT),
+                ),
+                (
+                    "codrop_handoffs",
+                    erv.verify_report_paths([ROOT / "handoffs.json", sf_path], repo_root=ROOT),
+                ),
+                (
+                    "two_handoffs",
+                    erv.verify_report_paths(
+                        [ROOT / "handoffs.json", ROOT / "handoffs-with-dependencies.json", sf_path],
+                        repo_root=ROOT,
+                    ),
+                ),
+            ):
+                self.assertIs(r_hf["valid"], False, label_hf)
+                self.assertEqual(r_hf["checks"]["lineage_consistency"], erv.CHECK_FAIL, label_hf)
+
+            # 4. Tampered deterministic_results_sha256 fails closed
             bad_sf = copy.deepcopy(sf_rep)
             bad_sf["deterministic_results_sha256"] = "0" * 64
             bad_path = tmp / "stress-fuzz-bad.json"

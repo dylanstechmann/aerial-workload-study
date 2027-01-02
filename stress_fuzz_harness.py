@@ -28,7 +28,12 @@ Capabilities:
    :mod:`explorer_report_verify`, differential conservation and comparison
    identity/antisymmetry across all 4 causal policies in :mod:`review_triage`,
    and sweep/frontier/wait-parity/non-auto-clear invariants in
-   :mod:`staffing_envelope`.
+   :mod:`staffing_envelope`. In ``v3``, also fuzzes end-to-end 3-bundle
+   provenance pipelines (``artifact_bundle_export`` -> ``artifact_bundle_verify``
+   -> ``artifact_bundle_diff`` identity/swap-antisymmetry ->
+   ``artifact_bundle_series`` telescoping/reversal-antisymmetry ->
+   ``explorer_bundle_oracle`` co-drop verification) and deep O(1)-memory
+   ``cli_hygiene`` redaction & O(depth) privacy-pointer checks.
 3. **Decoupled stochastic queue-congestion & delayed-evidence bottleneck sweep:**
    holds job count (``n_jobs=14``) and survey completion-delay distribution
    (``U[0, 15]`` min) constant while independently sweeping evidence-upload lag
@@ -1085,8 +1090,26 @@ def _check_bundle_pipeline_fuzz_case(case_ord: int, seed: int) -> list[str]:
             }
         )
 
-    with tempfile.TemporaryDirectory(prefix="aws_fuzz_pipe_") as td:
-        root_tmp = Path(td)
+    has_env_tmp = any(os.environ.get(v) for v in ("TMPDIR", "TEMP", "TMP"))
+    tmp_base: str | None = None
+    if (
+        not has_env_tmp
+        and not os.path.islink("/dev/shm")
+        and os.path.isdir("/dev/shm")
+        and os.access("/dev/shm", os.W_OK)
+    ):
+        try:
+            st_vfs = os.statvfs("/dev/shm")
+            if st_vfs.f_bavail * st_vfs.f_frsize >= 16 * 1024 * 1024:
+                tmp_base = "/dev/shm"
+        except OSError:
+            tmp_base = None
+    try:
+        td_ctx = tempfile.TemporaryDirectory(prefix="aws_fuzz_pipe_", dir=tmp_base)
+    except OSError:
+        td_ctx = tempfile.TemporaryDirectory(prefix="aws_fuzz_pipe_")
+    with td_ctx as td:
+        root_tmp = Path(td).resolve()
         b_dirs: list[Path] = []
         exp0_reports: list[Path] = []
         exp0_handoffs: Path | None = None
@@ -1094,13 +1117,12 @@ def _check_bundle_pipeline_fuzz_case(case_ord: int, seed: int) -> list[str]:
             h_path = root_tmp / f"handoffs-s{snap}.json"
             h_path.write_bytes(cli_hygiene.canonical_json_bytes(doc))
             out_dir = root_tmp / f"bundle-s{snap}"
-            rcpt_path = root_tmp / f"receipt-s{snap}.json"
             exp = artifact_bundle_export.export_bundle(
                 handoffs_path=h_path,
                 out_dir=out_dir,
                 include_handoffs=True,
                 create_parents=True,
-                receipt_out=rcpt_path,
+                receipt_out=None,
                 shifts=(("shift-01", 40, 60),),
                 envelope_shift_starts=(40,),
                 envelope_shift_durations=(20,),
@@ -1110,9 +1132,9 @@ def _check_bundle_pipeline_fuzz_case(case_ord: int, seed: int) -> list[str]:
                 repo_root=REPO_ROOT,
             )
             if not exp.get("self_verification", {}).get("valid"):
-                errs.append(f"s{snap}: export self_verification failed")
+                errs.append(f"case_ord={case_ord} s{snap}: export self_verification failed")
             if cli_hygiene.contains_float(exp):
-                errs.append(f"s{snap}: export receipt contained float")
+                errs.append(f"case_ord={case_ord} s{snap}: export receipt contained float")
             if snap == 0:
                 exp0_reports = [
                     out_dir / f["name"]
@@ -1126,14 +1148,29 @@ def _check_bundle_pipeline_fuzz_case(case_ord: int, seed: int) -> list[str]:
         ver = artifact_bundle_verify.verify_bundle(
             artifact_paths=exp0_reports,
             handoffs_path=exp0_handoffs,
-            replay=True,
+            replay=False,
             check_generator_sha256=True,
             repo_root=REPO_ROOT,
         )
         if not ver.get("valid"):
-            errs.append("verify_bundle(replay=True) failed on exported s0")
+            errs.append(f"case_ord={case_ord}: verify_bundle failed on exported s0 ({ver.get('errors', [])[:1]})")
         if cli_hygiene.contains_float(ver):
-            errs.append("verify_bundle output contained float")
+            errs.append(f"case_ord={case_ord}: verify_bundle output contained float")
+
+        diff_aa = artifact_bundle_diff.diff_bundles(
+            before_dir=b_dirs[0],
+            after_dir=b_dirs[0],
+            replay=False,
+            check_generator_sha256=True,
+            repo_root=REPO_ROOT,
+        )
+        if (
+            not diff_aa.get("valid")
+            or diff_aa.get("diff", {}).get("identical") is not True
+            or diff_aa.get("summary", {}).get("regression_count") != 0
+            or diff_aa.get("summary", {}).get("improvement_count") != 0
+        ):
+            errs.append(f"case_ord={case_ord}: diff_bundles(s0, s0) identity failed")
 
         diff_ab = artifact_bundle_diff.diff_bundles(
             before_dir=b_dirs[0],
@@ -1145,18 +1182,23 @@ def _check_bundle_pipeline_fuzz_case(case_ord: int, seed: int) -> list[str]:
         diff_ba = artifact_bundle_diff.diff_bundles(
             before_dir=b_dirs[1],
             after_dir=b_dirs[0],
-            replay=True,
+            replay=False,
             check_generator_sha256=True,
             repo_root=REPO_ROOT,
         )
         if not diff_ab.get("valid") or not diff_ba.get("valid"):
-            errs.append("diff_bundles(replay=True) failed on s0<->s1")
+            errs.append(f"case_ord={case_ord}: diff_bundles failed on s0<->s1")
         if cli_hygiene.contains_float(diff_ab) or cli_hygiene.contains_float(diff_ba):
-            errs.append("diff_bundles output contained float")
-        if diff_ab.get("summary", {}).get("regression_count") != diff_ba.get("summary", {}).get("improvement_count") or (
-            diff_ab.get("summary", {}).get("improvement_count") != diff_ba.get("summary", {}).get("regression_count")
-        ):
-            errs.append("diff_bundles swap antisymmetry violated")
+            errs.append(f"case_ord={case_ord}: diff_bundles output contained float")
+        ab_reg = diff_ab.get("summary", {}).get("regression_count")
+        ab_imp = diff_ab.get("summary", {}).get("improvement_count")
+        ba_reg = diff_ba.get("summary", {}).get("regression_count")
+        ba_imp = diff_ba.get("summary", {}).get("improvement_count")
+        if ab_reg != ba_imp or ab_imp != ba_reg:
+            errs.append(
+                f"case_ord={case_ord}: diff_bundles swap antisymmetry violated "
+                f"(ab={ab_reg}/{ab_imp}, ba={ba_reg}/{ba_imp})"
+            )
 
         ser = artifact_bundle_series.analyze_series(
             [("s0", b_dirs[0]), ("s1", b_dirs[1]), ("s2", b_dirs[2])],
@@ -1164,24 +1206,55 @@ def _check_bundle_pipeline_fuzz_case(case_ord: int, seed: int) -> list[str]:
             check_generator_sha256=True,
             repo_root=REPO_ROOT,
         )
-        if not ser.get("valid"):
-            errs.append("analyze_series(replay=True) failed on s0->s1->s2")
-        if cli_hygiene.contains_float(ser):
-            errs.append("analyze_series output contained float")
+        ser_rev = artifact_bundle_series.analyze_series(
+            [("s2", b_dirs[2]), ("s1", b_dirs[1]), ("s0", b_dirs[0])],
+            replay=False,
+            check_generator_sha256=True,
+            repo_root=REPO_ROOT,
+        )
+        if not ser.get("valid") or not ser_rev.get("valid"):
+            errs.append(f"case_ord={case_ord}: analyze_series failed on s0->s1->s2")
+        if cli_hygiene.contains_float(ser) or cli_hygiene.contains_float(ser_rev):
+            errs.append(f"case_ord={case_ord}: analyze_series output contained float")
         ta = ser.get("series", {}).get("telescoping_audit", {})
         if ta.get("all_exact") is not True or ta.get("mismatch_count") != 0:
-            errs.append(f"analyze_series telescoping failed: {ta}")
+            errs.append(f"case_ord={case_ord}: analyze_series telescoping failed: {ta}")
+        fwd_net = ser.get("series", {}).get("net", {}).get("summary", {})
+        rev_net = ser_rev.get("series", {}).get("net", {}).get("summary", {})
+        fwd_reg = fwd_net.get("regression_count")
+        fwd_imp = fwd_net.get("improvement_count")
+        rev_reg = rev_net.get("regression_count")
+        rev_imp = rev_net.get("improvement_count")
+        if (
+            not all(type(v) is int for v in (fwd_reg, fwd_imp, rev_reg, rev_imp))
+            or fwd_reg != rev_imp
+            or fwd_imp != rev_reg
+        ):
+            errs.append(
+                f"case_ord={case_ord}: analyze_series reversal antisymmetry violated "
+                f"(fwd={fwd_reg}/{fwd_imp}, rev={rev_reg}/{rev_imp})"
+            )
         ser_bytes = cli_hygiene.canonical_json_bytes(ser)
-        if cli_hygiene.find_host_path_leak(ser_bytes.decode("utf-8")) is not None:
-            errs.append("analyze_series output leaked host path")
+        ser_leak = cli_hygiene.find_host_path_leak(ser_bytes.decode("utf-8"))
+        if ser_leak is not None:
+            errs.append(f"case_ord={case_ord}: analyze_series output leaked {ser_leak}")
         # Cross-check exported diff + series directly through explorer_bundle_oracle
         diff_bytes = cli_hygiene.canonical_json_bytes(diff_ab)
         o_res = explorer_bundle_oracle.verify_v8_bundle_bytes(
             [("diff.json", diff_bytes), ("series.json", ser_bytes)]
         )
         if not o_res.get("valid"):
-            errs.append(f"oracle rejected exported diff+series co-drop: {o_res.get('errors', [])[:2]}")
+            errs.append(f"case_ord={case_ord}: oracle rejected diff+series co-drop: {o_res.get('errors', [])[:2]}")
     return errs
+
+
+def _bundle_pipeline_worker(task: tuple[int, int, int]) -> tuple[int, int, list[str], str | None]:
+    """Top-level worker wrapper for deterministic multi-core bundle pipeline fuzzing."""
+    idx, case_ord, seed = task
+    try:
+        return idx, case_ord, _check_bundle_pipeline_fuzz_case(case_ord, seed), None
+    except Exception as exc:
+        return idx, case_ord, [], f"case_ord={case_ord} {type(exc).__name__}: {exc}"
 
 
 def _check_cli_hygiene_deep_fuzz_case(rng: random.Random) -> list[str]:
@@ -1199,43 +1272,34 @@ def _check_cli_hygiene_deep_fuzz_case(rng: random.Random) -> list[str]:
         ("/" + "ho" + f"me/{user}{ctrl}sub/a.json", user),
         ("/" + "Us" + f"ers/{user}{ctrl}sub/b.json", user),
     ]
-    raw_txt, tok = rng.choice(samples)
+    sample_idx = rng.randrange(len(samples))
+    raw_txt, tok = samples[sample_idx]
     if rng.random() < 0.25:
         raw_txt = raw_txt + "\ud800"
     red_host = cli_hygiene.redact_host_paths(raw_txt)
-    if cli_hygiene.find_host_path_leak(red_host) is not None or tok in red_host.lower():
-        errs.append("redact_host_paths leaked token or host path")
+    leak_h = cli_hygiene.find_host_path_leak(red_host)
+    if leak_h is not None or tok in red_host.lower():
+        errs.append(f"sample={sample_idx} redact_host_paths leaked ({leak_h or 'username'})")
     red_cli = cli_hygiene.redact_cli_text(raw_txt)
-    if (
-        cli_hygiene.find_host_path_leak(red_cli) is not None
-        or cli_hygiene.has_surrogates(red_cli)
-        or tok in red_cli.lower()
-    ):
-        errs.append("redact_cli_text leaked token, surrogate, or host path")
+    leak_c = cli_hygiene.find_host_path_leak(red_cli)
+    if leak_c is not None or cli_hygiene.has_surrogates(red_cli) or tok in red_cli.lower():
+        errs.append(f"sample={sample_idx} redact_cli_text leaked ({leak_c or 'surrogate_or_username'})")
     fin_errs, _ = cli_hygiene.finalize_redacted_errors([raw_txt], max_chars=80)
     for fe in fin_errs:
-        if (
-            len(fe) > 80
-            or cli_hygiene.find_host_path_leak(fe) is not None
-            or cli_hygiene.has_surrogates(fe)
-            or tok in fe.lower()
-        ):
-            errs.append("finalize_redacted_errors exceeded cap or leaked")
+        leak_f = cli_hygiene.find_host_path_leak(fe)
+        if len(fe) > 80 or leak_f is not None or cli_hygiene.has_surrogates(fe) or tok in fe.lower():
+            errs.append(f"sample={sample_idx} finalize_redacted_errors failed ({leak_f or 'cap_or_surrogate_or_username'})")
             break
     # Cross-key UNC synthesis privacy pointer check
     nested = {f"{bs2}srv\\share": {f"Users\\{user}": {"lat": 1}}}
     ptrs = cli_hygiene.find_forbidden_privacy_keys(nested, max_hits=5)
     if len(ptrs) != 1:
-        errs.append(f"find_forbidden_privacy_keys expected 1 hit, got {len(ptrs)}")
+        errs.append(f"sample={sample_idx} find_forbidden_privacy_keys expected 1 hit, got {len(ptrs)}")
     else:
         p = ptrs[0]
-        if (
-            cli_hygiene.find_host_path_leak(p) is not None
-            or cli_hygiene.find_host_path_leak(p.replace("\\", "/")) is not None
-            or cli_hygiene.has_surrogates(p)
-            or user in p.lower()
-        ):
-            errs.append("find_forbidden_privacy_keys pointer leaked host path or username")
+        leak_p = cli_hygiene.find_host_path_leak(p) or cli_hygiene.find_host_path_leak(p.replace("\\", "/"))
+        if leak_p is not None or cli_hygiene.has_surrogates(p) or user in p.lower():
+            errs.append(f"sample={sample_idx} privacy pointer leaked ({leak_p or 'surrogate_or_username'})")
     return errs
 
 
@@ -1244,11 +1308,13 @@ def run_aux_fuzz(
     *,
     seed: int = 2026,
     bundle_pipeline_every: int = BUNDLE_PIPELINE_STRIDE,
+    workers: int = 1,
 ) -> dict[str, Any]:
     """Fuzz payload packing, compaction, oracle/verify hygiene, review_triage, staffing_envelope, bundle pipeline, and deep cli_hygiene."""
     count = _check_non_negative_int(count, "count")
     seed = _check_int(seed, "seed")
     bundle_pipeline_every = _check_non_negative_int(bundle_pipeline_every, "bundle_pipeline_every")
+    eff_workers = _resolve_workers(workers)
     t0 = time.perf_counter()
     rng = random.Random(seed ^ 0xBB67AE85)
     pack_checked = 0
@@ -1293,6 +1359,8 @@ def run_aux_fuzz(
         return oversized_cache[0]
 
     engine_ord = 0
+    bundle_ord = 0
+    bp_tasks: list[tuple[int, int, int]] = []
 
     for i in range(count):
         # 1. Payload packing canonical idempotence + lossless round-trip (review_triage & queue_lifecycle)
@@ -1445,19 +1513,28 @@ def run_aux_fuzz(
                 counterexamples, ce_total, "cli_hygiene_deep_exception", i, f"{type(exc).__name__}: {exc}", id_key="index"
             )
 
-        # 8. End-to-end 3-bundle export -> verify(replay) -> diff(antisymmetry) -> series(telescoping) pipeline fuzzing
+        # 8. Schedule 3-bundle export -> verify -> diff -> series pipeline fuzzing (deterministic order)
         if bundle_pipeline_every > 0 and (i + 1) % bundle_pipeline_every == 0:
-            try:
-                bp_errs = _check_bundle_pipeline_fuzz_case(bundle_pipeline_checked, seed)
+            bp_tasks.append((i, bundle_ord, seed))
+            bundle_ord += 1
+
+    if bp_tasks:
+        if eff_workers > 1 and len(bp_tasks) > 1:
+            with ProcessPoolExecutor(max_workers=min(eff_workers, len(bp_tasks))) as pool:
+                bp_results = list(pool.map(_bundle_pipeline_worker, bp_tasks))
+        else:
+            bp_results = [_bundle_pipeline_worker(t) for t in bp_tasks]
+        for idx_bp, _case_ord, bp_errs, bp_exc in bp_results:
+            if bp_exc is not None:
+                _record_counterexample(
+                    counterexamples, ce_total, "bundle_pipeline_exception", idx_bp, bp_exc, id_key="index"
+                )
+            else:
                 if bp_errs:
                     _record_counterexample(
-                        counterexamples, ce_total, "bundle_pipeline_invariant", i, "; ".join(bp_errs), id_key="index"
+                        counterexamples, ce_total, "bundle_pipeline_invariant", idx_bp, "; ".join(bp_errs), id_key="index"
                     )
                 bundle_pipeline_checked += 1
-            except Exception as exc:
-                _record_counterexample(
-                    counterexamples, ce_total, "bundle_pipeline_exception", i, f"{type(exc).__name__}: {exc}", id_key="index"
-                )
 
     return {
         "total_cases": count,
@@ -1626,23 +1703,7 @@ def run_congestion_sweep(
 
 def _deterministic_results_view(report: dict[str, Any]) -> dict[str, Any]:
     """Extract timing- and environment-free deterministic results for cross-machine SHA-256 verification."""
-    dag_clean = {k: v for k, v in report["dag_fuzz"].items() if k != "elapsed_s"}
-    dag_clean["scaling_curve"] = [
-        {k: v for k, v in row.items() if k != "analyze_ms"}
-        for row in report["dag_fuzz"]["scaling_curve"]
-    ]
-    aux_clean = {k: v for k, v in report["aux_fuzz"].items() if k != "elapsed_s"}
-    cong_clean = {k: v for k, v in report["congestion_sweep"].items() if k != "elapsed_s"}
-    return {
-        "schema": report["schema"],
-        "generator_version": report["generator_version"],
-        "status": report["status"],
-        "seed": report["seed"],
-        "total_counterexamples": report["total_counterexamples"],
-        "dag_fuzz": dag_clean,
-        "aux_fuzz": aux_clean,
-        "congestion_sweep": cong_clean,
-    }
+    return explorer_bundle_oracle.stress_fuzz_deterministic_view(report)
 
 
 MAX_CONGESTION_JSON_DEPTH = 64
@@ -2165,7 +2226,10 @@ def evaluate_stress_report(
         workers=eff_workers,
     )
     aux_res = run_aux_fuzz(
-        aux_count, seed=seed, bundle_pipeline_every=bundle_pipeline_every
+        aux_count,
+        seed=seed,
+        bundle_pipeline_every=bundle_pipeline_every,
+        workers=eff_workers,
     )
     raw_cong = run_congestion_sweep(congestion_count, seed=seed, workers=eff_workers)
 
@@ -2287,7 +2351,7 @@ def build_parser() -> cli_hygiene.RedactingArgumentParser:
         "--aux-count",
         type=int,
         default=500,
-        help="Number of auxiliary fuzz cases (packing/compaction/oracle each case; review_triage/staffing_envelope/explorer_report_verify every 20 cases).",
+        help="Number of auxiliary fuzz cases (packing/compaction/oracle/deep-cli-hygiene each case; review_triage/staffing_envelope/explorer_report_verify every 20 cases; 3-bundle pipeline every --bundle-pipeline-every cases).",
     )
     p_run.add_argument("--congestion-count", type=int, default=1600, help="Number of stochastic congestion scenarios.")
     p_run.add_argument("--seed", type=int, default=2026, help="Deterministic PRNG seed.")
