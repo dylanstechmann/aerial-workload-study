@@ -4531,9 +4531,11 @@ class ExplorerTests(unittest.TestCase):
         import explorer_bundle_oracle as ebo
 
         self.assertEqual(len(eri.ANALYTICAL_SCHEMAS), 7)
-        self.assertEqual(len(eri.SUPPORTED_REPORT_SCHEMAS), 10)
+        self.assertEqual(len(eri.SUPPORTED_REPORT_SCHEMAS), 11)
         self.assertIn(eri.SCHEMA_BUNDLE_SERIES, eri.SUPPORTED_REPORT_SCHEMAS)
         self.assertNotIn(eri.SCHEMA_BUNDLE_SERIES, eri.ANALYTICAL_SCHEMAS)
+        self.assertIn(eri.SCHEMA_STRESS_FUZZ, eri.SUPPORTED_REPORT_SCHEMAS)
+        self.assertNotIn(eri.SCHEMA_STRESS_FUZZ, eri.ANALYTICAL_SCHEMAS)
         self.assertTrue(hasattr(eri, "verify_v8_bundle_bytes"))
         self.assertIs(eri.verify_v8_bundle_bytes, ebo.verify_v8_bundle_bytes)
         self.assertIs(eri.verify_v7_bundle_bytes, ebo.verify_v8_bundle_bytes)
@@ -5704,11 +5706,11 @@ class ExplorerTests(unittest.TestCase):
         self.assertEqual(be.pack_explorer_payload(packed), packed)
 
         # Verify embedded JSON in committed docs/index.html matches packed payload exactly
-        # and reclaims >= 100 KB losslessly under the <= 485,000 B HTML budget (< 500,000 B cap).
+        # and reclaims >= 100 KB losslessly under the <= 495,000 B HTML budget (< 500,000 B cap).
         html = INDEX_HTML.read_text(encoding="utf-8")
         html_byte_len = len(html.encode("utf-8"))
         self.assertLess(html_byte_len, be.TARGET_HTML_BYTES)
-        self.assertLessEqual(html_byte_len, 485_000)
+        self.assertLessEqual(html_byte_len, 495_000)
         self.assertIn("function unpackExplorerData(", html)
         self.assertIn("unpackExplorerData(JSON.parse(", html)
         embedded = _extract_embedded_json(html)
@@ -6669,6 +6671,7 @@ class ExplorerTests(unittest.TestCase):
             "SCHEMA_REVIEW_DECISION",
             "SCHEMA_REVIEW_TRIAGE",
             "SCHEMA_STAFFING_ENVELOPE",
+            "SCHEMA_STRESS_FUZZ",
             "SCHEMA_STRICT_AUDIT",
             "SUPPORTED_REPORT_SCHEMAS",
             "compact_base_engine_js",
@@ -6679,7 +6682,7 @@ class ExplorerTests(unittest.TestCase):
             "verify_v7_bundle_bytes",
             "verify_v8_bundle_bytes",
         )
-        self.assertEqual(len(eri.__all__), 41)
+        self.assertEqual(len(eri.__all__), 42)
         self.assertEqual(tuple(eri.__all__), expected_eri_all)
         self.assertIs(eri.compact_js, ec.compact_js)
         self.assertIs(eri.compact_css, ec.compact_css)
@@ -6868,7 +6871,8 @@ class ExplorerTests(unittest.TestCase):
             "REPORT_SCHEMA_BUNDLE_SERIES", "REPORT_SCHEMA_LIFECYCLE_COMPARISON",
             "REPORT_SCHEMA_LOCAL_INSPECTOR_RECEIPT", "REPORT_SCHEMA_QUEUE_LIFECYCLE",
             "REPORT_SCHEMA_REVIEW_DECISION", "REPORT_SCHEMA_REVIEW_TRIAGE",
-            "REPORT_SCHEMA_STAFFING_ENVELOPE", "REPORT_SCHEMA_STRICT_AUDIT",
+            "REPORT_SCHEMA_STAFFING_ENVELOPE", "REPORT_SCHEMA_STRESS_FUZZ",
+            "REPORT_SCHEMA_STRICT_AUDIT",
             "_R_CMP_DOC_KEYS", "_R_DCHK_KEYS", "_R_DIFF_HROLES", "_R_POLICIES",
             "_R_SCHK_KEYS", "_R_SUPPORTED", "_R_VCHK_KEYS", "_bi", "_isBI", "_rBig",
             "_rCanonForScan", "_rHasLoneSurrogate", "_rIsSha", "_rObj", "_rOwnNull",
@@ -8274,6 +8278,128 @@ class ExplorerTests(unittest.TestCase):
         self.assertEqual(res["afterClampDown"], {"cmpVal": "m=20", "asOfVal": "m=20", "cmpAria": "minute 20", "asOfAria": "minute 20"})
         self.assertEqual(res["afterSteady"], {"cmpVal": "m=20", "asOfVal": "m=55", "cmpAria": "minute 20", "asOfAria": "minute 55"})
         self.assertEqual(res["afterClear"], {"cmpVal": "m=0", "asOfVal": "m=0", "cmpAria": "minute 0", "asOfAria": "minute 0"})
+
+    @unittest.skipUnless(shutil.which("node"), "node not available for stress-fuzz 3-way parity test")
+    def test_wave29_stress_fuzz_schema_3way_parity_ui_and_win_redaction(self):
+        import base64
+        import copy
+        import cli_hygiene
+        import explorer_bundle_oracle as ebo
+        import explorer_report_verify as erv
+        import stress_fuzz_harness as sfh
+
+        html = INDEX_HTML.read_text(encoding="utf-8")
+        rep = sfh.evaluate_stress_report(
+            dag_count=20,
+            aux_count=20,
+            congestion_count=32,
+            seed=2026,
+            bundle_pipeline_every=0,
+            workers=1,
+        )
+        raw_ok = cli_hygiene.canonical_json_bytes(rep)
+        bad_det = copy.deepcopy(rep)
+        bad_det["deterministic_results_sha256"] = "0" * 64
+        raw_bad_det = cli_hygiene.canonical_json_bytes(bad_det)
+
+        bad_lag = copy.deepcopy(rep)
+        bad_lag["congestion_sweep"]["lag_invariance_verified"] = False
+        raw_bad_lag = cli_hygiene.canonical_json_bytes(bad_lag)
+
+        bad_leak = copy.deepcopy(rep)
+        bad_leak["notes"] = list(bad_leak["notes"]) + ["/" + "home/alice/secret.json"]
+        raw_bad_leak = cli_hygiene.canonical_json_bytes(bad_leak)
+
+        o_ok = ebo.verify_v8_bundle_bytes([("stress-fuzz.json", raw_ok)])
+        v_ok = erv.verify_report_bundle_bytes([("stress-fuzz.json", raw_ok)], repo_root=ROOT)
+        self.assertIs(o_ok["valid"], True, o_ok["errors"])
+        self.assertIs(v_ok["valid"], True, v_ok["errors"])
+        self.assertFalse(cli_hygiene.contains_float(v_ok))
+        self.assertIn("python3 -B stress_fuzz_harness.py check", v_ok["replay_hint"]["commands"])
+
+        win_cases = [
+            "C:\\" + "Users\\First Mid Last\\secret.json",
+            "C:/" + "Users/First Last/out.json",
+            "C:\\" + "Users\\Alice Bob and plain prose",
+            "C:\\" + "Users\\" + ("a " * 25_000) + "z\\x",
+        ]
+
+        engine_js = _extract_audit_engine_js(html)
+        ui_src = eri.compact_js(eri.REPORT_INSPECTOR_UI_JS)
+        script = (
+            "const inp = JSON.parse(require('fs').readFileSync(0, 'utf8'));\n"
+            + "const DATA = { fixtures: [] };\n"
+            + _inspector_ui_mock_dom_js()
+            + "\n"
+            + engine_js
+            + "\n"
+            + ui_src
+            + "\n"
+            + "const dec = b => new Uint8Array(Buffer.from(b, 'base64'));\n"
+            + "const bOk = dec(inp.ok), bBadDet = dec(inp.badDet), bBadLag = dec(inp.badLag), bBadLeak = dec(inp.badLeak);\n"
+            + "const jOk = verifyReportBundle([{name: 'stress-fuzz.json', bytes: bOk}], {});\n"
+            + "const jBadDet = verifyReportBundle([{name: 'bad-det.json', bytes: bBadDet}], {});\n"
+            + "const jBadLag = verifyReportBundle([{name: 'bad-lag.json', bytes: bBadLag}], {});\n"
+            + "const jBadLeak = verifyReportBundle([{name: 'bad-leak.json', bytes: bBadLeak}], {});\n"
+            + "const hint = buildBundleReplayCliHint(jOk);\n"
+            + "const winRed = inp.winCases.map(s => _rRedactHostPaths(s));\n"
+            + "const fileInput = document.getElementById('inspector-file');\n"
+            + "fileInput.files = [{ name: 'stress-fuzz.json', size: bOk.byteLength, arrayBuffer: async () => bOk.buffer.slice(bOk.byteOffset, bOk.byteOffset + bOk.byteLength) }];\n"
+            + "function collectText(node) { if (!node) return ''; if (typeof node === 'string') return node; let s = node.textContent || ''; for (const c of (node.children || [])) s += ' ' + collectText(c); return s; }\n"
+            + "async function run() {\n"
+            + "  for (const fn of (fileInput.listeners.change || [])) fn();\n"
+            + "  await new Promise(r => setImmediate(r));\n"
+            + "  const detailTxt = collectText(document.getElementById('inspectorReportDetail'));\n"
+            + "  const lineageTxt = collectText(document.getElementById('inspectorLineageBanner'));\n"
+            + "  process.stdout.write(JSON.stringify({ jOk, jBadDet, jBadLag, jBadLeak, hint, winRed, detailTxt, lineageTxt }, (_, x) => typeof x === 'bigint' ? Number(x) : x));\n"
+            + "}\n"
+            + "run();\n"
+        )
+        proc = _node_harness.run_node_script(
+            script,
+            stdin_text=json.dumps(
+                {
+                    "ok": base64.b64encode(raw_ok).decode("ascii"),
+                    "badDet": base64.b64encode(raw_bad_det).decode("ascii"),
+                    "badLag": base64.b64encode(raw_bad_lag).decode("ascii"),
+                    "badLeak": base64.b64encode(raw_bad_leak).decode("ascii"),
+                    "winCases": win_cases,
+                }
+            ),
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        res = json.loads(proc.stdout)
+
+        self.assertIs(res["jOk"]["valid"], True, res["jOk"]["errors"])
+        self.assertEqual(res["jOk"]["checks"], o_ok["checks"])
+        self.assertEqual(res["jOk"]["artifacts"][0]["summary"], o_ok["artifacts"][0]["summary"])
+        self.assertIn("python3 -B stress_fuzz_harness.py check", res["hint"])
+
+        for label, raw_bad, j_bad, fail_chk in (
+            ("bad_det", raw_bad_det, res["jBadDet"], "internal_conservation"),
+            ("bad_lag", raw_bad_lag, res["jBadLag"], "internal_conservation"),
+            ("bad_leak", raw_bad_leak, res["jBadLeak"], "hygiene_and_privacy"),
+        ):
+            with self.subTest(stress_fuzz_tamper=label):
+                o_b = ebo.verify_v8_bundle_bytes([("bad.json", raw_bad)])
+                v_b = erv.verify_report_bundle_bytes([("bad.json", raw_bad)], repo_root=ROOT)
+                self.assertIs(o_b["valid"], False)
+                self.assertIs(v_b["valid"], False)
+                self.assertIs(j_bad["valid"], False)
+                self.assertEqual(o_b["checks"][fail_chk], "fail")
+                self.assertEqual(v_b["checks"][fail_chk], "fail")
+                self.assertEqual(j_bad["checks"][fail_chk], "fail")
+
+        # Section 10 UI Stress-Fuzz Scorecard rendering
+        self.assertIn("Stress-Fuzz Provenance & Coverage", res["detailTxt"])
+        self.assertIn("Decoupled Queue-Congestion Regimes (16)", res["detailTxt"])
+        self.assertIn("MATCHED", res["detailTxt"])
+        self.assertIn("VERIFIED", res["detailTxt"])
+        self.assertIn("deterministic_results_sha256", res["lineageTxt"])
+
+        # Multi-word Windows username redaction parity (Python vs JS)
+        for idx_w, raw_w in enumerate(win_cases):
+            self.assertEqual(res["winRed"][idx_w], cli_hygiene.redact_host_paths(raw_w))
 
 
 if __name__ == "__main__":

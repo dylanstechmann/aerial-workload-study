@@ -758,7 +758,7 @@ class StressFuzzHarnessTests(unittest.TestCase):
             self.assertIn(min(cpu_n, 16), seen_pool_workers)
         self.assertIn(min(max_w, 16), seen_pool_workers)
         self.assertIn(max_w, seen_pool_workers)
-        self.assertEqual(sfh.GENERATOR_VERSION, "2")
+        self.assertEqual(sfh.GENERATOR_VERSION, "3")
 
         # Direct Python APIs must reject negative or bool counts fail-closed.
         for bad_val in (-1, True, False):
@@ -1024,6 +1024,45 @@ class StressFuzzHarnessTests(unittest.TestCase):
                 self.assertFalse(ok_narrow)
                 self.assertEqual(tot_narrow, 5)
                 self.assertEqual(len(ce_narrow), 5)
+
+    def test_wave29_v3_bundle_pipeline_cli_hygiene_deep_and_oracle_roundtrip(self) -> None:
+        import explorer_bundle_oracle as ebo
+        import explorer_report_verify as erv
+
+        self.assertEqual(sfh.GENERATOR_VERSION, "3")
+        rep = sfh.evaluate_stress_report(
+            dag_count=20,
+            aux_count=20,
+            congestion_count=32,
+            seed=2026,
+            brute_force_every=10,
+            latency_sweep_every=10,
+            bundle_pipeline_every=20,
+            workers=1,
+        )
+        self.assertEqual(rep["status"], "pass")
+        self.assertEqual(rep["generator_version"], "3")
+        self.assertEqual(rep["aux_fuzz"]["bundle_pipeline_checked"], 1)
+        self.assertEqual(rep["aux_fuzz"]["cli_hygiene_deep_checked"], 20)
+        self.assertEqual(rep["total_counterexamples"], 0)
+
+        # Round-trip real v3 stress-fuzz report through both Python Oracle and CLI report verifier.
+        raw = cli_hygiene.canonical_json_bytes(rep)
+        o_res = ebo.verify_v8_bundle_bytes([("stress-v3.json", raw)])
+        v_res = erv.verify_report_bundle_bytes([("stress-v3.json", raw)], repo_root=REPO_ROOT)
+        self.assertIs(o_res["valid"], True, o_res["errors"])
+        self.assertIs(v_res["valid"], True, v_res["errors"])
+        self.assertIs(o_res["artifacts"][0]["summary"]["deterministic_results_sha256_verified"], True)
+        self.assertIs(o_res["artifacts"][0]["summary"]["lag_invariance_verified"], True)
+        self.assertFalse(cli_hygiene.contains_float(v_res))
+
+        # Negative --bundle-pipeline-every rejected fail-closed with rc=2 and USAGE_ERROR:.
+        err_neg = io.StringIO()
+        with contextlib.redirect_stderr(err_neg):
+            rc_neg = sfh.main(["run", "--bundle-pipeline-every", "-1"])
+        self.assertEqual(rc_neg, 2)
+        self.assertIn("USAGE_ERROR:", err_neg.getvalue())
+        self.assertIsNone(cli_hygiene.find_host_path_leak(err_neg.getvalue()))
 
 
 if __name__ == "__main__":

@@ -52,6 +52,7 @@ const REPORT_SCHEMA_LOCAL_INSPECTOR_RECEIPT = "synthetic-aerial-local-inspector-
 const REPORT_SCHEMA_BUNDLE_EXPORT = "synthetic-aerial-artifact-bundle-export/1";
 const REPORT_SCHEMA_BUNDLE_DIFF = "synthetic-aerial-artifact-bundle-diff/1";
 const REPORT_SCHEMA_BUNDLE_SERIES = "synthetic-aerial-artifact-bundle-series/1";
+const REPORT_SCHEMA_STRESS_FUZZ = "synthetic-aerial-stress-fuzz/1";
 
 const REPORT_ANALYTICAL_SCHEMAS = [
   REPORT_SCHEMA_STRICT_AUDIT,
@@ -65,7 +66,8 @@ const REPORT_ANALYTICAL_SCHEMAS = [
 const REPORT_SUPPORTED_SCHEMAS = REPORT_ANALYTICAL_SCHEMAS.concat([
   REPORT_SCHEMA_BUNDLE_EXPORT,
   REPORT_SCHEMA_BUNDLE_DIFF,
-  REPORT_SCHEMA_BUNDLE_SERIES
+  REPORT_SCHEMA_BUNDLE_SERIES,
+  REPORT_SCHEMA_STRESS_FUZZ
 ]);
 function _rS(s) { return new Set(s.split(",")); }
 const _ar = Array.isArray, _ts = x => typeof x === "string", _tb = x => typeof x === "boolean", _ep = _escapeJsonPointer, _ho = _hasOwn;
@@ -150,13 +152,42 @@ const _R_UTOK = '[^\\t\\n\\x0b\\x0c\\r \\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029
 const _R_HOST_PATS = [
   ["host work" + "space path", new RegExp("\\x2f+work" + "space(?![A-Za-z0-9_-])")],
   ["host " + "\x2fho" + "me path", new RegExp("\\x2f+ho" + "me\\x2f+" + _R_UTOK)],
-  ["host Windows user path", new RegExp("[A-Za-z]:(?:\\\\+|\\x2f+)[Uu][Ss][Ee]" + "[Rr][Ss](?:\\\\+(?:" + _R_UTOK + "(?: +" + _R_UTOK + ")*(?=\\\\)|" + _R_UTOK + ")|\\x2f+(?:" + _R_UTOK + "(?: +" + _R_UTOK + ")*(?=\\x2f)|" + _R_UTOK + ")|(?![A-Za-z0-9_-]))")],
+  ["host Windows user path", new RegExp("[A-Za-z]:(?:\\\\+|\\x2f+)[Uu][Ss][Ee]" + "[Rr][Ss](?:\\\\+" + _R_UTOK + "|\\x2f+" + _R_UTOK + "|(?![A-Za-z0-9_-]))")],
   ["host " + "\x2fUs" + "ers path", new RegExp("\\x2f+Us" + "ers\\x2f+" + _R_UTOK)]
 ];
 const _R_HOST_GPATS = _R_HOST_PATS.map(p => new RegExp(p[1].source, "g"));
+const _R_WP = new RegExp("[A-Za-z]:(?:\\\\+|\\x2f+)[Uu][Ss][Ee]" + "[Rr][Ss](?:\\\\+|\\x2f+)", "g");
+const _R_UY = new RegExp(_R_UTOK, "y");
+function _rRWU(s) {
+  _R_WP.lastIndex = 0;
+  let o = "", p = 0, m;
+  while ((m = _R_WP.exec(s)) !== null) {
+    const st = m.index, pe = st + m[0].length;
+    if (st < p) continue;
+    const sep = m[0].charCodeAt(m[0].length - 1);
+    _R_UY.lastIndex = pe;
+    const t0 = _R_UY.exec(s);
+    if (!t0) continue;
+    let be = t0.index + t0[0].length, se = (be < s.length && s.charCodeAt(be) === sep) ? be : -1, c = be;
+    while (c < s.length && s.charCodeAt(c) === 32) {
+      let sp = c;
+      while (sp < s.length && s.charCodeAt(sp) === 32) sp++;
+      _R_UY.lastIndex = sp;
+      const tn = _R_UY.exec(s);
+      if (!tn) break;
+      c = tn.index + tn[0].length;
+      if (c < s.length && s.charCodeAt(c) === sep) se = c;
+    }
+    const en = se !== -1 ? se : be;
+    o += s.slice(p, st) + "<host>";
+    p = en;
+    _R_WP.lastIndex = en;
+  }
+  return p ? o + s.slice(p) : s;
+}
 
 const _rFindHostPathLeak = t => { if (!_ts(t)) return null; for (const p of _R_HOST_PATS) if (p[1].test(t)) return p[0]; return null; };
-function _rRedactHostPaths(t) { let o = _rSafeStr(t); for (const re of _R_HOST_GPATS) o = o.replace(re, "<host>"); return o; }
+function _rRedactHostPaths(t) { let o = _rRWU(_rSafeStr(t)); for (const re of _R_HOST_GPATS) o = o.replace(re, "<host>"); return o; }
 function _rHasLoneSurrogate(s) {
   for (let i = 0; i < s.length; i++) {
     const c = s.charCodeAt(i);
@@ -1377,6 +1408,116 @@ const _rToCountBytes = x => {
   return null;
 };
 
+const _R_SF_K = _rSK("aux_fuzz,congestion_sweep,dag_fuzz,deterministic_results_sha256,environment,generated_utc,generator,generator_version,notes,seed,status,total_counterexamples,total_elapsed_s,workers");
+const _R_SF_V = _rS("1,2,3"), _R_SF_D = [1, 3, 6, 10], _R_SF_C = new Set([0, 10, 25, 60].flatMap(l => _R_SF_D.map(d => l + ":" + d)));
+const _rPE = s => JSON.stringify(s).replace(/[\u007f-\uffff]/g, c => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"));
+function _rPCJ(v, p, fm, n) {
+  if (v === null) return "null";
+  if (_tb(v)) return v ? "true" : "false";
+  if (typeof v === "bigint") return String(v);
+  if (typeof v === "number") return fm.has(p) ? (Object.is(v, -0) ? "-0.0" : (Number.isInteger(v) ? v + ".0" : String(v))) : String(v);
+  if (_ts(v)) return _rPE(v);
+  const a = " ".repeat(n), b = a + "  ";
+  if (_ar(v)) return v.length ? "[\n" + v.map((x, i) => b + _rPCJ(x, p + "/" + i, fm, n + 2)).join(",\n") + "\n" + a + "]" : "[]";
+  const ks = Object.keys(v).sort();
+  return ks.length ? "{\n" + ks.map(k => b + _rPE(k) + ": " + _rPCJ(v[k], p + "/" + _ep(k), fm, n + 2)).join(",\n") + "\n" + a + "}" : "{}";
+}
+function _rValStressFuzz(art, lbl, fm) {
+  const sE = [], cE = [], eS = m => sE.push(lbl + ": " + m), eC = m => cE.push(lbl + ": " + m);
+  const ceB = (o, nm, c) => { let ok = true; if (!_fi(o.elapsed_s) || Number(o.elapsed_s) < 0) { eS(nm + ".elapsed_s"); ok = false; } if (c && (!_tb(o.counterexamples_truncated) || !_ar(o.counterexamples) || o.counterexamples.some(x => !_o(x)))) { eS(nm + ".ce"); ok = false; } return ok; };
+  const ceC = (o, nm) => { const n = _bi(o.counterexample_count), l = BigInt(o.counterexamples.length); if (l > n) eC(nm + " ce"); if (o.counterexamples_truncated !== (n > l)) eC(nm + " trunc"); };
+  _cfc(art, lbl, sE);
+  if (!_k(art, _R_SF_K)) eS("sf keys");
+  if (art.generator !== "stress_fuzz_harness.py") eS("generator");
+  const gv = art.generator_version, st = art.status, det = art.deterministic_results_sha256, env = art.environment;
+  if (!_ts(gv) || !_R_SF_V.has(gv)) eS("gver");
+  if (!_ts(art.generated_utc) || !art.generated_utc) eS("utc");
+  if (st !== "pass" && st !== "fail") eS("status");
+  if (!_in(art.seed, "/seed", fm)) eS("seed");
+  if (!_nn(art.workers, "/workers", fm) || _bi(art.workers) < 1n) eS("workers");
+  if (!_nn(art.total_counterexamples, "/total_counterexamples", fm)) eS("total_ce");
+  if (!_fi(art.total_elapsed_s) || Number(art.total_elapsed_s) < 0) eS("elapsed");
+  _cno(art.notes, lbl, sE);
+  if (!_o(env) || Object.keys(env).length !== 3 || !_ts(env.python) || !env.python || !_ts(env.platform) || !env.platform || !_nn(env.cpu_count, "/environment/cpu_count", fm) || _bi(env.cpu_count) < 1n) eS("env");
+  if (!_sh(det)) eS("det_sha");
+  const dag = art.dag_fuzz; let dOk = _o(dag);
+  if (!dOk) eS("dag");
+  else {
+    if (!_cnk(dag, "/dag_fuzz", "total_cases,valid_dags_checked,cyclic_dags_rejected,brute_force_parity_checked,latency_sweeps_checked,boundary_0_10080_checked,deep_chain_checked,counterexample_count".split(","), lbl, "dag.", sE, fm)) dOk = false;
+    if (!ceB(dag, "dag", true)) dOk = false;
+    if (!_ar(dag.scaling_curve)) { eS("dag.sc"); dOk = false; }
+    else for (let i = 0; i < dag.scaling_curve.length; i++) {
+      const r = dag.scaling_curve[i];
+      if (!_o(r) || !_cnk(r, "/dag_fuzz/scaling_curve/" + i, ["nodes", "horizon_minute", "critical_minutes_count", "peak_queue_size"], lbl, "sc.", sE, fm) || !_fi(r.analyze_ms) || Number(r.analyze_ms) < 0) { if (!_o(r) || !_fi(r.analyze_ms) || Number(r.analyze_ms) < 0) eS("sc[" + i + "]"); dOk = false; break; }
+    }
+    if (dOk) { if (_bi(dag.total_cases) !== _bi(dag.valid_dags_checked) + _bi(dag.cyclic_dags_rejected)) eC("dag sum"); ceC(dag, "dag"); }
+  }
+  const aux = art.aux_fuzz; let aOk = _o(aux);
+  const v23 = gv === "2" || gv === "3";
+  if (!aOk) eS("aux");
+  else {
+    const aK = "total_cases,pack_idempotence_checked,compaction_checked,oracle_hygiene_checked,counterexample_count".split(",");
+    if (v23) aK.push("triage_checked", "staffing_checked", "report_verify_checked");
+    if (gv === "3") aK.push("bundle_pipeline_checked", "cli_hygiene_deep_checked");
+    if (!_cnk(aux, "/aux_fuzz", aK, lbl, "aux.", sE, fm)) aOk = false;
+    if (!ceB(aux, "aux", true)) aOk = false;
+    if (aOk) ceC(aux, "aux");
+  }
+  const cong = art.congestion_sweep; let cOk = _o(cong), lagInv = null, cCe = 0n;
+  if (!cOk) eS("cong");
+  else {
+    if (!_cnk(cong, "/congestion_sweep", v23 ? ["total_scenarios", "regime_count", "counterexample_count"] : ["total_scenarios", "regime_count"], lbl, "cong.", sE, fm)) cOk = false;
+    else if (v23) cCe = _bi(cong.counterexample_count);
+    if (!ceB(cong, "cong", v23)) cOk = false;
+    if (!_ar(cong.regimes)) { eS("cong.reg"); cOk = false; }
+    if (v23 && !_tb(cong.lag_invariance_verified)) { eS("cong.lag"); cOk = false; }
+    if (cOk) {
+      if (v23) ceC(cong, "cong");
+      const tS = _bi(cong.total_scenarios), rC = _bi(cong.regime_count), rs = cong.regimes;
+      if (tS === 0n) { if (rC !== 0n || rs.length) { eC("cong 0"); lagInv = false; } else lagInv = true; }
+      else if (rC !== 16n || rs.length !== 16) { eC("cong 16"); lagInv = false; }
+      else {
+        const sn = new Set(), bD = new Map(); let sS = 0n, rOk = true;
+        for (let i = 0; i < rs.length; i++) {
+          const r = rs[i], rp = "/congestion_sweep/regimes/" + i;
+          if (!_o(r) || !_in(r.evidence_lag_max_min, rp + "/evidence_lag_max_min", fm) || !_in(r.cascade_depth, rp + "/cascade_depth", fm)) { eS("reg[" + i + "]"); rOk = false; break; }
+          const cl = r.evidence_lag_max_min + ":" + r.cascade_depth;
+          if (!_R_SF_C.has(cl) || sn.has(cl)) { eC("cell " + cl); rOk = false; break; }
+          sn.add(cl);
+          const ir = r.irreversible_violation_scenario_pct;
+          if (!_nn(r.scenarios, rp + "/scenarios", fm) || _bi(r.scenarios) < 1n || !_fi(ir) || Number(ir) < 0 || Number(ir) > 100) { eS("reg[" + i + "] m"); rOk = false; break; }
+          sS += _bi(r.scenarios);
+          const dk = Number(r.cascade_depth);
+          if (!bD.has(dk)) bD.set(dk, new Set());
+          bD.get(dk).add(Number(ir));
+        }
+        if (rOk) { if (sS !== tS) eC("cong sum"); lagInv = sn.size === 16 && _R_SF_D.every(d => bD.has(d) && bD.get(d).size === 1); if (sn.size !== 16) eC("cong cells"); } else lagInv = false;
+      }
+      if (v23 && lagInv !== null && cong.lag_invariance_verified !== lagInv) eC("cong lag_inv");
+    }
+  }
+  if (dOk && aOk && cOk && _nn(art.total_counterexamples, "/total_counterexamples", fm)) {
+    const eCe = _bi(dag.counterexample_count) + _bi(aux.counterexample_count) + cCe;
+    if (_bi(art.total_counterexamples) !== eCe) eC("total_ce");
+    if (lagInv !== null && (st === "pass" || st === "fail") && st !== ((eCe === 0n && lagInv) ? "pass" : "fail")) eC("status");
+  }
+  let detOk = false;
+  if (!sE.length && dOk && aOk && cOk) {
+    try {
+      const om = (o, k) => { const r = {}; for (const x of Object.keys(o)) if (x !== k) r[x] = o[x]; return r; };
+      const dC = om(dag, "elapsed_s"); dC.scaling_curve = dag.scaling_curve.map(r => om(r, "analyze_ms"));
+      const dv = { schema: art.schema, generator_version: gv, status: st, seed: art.seed, total_counterexamples: art.total_counterexamples, dag_fuzz: dC, aux_fuzz: om(aux, "elapsed_s"), congestion_sweep: om(cong, "elapsed_s") };
+      detOk = sha256Hex(new TextEncoder().encode(_rPCJ(dv, "", fm, 0) + "\n")) === det;
+      if (!detOk) eC("deterministic_results_sha256");
+    } catch (_e) { eC("deterministic_results_sha256"); }
+  }
+  const sI = (v, p) => _in(v, p, fm) ? v : null;
+  return {
+    schemaErrs: sE, consErrs: cE, lineage: _sh(det) ? { kind: "stress_fuzz", detSha256: det } : null,
+    summary: { aux_total_cases: _o(aux) ? sI(aux.total_cases, "/aux_fuzz/total_cases") : null, congestion_regime_count: _o(cong) ? sI(cong.regime_count, "/congestion_sweep/regime_count") : null, congestion_total_scenarios: _o(cong) ? sI(cong.total_scenarios, "/congestion_sweep/total_scenarios") : null, dag_cyclic_rejected: _o(dag) ? sI(dag.cyclic_dags_rejected, "/dag_fuzz/cyclic_dags_rejected") : null, dag_total_cases: _o(dag) ? sI(dag.total_cases, "/dag_fuzz/total_cases") : null, dag_valid_checked: _o(dag) ? sI(dag.valid_dags_checked, "/dag_fuzz/valid_dags_checked") : null, deterministic_results_sha256: _ts(det) ? det : null, deterministic_results_sha256_verified: Boolean(detOk), generator_version: _ts(gv) ? gv : null, lag_invariance_verified: lagInv, seed: sI(art.seed, "/seed"), status: _ts(st) ? st : null, total_counterexamples: sI(art.total_counterexamples, "/total_counterexamples") }
+  };
+}
+
 function verifyReportBundle(items, options) {
   const opts = _o(options) ? options : {};
   const checks = { strict_json: "not_evaluated", schema_and_fail_closed: "not_evaluated", hygiene_and_privacy: "not_evaluated", internal_conservation: "not_evaluated", lineage_consistency: "not_evaluated" };
@@ -1453,7 +1594,7 @@ function verifyReportBundle(items, options) {
   const optHFiles = hasHFiles ? opts.handoffFiles.filter(h => _o(h) && _sh(h.sha256) && isB(h.bytes)).map(h => ({ name: _ts(h.name) ? _rSafeDisplayName(h.name) : null, bytes: h.bytes, sha256: h.sha256 })) : [];
 
   let evalJson = false, sawUnsafeFile = false, sawJsonErr = false, sawUnsafeJson = false, schemaF = 0, hygF = 0, hygCnt = 0, consF = 0, linF = 0;
-  const errs = [], recs = [], parsedArts = [], singles = [], compares = [], exportsList = [], diffsList = [], seriesList = [], analyticalRecs = [];
+  const errs = [], recs = [], parsedArts = [], singles = [], compares = [], exportsList = [], diffsList = [], seriesList = [], stressFuzzList = [], analyticalRecs = [];
   for (let idx = 0; idx < items.length; idx++) {
     const it = _o(items[idx]) ? items[idx] : {};
     const disp = _rSafeDisplayName(_ho(it, "name") ? it.name : ("artifact-" + idx + ".json")), lbl = "artifact[" + idx + "] (" + disp + ")";
@@ -1473,7 +1614,7 @@ function verifyReportBundle(items, options) {
     hygCnt += 1;
     if (!_o(pObj) || !_ts(pObj.schema) || !_R_SUPPORTED.has(pObj.schema)) { schemaF += 1; errs.push(lbl + ": unsupported schema"); continue; }
     const sc = pObj.schema; rec.schema = sc; rec.parsed = pObj;
-    const vRes = sc === REPORT_SCHEMA_STRICT_AUDIT ? _rValStrictAudit(pObj, lbl, fm) : sc === REPORT_SCHEMA_QUEUE_LIFECYCLE ? _rValQueueLifecycle(pObj, lbl, fm) : sc === REPORT_SCHEMA_REVIEW_DECISION ? _rValReviewDecision(pObj, lbl, fm) : sc === REPORT_SCHEMA_REVIEW_TRIAGE ? _rValReviewTriage(pObj, lbl, fm) : sc === REPORT_SCHEMA_LIFECYCLE_COMPARISON ? _rValLifecycleComparison(pObj, lbl, fm) : sc === REPORT_SCHEMA_STAFFING_ENVELOPE ? _rValStaffingEnvelope(pObj, lbl, fm) : sc === REPORT_SCHEMA_LOCAL_INSPECTOR_RECEIPT ? _rValLocalReceipt(pObj, lbl, fm) : sc === REPORT_SCHEMA_BUNDLE_EXPORT ? _rValBundleExport(pObj, lbl, fm) : sc === REPORT_SCHEMA_BUNDLE_DIFF ? _rValBundleDiff(pObj, lbl, fm) : _rValBundleSeries(pObj, lbl, fm);
+    const vRes = sc === REPORT_SCHEMA_STRICT_AUDIT ? _rValStrictAudit(pObj, lbl, fm) : sc === REPORT_SCHEMA_QUEUE_LIFECYCLE ? _rValQueueLifecycle(pObj, lbl, fm) : sc === REPORT_SCHEMA_REVIEW_DECISION ? _rValReviewDecision(pObj, lbl, fm) : sc === REPORT_SCHEMA_REVIEW_TRIAGE ? _rValReviewTriage(pObj, lbl, fm) : sc === REPORT_SCHEMA_LIFECYCLE_COMPARISON ? _rValLifecycleComparison(pObj, lbl, fm) : sc === REPORT_SCHEMA_STAFFING_ENVELOPE ? _rValStaffingEnvelope(pObj, lbl, fm) : sc === REPORT_SCHEMA_LOCAL_INSPECTOR_RECEIPT ? _rValLocalReceipt(pObj, lbl, fm) : sc === REPORT_SCHEMA_BUNDLE_EXPORT ? _rValBundleExport(pObj, lbl, fm) : sc === REPORT_SCHEMA_BUNDLE_DIFF ? _rValBundleDiff(pObj, lbl, fm) : sc === REPORT_SCHEMA_STRESS_FUZZ ? _rValStressFuzz(pObj, lbl, fm) : _rValBundleSeries(pObj, lbl, fm);
     rec.summary = vRes.summary;
     if (vRes.schemaErrs.length) { schemaF += vRes.schemaErrs.length; errs.push(...vRes.schemaErrs); }
     if (vRes.consErrs.length) { consF += vRes.consErrs.length; errs.push(...vRes.consErrs); }
@@ -1483,6 +1624,7 @@ function verifyReportBundle(items, options) {
     else if (vRes.lineage.kind === "compare") compares.push({ idx: idx, lbl: lbl, bSha: vRes.lineage.baselineSha, bBytes: vRes.lineage.baselineBytes, cSha: vRes.lineage.candidateSha, cBytes: vRes.lineage.candidateBytes });
     else if (vRes.lineage.kind === "export") exportsList.push({ idx: idx, lbl: lbl, rec: rec, fm: fm, sha: vRes.lineage.sha256, bytes: vRes.lineage.bytes, bSha: vRes.lineage.baselineSha, bBytes: vRes.lineage.baselineBytes });
     else if (vRes.lineage.kind === "diff") diffsList.push({ idx: idx, lbl: lbl, rec: rec, fm: fm, hld: vRes.lineage.hld, inv: vRes.lineage.inv });
+    else if (vRes.lineage.kind === "stress_fuzz") stressFuzzList.push({ idx: idx, lbl: lbl, rec: rec, detSha: vRes.lineage.detSha256 });
     else seriesList.push({ idx: idx, lbl: lbl, rec: rec, fm: fm, slots: vRes.lineage.slots, transitions: vRes.lineage.transitions });
     parsedArts.push({ idx: idx, rec: rec, baseOk: hygOk && !vRes.schemaErrs.length && !vRes.consErrs.length && vRes.lineage !== null });
   }
@@ -1682,8 +1824,13 @@ function verifyReportBundle(items, options) {
       }
     }
   }
+  if (stressFuzzList.length && !(singles.length || compares.length || exportsList.length || diffsList.length || seriesList.length) && optExpSha !== null) {
+    linF += 1;
+    for (const sf of stressFuzzList) badLin.add(sf.idx);
+    errs.push("lineage: stress-fuzz/1 report has no handoffs SHA-256 lineage to match expected_handoffs_sha256");
+  }
   for (const pa of parsedArts) pa.rec.valid = pa.baseOk && !badLin.has(pa.idx);
-  const allOk = parsedArts.length === items.length && !sawUnsafeFile && !sawJsonErr, hasLin = singles.length > 0 || compares.length > 0 || exportsList.length > 0 || diffsList.length > 0 || seriesList.length > 0;
+  const allOk = parsedArts.length === items.length && !sawUnsafeFile && !sawJsonErr, hasLin = singles.length > 0 || compares.length > 0 || exportsList.length > 0 || diffsList.length > 0 || seriesList.length > 0 || stressFuzzList.length > 0;
   checks.strict_json = sawJsonErr ? "fail" : (evalJson ? "pass" : "not_evaluated");
   checks.schema_and_fail_closed = schemaF > 0 ? "fail" : (allOk ? "pass" : "not_evaluated");
   checks.hygiene_and_privacy = hygF > 0 ? "fail" : (hygCnt === items.length && !sawJsonErr ? "pass" : "not_evaluated");
@@ -1832,6 +1979,9 @@ function buildBundleReplayCliHint(res, loadedH, roles) {
   }
   if (arts.some(a => _o(a) && a.schema === REPORT_SCHEMA_BUNDLE_DIFF)) {
     return "python3 -B artifact_bundle_diff.py diff --before-dir <before-dir> --after-dir <after-dir> --replay --check-generator-sha256";
+  }
+  if (arts.length && arts.every(a => _o(a) && a.schema === REPORT_SCHEMA_STRESS_FUZZ)) {
+    return "python3 -B stress_fuzz_harness.py check";
   }
   const ea = arts.find(a => _o(a) && a.valid === true && a.schema === REPORT_SCHEMA_BUNDLE_EXPORT && _o(a.parsed) && _o(a.parsed.bundle) && _ar(a.parsed.bundle.files));
   const eN = ea ? ea.parsed.bundle.files.filter(f => _o(f) && f.role === "report" && _ts(f.name)).map(f => sd(f.name, "report.json")) : [];

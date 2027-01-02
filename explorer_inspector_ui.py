@@ -910,6 +910,31 @@ REPORT_INSPECTOR_UI_JS: str = r"""// Section 10: Offline Local Handoff & Multi-K
           tbl("Non-monotonic boolean SLA cells", ["Scope", "Values", "Reg / Imp / Unch", "Round-Trip Zero-Net"], nmb.slice(0, 128).map(e => [T(e.scope), fmtVals(e.values, e.present), T(e.regressing_steps) + " / " + T(e.improving_steps) + " / " + T(e.unchanged_steps), bdg(e.round_trip_zero_net === true ? "ZERO-NET FLIP" : "non-zero", e.round_trip_zero_net === true ? "warn" : "")]));
         }
       }
+    } else if (artRec.schema === REPORT_SCHEMA_STRESS_FUZZ) {
+      const sm = _rObj(artRec.summary) ? artRec.summary : {}, dag = _rObj(p.dag_fuzz) ? p.dag_fuzz : {}, aux = _rObj(p.aux_fuzz) ? p.aux_fuzz : {}, cong = _rObj(p.congestion_sweep) ? p.congestion_sweep : {};
+      head.appendChild(el("span", { class: "badge " + (p.status === "pass" ? "ok" : "danger") }, p.status === "pass" ? "PASS" : "FAIL"));
+      kpis([
+        ["Generator Version", "v" + T(p.generator_version)],
+        ["Seed", T(p.seed)],
+        ["DAG Cases", T(dag.total_cases) + " (" + T(dag.valid_dags_checked) + " valid / " + T(dag.cyclic_dags_rejected) + " cyclic)"],
+        ["Aux Cases", T(aux.total_cases)],
+        ["Congestion", T(cong.total_scenarios) + " (" + T(cong.regime_count) + " regimes)"],
+        ["Lag Invariance", sm.lag_invariance_verified === true ? "VERIFIED" : (sm.lag_invariance_verified === false ? "FAILED" : "\u2014")],
+        ["Det SHA-256", sm.deterministic_results_sha256_verified === true ? "MATCHED" : "MISMATCH"],
+        ["Counterexamples", T(p.total_counterexamples)]
+      ]);
+      h4("Stress-Fuzz Provenance & Coverage");
+      kv([
+        ["deterministic_results_sha256", T(p.deterministic_results_sha256)],
+        ["dag_checks", "bf=" + T(dag.brute_force_parity_checked) + " | lat=" + T(dag.latency_sweeps_checked) + " | bnd=" + T(dag.boundary_0_10080_checked) + " | deep=" + T(dag.deep_chain_checked)],
+        ["aux_checks", "pack=" + T(aux.pack_idempotence_checked) + " | cmp=" + T(aux.compaction_checked) + " | orc=" + T(aux.oracle_hygiene_checked) + (aux.triage_checked !== undefined ? (" | tri=" + T(aux.triage_checked) + " | stf=" + T(aux.staffing_checked) + " | ver=" + T(aux.report_verify_checked)) : "") + (aux.bundle_pipeline_checked !== undefined ? (" | bun=" + T(aux.bundle_pipeline_checked) + " | cli=" + T(aux.cli_hygiene_deep_checked)) : "")],
+        ["environment", _rObj(p.environment) ? (T(p.environment.platform) + " / Py " + T(p.environment.python) + " / " + T(p.environment.cpu_count) + " CPU") : "\u2014"]
+      ]);
+      const regs = Array.isArray(cong.regimes) ? cong.regimes.filter(_rObj) : [];
+      if (regs.length) {
+        h4("Decoupled Queue-Congestion Regimes (" + regs.length + ")");
+        tbl("Decoupled queue-congestion regimes", ["Max Lag (m)", "Depth", "Scenarios", "Peak p50 / p95", "Job-Min p50 / p95", "Irrev Order %", "Cascade-Only %"], regs.slice(0, 64).map(r => [T(r.evidence_lag_max_min), T(r.cascade_depth), T(r.scenarios), T(r.peak_queue_p50) + " / " + T(r.peak_queue_p95), T(r.queue_job_minutes_p50) + " / " + T(r.queue_job_minutes_p95), T(r.irreversible_violation_scenario_pct) + "%", T(r.cascade_only_job_pct) + "%"]));
+      }
     }
   }
   function renderReportDetailSafe(artRec) {
@@ -941,9 +966,11 @@ REPORT_INSPECTOR_UI_JS: str = r"""// Section 10: Offline Local Handoff & Multi-K
     const hasExpArt = bundleRes.artifacts.some(a => a.valid === true && a.schema === REPORT_SCHEMA_BUNDLE_EXPORT);
     const hasDiffArt = bundleRes.artifacts.some(a => a.valid === true && a.schema === REPORT_SCHEMA_BUNDLE_DIFF);
     const hasSeriesArt = bundleRes.artifacts.some(a => a.valid === true && a.schema === REPORT_SCHEMA_BUNDLE_SERIES);
+    const hasStressArt = bundleRes.artifacts.some(a => a.valid === true && a.schema === REPORT_SCHEMA_STRESS_FUZZ);
     if (hasExpArt && linOk) parts.push("export manifest verified");
     if (hasDiffArt && !parts.length && linOk) parts.push("bundle-diff/1 internal before/after lineage verified");
     if (hasSeriesArt && !parts.length && linOk) parts.push("bundle-series/1 internal N-bundle lineage & telescoping verified");
+    if (hasStressArt && !parts.length && linOk) parts.push("stress-fuzz/1 deterministic_results_sha256 & 4x4 lag invariance verified");
     const linVerified = linOk && parts.length > 0 && bundleRes.valid === true;
     const linCheckedInvalid = linOk && parts.length > 0 && bundleRes.valid !== true;
     lineageBanner.className = "lineage-banner " + (linFail ? "lineage-danger" : (linVerified ? "lineage-ok" : "lineage-warn"));
@@ -1011,7 +1038,7 @@ REPORT_INSPECTOR_UI_JS: str = r"""// Section 10: Offline Local Handoff & Multi-K
   }
 
   function extractSingleSha(p) {
-    if (!_rObj(p) || typeof p.schema !== "string" || !_R_SUPPORTED.has(p.schema) || p.schema === REPORT_SCHEMA_LIFECYCLE_COMPARISON || p.schema === REPORT_SCHEMA_BUNDLE_DIFF || p.schema === REPORT_SCHEMA_BUNDLE_SERIES) return null;
+    if (!_rObj(p) || typeof p.schema !== "string" || !_R_SUPPORTED.has(p.schema) || p.schema === REPORT_SCHEMA_LIFECYCLE_COMPARISON || p.schema === REPORT_SCHEMA_BUNDLE_DIFF || p.schema === REPORT_SCHEMA_BUNDLE_SERIES || p.schema === REPORT_SCHEMA_STRESS_FUZZ) return null;
     if (p.schema === REPORT_SCHEMA_BUNDLE_EXPORT) return (_rObj(p.inputs) && _rObj(p.inputs.handoffs) && _rIsSha(p.inputs.handoffs.sha256)) ? p.inputs.handoffs.sha256 : null;
     if (_rObj(p.input) && _rIsSha(p.input.sha256)) return p.input.sha256;
     if (_rIsSha(p.queue_sha256)) return p.queue_sha256;
@@ -1116,7 +1143,7 @@ REPORT_INSPECTOR_UI_JS: str = r"""// Section 10: Offline Local Handoff & Multi-K
     }
     resetInspectorResults();
     const probe = verifyReportBundle([{ name: sourceName, bytes: bytes }], {});
-    const lines = ["expected '" + AUDIT_SCHEMA_ID + "' or one of the 10 supported report/export/diff/series schemas"].concat(probe.errors);
+    const lines = ["expected '" + AUDIT_SCHEMA_ID + "' or one of the 11 supported report/export/diff/series/stress-fuzz schemas"].concat(probe.errors);
     setDiagnostic("REJECTED", "danger", byteLen, REPORT_MAX_ARTIFACT_BYTES, digest, "schema: unsupported", fmtBundleErrs(lines, probe.errors_truncated));
   }
 

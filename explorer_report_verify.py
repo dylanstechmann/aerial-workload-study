@@ -73,12 +73,14 @@ SCHEMA_HANDOFFS = explorer_bundle_oracle.SCHEMA_HANDOFFS
 SCHEMA_BUNDLE_EXPORT = explorer_bundle_oracle.SCHEMA_BUNDLE_EXPORT
 SCHEMA_BUNDLE_DIFF = explorer_bundle_oracle.SCHEMA_BUNDLE_DIFF
 SCHEMA_BUNDLE_SERIES = explorer_bundle_oracle.SCHEMA_BUNDLE_SERIES
+SCHEMA_STRESS_FUZZ = explorer_bundle_oracle.SCHEMA_STRESS_FUZZ
 ANALYTICAL_SCHEMAS: tuple[str, ...] = explorer_bundle_oracle.ANALYTICAL_SCHEMAS
 SUPPORTED_REPORT_SCHEMAS: tuple[str, ...] = explorer_bundle_oracle.SUPPORTED_REPORT_SCHEMAS
 META_REPORT_SCHEMAS: tuple[str, ...] = (
     SCHEMA_BUNDLE_EXPORT,
     SCHEMA_BUNDLE_DIFF,
     SCHEMA_BUNDLE_SERIES,
+    SCHEMA_STRESS_FUZZ,
 )
 _ANALYTICAL_SET = frozenset(ANALYTICAL_SCHEMAS)
 _META_SET = frozenset(META_REPORT_SCHEMAS)
@@ -234,6 +236,7 @@ def _build_replay_hint(detected_schemas: set[str]) -> dict[str, Any]:
     has_export = SCHEMA_BUNDLE_EXPORT in detected_schemas
     has_diff = SCHEMA_BUNDLE_DIFF in detected_schemas
     has_series = SCHEMA_BUNDLE_SERIES in detected_schemas
+    has_stress_fuzz = SCHEMA_STRESS_FUZZ in detected_schemas
 
     if has_analytical or has_export:
         commands.append(
@@ -247,6 +250,8 @@ def _build_replay_hint(detected_schemas: set[str]) -> dict[str, Any]:
         commands.append(
             "python3 -B artifact_bundle_series.py analyze <bundle-dir-1> <bundle-dir-2> [...] --check-generator-sha256 --replay"
         )
+    if has_stress_fuzz:
+        commands.append("python3 -B stress_fuzz_harness.py check")
     if not commands:
         commands.append(
             "python3 -B artifact_bundle_verify.py verify <reports...> --handoffs <handoffs.json> --check-generator-sha256 --replay"
@@ -1118,7 +1123,7 @@ def verify_report_paths(
         if not isinstance(p, dict) or not isinstance(p.get("schema"), str):
             continue
         sc = p["schema"]
-        if sc in (SCHEMA_BUNDLE_DIFF, SCHEMA_BUNDLE_SERIES):
+        if sc in (SCHEMA_BUNDLE_DIFF, SCHEMA_BUNDLE_SERIES, SCHEMA_STRESS_FUZZ):
             has_diff_or_series = True
             continue
         has_non_diff_series = True
@@ -1428,7 +1433,7 @@ def evaluate_check(repo_root: Path | str | None = None) -> dict[str, Any]:
     deep_delegation_ok = False
     det_safety_ok = False
     adversarial_passed = 0
-    adversarial_total = 6
+    adversarial_total = 7
 
     needed = ("handoffs.json", "handoffs-with-delayed-evidence.json")
     if pin_failures == 0 and all(k in loaded_shas for k in needed):
@@ -1621,7 +1626,7 @@ def evaluate_check(repo_root: Path | str | None = None) -> dict[str, Any]:
                     deep_delegation_ok = True
                     checks["deep_analytical_delegation"] = CHECK_PASS
 
-                # 4. Six built-in adversarial rejections.
+                # 4. Seven built-in adversarial rejections.
                 adv_errs: list[str] = []
 
                 # Adv 1: symlink input
@@ -1749,6 +1754,112 @@ def evaluate_check(repo_root: Path | str | None = None) -> dict[str, Any]:
                     adversarial_passed += 1
                 else:
                     adv_errs.append("adversarial 6 failed: oversize artifact or output cap rejection failed")
+
+                # Adv 7: synthetic-aerial-stress-fuzz/1 valid pass (float-free CLI output) + tampered rejection
+                sf_sample: dict[str, Any] = {
+                    "schema": SCHEMA_STRESS_FUZZ,
+                    "generator": "stress_fuzz_harness.py",
+                    "generator_version": "3",
+                    "generated_utc": "2026-12-30T00:00:00Z",
+                    "status": "pass",
+                    "bg_gates_status": "BG-001..015 UNRESOLVED",
+                    "authorizes": [],
+                    "seed": 2026,
+                    "workers": 1,
+                    "environment": {"python": "3.12.0", "platform": "Linux", "cpu_count": 1},
+                    "total_counterexamples": 0,
+                    "dag_fuzz": {
+                        "total_cases": 2,
+                        "valid_dags_checked": 1,
+                        "cyclic_dags_rejected": 1,
+                        "brute_force_parity_checked": 1,
+                        "latency_sweeps_checked": 1,
+                        "boundary_0_10080_checked": 0,
+                        "deep_chain_checked": 0,
+                        "scaling_curve": [
+                            {
+                                "nodes": 10,
+                                "horizon_minute": 60,
+                                "critical_minutes_count": 12,
+                                "peak_queue_size": 4,
+                                "analyze_ms": 1.25,
+                            }
+                        ],
+                        "counterexample_count": 0,
+                        "counterexamples_truncated": False,
+                        "counterexamples": [],
+                        "elapsed_s": 0.01,
+                    },
+                    "aux_fuzz": {
+                        "total_cases": 2,
+                        "pack_idempotence_checked": 2,
+                        "compaction_checked": 2,
+                        "oracle_hygiene_checked": 2,
+                        "triage_checked": 1,
+                        "staffing_checked": 1,
+                        "report_verify_checked": 1,
+                        "bundle_pipeline_checked": 1,
+                        "cli_hygiene_deep_checked": 2,
+                        "counterexample_count": 0,
+                        "counterexamples_truncated": False,
+                        "counterexamples": [],
+                        "elapsed_s": 0.02,
+                    },
+                    "congestion_sweep": {
+                        "total_scenarios": 0,
+                        "regime_count": 0,
+                        "regimes": [],
+                        "elapsed_s": 0.0,
+                        "lag_invariance_verified": True,
+                        "counterexample_count": 0,
+                        "counterexamples_truncated": False,
+                        "counterexamples": [],
+                    },
+                    "total_elapsed_s": 0.03,
+                    "notes": ["synthetic self-check fixture"],
+                    **FAIL_CLOSED_FLAGS,
+                }
+                sf_det_view = {
+                    "schema": sf_sample["schema"],
+                    "generator_version": sf_sample["generator_version"],
+                    "status": sf_sample["status"],
+                    "seed": sf_sample["seed"],
+                    "total_counterexamples": sf_sample["total_counterexamples"],
+                    "dag_fuzz": {
+                        **{k: v for k, v in sf_sample["dag_fuzz"].items() if k != "elapsed_s"},
+                        "scaling_curve": [
+                            {k: v for k, v in row.items() if k != "analyze_ms"}
+                            for row in sf_sample["dag_fuzz"]["scaling_curve"]
+                        ],
+                    },
+                    "aux_fuzz": {k: v for k, v in sf_sample["aux_fuzz"].items() if k != "elapsed_s"},
+                    "congestion_sweep": {
+                        k: v for k, v in sf_sample["congestion_sweep"].items() if k != "elapsed_s"
+                    },
+                }
+                sf_sample["deterministic_results_sha256"] = hashlib.sha256(
+                    canonical_json_bytes(sf_det_view)
+                ).hexdigest()
+                r_sf_ok = verify_report_bundle_bytes(
+                    [("stress-fuzz.json", canonical_json_bytes(sf_sample))],
+                    repo_root=resolved_root,
+                )
+                sf_bad = copy.deepcopy(sf_sample)
+                sf_bad["deterministic_results_sha256"] = "0" * 64
+                r_sf_bad = verify_report_bundle_bytes(
+                    [("stress-fuzz-bad.json", canonical_json_bytes(sf_bad))],
+                    repo_root=resolved_root,
+                )
+                if (
+                    r_sf_ok["valid"]
+                    and not cli_hygiene.contains_float(r_sf_ok)
+                    and "python3 -B stress_fuzz_harness.py check" in r_sf_ok["replay_hint"]["commands"]
+                    and not r_sf_bad["valid"]
+                    and r_sf_bad["checks"]["internal_conservation"] == CHECK_FAIL
+                ):
+                    adversarial_passed += 1
+                else:
+                    adv_errs.append("adversarial 7 failed: stress-fuzz/1 verification or tamper rejection failed")
 
                 if adv_errs:
                     errors.extend(adv_errs)

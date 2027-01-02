@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Compatibility facade for Explorer v8 multi-kind report inspector modules.
 
-Pure Python standard library (Python 3.9-3.13 compatible). Exposes all 41
-public Explorer v8 inspector symbols in ``__all__`` — 40 re-exports from four
+Pure Python standard library (Python 3.9-3.13 compatible). Exposes all 42
+public Explorer v8 inspector symbols in ``__all__`` — 41 re-exports from four
 single-concern acyclic modules plus :func:`compact_base_engine_js` lazily
 delegating to :func:`explorer_assets.compact_base_engine_js` (plus non-``__all__``
 legacy alias ``_compact_js``) — without circular imports:
@@ -69,6 +69,7 @@ from explorer_bundle_oracle import (
     SCHEMA_REVIEW_DECISION,
     SCHEMA_REVIEW_TRIAGE,
     SCHEMA_STAFFING_ENVELOPE,
+    SCHEMA_STRESS_FUZZ,
     SCHEMA_STRICT_AUDIT,
     SUPPORTED_REPORT_SCHEMAS,
     verify_v6_bundle_bytes,
@@ -132,6 +133,7 @@ __all__ = [
     "SCHEMA_REVIEW_DECISION",
     "SCHEMA_REVIEW_TRIAGE",
     "SCHEMA_STAFFING_ENVELOPE",
+    "SCHEMA_STRESS_FUZZ",
     "SCHEMA_STRICT_AUDIT",
     "SUPPORTED_REPORT_SCHEMAS",
     "compact_base_engine_js",

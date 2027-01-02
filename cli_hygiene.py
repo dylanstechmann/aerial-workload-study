@@ -210,23 +210,11 @@ LABELED_HOST_PATH_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
         re.compile(
             r"[A-Za-z]:(?:\\+|/+)"
             + "[Uu][Ss][Ee][Rr][Ss]"
-            + r"(?:"
-            + r"\\+(?:"
+            + r"(?:\\+"
             + _HOST_USER_TOKEN
-            + r"(?: +"
+            + r"|/+"
             + _HOST_USER_TOKEN
-            + r")*(?=\\)|"
-            + _HOST_USER_TOKEN
-            + r")"
-            + r"|/+(?:"
-            + _HOST_USER_TOKEN
-            + r"(?: +"
-            + _HOST_USER_TOKEN
-            + r")*(?=/)|"
-            + _HOST_USER_TOKEN
-            + r")"
-            + r"|(?![A-Za-z0-9_-])"
-            + r")"
+            + r"|(?![A-Za-z0-9_-]))"
         ),
     ),
     ("host /Users path", re.compile(r"(?<!/)/+Users/+" + _HOST_USER_TOKEN)),
@@ -241,10 +229,11 @@ HOST_PATH_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
 # (\t, non-printable \x.., \u...., \U........, single-digit octal \0..\7), and UNC
 # (single-share, multi-segment, and extended-length) user-root paths.
 # Kept separate from LABELED_HOST_PATH_PATTERNS / find_host_path_leak() so the core
-# detector remains strictly symmetric with the frozen JS mirror, while redact_host_paths(),
-# finalize_redacted_errors(), redact_cli_text(), and RedactingArgumentParser.error()
-# use a bounded-prefix + iterative O(n)-time, O(1)-memory scanner (zero unbounded
-# multi-character regex quantifiers, zero sre REPEAT stack amplification).
+# detector uses exclusively O(1)-stack REPEAT_ONE patterns symmetric with the JS
+# mirror (_R_HOST_PATS), while redact_host_paths(), finalize_redacted_errors(),
+# redact_cli_text(), and RedactingArgumentParser.error() use a bounded-prefix +
+# iterative O(n)-time, O(1)-memory scanner (zero unbounded multi-character regex
+# quantifiers, zero sre REPEAT stack amplification).
 _NON_PRINTABLE_NON_NL_HEX_ESC = r"x(?:0[0-9b-fB-F]|[189a-fA-F][0-9a-fA-F]|7[fF])"
 _PY_NON_NL_ESC_AT_RE = re.compile(
     r"\\(?:[abfrtv]|"

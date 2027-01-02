@@ -1545,6 +1545,51 @@ class SurrogateSafetyAndFinalizeErrorsTests(unittest.TestCase):
             self.assertIsNone(cli_hygiene.find_host_path_leak(txt), txt)
             self.assertFalse(cli_hygiene.has_surrogates(txt), txt)
 
+    def test_wave29_o1_memory_find_host_path_leak_and_multiword_parity(self):
+        import tracemalloc
+
+        # LABELED_HOST_PATH_PATTERNS[2] must use O(1)-stack REPEAT_ONE without nested `(?: + ...)*`.
+        win_label, win_pat = cli_hygiene.LABELED_HOST_PATH_PATTERNS[2]
+        self.assertIn("Windows", win_label)
+        self.assertNotIn("(?: +", win_pat.pattern)
+
+        # Multi-word Windows username redaction + prose boundary preservation.
+        self.assertEqual(
+            cli_hygiene.redact_host_paths("C:\\" + "Users\\First Mid Last\\doc.json"),
+            "<host>\\doc.json",
+        )
+        self.assertEqual(
+            cli_hygiene.redact_host_paths("C:/" + "Users/First Last/doc.json"),
+            "<host>/doc.json",
+        )
+        self.assertEqual(
+            cli_hygiene.redact_host_paths("C:\\" + "Users\\Alice Bob plain prose"),
+            "<host> Bob plain prose",
+        )
+
+        # 1 MB adversarial multi-word Windows payload: O(n) time and bounded memory in both
+        # find_host_path_leak() and redact_host_paths().
+        adv_1mb = "C:\\" + "Users\\" + ("a " * 250_000) + "z\\out.json"
+        t0 = time.monotonic()
+        leak = cli_hygiene.find_host_path_leak(adv_1mb)
+        red = cli_hygiene.redact_host_paths(adv_1mb)
+        elapsed = time.monotonic() - t0
+        self.assertEqual(leak, win_label)
+        self.assertEqual(red, "<host>\\out.json")
+        self.assertLess(elapsed, 2.0)
+
+        # Measure peak traced heap separately (tracemalloc adds pure-Python hook overhead)
+        # to verify zero CPython sre REPEAT backtracking memory explosion.
+        adv_mem = "C:\\" + "Users\\" + ("a " * 50_000) + "z\\out.json"
+        tracemalloc.start()
+        try:
+            self.assertEqual(cli_hygiene.find_host_path_leak(adv_mem), win_label)
+            self.assertEqual(cli_hygiene.redact_host_paths(adv_mem), "<host>\\out.json")
+            _cur, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        self.assertLess(peak, 4 * 1024 * 1024)
+
 
 if __name__ == "__main__":
     unittest.main()
